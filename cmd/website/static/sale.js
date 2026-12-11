@@ -11,6 +11,8 @@
         'function minUsd() view returns (uint256)',
         'function maxUsd() view returns (uint256)',
         'function REFUND_TIMEOUT() view returns (uint256)',
+        'function PROOF_GRACE() view returns (uint256)',
+        'function deliveryBridge() view returns (address)',
         'function buyWithETH(bytes20 qwid, uint64 minQwd, bytes voucher) payable returns (uint256 id)',
         'function buyWithUSDC(bytes20 qwid, uint256 usdcAmount, uint64 minQwd, bytes voucher) returns (uint256 id)',
         'function purchases(uint256 id) view returns (tuple(address buyer, bytes20 qwid, uint8 asset, uint256 amountPaid, uint64 qwdAmount, uint64 createdAt, uint8 status))',
@@ -65,6 +67,12 @@
     let voucherKept = null;  // { key, maxUsd, voucher, expiry }: the last KYC voucher issued
     const withdrawalPeriod = 14n * 86400n;
     const refundTimeout = withdrawalPeriod + 86400n;
+    // An Accepted order refunds only from refundTimeout + proofGrace (day 22):
+    // its delivery may have settled before day 15 and still await confirmation.
+    const proofGrace = 7n * 86400n;
+    // The attested bridge (QwidAttestedBridge): 2 of 3 fixed attesters approve a delivery.
+    const ATTESTED_ABI = ['function THRESHOLD() view returns (uint8)', 'function attester0() view returns (address)',
+        'function attester1() view returns (address)', 'function attester2() view returns (address)'];
 
     const $ = (id) => document.getElementById(id);
 
@@ -220,16 +228,18 @@
         await ensureChain();
         const { asset, amount } = readAmount();
         const sale = saleContract(provider());
-        if (await sale.WITHDRAWAL_PERIOD() !== withdrawalPeriod || await sale.REFUND_TIMEOUT() !== refundTimeout) {
+        if (await sale.WITHDRAWAL_PERIOD() !== withdrawalPeriod || await sale.REFUND_TIMEOUT() !== refundTimeout ||
+            await sale.PROOF_GRACE() !== proofGrace) {
             throw new Error('Unsupported sale contract.');
         }
+        const trust = await attestedTerms(sale);
         const [qwd, minUsd, maxUsd] = await Promise.all([
             asset === 'USDC' ? sale.quoteUSDC(amount) : sale.quoteETH(amount),
             sale.minUsd(), sale.maxUsd()
         ]);
         if (maxUsd === 0n) throw new Error('Purchases are closed.');
         $('sale-quote').textContent = 'You receive about ' + fmtQwd(qwd) + ' (at least ' + fmtQwd(qwd * 99n / 100n) +
-            '). Purchase limits: $' + ethers.formatUnits(minUsd, 8) + ' to $' + ethers.formatUnits(maxUsd, 8) + '.';
+            '). Purchase limits: $' + ethers.formatUnits(minUsd, 8) + ' to $' + ethers.formatUnits(maxUsd, 8) + '.' + trust;
         return { asset, amount, qwd, sale, minUsd, maxUsd };
     }
 
@@ -470,6 +480,24 @@
         return d;
     }
 
+    // attestedTerms names the attesters a buyer trusts when the sale's bridge is
+    // the attested one; a bridge without THRESHOLD() is the light-client one. A
+    // read that fails otherwise stops the quote, so nobody buys untold.
+    async function attestedTerms(sale) {
+        const bridge = new ethers.Contract(await sale.deliveryBridge(), ATTESTED_ABI, provider());
+        let threshold;
+        try {
+            threshold = await bridge.THRESHOLD();
+        } catch (e) {
+            if (e && e.code === 'CALL_EXCEPTION') return '';
+            throw e;
+        }
+        const names = await Promise.all([bridge.attester0(), bridge.attester1(), bridge.attester2()]);
+        return ' Delivery is confirmed when ' + threshold + ' of these 3 attesters approve it: ' + names.join(', ') +
+            '. Each checks the delivery on its own QWID node; the seller holds at most one of the keys.' +
+            ' Two attesters acting together could release your payment for QWD that was never delivered.';
+    }
+
     async function renderPurchase(id, row) {
         const sale = saleContract(provider());
         const p = await sale.purchases(id);
@@ -484,7 +512,7 @@
         line(row, 'QWID address: ' + ethers.hexlify(p.qwid).slice(2), 'stat-label');
         if (status === 1 || status === 2) {
             const end = BigInt(p.createdAt) + withdrawalPeriod;
-            const deadline = BigInt(p.createdAt) + refundTimeout;
+            const deadline = BigInt(p.createdAt) + refundTimeout + (status === 2 ? proofGrace : 0n);
             const now = BigInt((await provider().getBlock('latest')).timestamp);
             const cancel = status === 1 && now < end;
             if (cancel || now >= deadline) {

@@ -17,10 +17,15 @@ Roles used below:
   balance.
 - **QWID multisig**: the Foundation's QWID treasury, which tops up the hot
   account.
+- **Attesters** (attested mode only): the three Ethereum addresses fixed in
+  `QwidAttestedBridge`. Each runs its own QWID node and Ethereum endpoint and
+  approves deliveries with `saleBot attest` ("Attester procedure" below). The
+  seller holds at most one of the three keys, and none of them is the owner,
+  confirmer, treasury, deployer or voucher signer.
 
 ## Campaign deployment and accounting
 
-Deploy a new contract and use a fresh SaleBot store and dedicated hot wallet. Existing orders must settle under their original contract. The public deployment requires the QWID light client, proof generator and bridge settlement relayer described in [the bridge design](qwid-delivery-bridge.md). The mock verifier is for local tests.
+Deploy a new contract and use a fresh SaleBot store and dedicated hot wallet. Existing orders must settle under their original contract. **One hot account serves exactly one deployment and is never shared**: QwidSale refuses a QWID transaction hash it already confirmed, but only within its own deployment, so a hot account shared by two sales could have one delivery confirmed in both. The trustless deployment requires the QWID light client, proof generator and bridge settlement relayer described in [the bridge design](qwid-delivery-bridge.md). Until those pass independent review a campaign may run in the disclosed attested mode instead ([Attested mode](qwid-delivery-bridge.md#attested-mode)): 2 of 3 fixed attesters approve each delivery, and buyers are told before they buy (the sale page names the attesters in its quote). The mock verifier is for local tests.
 
 The campaign accepts purchases in the half-open interval [campaignStart, campaignEnd). Its fixed cap is 500,000 USD, in units of 1e-8 USD. Both feeds quote USD at purchase time. Pending, Accepted and Confirmed orders count once. Refunds release the original booked amount. Sale close stops new purchases and external bookings. Existing orders keep their cancellation, settlement and refund windows. `reservedQwd` tracks obligations in base units. The Safe must fund the dedicated native wallet to cover them plus fees. The Ethereum inventory counter cannot freeze native funds in that wallet.
 
@@ -28,7 +33,7 @@ Before concluding an external sale, the Safe calls `recordExternalSale(uniqueRef
 
 ## Buyer calls when the website or SaleBot is offline
 
-Use the verified sale address on the original Ethereum network and the wallet that paid. Read `purchases(id)` and the timestamp of the latest Ethereum block. Before `createdAt + 14 days`, send `cancelPurchase(id)`. At or after `createdAt + 15 days`, send `refund(id)` if the order is still Pending or Accepted. Both return the exact original ETH or USDC amount. The caller pays network gas. Wallets can use a block explorer's write-contract interface or a local signer, for example:
+Use the verified sale address on the original Ethereum network and the wallet that paid. Read `purchases(id)` and the timestamp of the latest Ethereum block. Before `createdAt + 14 days`, send `cancelPurchase(id)`. At or after `createdAt + 15 days`, send `refund(id)` if the order is still Pending; an Accepted order refunds from `createdAt + 22 days`. Both return the exact original ETH or USDC amount. The caller pays network gas. Wallets can use a block explorer's write-contract interface or a local signer, for example:
 
 ```sh
 cast send "$SALE" 'cancelPurchase(uint256)' "$ID" --rpc-url "$ETH_RPC" --account buyer
@@ -39,7 +44,7 @@ cast send "$SALE" 'refund(uint256)' "$ID" --rpc-url "$ETH_RPC" --account buyer
 ## How a purchase flows
 
 1. The buyer pays on Ethereum; the purchase is `Pending`. The buyer can take
-   the full payment back with `cancelPurchase(id)` before day 14, paying Ethereum gas. From day 15 the buyer can call `refund(id)` for a Pending or Accepted purchase. Both calls work directly on Ethereum while paused.
+   the full payment back with `cancelPurchase(id)` before day 14, paying Ethereum gas. From day 15 the buyer can call `refund(id)` for a Pending purchase, and from day 22 for an Accepted one: accepting an order locks the payment for the 7-day proof grace after the delivery window. Both calls work directly on Ethereum while paused.
 2. Once the purchase's block is **finalized** (~13-15 min), the bot sees it.
    If the QWID address is one it must never pay (zero/precompile, delegated
    accounts, the DEX account, recovery addresses, DEX tokens, the hot account
@@ -76,7 +81,7 @@ cast send "$SALE" 'refund(uint256)' "$ID" --rpc-url "$ETH_RPC" --account buyer
    moves a delivery to `settled`, and sends `confirm`, only after the
    node's RPC `VOID` answers that it holds no void record for it; any other
    answer (a read fault, an older node) moves and confirms nothing and
-   alerts. Treasury is paid only once a permissionless relayer has published a verified receipt on Ethereum and the bridge still recognizes its anchor. Confirmation must be mined strictly before creation + 15 × 24 hours.
+   alerts. `confirm` pays the treasury only for a delivery the bridge recognizes: in light-client mode a permissionless relayer has published a verified receipt and the bridge still recognizes its anchor; in attested mode 2 of the 3 attesters approved its exact statement ("Attester procedure"). Either way the transfer must have been included at or after creation + 14 days and credited by its escrow settlement strictly before creation + 15 days, and `confirm` must be mined strictly before creation + 22 days.
    The store says `confirmed` only once the `-eth-witness-rpc` endpoint reads the purchase Confirmed at its finalized block, about 15 minutes after `confirm` is mined. Until then the record stays `settled`. The primary endpoint's status or receipt alone never makes it `confirmed`.
    - If the primary reads `confirm` mined but the witness does not see it, even at its latest block, the bot alerts and sends `confirm` again through the witness checks. This applies to a purchase that reads Confirmed on the primary, and to a receipt the witness has not seen 2 minutes after the bot's first `confirm` (or after a `confirm` it sends again because a reorg dropped one the witness had seen).
    - The bot halts a delivered purchase, or stops re-broadcasting its delivery, as refunded only when the witness reads it Refunded at its finalized block too. When only the primary reads Refunded it alerts once and keeps the record.
@@ -103,7 +108,8 @@ the store"). A `foreign` record refunded on Ethereum becomes `rejected`.
   to `settled` and confirms nothing, and alerts once per purchase (`reads
   voided but the node does not say in which block`, `reads settled but the
   node gives no clean "no void record" answer`), and `saleBot void-status`
-  fails.
+  fails. Attesters likewise need a node that answers `CRED`; `saleBot attest`
+  refuses on an older one.
 - **The bot trusts its one QWID node** for every QWID fact: a delivery's
   location, the block that voided it and the height. A node on a minority
   branch can show a cancellation the rest of the network never saw. Before
@@ -377,7 +383,7 @@ via the Safe).
 
 ## Manual refund of an Accepted purchase
 
-A buyer can refund an Accepted purchase at its deadline. The following procedure is for an earlier operator-assisted refund to the buyer.
+A buyer can refund an Accepted purchase from day 22. The following procedure is for an earlier operator-assisted refund to the buyer.
 
 **First stop the bot (`SIGTERM`, wait for it to exit) and `pause()` the sale
 from the Safe.** A running bot keeps accepting, signing and broadcasting while
@@ -560,7 +566,9 @@ does not care which confirmer accepted a purchase.
 
 The paid deployment script requires an independently reviewed campaign artifact commitment in source. It currently refuses to broadcast. The checkout-only Sepolia script remains available. The paid campaign requires a `BUYER_CAP_USD` below the campaign hard cap and above zero (USD with 8 decimals). The owner can adjust it within that range.
 
-For the funded deployment set `VOUCHER_SIGNER`, `BRIDGE_CODEHASH`, `CLIENT_CODEHASH`, `VERIFIER_CODEHASH`, `PROOF_BACKEND_CODEHASH`, `QWID_GENESIS_PROGRAM`, `QWID_BLOCK_PROGRAM`, `QWID_BATCH_PROGRAM`, `QWID_SETTLEMENT_PROGRAM`, `QWID_GENESIS`, `QWID_GENESIS_CONTEXT`, `QWID_CONFIRMATIONS`, `QWID_CHAIN_TAG` and `QWID_HOT_ACCOUNT` from the reviewed campaign artifacts. A funded deployment requires recipient vouchers for the life of the contract. The sale bot reads an approved JSON file containing `ChainGenesis` (Ethereum genesis block hash), `SaleCode`, `BridgeCode`, `ClientCode`, `VerifierCode`, `ProofBackendCode` (Keccak-256 hashes of the deployed runtimes including immutables), `Bridge`, `Client`, `Verifier`, `ProofBackend` (addresses), and the durations `DeliveryBudgetSeconds` and `ProvingAndRelaySeconds`. Measure proof generation, relay and mining time for the campaign. The total budget must also cover the 720-block escrow, bridge confirmation depth and client contest interval. The second Ethereum endpoint must have an independent operator. The bot checks its finalized order and the client's liveness before signing a delivery.
+For the funded light-client deployment set `VOUCHER_SIGNER`, `BRIDGE_CODEHASH`, `CLIENT_CODEHASH`, `VERIFIER_CODEHASH`, `PROOF_BACKEND_CODEHASH`, `QWID_GENESIS_PROGRAM`, `QWID_BLOCK_PROGRAM`, `QWID_BATCH_PROGRAM`, `QWID_SETTLEMENT_PROGRAM`, `QWID_GENESIS`, `QWID_GENESIS_CONTEXT`, `QWID_CONFIRMATIONS`, `QWID_CHAIN_TAG` and `QWID_HOT_ACCOUNT` from the reviewed campaign artifacts. A funded deployment requires recipient vouchers for the life of the contract. The sale bot reads an approved JSON file containing `"Mode": "light-client"`, `ChainGenesis` (Ethereum genesis block hash), `SaleCode`, `BridgeCode`, `ClientCode`, `VerifierCode`, `ProofBackendCode` (Keccak-256 hashes of the deployed runtimes including immutables), `Bridge`, `Client`, `Verifier`, `ProofBackend` (addresses), and the durations `DeliveryBudgetSeconds` and `ProvingAndRelaySeconds`. Measure proof generation, relay and mining time for the campaign. The total budget must also cover the 720-block escrow, bridge confirmation depth and client contest interval. The second Ethereum endpoint must have an independent operator. The bot checks its finalized order and the client's liveness before signing a delivery.
+
+An attested deployment runs `DeployAttested` (`ethereum/sale/script/Deploy.s.sol`) with the sale's variables and `DEPLOYER`, `ATTESTER_0`..`ATTESTER_2`, `QWID_CHAIN_TAG` and `QWID_HOT_ACCOUNT`. It refuses until `APPROVED_ATTESTED_COMMITMENT` in its source holds the owner's approval of exactly that chain, attester set, chain tag and hot account, and it refuses an attester that holds a seller role. Its manifest carries `"Mode": "attested"`, `ChainGenesis`, `SaleCode`, `BridgeCode`, `Bridge`, `Attesters` (the three addresses, in the bridge's order `attester0`..`attester2`) and `DeliveryBudgetSeconds` (at least 9,915 s: the 720-block escrow, a 180-block inclusion allowance and their variance), and no light-client field: a manifest mixing the two modes is refused. At start and before each delivery the bot checks the bridge's code, its three attesters and that none of them is the sale's owner, pending owner, confirmer, treasury or voucher signer.
 
 The website's sale routes (`/api/sale/challenge`, `/api/sale/checkout`, `/api/sale/voucher`) open only for an account whose email address is confirmed, whether `SALE_VOUCHER_KEY_FILE` is set (KYC gate on) or not; any other gets 403 "Confirm your email address before buying QWD".
 
@@ -574,7 +582,36 @@ The website signs vouchers only within `SALE_USER_BUDGET_USD`, a budget per KYC-
 - The budget bounds the vouchers of one website account. It does not bound one person with several approved accounts, so approve one account per person.
 - Approve only confirmed accounts. The sale routes refuse an account whose email address is not confirmed (above), so an approval of an unconfirmed sign-up signs nothing. An unconfirmed sign-up can be released and its address registered by someone else.
 
-To cancel before day 14 call `cancelPurchase(id)` from the buying wallet. From day 15 call `refund(id)` for an unconfirmed purchase. The caller pays Ethereum gas. Check `refundDue(id)` after the receipt. A positive value is the original asset still owed to the buyer. From that same wallet call `claimRefund(id, receivingAddress)` directly on Ethereum to collect it. The receiving address must be able to receive the original ETH or USDC. Neither a backend nor a treasury signature is needed.
+To cancel before day 14 call `cancelPurchase(id)` from the buying wallet. From day 15 call `refund(id)` for a Pending purchase, from day 22 for an Accepted one. The caller pays Ethereum gas. Check `refundDue(id)` after the receipt. A positive value is the original asset still owed to the buyer. From that same wallet call `claimRefund(id, receivingAddress)` directly on Ethereum to collect it. The receiving address must be able to receive the original ETH or USDC. Neither a backend nor a treasury signature is needed.
+
+## Attester procedure
+
+Attested mode only. Each attester keeps its key, its QWID node and its Ethereum endpoint to itself, and never takes another attester's or the seller's word for a delivery. Run your own QWID node of this version (it must answer `CRED`) on the same network as the bridge, synced, on the host where you run the command. Keep the attester key in a file of mode `0600` holding the hex private key, and keep a little ETH on its address for gas.
+
+For a purchase the bot has delivered (its id, and the delivery's QWID transaction hash from the bot's log, the store or the hot account's history):
+
+```bash
+go run ./cmd/saleBot attest \
+  -eth-rpc <your Ethereum RPC> \
+  -deployment <the approved attested manifest> \
+  -contract 0x<QwidSale> \
+  -attester-key /path/to/attester.key \
+  -id <purchase id> -tx <delivery hash, 64 hex digits> \
+  [-node 127.0.0.1]
+```
+
+It reads the statement it signs from Ethereum, never from the command line: the purchase at Ethereum's finalized block (it must be Accepted), its recipient, amount and `createdAt`, and the bridge's delivery account and QWID chain tag, after checking the manifest against the deployed code. Then it asks your node, and approves only when all of these hold:
+
+- your node is on the network the bridge names;
+- the node holds a settled escrow credit for the hash (`CRED`): the transfer included in a block stamped at or after `createdAt + 14 days`, credited by its escrow settlement in a block stamped before `createdAt + 15 days`;
+- the node stores the crediting block, and it is at least 129 blocks below the node's tip (one more than any rewind removes);
+- the transaction is on chain (`confirmed_db`), hashes to the given hash, and is a plain transfer of exactly the purchase's amount to its recipient, from the bridge's delivery account, with the purchase id as nonce;
+- the node holds no cancellation or expiry for it;
+- the credit and the crediting block read the same a second time.
+
+Any other answer, or no answer, is a refusal that names the reason (for example `only 37 below the tip 1797: run it again from height 1889`). The approval is simulated first: one that would revert, such as a second approval by the same attester, sends nothing. It prints the Ethereum transaction once it is mined. Two approvals of the same statement let the confirmer's `confirm` pay the treasury. An approval is final: it cannot be withdrawn.
+
+When an attester is lost or compromised, the attester set cannot change: deploy a new campaign. Two attesters acting together can release a payment for QWD that was never delivered; this is the trust buyers are told about.
 
 ## Restore a hosted welcome wallet
 
