@@ -79,15 +79,28 @@ func TestEscrowCreditOnlyForACredit(t *testing.T) {
 		require.Zero(t, balanceOf(t, recipient))
 	}
 
+	// A failed debit at settlement voids the transfer (review sale02-followup
+	// N4): the CX record VOID answers names the block, no credit record is
+	// left, and undoing that block's pool changes restores the entry and
+	// clears the marker, as for a cancellation.
 	t.Run("failed debit", func(t *testing.T) {
 		defer account.TakeWriterForTest()()
 		sender, recipient, tx := escrowCreditUnit(t)
 		account.SetBalance(sender.ByteValue, 0)
+		transactionsPool.BeginPendingPoolJournal(120)
 		require.NoError(t, ProcessTransactionsEscrow(120, 1200, nil))
+		transactionsPool.EndPendingPoolJournal()
 		_, ok := account.GetEscrowCredit([32]byte(tx.Hash))
 		require.False(t, ok, "a failed debit left a record")
 		require.Zero(t, balanceOf(t, recipient))
 		require.False(t, transactionsPool.PoolTxEscrow.HasTransaction(tx.Hash.GetBytes()))
+		record, err := database.MainDB.Get(append(common.VoidedTxDBPrefix[:], tx.Hash.GetBytes()...))
+		require.NoError(t, err, "a failed debit left no void marker")
+		require.Equal(t, common.VoidedRecord(120, common.VoidedExpired), record)
+
+		transactionsPool.UndoPendingPoolsAbove(119)
+		require.True(t, transactionsPool.PoolTxEscrow.HasTransaction(tx.Hash.GetBytes()), "the rewind did not restore the entry")
+		require.False(t, voidMarker(t, tx.Hash), "the rewind left the void marker")
 	})
 	t.Run("cancellation", func(t *testing.T) {
 		defer account.TakeWriterForTest()()

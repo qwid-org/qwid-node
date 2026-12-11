@@ -1737,10 +1737,14 @@ func ProcessTransactionsEscrow(height, blockTime int64, tree *transactionsPool.M
 				}
 				err = AddBalance(address.ByteValue, -amount)
 				if err != nil {
-					// this can happen very rare. Only when escrow is multisign account
+					// The sender no longer holds the amount: nothing moves.
 					// AUD5-STATE-04: it leaves the pool, as before, and the
-					// batch goes on.
+					// batch goes on. It is voided like an expiry, so DETS and
+					// VOID report it voided at this block, never settled
+					// (review sale02-followup N4); a rewind clears the marker
+					// with the pool entry it restores.
 					leaveEscrow(tx.Hash.GetBytes())
+					markVoided(tx.Hash.GetBytes(), height, common.VoidedExpired)
 					if transactionsPool.PoolTxMultiSign.HasTransaction(tx.Hash.GetBytes()) {
 						transactionsPool.RemoveMultiSignTransaction(tx.Hash.GetBytes())
 					}
