@@ -30,12 +30,12 @@ func (c *rev4Chain) Accept(id uint64, intent [32]byte) error { return c.accept(i
 
 // R1: the deadline check runs before each record of every phase, so a gas
 // spike that stalls confirm() for the settled purchase and accept() for 13
-// new purchases (5 minutes each) still raises the "hour before" alert before
+// new purchases (5 minutes each) still raises the "day before" alert in time
 // the refund deadline.
 func TestRev4SeenPhaseAlertsDeadlineInTime(t *testing.T) {
 	h := rev3SettledN(t, 1)
-	deadline := h.rec(1).CreatedAt + int64(RefundTimeout/time.Second)
-	passAt := deadline - 61*60
+	deadline := h.rec(1).CreatedAt + int64(ConfirmDeadline/time.Second)
+	passAt := deadline - int64(graceAlertMargin/time.Second) - 60
 	for i := uint64(2); i <= 14; i++ {
 		h.chain.add(eth.Purchase{ID: i, Qwid: buyerQwid, QwdAmount: 1e8, CreatedAt: passAt - int64(WithdrawalPeriod/time.Second) - 60})
 	}
@@ -57,7 +57,7 @@ func TestRev4SeenPhaseAlertsDeadlineInTime(t *testing.T) {
 	if h.rec(1).State != store.StateSettled || h.al.count("the buyer can refund in") != 1 {
 		t.Fatalf("want the settled purchase alerted once: %s, %q", h.rec(1).State, h.al.msgs)
 	}
-	if alertAt >= deadline || h.al.count("refund in 0 minutes") != 0 {
+	if alertAt >= deadline-int64(graceAlertMargin/time.Second)+3600 || h.al.count("refund in 0 minutes") != 0 {
 		t.Fatalf("deadline alert in the pass starting at deadline%+d s: %q", alertAt-deadline, h.al.msgs)
 	}
 }
@@ -76,12 +76,12 @@ func TestRev4HeldSignedDeadlineText(t *testing.T) {
 	h.q.height = 50 + qwid.EscrowDelayBlocks
 	lying := &rev3Chain{revChain: &revChain{fakeChain: h.chain}, status: func(uint64) (uint8, error) { return eth.StatusRefunded, nil }}
 	rev3Restart(t, h, lying)
-	deadline := h.rec(1).CreatedAt + int64(RefundTimeout/time.Second)
+	deadline := h.rec(1).CreatedAt + int64(ConfirmDeadline/time.Second)
 	for now := h.chain.now; now < deadline; now += 1800 {
 		h.chain.now = now
 		_ = h.e.Step()
 	}
-	if h.rec(1).State != store.StateSigned || h.al.count("cancel the escrow transfer") != 0 ||
+	if h.rec(1).State != store.StateSigned || h.al.count("cancel it while it is in escrow") != 0 ||
 		h.al.count("settled on QWID but held as signed: the primary Ethereum RPC reads the purchase refunded") != 1 {
 		t.Fatalf("state %s; alerts %q", h.rec(1).State, h.al.msgs)
 	}
@@ -89,9 +89,9 @@ func TestRev4HeldSignedDeadlineText(t *testing.T) {
 
 // R2, the VOID hold: the delivery reads settled on QWID but VOID gives no
 // clean answer (noVoidRecord), so the record stays signed; its deadline
-// alert says so and not to cancel, also when the bot restarts in the last
-// hour (the hold is stored: the first deadline check of a pass comes before
-// the delivery is located).
+// alert, a day before day 22, says so and not to cancel, also when the bot
+// restarts in that day (the hold is stored: the first deadline check of a
+// pass comes before the delivery is located).
 func TestRev4HeldSignedByVoidCheckDeadlineText(t *testing.T) {
 	h := newHarness(t)
 	h.purchase(1, 500*1e8)
@@ -100,18 +100,18 @@ func TestRev4HeldSignedByVoidCheckDeadlineText(t *testing.T) {
 	h.q.loc[h.rec(1).QwidTxHash] = qwid.LocSettled
 	h.q.height = 50 + qwid.EscrowDelayBlocks
 	h.q.voidErr = errors.New("Invalid operation")
-	deadline := h.rec(1).CreatedAt + int64(RefundTimeout/time.Second)
-	for now := h.chain.now; now < deadline-int64(confirmAlertMargin/time.Second); now += 1800 {
+	deadline := h.rec(1).CreatedAt + int64(ConfirmDeadline/time.Second)
+	for now := h.chain.now; now < deadline-int64(graceAlertMargin/time.Second); now += 1800 {
 		h.chain.now = now
 		_ = h.e.Step()
 	}
-	if h.al.count("the buyer can refund in") != 0 {
-		t.Fatalf("alerted before the last hour: %q", h.al.msgs)
+	if h.al.count("the buyer can refund in")+h.al.count("the settlement deadline") != 0 {
+		t.Fatalf("alerted before the last day: %q", h.al.msgs)
 	}
 	rev3Restart(t, h, h.chain)
 	h.chain.now = deadline - 1800
 	_ = h.e.Step()
-	if h.rec(1).State != store.StateSigned || h.al.count("cancel the escrow transfer") != 0 ||
+	if h.rec(1).State != store.StateSigned || h.al.count("cancel it while it is in escrow") != 0 ||
 		h.al.count(`settled on QWID but held as signed: the node gives no clean "no void record" answer`) != 1 {
 		t.Fatalf("state %s; alerts %q", h.rec(1).State, h.al.msgs)
 	}
@@ -208,8 +208,8 @@ func TestRev4AcceptPhasesAlertDeadlineInTime(t *testing.T) {
 	for _, state := range []store.State{store.StateAcceptSent, store.StateAccepted, store.StateForeign} {
 		t.Run(string(state), func(t *testing.T) {
 			h := rev3SettledN(t, 1)
-			deadline := h.rec(1).CreatedAt + int64(RefundTimeout/time.Second)
-			passAt := deadline - 61*60
+			deadline := h.rec(1).CreatedAt + int64(ConfirmDeadline/time.Second)
+			passAt := deadline - int64(graceAlertMargin/time.Second) - 60
 			for i := uint64(2); i <= 14; i++ {
 				r := store.Record{ID: i, QwdAmount: 1e8, CreatedAt: passAt - int64(WithdrawalPeriod/time.Second) - 60, State: store.StateSeen}
 				if err := h.st.Put(r); err != nil {
@@ -246,15 +246,16 @@ func TestRev4AcceptPhasesAlertDeadlineInTime(t *testing.T) {
 			if h.rec(1).State != store.StateSettled || h.al.count("the buyer can refund in") != 1 {
 				t.Fatalf("want the settled purchase alerted once: %s, %q", h.rec(1).State, h.al.msgs)
 			}
-			if alertAt >= deadline || h.al.count("refund in 0 minutes") != 0 {
+			if alertAt >= deadline-int64(graceAlertMargin/time.Second)+3600 || h.al.count("refund in 0 minutes") != 0 {
 				t.Fatalf("deadline alert in the pass starting at deadline%+d s: %q", alertAt-deadline, h.al.msgs)
 			}
 		})
 	}
 }
 
-// R2: a delivery alerted while in escrow that settles in the last hour and
-// is then held (the VOID check) gets the held alert at the next scan.
+// R2: a delivery alerted while in escrow that settles in the last hour
+// before day 15 and is then held (the VOID check) gets the held alert at the
+// next scan, which corrects the "cancel it" text.
 func TestRev4HoldFoundAfterDeadlineAlert(t *testing.T) {
 	h := newHarness(t)
 	h.purchase(1, 500*1e8)
@@ -264,7 +265,7 @@ func TestRev4HoldFoundAfterDeadlineAlert(t *testing.T) {
 	deadline := h.rec(1).CreatedAt + int64(RefundTimeout/time.Second)
 	h.chain.now = deadline - 1800
 	_ = h.e.Step()
-	if h.al.count("cancel the escrow transfer") != 1 {
+	if h.al.count("cancel it while it is in escrow") != 1 {
 		t.Fatalf("want the in-escrow deadline alert: %q", h.al.msgs)
 	}
 	h.q.loc[h.rec(1).QwidTxHash] = qwid.LocSettled

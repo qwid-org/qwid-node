@@ -242,7 +242,7 @@ func TestRevSale06LyingStatusEndsConfirmSilently(t *testing.T) {
 func TestRevSale06FakeReceiptNoAlertBeforeDeadline(t *testing.T) {
 	h, rc, created := revSettled(t)
 	rc.fakeReceipt = true
-	deadline := created + int64(RefundTimeout/time.Second)
+	deadline := created + int64(ConfirmDeadline/time.Second)
 	passes := 0
 	for now := h.chain.now; now < deadline; now += 3600 {
 		h.chain.now = now
@@ -386,14 +386,14 @@ func TestRevDcfdRestartResetsClock(t *testing.T) {
 
 // D2: a settled purchase that cannot be confirmed for a reason the witness
 // alerts do not see (here the confirmer cannot pay gas) is alerted once
-// confirmAlertMargin before the refund deadline, not at it.
+// graceAlertMargin before the refund deadline, not at it.
 func TestUnconfirmedAlertBeforeDeadline(t *testing.T) {
 	h, rc, created := revSettled(t)
 	rc.confirmErrs = 1 << 30
-	deadline := created + int64(RefundTimeout/time.Second)
+	deadline := created + int64(ConfirmDeadline/time.Second)
 	// A pass a minute before the margin, then one at it (AlertDeadlines
 	// scans at most once a minute of the bot's clock, R2-SALE-06 R4).
-	h.chain.now = deadline - int64(confirmAlertMargin/time.Second) - 60
+	h.chain.now = deadline - int64(graceAlertMargin/time.Second) - 60
 	_ = h.e.Step()
 	if n := h.al.count("the buyer can refund in"); n != 0 {
 		t.Fatalf("alerted early: %q", h.al.msgs)
@@ -401,7 +401,7 @@ func TestUnconfirmedAlertBeforeDeadline(t *testing.T) {
 	h.chain.now += 60
 	_ = h.e.Step()
 	_ = h.e.Step()
-	if n := h.al.count("the buyer can refund in 60 minutes"); n != 1 {
+	if n := h.al.count("the buyer can refund in 1440 minutes"); n != 1 {
 		t.Fatalf("want one deadline alert, got %q", h.al.msgs)
 	}
 	// D2: an unreachable QWID node does not hold the alert back (Step stops

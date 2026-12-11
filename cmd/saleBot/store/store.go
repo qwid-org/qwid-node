@@ -127,6 +127,11 @@ type fileFormat struct {
 	// that never ran with one.
 	ChainTag string `json:",omitempty"`
 	Campaign string `json:",omitempty"`
+	// Breaker holds the purchases that tripped the circuit breaker
+	// (R3-WEB-02): false until an operator acknowledged the trip (saleBot
+	// ack-breaker), true after. Any false entry stops accept() and new
+	// deliveries.
+	Breaker map[uint64]bool `json:",omitempty"`
 }
 
 // HotSentState: every transaction the hot account sent on QWID below index
@@ -171,6 +176,63 @@ func Open(path string) (*Store, error) {
 		s.data.Records = map[uint64]Record{}
 	}
 	return s, nil
+}
+
+// TripBreaker records that purchase id tripped the circuit breaker and
+// reports whether it had not before: a purchase trips it once, so an
+// acknowledged trip never comes back for the same purchase.
+func (s *Store) TripBreaker(id uint64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data.Breaker[id]; ok {
+		return false, nil
+	}
+	if s.data.Breaker == nil {
+		s.data.Breaker = map[uint64]bool{}
+	}
+	s.data.Breaker[id] = false
+	if err := s.flush(); err != nil {
+		delete(s.data.Breaker, id)
+		return false, err
+	}
+	return true, nil
+}
+
+// BreakerTripped returns the purchases whose trip is not acknowledged, in id
+// order; none means the breaker is closed.
+func (s *Store) BreakerTripped() []uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tripped()
+}
+
+func (s *Store) tripped() []uint64 {
+	var ids []uint64
+	for id, acked := range s.data.Breaker {
+		if !acked {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+// AckBreaker acknowledges every unacknowledged trip (saleBot ack-breaker) and
+// returns the purchases it acknowledged.
+func (s *Store) AckBreaker() ([]uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := s.tripped()
+	for _, id := range ids {
+		s.data.Breaker[id] = true
+	}
+	if err := s.flush(); err != nil {
+		for _, id := range ids {
+			s.data.Breaker[id] = false
+		}
+		return nil, err
+	}
+	return ids, nil
 }
 
 // PinChainTag binds the store to the QWID network whose ChainTag its node

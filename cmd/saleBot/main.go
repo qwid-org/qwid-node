@@ -278,6 +278,7 @@ func engineConfig(cfg config, d eth.Deployment, sale *eth.QwidSale, witness eth.
 		},
 		CheckDelivery:       func(r store.Record) error { return checkOrder(r, false) },
 		CheckConfirmation:   func(r store.Record) error { return checkOrder(r, true) },
+		Attested:            d.Mode == eth.ModeAttested,
 		HotAddress:          hot,
 		AcceptMargin:        cfg.AcceptMargin,
 		SettleConfirmations: cfg.Confirmations,

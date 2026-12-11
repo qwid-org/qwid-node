@@ -35,15 +35,23 @@ const (
 const InclusionAllowanceBlocks = 180
 
 // BudgetFloorSeconds is the least DeliveryBudgetSeconds of either mode:
-// B = T(E+I) + 3T sqrt(E+I) + F - the mean time to inclusion and settlement
-// (E = EscrowDelayBlocks, I = InclusionAllowanceBlocks, T the block
-// interval), three standard deviations of the sum of E+I geometric block
-// times, and the largest forward stamp of a block (F). A light-client
-// deployment adds its ProvingAndRelaySeconds.
+// B = BlocksSecondsBound(E+I) (E = EscrowDelayBlocks, I =
+// InclusionAllowanceBlocks): the time to inclusion and settlement. A
+// light-client deployment adds its ProvingAndRelaySeconds.
 func BudgetFloorSeconds() uint64 {
-	n := uint64(qwid.EscrowDelayBlocks + InclusionAllowanceBlocks)
+	return BlocksSecondsBound(qwid.EscrowDelayBlocks + InclusionAllowanceBlocks)
+}
+
+// BlocksSecondsBound is the time n QWID blocks take, with margin: Tn + 3T
+// ceil(sqrt n) + F - their mean (T the block interval), three standard
+// deviations of the sum of n geometric block times, and the largest forward
+// stamp of a block (F). n <= 0 gives F.
+func BlocksSecondsBound(n int64) uint64 {
+	if n <= 0 {
+		return uint64(common.MaxBlockForwardInTime)
+	}
 	t := uint64(qwid.BlockIntervalSeconds)
-	return t*n + 3*t*uint64(math.Ceil(math.Sqrt(float64(n)))) + uint64(common.MaxBlockForwardInTime)
+	return t*uint64(n) + 3*t*uint64(math.Ceil(math.Sqrt(float64(n)))) + uint64(common.MaxBlockForwardInTime)
 }
 
 // Deployment pins deployed runtime code, including Solidity immutables.

@@ -147,7 +147,7 @@ func TestSkippedPassAlertsDeadlines(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	now := time.Unix(created+int64(engine.RefundTimeout/time.Second)-1800, 0)
+	now := time.Unix(created+int64(engine.ConfirmDeadline/time.Second)-1800, 0)
 	var alerts alertLog
 	eng := engine.New(engine.Config{Clock: func() time.Time { return now }}, st, nil, nil, nil, &alerts)
 	checks := 0

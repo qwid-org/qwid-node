@@ -64,9 +64,15 @@ import (
 // follows it down). A larger fall blocks deliveries until the node catches up.
 const MaxHotSentReorgDrop = 3
 
-// RefundTimeout is QwidSale.REFUND_TIMEOUT.
+// WithdrawalPeriod is QwidSale.WITHDRAWAL_PERIOD, RefundTimeout its
+// REFUND_TIMEOUT - the settlement deadline: the bridge recognizes only a
+// delivery credited on QWID before createdAt + RefundTimeout - and
+// ProofGrace its PROOF_GRACE: confirm() is accepted until createdAt +
+// ConfirmDeadline, and an Accepted purchase refunds only from then.
 const WithdrawalPeriod = 14 * 24 * time.Hour
 const RefundTimeout = WithdrawalPeriod + 24*time.Hour
+const ProofGrace = time.Duration(eth.ProofGraceSeconds) * time.Second
+const ConfirmDeadline = RefundTimeout + ProofGrace
 
 type Config struct {
 	// Production hooks verify the independent Ethereum RPC before spending.
@@ -85,6 +91,12 @@ type Config struct {
 	// Clock is the bot's own clock for the witness alerts, which neither
 	// Ethereum RPC can fake. Default time.Now.
 	Clock func() time.Time
+	// Attested: the campaign settles through QwidAttestedBridge
+	// (eth.ModeAttested). confirm()'s simulation then fails until 2 of its 3
+	// attesters approved, which none does before the credit is
+	// MaxForkRewindDepth + 1 blocks deep, so its alert waits
+	// attestedSimAlert.
+	Attested bool
 
 	// HotAddress is the QWID sale account deliveries are sent from.
 	HotAddress common.Address
@@ -167,13 +179,17 @@ type Engine struct {
 	// deadlinesAt is the bot's clock at AlertDeadlines' last run (memory
 	// only: a restart runs it at once).
 	deadlinesAt time.Time
+	// escrowSeen: per delivery, the QWID tip read right after this run first
+	// read it in escrow (memory only; forgotten at any other read). Its
+	// including block is at or below it.
+	escrowSeen map[[32]byte]int64
 }
 
 func New(cfg Config, st *store.Store, chain eth.Chain, q qwid.Client, build BuildFunc, al Alerter) *Engine {
 	if al == nil {
 		al = LogAlerter{}
 	}
-	return &Engine{cfg: cfg.withDefaults(), st: st, chain: chain, q: q, build: build, al: al, alerted: map[string]bool{}, stamp: qwid.StampHeight}
+	return &Engine{cfg: cfg.withDefaults(), st: st, chain: chain, q: q, build: build, al: al, alerted: map[string]bool{}, stamp: qwid.StampHeight, escrowSeen: map[[32]byte]int64{}}
 }
 
 // alertOnce raises msg once per key for the life of this Engine.
@@ -198,6 +214,9 @@ func (e *Engine) put(r store.Record) error {
 // at most one state per Step.
 func (e *Engine) Step() error {
 	e.AlertDeadlines()
+	if err := e.breaker(); err != nil {
+		return err
+	}
 	// Load the node's live schemes before anything can be signed: after a
 	// primary pause a delivery signed with the paused scheme would never be
 	// included, and could never be replaced.
@@ -598,6 +617,7 @@ func (e *Engine) signed() error {
 	// is not on chain.
 	var height int64
 	haveHeight := false
+	var matures map[[32]byte]int64 // escrowDeadline's PEND read, once per pass
 	for _, r := range e.st.ByState(store.StateSigned) {
 		e.AlertDeadlines() // a slow pass must not hold the deadline alert back (N2)
 		st, err := e.chain.Status(r.ID)
@@ -620,6 +640,9 @@ func (e *Engine) signed() error {
 			}
 		}
 		h := hex.EncodeToString(r.QwidTxHash[:])
+		if loc != qwid.LocInEscrow {
+			delete(e.escrowSeen, r.QwidTxHash) // a rewind can include it again, higher
+		}
 		if loc != qwid.LocVoided && r.VoidedHeight != 0 {
 			// A rewind undid the void (R2-SALE-02). VoidedHeight stays: its
 			// settlement is confirmed only as deep as the void had to be.
@@ -657,6 +680,11 @@ func (e *Engine) signed() error {
 					}
 					e.alertOnce(fmt.Sprintf("expired:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s (stamped at QWID height %d) expired unincluded at height %d; halted, safe to ownerRefund (runbook); no new delivery is signed", r.ID, h, stamped, height))
 					continue
+				} else if height >= stamped+eth.InclusionAllowanceBlocks {
+					// The delivery budget allows InclusionAllowanceBlocks for
+					// inclusion: past it the escrow may settle after the
+					// settlement deadline (escrowDeadline judges it once included).
+					e.alertOnce(fmt.Sprintf("uninclusion:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s (stamped at QWID height %d) is not included at height %d, %d blocks after its stamp: its escrow may settle after the settlement deadline; the bot alerts again if it is included too late (runbook)", r.ID, h, stamped, height, height-stamped))
 				}
 			}
 		}
@@ -672,6 +700,9 @@ func (e *Engine) signed() error {
 				continue
 			}
 			if loc == qwid.LocInEscrow {
+				if err := e.escrowDeadline(r, &matures); err != nil {
+					errs = append(errs, err)
+				}
 				continue
 			}
 			now, err := e.chain.Now()
@@ -813,19 +844,22 @@ func (e *Engine) holdSettled(r store.Record, was, why string) error {
 	return e.put(r)
 }
 
-// AlertDeadlines alerts once per purchase whose delivery is signed or
-// settled but not stored as confirmed confirmAlertMargin before the buyer can
-// refund it, on the bot's own clock and reading neither chain: whatever keeps
-// it from Confirmed, a human hears of it in time (R2-SALE-06, D2) - for a
-// settled delivery a refusing or silent witness, a confirmer without ETH, a
-// proof not relayed; for a signed one a delivery still pending or in escrow
-// (the QWID node down, the chain stalled), which an escrow cancellation can
-// still stop (N5) - unless it last read settled on QWID and is held in Signed
-// (Record.HeldSettled): then the alert says not to cancel (R2). Step runs it first and
-// before each record of every phase but ingest (a slow pass, N2, R1); the
-// main loop also on a pass it skips. It scans the store at most once a
-// minute of the bot's clock (R4: per record it made a pass quadratic), so
-// the alert comes within a minute of its hour.
+// AlertDeadlines alerts once per purchase, on the bot's own clock and reading
+// neither chain, whose delivery is signed but not settled confirmAlertMargin
+// before the settlement deadline (createdAt + RefundTimeout; a credit at or
+// after it can never be confirmed), or settled - or read settled on QWID and
+// held in Signed (Record.HeldSettled) - but not stored as confirmed
+// graceAlertMargin before the buyer can refund it (createdAt +
+// ConfirmDeadline): whatever keeps it from Confirmed, a human hears of it in
+// time (R2-SALE-06, D2) - for a settled delivery a refusing or silent witness,
+// a confirmer without ETH, a proof not relayed or attesters not approving; for
+// a signed one a delivery still pending or in escrow (the QWID node down, the
+// chain stalled), which an escrow cancellation can still stop (N5); a held one
+// says not to cancel (R2), at once when the unsettled alert went out. Step runs it first and before each record of every
+// phase but ingest (a slow pass, N2, R1); the main loop also on a pass it
+// skips. It scans the store at most once a minute of the bot's clock (R4: per
+// record it made a pass quadratic), so the alert comes within a minute of its
+// margin.
 func (e *Engine) AlertDeadlines() {
 	now := e.cfg.Clock()
 	if d := now.Sub(e.deadlinesAt); !e.deadlinesAt.IsZero() && d >= 0 && d < time.Minute {
@@ -835,8 +869,15 @@ func (e *Engine) AlertDeadlines() {
 	clock := now.Unix()
 	for _, st := range []store.State{store.StateSigned, store.StateSettled} {
 		for _, r := range e.st.ByStateWithoutTx(st) {
-			deadline := r.CreatedAt + int64(RefundTimeout/time.Second)
-			if clock < deadline-int64(confirmAlertMargin/time.Second) {
+			unsettled := st == store.StateSigned && r.HeldSettled == ""
+			deadline, margin := r.CreatedAt+int64(ConfirmDeadline/time.Second), graceAlertMargin
+			if unsettled {
+				deadline, margin = r.CreatedAt+int64(RefundTimeout/time.Second), confirmAlertMargin
+			}
+			// A delivery alerted as unsettled that then settles (held or not)
+			// gets its next alert at once: it corrects the "cancel it" text.
+			corrects := !unsettled && e.alerted[fmt.Sprintf("unsettled-deadline:%d", r.ID)]
+			if clock < deadline-int64(margin/time.Second) && !corrects {
 				continue
 			}
 			if st == store.StateSigned && r.HeldSettled != "" {
@@ -844,12 +885,83 @@ func (e *Engine) AlertDeadlines() {
 				// (a restart or a settlement in the last hour) corrects it.
 				e.alertOnce(fmt.Sprintf("held-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x settled on QWID but held as signed: %s; the buyer can refund in %d minutes - do not cancel or refund on this alert", r.ID, r.QwidTxHash, r.HeldSettled, max(0, deadline-clock)/60))
 			} else if st == store.StateSigned {
-				e.alertOnce(fmt.Sprintf("unsettled-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x signed but not settled on QWID; the buyer can refund in %d minutes - if it cannot settle and be confirmed by then, cancel the escrow transfer (runbook)", r.ID, r.QwidTxHash, max(0, deadline-clock)/60))
+				e.alertOnce(fmt.Sprintf("unsettled-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x signed but not settled on QWID; it can be confirmed only if it settles within %d minutes (the settlement deadline) - if it cannot, cancel it while it is in escrow, then refund (runbook)", r.ID, r.QwidTxHash, max(0, deadline-clock)/60))
 			} else {
 				e.alertOnce(fmt.Sprintf("unconfirmed:%d", r.ID), fmt.Sprintf("purchase %d: delivered and settled but not stored as confirmed; the buyer can refund in %d minutes (runbook)", r.ID, max(0, deadline-clock)/60))
 			}
 		}
 	}
+}
+
+// breaker trips the circuit breaker (R3-WEB-02) for every purchase whose
+// delivery is signed or settled, not stored as confirmed, when the bot's clock
+// reaches createdAt + ConfirmDeadline: the buyer can now refund a purchase whose
+// QWD may have reached it. The trip is kept in the store; until an operator
+// acknowledges it (saleBot ack-breaker) no purchase is accepted and no delivery
+// built (mayDeliver), while deliveries already signed settle and confirm as
+// before. Store only, so a QWID or Ethereum fault never holds it back; a
+// failed write is fatal.
+func (e *Engine) breaker() error {
+	clock := e.cfg.Clock().Unix()
+	for _, st := range []store.State{store.StateSigned, store.StateSettled} {
+		for _, r := range e.st.ByStateWithoutTx(st) {
+			if clock < r.CreatedAt+int64(ConfirmDeadline/time.Second) {
+				continue
+			}
+			if _, err := e.st.TripBreaker(r.ID); err != nil {
+				return fmt.Errorf("%w: purchase %d: circuit breaker: %v", errStore, r.ID, err)
+			}
+		}
+	}
+	if ids := e.st.BreakerTripped(); len(ids) > 0 {
+		e.alertOnce(fmt.Sprintf("breaker:%v", ids), fmt.Sprintf("circuit breaker tripped by purchase(s) %v: still not confirmed when the buyer can refund (creation + %d days), the QWD possibly delivered; not accepting purchases, not building deliveries until an operator runs saleBot ack-breaker (runbook)", ids, ConfirmDeadline/(24*time.Hour)))
+	}
+	return nil
+}
+
+// escrowDeadline alerts once per purchase whose delivery, in escrow, may
+// settle at or after the settlement deadline (createdAt + RefundTimeout): the
+// bridge never recognizes such a credit, while the buyer keeps the QWD and
+// refunds the purchase from day 22 - it must be cancelled before it leaves
+// escrow. The settle height is PEND's (exact; *matures caches the hot
+// account's escrow list for the pass) or, for a delivery PEND does not list
+// (it lists 50 per pool) or on a PEND fault, the tip this run first read it in
+// escrow at plus the escrow delay: never below the true one, so the alert can
+// come early, never late. The time is the bot's clock plus BlocksSecondsBound
+// of the blocks left.
+func (e *Engine) escrowDeadline(r store.Record, matures *map[[32]byte]int64) error {
+	height, err := e.q.Height() // after this pass's DETS read of r
+	if err != nil {
+		return fmt.Errorf("height: %w", err)
+	}
+	seen, ok := e.escrowSeen[r.QwidTxHash]
+	if !ok {
+		seen = height
+		e.escrowSeen[r.QwidTxHash] = seen
+	}
+	var perr error
+	if *matures == nil {
+		*matures = map[[32]byte]int64{}
+		ps, err := e.q.PendingFrom(e.cfg.HotAddress)
+		if err != nil {
+			perr = fmt.Errorf("purchase %d: escrow settle height: %w", r.ID, err)
+		}
+		for _, p := range ps {
+			if p.Pool == "escrow" && p.MaturesAt > 0 {
+				(*matures)[p.Hash] = p.MaturesAt
+			}
+		}
+	}
+	settle, exact := (*matures)[r.QwidTxHash]
+	basis := "the node's escrow list"
+	if !exact {
+		settle, basis = seen+qwid.EscrowDelayBlocks, fmt.Sprintf("at the latest: first read in escrow at height %d", seen)
+	}
+	deadline := r.CreatedAt + int64(RefundTimeout/time.Second)
+	if at := e.cfg.Clock().Unix() + int64(eth.BlocksSecondsBound(settle-height)); at >= deadline {
+		e.alertOnce(fmt.Sprintf("late-settle:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x is in escrow and settles at QWID height %d (%s; tip %d), which may be after the settlement deadline: the bridge would never recognize it while the buyer keeps the QWD and refunds - cancel it in its 720-block escrow window, then refund (runbook)", r.ID, r.QwidTxHash, settle, basis, height))
+	}
+	return perr
 }
 
 // settled confirms deliveries SettleConfirmations blocks after settlement.
@@ -941,8 +1053,8 @@ func (e *Engine) settled() error {
 			errs = append(errs, err)
 			continue
 		}
-		if now >= r.CreatedAt+int64(RefundTimeout/time.Second) {
-			e.alertOnce(fmt.Sprintf("proof-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery proof deadline passed; buyer can reclaim payment", r.ID))
+		if now >= r.CreatedAt+int64(ConfirmDeadline/time.Second) {
+			e.alertOnce(fmt.Sprintf("proof-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery proof deadline (confirm() before creation + %d days) passed; buyer can reclaim payment", r.ID, ConfirmDeadline/(24*time.Hour)))
 			continue
 		}
 		if e.cfg.CheckConfirmation != nil {
@@ -996,14 +1108,35 @@ const (
 	// witnessDownAlert: how long the witness reads may fail before the bot
 	// alerts.
 	witnessDownAlert = 5 * time.Minute
-	// confirmAlertMargin: a settled purchase not stored confirmed this long
-	// before its refund deadline gets an alert. One twenty-fourth of the
-	// confirm window (RefundTimeout - WithdrawalPeriod, 24 h): the bot
-	// delivers no later than AcceptMargin (at least 4 h by default) before
-	// the deadline and the escrow takes 720 blocks (about 2 h), so an honest
-	// purchase is stored confirmed more than this before it.
+	// confirmAlertMargin: a signed delivery not settled this long before the
+	// settlement deadline gets an alert. One twenty-fourth of the delivery
+	// window (RefundTimeout - WithdrawalPeriod, 24 h): the bot delivers no
+	// later than AcceptMargin (at least the 9,915 s budget floor) before the
+	// deadline and the budget covers inclusion and the 720-block escrow, so
+	// an honest delivery is settled more than this before it.
 	confirmAlertMargin = (RefundTimeout - WithdrawalPeriod) / 24
+	// graceAlertMargin: a settled purchase not stored confirmed this long
+	// before the buyer can refund it (ConfirmDeadline) gets an alert. One
+	// day of the seven-day proof grace: an honest purchase is settled before
+	// day 15 and confirmed within AttesterAllowance and a few blocks after
+	// it, and a day leaves time to fund the confirmer, restore a witness,
+	// relay a proof or reach an attester.
+	graceAlertMargin = ProofGrace / 7
+	// AttesterAllowance: in attested mode, how long after the earliest
+	// approval (the credit MaxForkRewindDepth + 1 blocks deep) the bot waits
+	// for 2 of the 3 attesters (saleBot attest, run by each attester) before
+	// it alerts (witness-sim). One day of the seven-day proof grace.
+	AttesterAllowance = 24 * time.Hour
 )
+
+// attestedSimAlert is witness-sim's bound in attested mode: the blocks from
+// the bot's first pre-send check (SettleConfirmations after the credit) to the
+// earliest approval, with margin (eth.BlocksSecondsBound), plus
+// AttesterAllowance.
+func (e *Engine) attestedSimAlert() time.Duration {
+	n := common.MaxForkRewindDepth + 1 - e.cfg.SettleConfirmations
+	return AttesterAllowance + time.Duration(eth.BlocksSecondsBound(n))*time.Second
+}
 
 // storeConfirmed stores r as Confirmed (terminal) once the witness reads it
 // Confirmed at its finalized block (R2-SALE-06): the primary's status or
@@ -1093,7 +1226,10 @@ var ErrPrimaryCheck = errors.New("primary Ethereum RPC")
 // primary failed (ErrPrimaryCheck) - it alerts once per purchase
 // witnessFinalityAlert after the first such failure on the bot's clock, kept
 // in the store across restarts (CheckFailSince; F4 residual), naming the RPC
-// that failed last. It returns err.
+// that failed last; in attested mode a simulation failure only after
+// attestedSimAlert (the attesters' approvals come later than a relayed
+// proof). The two share the clock: a primary failure after a long attested
+// wait alerts at once. It returns err.
 func (e *Engine) confirmCheckFailed(r *store.Record, err error) error {
 	if e.cfg.WitnessFinalizedStatus == nil {
 		return err
@@ -1112,11 +1248,19 @@ func (e *Engine) confirmCheckFailed(r *store.Record, err error) error {
 			return perr
 		}
 	}
-	if now-r.CheckFailSince >= int64(witnessFinalityAlert/time.Second) {
-		if primary {
-			e.alertOnce(fmt.Sprintf("primary-check:%d", r.ID), fmt.Sprintf("purchase %d: confirm()'s pre-send check has failed for %d minutes, last at the primary Ethereum RPC reading the purchase's finalized delivery intent; confirm() not sent (last: %v)", r.ID, (now-r.CheckFailSince)/60, err))
-		} else {
-			e.alertOnce(fmt.Sprintf("witness-sim:%d", r.ID), fmt.Sprintf("purchase %d: confirm()'s pre-send check has failed for %d minutes, last because the witness Ethereum RPC, which answers, refused or failed the confirm() simulation; confirm() not sent (delivery proof not relayed, or the witness's eth_call failing; last: %v)", r.ID, (now-r.CheckFailSince)/60, err))
+	failed := now - r.CheckFailSince
+	switch {
+	case primary:
+		if failed >= int64(witnessFinalityAlert/time.Second) {
+			e.alertOnce(fmt.Sprintf("primary-check:%d", r.ID), fmt.Sprintf("purchase %d: confirm()'s pre-send check has failed for %d minutes, last at the primary Ethereum RPC reading the purchase's finalized delivery intent; confirm() not sent (last: %v)", r.ID, failed/60, err))
+		}
+	case e.cfg.Attested:
+		if failed >= int64(e.attestedSimAlert()/time.Second) {
+			e.alertOnce(fmt.Sprintf("witness-sim:%d", r.ID), fmt.Sprintf("purchase %d: confirm()'s pre-send check has failed for %d minutes, last because the witness Ethereum RPC, which answers, refused or failed the confirm() simulation; confirm() not sent (2 of the 3 attesters have not approved the delivery - saleBot attest, runbook - or the witness's eth_call fails; last: %v)", r.ID, failed/60, err))
+		}
+	default:
+		if failed >= int64(witnessFinalityAlert/time.Second) {
+			e.alertOnce(fmt.Sprintf("witness-sim:%d", r.ID), fmt.Sprintf("purchase %d: confirm()'s pre-send check has failed for %d minutes, last because the witness Ethereum RPC, which answers, refused or failed the confirm() simulation; confirm() not sent (delivery proof not relayed, or the witness's eth_call failing; last: %v)", r.ID, failed/60, err))
 		}
 	}
 	return err
@@ -1176,9 +1320,12 @@ func (e *Engine) witnessUp() {
 	delete(e.alerted, "witness-down") // alert again on the next outage
 }
 
-// mayDeliver: new purchases may be accepted and deliveries built this pass.
-// Settling and confirming deliveries already signed never depend on it.
-func (e *Engine) mayDeliver() bool { return e.canSign && e.hotClean }
+// mayDeliver: new purchases may be accepted and deliveries built this pass,
+// and the circuit breaker is not tripped (breaker). Settling and confirming
+// deliveries already signed never depend on it.
+func (e *Engine) mayDeliver() bool {
+	return e.canSign && e.hotClean && len(e.st.BreakerTripped()) == 0
+}
 
 // hotGuard is the restored-store guard and the hot-account watchdog. It sets
 // e.hotClean only when every transaction the hot account sent - on chain

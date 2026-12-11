@@ -334,6 +334,9 @@ type PendingTx struct {
 	Recipient common.Address
 	Amount    int64 // base units
 	Pool      string
+	// MaturesAt: for an escrow entry, the height its escrow settles at
+	// (inclusion + the sender's delay); 0 otherwise.
+	MaturesAt int64
 }
 
 // Client is what the sale engine needs from a QWID node.
@@ -609,6 +612,7 @@ func (c *RPCClient) PendingFrom(a common.Address) ([]PendingTx, error) {
 		Recipient string      `json:"recipient"`
 		Amount    json.Number `json:"amount"`
 		Pool      string      `json:"pool"`
+		MaturesAt int64       `json:"maturesAt"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(reply))
 	dec.UseNumber()
@@ -640,7 +644,7 @@ func (c *RPCClient) PendingFrom(a common.Address) ([]PendingTx, error) {
 		if p.Amount, err = qwdToBaseUnits(r.Amount); err != nil {
 			return nil, fmt.Errorf("PEND: amount %q: %w", r.Amount, err)
 		}
-		p.Pool = r.Pool
+		p.Pool, p.MaturesAt = r.Pool, r.MaturesAt
 		if p.Sender.ByteValue != a.ByteValue {
 			continue
 		}

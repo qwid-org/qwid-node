@@ -314,7 +314,7 @@ func TestRPCClientReads(t *testing.T) {
 	if err != nil || len(p) != 1 {
 		t.Fatalf("PendingFrom = %v %v", p, err)
 	}
-	if p[0].Amount != 123456789 || p[0].Pool != "escrow" || p[0].Hash[0] != 0xab ||
+	if p[0].Amount != 123456789 || p[0].Pool != "escrow" || p[0].MaturesAt != 17285 || p[0].Hash[0] != 0xab ||
 		!bytes.Equal(p[0].Recipient.GetBytes(), bytes.Repeat([]byte{2}, 20)) {
 		t.Errorf("PendingTx = %+v", p[0])
 	}
