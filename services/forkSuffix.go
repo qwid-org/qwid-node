@@ -33,7 +33,8 @@ import (
 // cannot judge whether the branch stalled).
 //
 // The record is node-local and written before anything is deleted, in one
-// batch with the blocks it names. Every rewind below the record's fork point
+// batch with the blocks it names; a fork rewind whose record cannot be
+// written is refused (FORKCHOICE-01). Every rewind below the record's fork point
 // first extends the record downwards (the blocks between are still the old
 // chain's), so a deeper rewind - another fork, the startup consistency check -
 // never strands it. The restore is idempotent: it rewinds to the fork point
@@ -153,10 +154,14 @@ func HasKeptSuffix() bool {
 	return ok
 }
 
+// keptSuffixBatchTag labels storeKept's batch for the test fault hook.
+const keptSuffixBatchTag = "kept-suffix"
+
 // storeKept writes the blocks (from, to] of our chain and the record in one
 // batch: a record never names blocks that are not stored.
 func storeKept(from, to int64, m keptSuffixMeta) error {
 	b := database.NewBatch()
+	b.SetTag(keptSuffixBatchTag)
 	for h := from + 1; h <= to; h++ {
 		bl, err := blocks.LoadBlock(h)
 		if err != nil {
@@ -192,10 +197,18 @@ func clearKeptSuffix() {
 // re-targets it at the newly adopted branch: the old tip, and so the height to
 // pass, stay those of our original chain. Without a record, a fork rewind
 // starts one keeping every block above target.
-func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) {
+//
+// A fork rewind whose record cannot be written is refused (the error; H2,
+// FORKCHOICE-01): the old branch would be gone at the next fault or restart.
+// The record stays as it was. A rewind that adopts nothing drops the record
+// and goes on - refusing it could strand the node.
+func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) error {
 	parentHash, err := blocks.LoadHashOfBlock(target)
 	if err != nil {
-		return
+		if adopt != nil {
+			return fmt.Errorf("cannot read block %d's hash: %w", target, err)
+		}
+		return nil
 	}
 	now := time.Now().Unix()
 	if m, ok := loadKeptMeta(); ok {
@@ -208,20 +221,26 @@ func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) {
 			m.ForkBlock, m.ForkHeight = adopt.ForkBlock, adopt.ForkHeight
 			m.Progress, m.ProgressAt, m.Advanced, m.LocalFault = target, now, false, false
 		} else if target >= from {
-			return
+			return nil
 		}
 		if err := storeKept(target, from, m); err != nil {
+			if adopt != nil {
+				return fmt.Errorf("cannot re-target the kept suffix at %d: %w", target, err)
+			}
 			logger.GetLogger().Println("cannot extend the kept suffix down to", target, ":", err, "- dropping it")
 			clearKeptSuffix()
 		}
-		return
+		return nil
 	}
 	if adopt == nil {
-		return
+		return nil
 	}
 	tip, err := blocks.LastHeightStoredInBlocks()
-	if err != nil || tip <= target {
-		return
+	if err != nil {
+		return fmt.Errorf("cannot find our tip: %w", err)
+	}
+	if tip <= target {
+		return nil
 	}
 	m := keptSuffixMeta{
 		ForkParent: target,
@@ -234,15 +253,15 @@ func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) {
 		ProgressAt: now,
 	}
 	if err := storeKept(target, tip, m); err != nil {
-		// Degrade to the old behaviour rather than abort a rewind whose
-		// target state may already be loaded.
-		logger.GetLogger().Println("cannot keep blocks", target+1, "..", tip, "before the fork rewind:", err)
+		// A commit that failed after writing could have left a record of
+		// a rewind that does not happen: drop whatever landed.
 		clearKeptSuffix()
-		return
+		return fmt.Errorf("cannot keep blocks %d..%d: %w", target+1, tip, err)
 	}
 	keptArmed.Store(true)
 	logger.GetLogger().Printf("kept blocks %d..%d: re-applied if the adopted branch stops advancing for %s before it reaches %d",
 		target+1, tip, ForkAdoptionWindow, adopt.Required)
+	return nil
 }
 
 // RewindForFork rewinds to forkParent to adopt a branch that passed the

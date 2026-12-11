@@ -921,8 +921,9 @@ func onOurChain(h []byte) bool {
 }
 
 // beforePoolInsert lets a test store a block between admitVerified's
-// inclusion check and its insertion.
-var beforePoolInsert = func() {}
+// inclusion check and its insertion; afterPoolInsert lets it change the pool
+// right after the insertion.
+var beforePoolInsert, afterPoolInsert = func() {}, func() {}
 
 // admitVerified is admitToPool after the full-pool guard and the signature
 // check: the pool rules and the insertion.
@@ -948,7 +949,8 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		return refusedUnpayable
 	}
 	// A reveal replaces its identity's pooled one: that one's spend is not
-	// counted (fix plan 02, R4-KEYS-01).
+	// counted (fix plan 02, R4-KEYS-01). An early refusal, which keeps the
+	// order of the refusal reasons; the insertion below judges it again.
 	pending := transactionsPool.PoolsTx.PendingSpend(senderAddr.GetBytes())
 	if t.IsRecoveryReveal() {
 		pending = transactionsPool.PoolsTx.PendingSpendReplacingReveal(t)
@@ -999,18 +1001,31 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	provisional := transactionsPool.PoolsTx.IsProvisional(t.Hash.GetBytes())
 	hadBody := !provisional && transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())
 	beforePoolInsert()
-	added, evicted := transactionsPool.PoolsTx.AddTransactionEvicting(t, t.Hash)
-	if !added {
-		if t.IsApproval() && transactionsPool.PoolsTx.HasApproval(t.TxParam.MultiSignTx, t.TxParam.Sender) && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
-			return refusedHeld
-		}
+	// The affordability above is binding only here, judged under the pool
+	// lock with the insertion: two admissions of one sender between the
+	// check and the insertion cannot both pass. Why nothing was pooled comes
+	// from the insertion too, never from a re-read the pool may have moved
+	// past: only a pooled hash is "already known", which TRAN reports as
+	// success.
+	evicted, err := transactionsPool.PoolsTx.AdmitTransaction(t, sacc.Balance)
+	afterPoolInsert()
+	switch {
+	case err == nil:
+	case errors.Is(err, transactionsPool.ErrUnaffordable):
+		return refusedUnpayable
+	case errors.Is(err, transactionsPool.ErrApprovalPooled):
+		return refusedHeld
+	case errors.Is(err, transactionsPool.ErrPositionHeld):
 		// The pool holds another transaction on this staking position (fix
 		// plan 01 C2): not charged, the sender sends this one after that
 		// one is included.
-		if n, ok := t.StakePosition(); ok && transactionsPool.PoolsTx.HasStakePosition(senderAddr, n) && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
-			logger.Limited().Printf("pool admission: %s already has a pooled operation on staking position %d", senderAddr.GetHex(), n)
-			return refusedState
-		}
+		n, _ := t.StakePosition()
+		logger.Limited().Printf("pool admission: %s already has a pooled operation on staking position %d", senderAddr.GetHex(), n)
+		return refusedState
+	case errors.Is(err, transactionsDefinition.ErrRevealKeyLimit):
+		return refusedRevealCapacity
+	default:
+		// Pooled already, or a hash this node banned (as before).
 		return alreadyKnown
 	}
 	if bytes.Equal(evicted, t.Hash.GetBytes()) {
