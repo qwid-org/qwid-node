@@ -28,7 +28,7 @@ func TestPassPersistsNothingWhenNodeChangesNetwork(t *testing.T) {
 	}
 	h.q.loc[signed.QwidTxHash] = qwid.LocUnknown
 	// Another network's height would expire the delivery at once.
-	h.q.height += common.MaxTransactionAgeBlocks + ExpiryMarginBlocks + 1000
+	h.q.height += common.MaxTransactionAgeBlocks + common.MaxForkRewindDepth + 1000
 	h.q.heightErr = fmt.Errorf("STAT: %w (test)", clientrpc.ErrNodeOnAnotherNetwork)
 	broadcasts := len(h.q.broadcasts)
 

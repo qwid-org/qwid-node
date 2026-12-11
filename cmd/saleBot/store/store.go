@@ -66,6 +66,12 @@ var allowed = map[State]map[State]bool{
 	StateSettled: {StateConfirmed: true, StateHalted: true},
 }
 
+// VoidBlockUnknown is Record.VoidedHeight for a delivery that read voided
+// (DETS) while the node did not say in which block (RPC VOID failed): nothing
+// is halted on it, but a settlement that follows is confirmed only as deep as
+// after a known void (R2-SALE-02 follow-up N1).
+const VoidBlockUnknown = -1
+
 // Record is one purchase.
 type Record struct {
 	ID                 uint64
@@ -79,7 +85,34 @@ type Record struct {
 	AcceptIntent       [32]byte
 	ReleasedByOperator bool
 	SettledHeight      int64
-	Note               string
+	// VoidedHeight is the height of the QWID block that voided the delivery,
+	// as the node last reported it (RPC VOID; 0: never read voided;
+	// VoidBlockUnknown: read voided while VOID gave no answer). A rewind
+	// can undo the void until it is final (qwid.VoidFinal); the field stays
+	// when it does, so a settlement that follows is confirmed only as deep as
+	// the void would have to be (R2-SALE-02).
+	VoidedHeight int64
+	// ConfirmSince is the bot's clock (Unix seconds) when the primary first
+	// reported this store's confirm() mined (again after a reorg, see
+	// ConfirmSeen), or when the witness first read confirm() at its head (0:
+	// neither); the witness alerts count from it (R2-SALE-06).
+	ConfirmSince int64
+	// ConfirmSeen: the witness read this store's last confirm() at its head.
+	// A confirm() sent again after that (a reorg dropped it on both RPCs)
+	// restarts ConfirmSince (R2-SALE-06 N4); one the witness never saw does
+	// not.
+	ConfirmSeen bool
+	// CheckFailSince is the bot's clock (Unix seconds) when confirm()'s
+	// pre-send check first failed in the current run of failures - the
+	// witness, its status reads working, refused or failed the simulation, or
+	// the primary failed its read (0: none, or the last check passed); the
+	// per-purchase check alert counts from it (R2-SALE-06, F4 residual, N7).
+	CheckFailSince int64
+	// HeldSettled: why a delivery the node last read settled on QWID stays
+	// signed (the VOID check or a refund only the primary reads; empty:
+	// not held so); the deadline alert says not to cancel it (R2-SALE-06).
+	HeldSettled string `json:",omitempty"`
+	Note        string
 }
 
 type fileFormat struct {
@@ -212,12 +245,22 @@ func (s *Store) Get(id uint64) (Record, bool) {
 
 // ByState returns copies of the records in state st, ordered by ID.
 func (s *Store) ByState(st State) []Record {
+	return s.byState(st, clone)
+}
+
+// ByStateWithoutTx is ByState with QwidTxBytes left nil: for a scan that
+// does not read them, without copying them (R2-SALE-06 R4).
+func (s *Store) ByStateWithoutTx(st State) []Record {
+	return s.byState(st, func(r Record) Record { r.QwidTxBytes = nil; return r })
+}
+
+func (s *Store) byState(st State, cp func(Record) Record) []Record {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []Record
 	for _, r := range s.data.Records {
 		if r.State == st {
-			out = append(out, clone(r))
+			out = append(out, cp(r))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

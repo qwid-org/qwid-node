@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,8 @@ const (
 	saleTestBuyer    = "0x0000000000000000000000000000000000000B0B"
 	// The session user's QWID main address (hex of 20 bytes, as the registry stores it).
 	saleTestQwid = "00000000000000000000000000000000000a11ce"
+	// saleTestBudget is SALE_USER_BUDGET_USD in the tests: 2,000 USD.
+	saleTestBudget = "200000000000"
 )
 
 type saleTestEnv struct {
@@ -58,7 +61,7 @@ func newSaleTestEnv(t *testing.T) *saleTestEnv {
 		t.Fatal(err)
 	}
 	user := "alice@example.com"
-	Users.users[user] = &UserEntry{Address: saleTestQwid, Email: user}
+	Users.users[user] = &UserEntry{Address: saleTestQwid, Email: user, EmailVerified: true}
 
 	token, err := Sessions.Create(user, nil)
 	if err != nil {
@@ -78,6 +81,7 @@ func newSaleTestEnv(t *testing.T) *saleTestEnv {
 	t.Setenv("SALE_CHAIN_ID", "31337")
 	t.Setenv("SALE_USDC", saleTestUSDC)
 	t.Setenv("SALE_VOUCHER_KEY_FILE", keyFile)
+	t.Setenv("SALE_USER_BUDGET_USD", saleTestBudget)
 	financialLimiter = newRateLimiter()
 
 	return &saleTestEnv{
@@ -478,5 +482,158 @@ func TestVoucherRefusesGroupOrOtherReadableKey(t *testing.T) {
 		if rec := saleRequest(t, "/api/sale/voucher", "POST", signedCheckout(t, env, base), env.cookie); rec.Code != http.StatusOK {
 			t.Fatalf("key mode %04o: %d, want 200 (%s)", mode, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// voucherAt asks path for a voucher of maxUsd with a fresh challenge of the
+// session behind cookie.
+func voucherAt(t *testing.T, env *saleTestEnv, cookie *http.Cookie, path, maxUsd string) *httptest.ResponseRecorder {
+	t.Helper()
+	e := *env
+	e.cookie = cookie
+	body := signedCheckout(t, &e, map[string]string{"buyer": saleTestBuyer, "maxUsd": maxUsd})
+	env.external = e.external
+	return saleRequest(t, path, "POST", body, cookie)
+}
+
+// R3-WEB-03: one budget, one predicate (voucherBudgetRefusal), whichever
+// route signs the voucher.
+func TestVoucherBudgetBothRoutes(t *testing.T) {
+	env := newSaleTestEnv(t)
+	env.approve()
+	if rec := voucherAt(t, env, env.cookie, "/api/sale/checkout", "150000000000"); rec.Code != http.StatusOK {
+		t.Fatalf("checkout within the budget: %d %s", rec.Code, rec.Body.String())
+	}
+	rec := voucherAt(t, env, env.cookie, "/api/sale/voucher", "100000000000")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "$500.00 left") {
+		t.Fatalf("voucher route over what checkout left: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := voucherAt(t, env, env.cookie, "/api/sale/voucher", "50000000000"); rec.Code != http.StatusOK {
+		t.Fatalf("voucher route for the rest: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = voucherAt(t, env, env.cookie, "/api/sale/checkout", "1")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "used up") {
+		t.Fatalf("checkout after the voucher route spent the budget: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := Users.GetEntry(env.user).SaleVoucherUsd; got != saleTestBudget {
+		t.Fatalf("spend %q, want %s", got, saleTestBudget)
+	}
+}
+
+// Two sessions of one account ask at once for vouchers that together exceed
+// the budget: exactly one is signed, and the spend is that one's maxUsd.
+func TestVoucherBudgetConcurrentSessions(t *testing.T) {
+	env := newSaleTestEnv(t)
+	env.approve()
+	token, err := Sessions.Create(env.user, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { Sessions.Delete(token) })
+	cookies := []*http.Cookie{env.cookie, {Name: sessionCookieName, Value: token}}
+	const sixty = "120000000000" // 60% of the budget
+	var bodies []interface{}
+	for _, c := range cookies {
+		e := *env
+		e.cookie = c
+		bodies = append(bodies, signedCheckout(t, &e, map[string]string{"buyer": saleTestBuyer, "maxUsd": sixty}))
+		env.external = e.external
+	}
+	codes := make([]int, len(cookies))
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range cookies {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			codes[i] = saleRequest(t, "/api/sale/voucher", "POST", bodies[i], cookies[i]).Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	ok := 0
+	for _, c := range codes {
+		if c == http.StatusOK {
+			ok++
+		} else if c != http.StatusForbidden {
+			t.Fatalf("codes %v", codes)
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("%d of two 60%% vouchers signed (codes %v), want exactly 1", ok, codes)
+	}
+	if got := Users.GetEntry(env.user).SaleVoucherUsd; got != sixty {
+		t.Fatalf("spend %q, want %s", got, sixty)
+	}
+}
+
+// The spend is in users.json before the voucher is returned: a restart keeps
+// it. A spend that does not read as a whole number refuses (fails closed).
+func TestVoucherBudgetSurvivesRestart(t *testing.T) {
+	env := newSaleTestEnv(t)
+	env.approve()
+	if rec := voucherAt(t, env, env.cookie, "/api/sale/voucher", "150000000000"); rec.Code != http.StatusOK {
+		t.Fatalf("first voucher: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := InitUserRegistry(filepath.Dir(Users.filePath)); err != nil {
+		t.Fatal(err)
+	}
+	if got := Users.GetEntry(env.user).SaleVoucherUsd; got != "150000000000" {
+		t.Fatalf("spend after the restart %q", got)
+	}
+	if rec := voucherAt(t, env, env.cookie, "/api/sale/voucher", "100000000000"); rec.Code != http.StatusForbidden {
+		t.Fatalf("over the budget after the restart: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, bad := range []string{"+5", "-1", "1e9", "x"} {
+		Users.users[env.user].SaleVoucherUsd = saleSpent(bad)
+		rec := voucherAt(t, env, env.cookie, "/api/sale/voucher", "1")
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "unreadable") {
+			t.Fatalf("stored spend %q: %d %s", bad, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// With the gate on and no valid SALE_USER_BUDGET_USD no voucher is signed
+// and nothing is charged.
+func TestVoucherBudgetUnsetIssuesNothing(t *testing.T) {
+	env := newSaleTestEnv(t)
+	env.approve()
+	for _, v := range []string{"", "0", "-1", "2000.5", "abc"} {
+		t.Setenv("SALE_USER_BUDGET_USD", v)
+		financialLimiter = newRateLimiter()
+		for _, path := range []string{"/api/sale/voucher", "/api/sale/checkout"} {
+			rec := voucherAt(t, env, env.cookie, path, "1")
+			if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "0x") {
+				t.Fatalf("budget %q, %s: %d %s", v, path, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	if got := Users.GetEntry(env.user).SaleVoucherUsd; got != "" {
+		t.Fatalf("charged %q without a budget", got)
+	}
+}
+
+// Adopted from lane r4-web (audit run 4, 731543a), inverted: one approved
+// account used to collect full-cap vouchers as fast as FinancialRateLimit
+// allowed. Now a second full-budget voucher and an over-budget maxUsd are
+// both refused (R3-WEB-03).
+func TestResearchR4WebFullCapVoucherStockpile(t *testing.T) {
+	env := newSaleTestEnv(t)
+	env.approve()
+	over := new(big.Int)
+	over.SetString(saleTestBudget, 10)
+	over.Add(over, big.NewInt(1))
+	if rec := voucherAt(t, env, env.cookie, "/api/sale/voucher", over.String()); rec.Code != http.StatusForbidden {
+		t.Fatalf("an over-budget maxUsd: %d %s", rec.Code, rec.Body.String())
+	}
+	issued := 0
+	for i := 0; i < 5; i++ {
+		if voucherAt(t, env, env.cookie, "/api/sale/voucher", saleTestBudget).Code == http.StatusOK {
+			issued++
+		}
+	}
+	if issued != 1 {
+		t.Fatalf("%d full-budget vouchers for one account, want 1", issued)
 	}
 }

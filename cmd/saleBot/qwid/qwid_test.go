@@ -46,7 +46,7 @@ func TestParseDETSLocation(t *testing.T) {
 			t.Errorf("%q: got %v, want %v", c.reply, got, c.want)
 		}
 	}
-	for _, bad := range [][]byte{nil, []byte("Timeout"), []byte("T"), []byte("TX\x09pool"), []byte("NO"), []byte("TX\x00")} {
+	for _, bad := range [][]byte{nil, []byte("Timeout"), []byte("T"), []byte("TX\x09pool"), []byte("NO"), []byte("TX\x00"), []byte("the node could not read its transaction index - try again")} {
 		if _, err := ParseDETSLocation(bad); err == nil {
 			t.Errorf("%q: expected an error", bad)
 		}
@@ -687,5 +687,32 @@ func TestRPCClientSentHistory(t *testing.T) {
 	f.replies["DETS"] = []byte("Timeout")
 	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err == nil {
 		t.Fatal("timeout read as an empty history")
+	}
+}
+
+func TestVoidFinalBoundary(t *testing.T) {
+	const seen = 1000
+	if VoidFinal(seen, seen+common.MaxForkRewindDepth) {
+		t.Fatal("a void a rewind can still undo counted as final")
+	}
+	if !VoidFinal(seen, seen+common.MaxForkRewindDepth+1) {
+		t.Fatal("a void past the rewind depth not final")
+	}
+}
+
+// R2-SALE-02 review F1: the void's block comes from the node's record; any
+// reply but the two VOID shapes is an error, never "not voided".
+func TestParseVOID(t *testing.T) {
+	rec := append([]byte("CX"), common.VoidedRecord(1040, common.VoidedCancelled)...)
+	if h, v, err := ParseVOID(rec); err != nil || !v || h != 1040 {
+		t.Fatalf("voided: %d %v %v", h, v, err)
+	}
+	if h, v, err := ParseVOID([]byte("CX")); err != nil || v || h != 0 {
+		t.Fatalf("not voided: %d %v %v", h, v, err)
+	}
+	for _, r := range [][]byte{[]byte("Invalid operation"), []byte("VOID: needs a 32-byte transaction hash"), []byte("VOID: cannot read the void record: x"), []byte("Timeout"), nil, rec[:10], append([]byte("CX"), make([]byte, 9)...)} {
+		if _, _, err := ParseVOID(r); err == nil {
+			t.Fatalf("%q read as an answer", r)
+		}
 	}
 }

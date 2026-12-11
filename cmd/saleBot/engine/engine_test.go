@@ -129,6 +129,45 @@ type fakeQwid struct {
 	sentRecent     [][32]byte
 	sentErr        error
 	heightErr      error
+
+	// voidAt: the block that voided a delivery, as RPC VOID answers it.
+	// Unset for a delivery that reads voided is an error, never a default:
+	// a default of the current height would hide R2-SALE-02 review F3.
+	voidAt map[[32]byte]int64
+	// voidErr fails every VOID read (a fault, an older node); voidLeft is a
+	// void record VOID still holds while DETS reads otherwise; onVoid runs
+	// at each VOID read (blocks applied meanwhile).
+	voidErr  error
+	voidLeft map[[32]byte]int64
+	onVoid   func()
+}
+
+func (q *fakeQwid) VoidHeight(h [32]byte) (int64, bool, error) {
+	if q.onVoid != nil {
+		q.onVoid()
+	}
+	if q.voidErr != nil {
+		return 0, false, q.voidErr
+	}
+	if q.loc[h] != qwid.LocVoided {
+		if c, ok := q.voidLeft[h]; ok {
+			return c, true, nil
+		}
+		return 0, false, nil
+	}
+	c, ok := q.voidAt[h]
+	if !ok {
+		return 0, false, errors.New("fake: no void block set")
+	}
+	return c, true, nil
+}
+
+// void makes the delivery read voided by the block at c.
+func (h *harness) void(hash [32]byte, c int64) {
+	if h.q.voidAt == nil {
+		h.q.voidAt = map[[32]byte]int64{}
+	}
+	h.q.loc[hash], h.q.voidAt[hash] = qwid.LocVoided, c
 }
 
 func (q *fakeQwid) SentHistory(common.Address) (int64, [][32]byte, error) {
@@ -266,7 +305,8 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	h := &harness{t: t, path: filepath.Join(t.TempDir(), "sale.json"), chain: newChain(), q: newQwid(), al: &alerts{}}
 	h.b = &builder{q: h.q}
-	h.cfg = Config{HotAddress: addrOf(t, bytes.Repeat([]byte{0x77}, 20))}
+	// The bot's clock follows the fake Ethereum clock, so tests move both.
+	h.cfg = Config{HotAddress: addrOf(t, bytes.Repeat([]byte{0x77}, 20)), Clock: func() time.Time { return time.Unix(h.chain.now, 0) }}
 	h.reopen()
 	return h
 }
@@ -570,10 +610,17 @@ func TestCancelledDeliveryHalts(t *testing.T) {
 	h.step()
 	h.step()
 	r := h.rec(1)
-	h.q.loc[r.QwidTxHash] = qwid.LocVoided
+	h.void(r.QwidTxHash, 1000)
 	h.q.height = 1000
 	h.step()
 	n := len(h.q.broadcasts)
+	// A rewind can still undo the void: no halt until it is final (R2-SALE-02).
+	h.q.height = 1000 + common.MaxForkRewindDepth
+	h.step()
+	if got := h.rec(1); got.State != store.StateSigned || got.VoidedHeight != 1000 {
+		t.Fatalf("before the void is final: state %v, voided at %d", got.State, got.VoidedHeight)
+	}
+	h.q.height++
 	h.step()
 	h.step()
 	if got := h.rec(1); got.State != store.StateHalted {
@@ -582,7 +629,43 @@ func TestCancelledDeliveryHalts(t *testing.T) {
 	if len(h.chain.confirmed) != 0 || h.b.calls != 1 || len(h.q.broadcasts) != n {
 		t.Fatal("a cancelled delivery was confirmed, re-signed or re-broadcast")
 	}
-	if h.al.count("purchase 1") != 1 {
+	if h.al.count("purchase 1") != 2 || h.al.count("halted") != 1 {
+		t.Fatalf("alerts: %q", h.al.msgs)
+	}
+}
+
+// R2-SALE-02: a void that a rewind undoes is not final. The delivery is
+// back, settles, and the purchase is confirmed; nothing is halted. The
+// settlement is confirmed only as deep as the void would have had to be: a
+// rewind back to the cancellation's branch voids it again (review F5).
+func TestVoidedThenSettledConfirms(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	h.step()
+	r := h.rec(1)
+	h.void(r.QwidTxHash, 50+qwid.EscrowDelayBlocks)
+	h.q.height = 50 + qwid.EscrowDelayBlocks
+	h.step()
+	h.q.height += 50
+	h.step()
+	h.q.loc[r.QwidTxHash] = qwid.LocSettled // the cancellation's block was rewound
+	h.step()
+	settled := h.q.height
+	if got := h.rec(1); got.State != store.StateSettled || got.VoidedHeight != 50+qwid.EscrowDelayBlocks {
+		t.Fatalf("after the rewind: state %v, voided at %d", got.State, got.VoidedHeight)
+	}
+	h.q.height = settled + common.MaxForkRewindDepth
+	h.step()
+	if got := h.rec(1); got.State != store.StateSettled || len(h.chain.confirmed) != 0 {
+		t.Fatalf("confirmed %d blocks after a settlement that followed a void", h.q.height-settled)
+	}
+	h.q.height++
+	h.step()
+	if got := h.rec(1); got.State != store.StateConfirmed || len(h.chain.confirmed) != 1 {
+		t.Fatalf("state %v, confirms %d", got.State, len(h.chain.confirmed))
+	}
+	if h.al.count("halted") != 0 {
 		t.Fatalf("alerts: %q", h.al.msgs)
 	}
 }
@@ -740,7 +823,12 @@ func TestRefundedWhileDown(t *testing.T) {
 	if h.al.count("purchase 3") != 1 {
 		t.Fatalf("alerts: %q", h.al.msgs)
 	}
-	h.q.loc[h.rec(3).QwidTxHash] = qwid.LocVoided
+	h.void(h.rec(3).QwidTxHash, h.q.height)
+	h.step()
+	if h.rec(3).State != store.StateSigned {
+		t.Fatalf("purchase 3 halted before its void was final: %+v", h.rec(3))
+	}
+	h.q.height += common.MaxForkRewindDepth + 1 // R2-SALE-02
 	h.step()
 	if h.rec(3).State != store.StateHalted || h.b.calls != 1 || len(h.chain.confirmed) != 0 {
 		t.Fatalf("purchase 3: %+v builds=%d", h.rec(3), h.b.calls)
@@ -986,9 +1074,9 @@ func TestExpiredUnincludedDeliveryHalts(t *testing.T) {
 		}
 		h.q.loc[signed.QwidTxHash] = loc
 
-		// At the threshold (stamp + 8640 + 10) it could in principle still be
-		// included: keep re-broadcasting.
-		h.q.height = stamp + common.MaxTransactionAgeBlocks + ExpiryMarginBlocks
+		// At the threshold (stamp + 8640 + 128) a rewind could in principle
+		// still bring back a block that included it: keep re-broadcasting.
+		h.q.height = stamp + common.MaxTransactionAgeBlocks + common.MaxForkRewindDepth
 		before := len(h.q.broadcasts)
 		h.step()
 		if r := h.rec(1); r.State != store.StateSigned {

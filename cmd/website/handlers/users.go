@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sort"
@@ -50,6 +51,12 @@ type UserEntry struct {
 	// false; an admin sets it by hand in users.json with the website STOPPED
 	// (the running server rewrites users.json from memory on every change).
 	KycApproved bool `json:"kyc_approved,omitempty"`
+	// SaleVoucherUsd (R3-WEB-03): the sum of maxUsd (USD base units, 8
+	// decimals) of every sale voucher signed for this account, charged and
+	// saved before the voucher is returned; it may reach SALE_USER_BUDGET_USD.
+	// The website never lowers it: a voucher that expired unused stays
+	// charged. An admin resets it by hand like kyc_approved, website STOPPED.
+	SaleVoucherUsd saleSpent `json:"sale_voucher_usd,omitempty"`
 	// ReleasedEmail / ReleasedName (AUD-M5): this entry was an abandoned
 	// signup whose address (and name) a new registrant took over. The entry
 	// keeps its credentials and wallet under a new id (<name>#<unix>), so
@@ -535,6 +542,43 @@ func (u *UserRegistry) IsKycApproved(username string) bool {
 	defer u.mu.RUnlock()
 	e, ok := u.users[username]
 	return ok && e.KycApproved
+}
+
+// SaleVoucherRefusal judges a voucher of maxUsd for username against budget
+// without charging it (voucherBudgetRefusal; "" when it fits).
+func (u *UserRegistry) SaleVoucherRefusal(username string, maxUsd, budget *big.Int) string {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	e, ok := u.users[username]
+	if !ok {
+		return "Your account is not KYC-approved for the QWD sale"
+	}
+	return voucherBudgetRefusal(e.SaleVoucherUsd, maxUsd, budget)
+}
+
+// ChargeSaleVoucher adds maxUsd to username's SaleVoucherUsd when
+// voucherBudgetRefusal allows it, and saves users.json before it returns. A
+// refusal (its text) or a failed save (the error) charges nothing.
+func (u *UserRegistry) ChargeSaleVoucher(username string, maxUsd, budget *big.Int) (string, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[username]
+	// KYC again, under the lock: the name may now be another entry's (a
+	// release and a new registration while the request ran).
+	if !ok || !e.KycApproved {
+		return "Your account is not KYC-approved for the QWD sale", nil
+	}
+	if msg := voucherBudgetRefusal(e.SaleVoucherUsd, maxUsd, budget); msg != "" {
+		return msg, nil
+	}
+	old := e.SaleVoucherUsd
+	spent, _ := saleSpend(old) // readable: the refusal above read it
+	e.SaleVoucherUsd = saleSpent(spent.Add(spent, maxUsd).String())
+	if err := u.save(); err != nil {
+		e.SaleVoucherUsd = old
+		return "", err
+	}
+	return "", nil
 }
 
 // GetEntry returns a copy of username's entry, or nil: callers read it without
