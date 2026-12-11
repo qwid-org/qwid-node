@@ -866,7 +866,12 @@ func (w *Wallet) normalizeAccountRoles() {
 // (wallet<n>.json.pre-replace-<time>, ReplacedFileBackup); if the copy cannot
 // be made nothing is written. A re-save of the same keys copies nothing.
 func (w *Wallet) StoreJSON() error {
-	return w.storeJSON("pre-replace", false)
+	return w.storeJSON("pre-replace", backupChangedKeys)
+}
+
+// StoreNewJSON publishes a new wallet only if its number is still unused.
+func (w *Wallet) StoreNewJSON() error {
+	return w.storeJSON("", createOnly)
 }
 
 // StoreJSONReplacing writes the wallet file after keeping a copy of the file
@@ -875,7 +880,7 @@ func (w *Wallet) StoreJSON() error {
 // replace a wallet (cmd/generateNewWallet's confirmed overwrite,
 // cmd/resetWallet).
 func (w *Wallet) StoreJSONReplacing(label string) (string, error) {
-	if err := w.storeJSON(label, true); err != nil {
+	if err := w.storeJSON(label, backupExisting); err != nil {
 		return "", err
 	}
 	return w.replacedBackup, nil
@@ -887,7 +892,15 @@ func (w *Wallet) ReplacedFileBackup() string {
 	return w.replacedBackup
 }
 
-func (w *Wallet) storeJSON(backupLabel string, alwaysBackup bool) error {
+type walletSaveMode uint8
+
+const (
+	backupChangedKeys walletSaveMode = iota
+	backupExisting
+	createOnly
+)
+
+func (w *Wallet) storeJSON(backupLabel string, mode walletSaveMode) error {
 	// Exclusive lock: StoreJSON re-encrypts and rewrites Account{1,2}.
 	// EncryptedSecretKey and the archive map, which must not race a concurrent
 	// scheme-change rewrite or Wipe (QWID-2026-18). It is never called while this
@@ -1021,11 +1034,13 @@ func (w *Wallet) storeJSON(backupLabel string, alwaysBackup bool) error {
 	}
 	// Never replace a file holding keys this content lacks without a copy.
 	w.replacedBackup = ""
-	backup, err := backupBeforeReplacing(walletFile+".json", w, backupLabel, alwaysBackup)
-	if err != nil {
-		return err
+	if mode != createOnly {
+		backup, err := backupBeforeReplacing(walletFile+".json", w, backupLabel, mode == backupExisting)
+		if err != nil {
+			return err
+		}
+		w.replacedBackup = backup
 	}
-	w.replacedBackup = backup
 	// Create wallet directory if it doesn't exist (0700: owner-only, CW-H3)
 	if err := os.MkdirAll(w.HomePath, 0700); err != nil {
 		return err
@@ -1040,11 +1055,7 @@ func (w *Wallet) storeJSON(backupLabel string, alwaysBackup bool) error {
 	// 0644 wallet is repaired to 0600 on the next save. Two concurrent website
 	// logins can no longer truncate the same file at once — each renames its own
 	// complete temp file, last writer wins with an intact result.
-	if err := atomicWriteFile(walletFile+".json", wm, 0600); err != nil {
-		return err
-	}
-
-	return nil
+	return atomicPublishFile(walletFile+".json", wm, 0600, mode == createOnly)
 }
 
 // atomicWriteFile writes data to path via a same-directory temp file that is
@@ -1054,6 +1065,10 @@ func (w *Wallet) storeJSON(backupLabel string, alwaysBackup bool) error {
 // rename itself is durable. On any error the temp file is removed and the
 // existing destination is left untouched.
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	return atomicPublishFile(path, data, perm, false)
+}
+
+func atomicPublishFile(path string, data []byte, perm os.FileMode, exclusive bool) error {
 	if err := checkWrite(path); err != nil {
 		return err
 	}
@@ -1087,12 +1102,19 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
+	if exclusive {
+		// A hard link publishes the complete file and atomically refuses an occupied name.
+		if err := os.Link(tmpName, path); err != nil {
+			return err
+		}
+	} else {
+		if err := os.Rename(tmpName, path); err != nil {
+			return err
+		}
+		// Rename succeeded: the temp path no longer exists, so the deferred cleanup
+		// must not run (it would race a subsequent writer's temp of the same name).
+		removeTmp = false
 	}
-	// Rename succeeded: the temp path no longer exists, so the deferred cleanup
-	// must not run (it would race a subsequent writer's temp of the same name).
-	removeTmp = false
 	// Belt-and-suspenders against umask having widened the temp file's mode.
 	if err := os.Chmod(path, perm); err != nil {
 		return err

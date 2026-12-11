@@ -393,7 +393,7 @@ func CreateWallet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = wl.StoreJSON()
+	err = wl.StoreNewJSON()
 	if err != nil {
 		wl.Wipe()
 		jsonError(w, fmt.Sprintf("Failed to store wallet: %v", err), http.StatusInternalServerError)

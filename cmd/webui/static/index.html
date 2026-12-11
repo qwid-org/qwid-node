@@ -56,6 +56,7 @@
 
             <div class="card" id="walletInfoCard" style="display:none;">
                 <h3>Wallet Information</h3>
+                <button class="btn-secondary" onclick="lockWallet()">Lock wallet</button>
                 <div id="walletDetails"></div>
                 <div class="form-group">
                     <label for="gasPrice">Gas price of every transaction (empty: 10; 1 to 100000) - each fee is shown before signing</label>
@@ -82,8 +83,7 @@
 
             <div class="card">
                 <h3>Mnemonic Words</h3>
-                <button class="btn-secondary" onclick="showMnemonic()">Show Mnemonic Words</button>
-                <div id="mnemonicDisplay" style="margin-top:15px;"></div>
+                <p>In the Qt wallet, open <strong>Recovery words</strong> in the application menu to create, show or restore a 24-word phrase. Wallets created with the button above use an encrypted file backup.</p>
             </div>
         </div>
 
@@ -1018,6 +1018,16 @@ contract Coin {
             }
         }
 
+        async function lockWallet() {
+            try {
+                const res = await api('/api/logout', 'POST', {});
+                if (res.error) throw new Error(res.error);
+                location.reload();
+            } catch (e) {
+                showMessage('Failed to lock wallet: ' + e.message, 'error');
+            }
+        }
+
         // Create new wallet
         async function createWallet() {
             const walletNumber = parseInt(document.getElementById('walletNumber').value) || 0;
@@ -1071,27 +1081,6 @@ contract Coin {
                 }
             } catch (e) {
                 showMessage('Failed to change password: ' + e.message, 'error');
-            }
-        }
-
-        // Show mnemonic
-        async function showMnemonic() {
-            try {
-                const res = await api('/api/wallet/mnemonic');
-                if (res.error) {
-                    showMessage(res.error, 'error');
-                } else {
-                    let html = '';
-                    if (res.primaryMnemonic) {
-                        html += '<div class="alert alert-warning"><strong>Primary:</strong><br>' + res.primaryMnemonic + '</div>';
-                    }
-                    if (res.secondaryMnemonic) {
-                        html += '<div class="alert alert-warning"><strong>Secondary:</strong><br>' + res.secondaryMnemonic + '</div>';
-                    }
-                    document.getElementById('mnemonicDisplay').innerHTML = html;
-                }
-            } catch (e) {
-                showMessage('Failed to get mnemonic: ' + e.message, 'error');
             }
         }
 

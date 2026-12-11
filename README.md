@@ -65,7 +65,7 @@ Install prerequisites
     sudo apt install libzmq3-dev
     sudo apt install pkg-config
     sudo apt install build-essential
-    sudo apt install qtbase5-dev qtchooser qt5-qmake qtbase5-dev-tools
+    sudo apt install qtbase5-dev qtchooser qt5-qmake qtbase5-dev-tools qtwebengine5-dev
     sudo apt install astyle cmake gcc ninja-build libssl-dev python3-pytest python3-pytest-xdist unzip xsltproc doxygen graphviz python3-yaml valgrind
     sudo apt install nano git
     git config --global credential.helper store
@@ -327,9 +327,15 @@ The unit reads it from `/etc/qwid/wallet-password`, owned by the node's user
 anyway. The node writes no core file and is not
 dumpable (Linux), and the unit keeps it out of swap (`MemorySwapMax=0`).
  
-Run GUI (requires Qt5):
+Run the desktop wallet (Qt 5 WebEngine):
 
-    go run cmd/gui/main.go
+    go run ./cmd/gui [node_ip]
+
+The desktop window has the same wallet tabs as the local Web UI. Use the native
+**Recovery words** menu to create a wallet with a 24-word phrase, view its words
+with its password, or restore the phrase into an unused wallet number. After
+restoration, check the address before using it. The **Create New Wallet** button
+in the Wallet tab creates a wallet backed up by its encrypted file.
 
 Run Web UI (alternative to Qt GUI):
 
@@ -602,7 +608,7 @@ Continuous integration (`.github/workflows/ci.yml`) runs `go build`, `go vet`
 and `go test` on every push and pull request to `main` and `dev`. It builds
 RocksDB v10.4.2 (static) and liboqs 0.13.0 (shared) from source into a cached
 prefix, sets the matching `CGO_CFLAGS`/`CGO_LDFLAGS`/`PKG_CONFIG_PATH`, and
-excludes the Qt commands. It installs solc 0.8.24, so the test that compiles
+builds the desktop wallet with Qt WebEngine and skips packages using the legacy therecipe/qt bindings. It installs solc 0.8.24, so the test that compiles
 `smartContracts/contract.sol` runs there (under `CI` a missing solc fails it;
 locally it skips). A second job scans every pushed range of commits for
 secrets with gitleaks (`.gitleaks.toml`: the default rules, less the public

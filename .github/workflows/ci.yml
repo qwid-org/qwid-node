@@ -1,7 +1,7 @@
 name: CI
 
 # Builds the native dependencies (RocksDB v10.4.2 static, liboqs 0.13.0 shared)
-# and runs `go test` over the whole module EXCEPT the Qt-based commands
+# and runs `go test` over the whole module except legacy therecipe/qt packages
 # (github.com/therecipe/qt needs a full Qt build toolchain that is impractical in
 # CI). The native libs are cached, so only the first run pays the RocksDB compile.
 
@@ -33,7 +33,7 @@ jobs:
           # library does not need gflags.
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config git \
-            libssl-dev libzmq3-dev \
+            libssl-dev libzmq3-dev qtwebengine5-dev \
             libsnappy-dev liblz4-dev libzstd-dev libbz2-dev zlib1g-dev
 
       - name: Cache native deps (RocksDB + liboqs)
@@ -107,7 +107,7 @@ jobs:
           cp .qwid/.env "$HOME/.qwid/.env"
           cp genesis/testdata/genesis-3e.json "$HOME/.qwid/genesis/config/genesis.json"
 
-      - name: Build and test (excluding Qt commands)
+      - name: Build and test (including the Qt WebEngine wallet)
         env:
           CGO_CFLAGS: "-isystem ${{ env.DEPS_PREFIX }}/include"
           CGO_LDFLAGS: "-L${{ env.DEPS_PREFIX }}/lib -lrocksdb -lstdc++ -lm -lz -lsnappy -llz4 -lzstd -lbz2 -lpthread -ldl"
@@ -118,7 +118,7 @@ jobs:
           go version
           go mod tidy -diff
           # Exclude every package whose (transitive) deps include therecipe/qt —
-          # those need the Qt toolchain, which CI does not provide.
+          # those need the generated legacy Qt bindings.
           go list -f '{{.ImportPath}}{{range .Deps}} {{.}}{{end}}' ./... \
             | grep -v 'github.com/therecipe/qt' \
             | awk '{print $1}' > ci-pkgs.txt
