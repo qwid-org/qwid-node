@@ -125,10 +125,16 @@ type TransactionPool struct {
 	released map[[common.HashLength]byte]struct{}
 	// solicited holds, per body stored for a block being applied (an st
 	// answer), the time until which the sweep keeps it (KeepSolicitedBody).
-	solicited       map[[common.HashLength]byte]solicitedBody
+	solicited map[[common.HashLength]byte]solicitedBody
+	// fallbackCharges holds the byte charge of every body bx stored for a
+	// fallback slot or the verified run, one per hash (R4-NETWORK-01,
+	// NETWORK-02); the per-payer tallies and totals of the two kinds are
+	// apart.
 	fallbackCharges map[[common.HashLength]byte]fallbackCharge
 	fallbackByPayer map[int]int
 	fallbackTotal   int
+	runByPayer      map[int]int
+	runTotal        int
 
 	// held holds, per body a live block held until its second lists, its
 	// hold record (HoldBodies).
@@ -262,6 +268,7 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		released:           make(map[[common.HashLength]byte]struct{}),
 		fallbackCharges:    make(map[[common.HashLength]byte]fallbackCharge),
 		fallbackByPayer:    make(map[int]int),
+		runByPayer:         make(map[int]int),
 		solicited:          make(map[[common.HashLength]byte]solicitedBody),
 		held:               make(map[[common.HashLength]byte]heldBody),
 		provisional:        make(map[[common.HashLength]byte]provisionalMark),
