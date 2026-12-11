@@ -479,9 +479,11 @@ func (e *Engine) acceptSent() error {
 				return err
 			}
 		case eth.StatusRefunded:
-			r.State, r.Note = store.StateRejected, "refunded on Ethereum before accept() was mined"
-			if err := e.put(r); err != nil {
-				return err
+			if err := e.rejectRefunded(r, "refunded on Ethereum before accept() was mined"); err != nil {
+				if IsFatal(err) {
+					return err
+				}
+				errs = append(errs, err)
 			}
 		case eth.StatusPending:
 			// accept() never mined: send it again, only while still before
@@ -523,9 +525,11 @@ func (e *Engine) foreign() error {
 			continue
 		}
 		if st == eth.StatusRefunded {
-			r.State, r.Note = store.StateRejected, "refunded on Ethereum while parked ("+r.Note+")"
-			if err := e.put(r); err != nil {
-				return err
+			if err := e.rejectRefunded(r, "refunded on Ethereum while parked ("+r.Note+")"); err != nil {
+				if IsFatal(err) {
+					return err
+				}
+				errs = append(errs, err)
 			}
 			continue
 		}
@@ -585,9 +589,11 @@ func (e *Engine) accepted() error {
 				}
 			}
 		case eth.StatusRefunded:
-			r.State, r.Note = store.StateRejected, "refunded on Ethereum before the delivery was signed"
-			if err := e.put(r); err != nil {
-				return err
+			if err := e.rejectRefunded(r, "refunded on Ethereum before the delivery was signed"); err != nil {
+				if IsFatal(err) {
+					return err
+				}
+				errs = append(errs, err)
 			}
 			continue
 		default:
@@ -712,6 +718,13 @@ func (e *Engine) signed() error {
 		}
 		switch loc {
 		case qwid.LocPending, qwid.LocUnknown, qwid.LocInEscrow:
+			if loc == qwid.LocInEscrow {
+				// Before the refund branch: a primary reading Refunded
+				// must not silence it (bot review R2-B).
+				if err := e.escrowDeadline(r, &matures); err != nil {
+					errs = append(errs, err)
+				}
+			}
 			if st == eth.StatusRefunded {
 				// Not re-broadcast either way (st is not Accepted).
 				if final, err := e.refundFinal(r.ID); err != nil {
@@ -722,9 +735,6 @@ func (e *Engine) signed() error {
 				continue
 			}
 			if loc == qwid.LocInEscrow {
-				if err := e.escrowDeadline(r, &matures); err != nil {
-					errs = append(errs, err)
-				}
 				continue
 			}
 			now, err := e.chain.Now()
@@ -748,6 +758,17 @@ func (e *Engine) signed() error {
 				errs = append(errs, fmt.Errorf("purchase %d re-broadcast %s: %w", r.ID, h, err))
 			}
 		case qwid.LocSettled:
+			if wasHeld == "" && e.cfg.Clock().Unix() >= r.CreatedAt+int64(RefundTimeout/time.Second) {
+				// First read settled at or after the settlement deadline
+				// (bot review R2-A): the bridge recognizes no credit from
+				// then on, so unless it settled earlier while the bot was
+				// not looking, the buyer refunds from day 22 and keeps
+				// the QWD. Trip now, not at day 22.
+				if err := e.trip(r.ID); err != nil {
+					return err
+				}
+				e.alertOnce(fmt.Sprintf("late-settled:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s first read settled on QWID after the settlement deadline (creation + %d days): unless its credit is earlier (saleBot attest -dry-run shows it), the bridge will not recognize it and the buyer can refund on day %d and keep the QWD - a loss; circuit breaker tripped (runbook)", r.ID, h, RefundTimeout/(24*time.Hour), ConfirmDeadline/(24*time.Hour)))
+			}
 			if st == eth.StatusRefunded {
 				if final, err := e.refundFinal(r.ID); err != nil || !final {
 					if err != nil {
@@ -760,6 +781,9 @@ func (e *Engine) signed() error {
 				}
 				r.State, r.Note = store.StateHalted, "delivery settled but the purchase was refunded on Ethereum"
 				if err := e.put(r); err != nil {
+					return err
+				}
+				if err := e.trip(r.ID); err != nil { // the QWD delivered, the payment refunded (R2-D)
 					return err
 				}
 				e.al.Alert(fmt.Sprintf("purchase %d: delivery %s settled but the purchase was refunded on Ethereum; halted", r.ID, h))
@@ -900,7 +924,7 @@ func (e *Engine) AlertDeadlines() {
 			// A delivery alerted as unsettled that then settled (held or
 			// not) gets a correction of the "cancel it" text at once, under
 			// its own key: its deadline alert below still comes at its margin.
-			if !unsettled && e.alerted[fmt.Sprintf("unsettled-deadline:%d", r.ID)] {
+			if !unsettled && e.alerted[fmt.Sprintf("unsettled-deadline:%d", r.ID)] && !e.alerted[fmt.Sprintf("late-settled:%d", r.ID)] {
 				why := "; it is no longer at risk of the settlement deadline"
 				if r.HeldSettled != "" {
 					why = " but held as signed: " + r.HeldSettled
@@ -938,14 +962,40 @@ func (e *Engine) breaker() error {
 			if clock < r.CreatedAt+int64(ConfirmDeadline/time.Second) {
 				continue
 			}
-			if _, err := e.st.TripBreaker(r.ID); err != nil {
-				return fmt.Errorf("%w: purchase %d: circuit breaker: %v", errStore, r.ID, err)
+			if err := e.trip(r.ID); err != nil {
+				return err
 			}
 		}
 	}
 	if ids := e.st.BreakerTripped(); len(ids) > 0 {
-		e.alertOnce(fmt.Sprintf("breaker:%v", ids), fmt.Sprintf("circuit breaker tripped by purchase(s) %v: still not confirmed when the buyer can refund (creation + %d days), the QWD possibly delivered; not accepting purchases, not building deliveries until an operator runs saleBot ack-breaker (runbook)", ids, ConfirmDeadline/(24*time.Hour)))
+		e.alertOnce(fmt.Sprintf("breaker:%v", ids), fmt.Sprintf("circuit breaker tripped by purchase(s) %v: the QWD possibly delivered for a purchase that will not be confirmed (still unconfirmed at creation + %d days, settled after the settlement deadline, or refunded after its delivery settled); not accepting purchases, not building deliveries until an operator runs saleBot ack-breaker (runbook)", ids, ConfirmDeadline/(24*time.Hour)))
 	}
+	return nil
+}
+
+// trip trips the circuit breaker for purchase id (store.TripBreaker: once;
+// an acknowledged purchase never again). A failed write is fatal.
+func (e *Engine) trip(id uint64) error {
+	if _, err := e.st.TripBreaker(id); err != nil {
+		return fmt.Errorf("%w: purchase %d: circuit breaker: %v", errStore, id, err)
+	}
+	return nil
+}
+
+// rejectRefunded moves r, which the primary reads Refunded and for which no
+// delivery was signed, to Rejected once the witness's finalized block reads
+// it refunded too (refundFinal: one primary read used to end an Accepted
+// purchase for good, undelivered and unalerted, bot review R2-C), and
+// alerts once. A failed write is fatal (IsFatal).
+func (e *Engine) rejectRefunded(r store.Record, note string) error {
+	if final, err := e.refundFinal(r.ID); err != nil || !final {
+		return err
+	}
+	r.State, r.Note = store.StateRejected, note
+	if err := e.put(r); err != nil {
+		return err
+	}
+	e.alertOnce(fmt.Sprintf("rejected:%d", r.ID), fmt.Sprintf("purchase %d: %s; record rejected, nothing delivered", r.ID, note))
 	return nil
 }
 
@@ -1023,6 +1073,9 @@ func (e *Engine) settled() error {
 			}
 			r.State, r.Note = store.StateHalted, "payment refunded after native delivery settled"
 			if err := e.put(r); err != nil {
+				return err
+			}
+			if err := e.trip(r.ID); err != nil { // the QWD delivered, the payment refunded (R2-D)
 				return err
 			}
 			e.al.Alert(fmt.Sprintf("purchase %d: %s; QWID transaction %x", r.ID, r.Note, r.QwidTxHash))

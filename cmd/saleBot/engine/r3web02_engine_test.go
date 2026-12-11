@@ -57,12 +57,13 @@ func TestBreakerStopsAcceptAndDelivery(t *testing.T) {
 		t.Fatalf("purchase 1: %s", st)
 	}
 
-	// Purchase 4, delivered two days later, is in escrow when the breaker trips.
-	h.chain.now += 2 * 86400
+	// Purchase 4, delivered an hour before the trip, is in escrow when the
+	// breaker trips; it settles well before its own settlement deadline (one
+	// settled after it would trip the breaker itself, R2-A).
+	trip := created1 + int64(ConfirmDeadline/time.Second)
+	h.chain.now = trip - 3600
 	r4 := settleOne(t, h, 4)
 	h.q.loc[r4.QwidTxHash] = qwid.LocInEscrow
-
-	trip := created1 + int64(ConfirmDeadline/time.Second)
 	h.chain.now = trip - 60
 	h.purchase(3, 1e8)
 	_ = h.e.Step() // accepts 3; accepted() ran before seen() in this pass

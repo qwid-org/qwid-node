@@ -160,9 +160,16 @@ func run(cfg config) error {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	chainID, err := client.ChainID(ctx)
+	if err == nil {
+		if head, herr := client.HeaderByNumber(ctx, nil); herr != nil {
+			err = herr
+		} else {
+			err = clockRefusal(time.Now(), head.Time)
+		}
+	}
 	cancel()
 	if err != nil {
-		return fmt.Errorf("Ethereum chain id: %w", err)
+		return fmt.Errorf("Ethereum chain id and head: %w", err)
 	}
 	sale, err := eth.NewQwidSale(cfg.Contract, client)
 	if err != nil {
@@ -214,22 +221,7 @@ func run(cfg config) error {
 		return err
 	}
 
-	// A delivery is signed with the wallet, at the QWID height and against
-	// the hot account as they are when it is built.
-	build := func(id uint64, to common.Address, amount int64) ([32]byte, []byte, error) {
-		if err := clientrpc.EnsureChainTag(); err != nil {
-			return [32]byte{}, nil, err
-		}
-		h, err := q.Height()
-		if err != nil {
-			return [32]byte{}, nil, err
-		}
-		acc, err := q.Account(hot)
-		if err != nil {
-			return [32]byte{}, nil, err
-		}
-		return qwid.BuildDelivery(w, id, to, amount, h, acc, cfg.GasPrice)
-	}
+	build := deliveryBuilder(cfg, q, w, clientrpc.EnsureChainTag)
 	ec, err := engineConfig(cfg, deployment, sale, witness, onChain, hot)
 	if err != nil {
 		return err
@@ -239,6 +231,44 @@ func run(cfg config) error {
 	log.Printf("saleBot: hot account %s, contract %s (chain %s), confirmer %s, polling every %v",
 		hot.GetHex(), cfg.Contract.Hex(), chainID, crypto.PubkeyToAddress(key.PublicKey).Hex(), cfg.Poll)
 	return loop(eng, cfg.Poll, clientrpc.EnsureChainTag)
+}
+
+// clockRefusal refuses a host clock more than 60 s behind the Ethereum head
+// block's timestamp: a block's time never runs ahead of real time, so the
+// clock is wrong - and the bot's clock decides the circuit breaker and the
+// deadline alerts (bot review R2-D).
+func clockRefusal(now time.Time, head uint64) error {
+	if behind := int64(head) - now.Unix(); behind > 60 {
+		return fmt.Errorf("refusing to start: the host clock (%s) is %d s behind the Ethereum head block's time (%s) - fix the host clock (NTP)",
+			now.UTC().Format(time.RFC3339), behind, time.Unix(int64(head), 0).UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// buildDelivery is qwid.BuildDelivery; TestDeliveryBuilderGasPrice replaces it.
+var buildDelivery = qwid.BuildDelivery
+
+// deliveryBuilder is the engine's builder: a delivery signed with w at the
+// QWID height and against the hot account as they are when it is built, at
+// -gas-price.
+func deliveryBuilder(cfg config, q interface {
+	Height() (int64, error)
+	Account(common.Address) ([]byte, error)
+}, w *wallet.Wallet, ensureTag func() error) engine.BuildFunc {
+	return func(id uint64, to common.Address, amount int64) ([32]byte, []byte, error) {
+		if err := ensureTag(); err != nil {
+			return [32]byte{}, nil, err
+		}
+		h, err := q.Height()
+		if err != nil {
+			return [32]byte{}, nil, err
+		}
+		acc, err := q.Account(w.MainAddress)
+		if err != nil {
+			return [32]byte{}, nil, err
+		}
+		return buildDelivery(w, id, to, amount, h, acc, cfg.GasPrice)
+	}
 }
 
 // engineConfig is the engine's configuration over the primary's sale
