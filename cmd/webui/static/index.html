@@ -33,6 +33,8 @@
         <button class="tab" data-tab="logs">Logs</button>
     </nav>
 
+    <aside id="transactionNotices" aria-label="Transaction activity" aria-live="polite"></aside>
+
     <main class="container">
         <div id="message"></div>
 
@@ -310,9 +312,6 @@
                     <p id="operatorFlagNote" style="color:var(--quiet);font-size:11px;margin-top:5px;"></p>
                 </div>
 
-                <div class="form-group" style="display:flex;gap:20px;">
-                </div>
-
                 <button class="btn-primary" onclick="executeStaking()">Execute</button>
             </div>
         </div>
@@ -391,61 +390,12 @@
 
         <!-- Smart Contract Panel -->
         <div class="panel" id="panel-smartcontract">
-            <div class="card">
-                <h3>Call Smart Contract</h3>
-                <p style="color:var(--quiet);font-size:0.85em;margin:0 0 10px">
-                    A view call runs the contract on your own node, at the current height.
-                    Call only contracts you trust: a hostile one can keep your node busy.
-                </p>
-
-                <div class="form-group">
-                    <label>Smart Contract Address</label>
-                    <input type="text" id="scAddress" placeholder="Enter contract address (hex)">
-                </div>
-
-                <div class="form-group">
-                    <label>ABI</label>
-                    <textarea id="scABI" rows="3" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;font-size:12px;" placeholder="Paste contract ABI JSON here"></textarea>
-                </div>
-
-                <button class="btn-secondary" onclick="parseABI()" style="margin-bottom:15px;">Update ABI</button>
-
-                <div class="form-group">
-                    <label>Function</label>
-                    <select id="scFunctionSelect" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);" onchange="onFunctionSelected()">
-                        <option value="">-- Select Function --</option>
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label>Input Parameters (comma-separated)</label>
-                    <input type="text" id="scInputParams" placeholder="e.g. 0x1234...abc,100,&quot;hello&quot;">
-                </div>
-
-                <button class="btn-secondary" onclick="encodeInputData()" style="margin-bottom:15px;">Encode Input</button>
-
-                <div class="form-group">
-                    <label>Encoded Input Data (hex)</label>
-                    <textarea id="scInputData" rows="3" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;font-size:12px;" placeholder="Function selector + encoded parameters"></textarea>
-                </div>
-
-                <div style="display:flex;gap:10px;margin-bottom:15px;">
-                    <button class="btn-primary" onclick="callSmartContract()">Call Contract (View)</button>
-                    <button class="btn-secondary" onclick="prepareContractTx()">Send to Contract</button>
-                </div>
-
-                <div class="form-group">
-                    <label>Output</label>
-                    <textarea id="scOutput" rows="3" readonly style="width:100%;padding:12px;background:#f1e8d9;border:1px solid var(--line);border-radius:6px;color:#31633e;font-family:monospace;font-size:12px;"></textarea>
-                </div>
-            </div>
-
-            <div class="card">
-                <h3>Compile &amp; Deploy Smart Contract</h3>
-
-                <div class="form-group">
-                    <label>Solidity Source Code</label>
-                    <textarea id="scSourceCode" rows="20" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;font-size:12px;">// SPDX-License-Identifier: GPL-3.0
+            <div class="sc-build">
+                <section class="card">
+                    <h3>Compile contract</h3>
+                    <div class="form-group">
+                        <label for="scSourceCode">Solidity source</label>
+                        <textarea id="scSourceCode" rows="8" spellcheck="false">// SPDX-License-Identifier: GPL-3.0
 pragma solidity ^0.8.4;
 
 contract Coin {
@@ -493,17 +443,69 @@ contract Coin {
         emit Sent(msg.sender, receiver, amount);
     }
 }</textarea>
-                </div>
+                    </div>
+                    <button class="btn-primary" id="scCompile" onclick="compileContract()">Compile Solidity</button>
+                    <p class="sc-note" id="scCompileStatus" role="status"></p>
+                </section>
+                <section class="card">
+                    <h3>Deploy contract</h3>
+                    <div class="form-group">
+                        <label for="scBytecode">Creation bytecode</label>
+                        <textarea id="scBytecode" rows="5" spellcheck="false" placeholder="Compile the source or paste creation bytecode (0x…)"></textarea>
+                    </div>
+                    <p class="sc-note">For a constructor with arguments, append the ABI-encoded arguments to the bytecode.</p>
+                    <button class="btn-primary" id="scDeploy" onclick="deployContract()">Review deployment</button>
+                    <p class="sc-note">Review the transaction in Send, then confirm the fee to sign and broadcast.</p>
+                </section>
+            </div>
 
-                <button class="btn-primary" onclick="compileContract()" style="margin-bottom:15px;">Compile Contract</button>
+            <div class="card">
+                <h3>Interact with a deployed contract</h3>
+                <p style="color:var(--quiet);font-size:0.85em;margin:0 0 10px">
+                    A view call runs the contract on your own node, at the current height.
+                    Call only contracts you trust: a hostile one can keep your node busy.
+                </p>
 
                 <div class="form-group">
-                    <label>Compiled Bytecode</label>
-                    <textarea id="scBytecode" rows="3" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;font-size:12px;" placeholder="Compiled bytecode will appear here (or paste pre-compiled bytecode)"></textarea>
+                    <label for="scAddress">Smart Contract Address</label>
+                    <input type="text" id="scAddress" placeholder="Enter contract address (hex)">
                 </div>
 
-                <button class="btn-secondary" onclick="deployContract()">Deploy Contract</button>
-                <p style="color:var(--quiet);margin-top:10px;font-size:12px;">Deploy sets recipient to "0", amount to "0", and bytecode as Smart Contract Data in the Send tab.</p>
+                <div class="form-group">
+                    <label for="scABI">ABI</label>
+                    <textarea id="scABI" rows="3" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;font-size:12px;" placeholder="Paste contract ABI JSON here"></textarea>
+                </div>
+
+                <button class="btn-secondary" onclick="parseABI()" style="margin-bottom:15px;">Load ABI</button>
+
+                <div class="form-group">
+                    <label for="scFunctionSelect">Function</label>
+                    <select id="scFunctionSelect" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);" onchange="onFunctionSelected()">
+                        <option value="">-- Select Function --</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="scInputParams">Input Parameters (comma-separated)</label>
+                    <input type="text" id="scInputParams" placeholder="e.g. 0x1234...abc,100,&quot;hello&quot;">
+                </div>
+
+                <button class="btn-secondary" onclick="encodeInputData()" style="margin-bottom:15px;">Encode Input</button>
+
+                <div class="form-group">
+                    <label for="scInputData">Encoded Input Data (hex)</label>
+                    <textarea id="scInputData" rows="3" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;font-size:12px;" placeholder="Function selector + encoded parameters"></textarea>
+                </div>
+
+                <div style="display:flex;gap:10px;margin-bottom:15px;">
+                    <button class="btn-primary" onclick="callSmartContract()">Read contract</button>
+                    <button class="btn-secondary" onclick="prepareContractTx()">Review write transaction</button>
+                </div>
+
+                <div class="form-group">
+                    <label for="scOutput">Return data (hex)</label>
+                    <textarea id="scOutput" rows="3" readonly style="width:100%;padding:12px;background:#f1e8d9;border:1px solid var(--line);border-radius:6px;color:#31633e;font-family:monospace;font-size:12px;"></textarea>
+                </div>
             </div>
         </div>
 
@@ -637,7 +639,7 @@ contract Coin {
                 <h3>Decentralized Exchange</h3>
 
                 <div class="form-group">
-                    <label>Select Token</label>
+                    <label for="dexTokenSelect">Select Token</label>
                     <select id="dexTokenSelect" onchange="updateDexToken()" style="font-family:monospace;font-size:12px;">
                         <option value="">-- Select Token --</option>
                     </select>
@@ -648,49 +650,54 @@ contract Coin {
                 </div>
 
                 <div class="form-group">
+                    <div class="stat-item">
+                        <div class="stat-label">Pool spot price</div>
+                        <div class="stat-value" id="dexSpotPrice" role="status">Select a token</div>
+                    </div>
+                </div>
+
+                <div class="form-group">
                     <label>Operation</label>
                     <div style="display:flex;gap:15px;flex-wrap:wrap;margin-bottom:15px;">
                         <label style="display:flex;align-items:center;cursor:pointer;">
-                            <input type="radio" onchange="setLiquidityInputs(this.value)" name="dexOperation" value="addLiquidity" checked style="width:auto;margin-right:8px;">
+                            <input type="radio" onchange="setDexOperation(this.value)" name="dexOperation" value="addLiquidity" checked style="width:auto;margin-right:8px;">
                             Add Liquidity
                         </label>
                         <label style="display:flex;align-items:center;cursor:pointer;">
-                            <input type="radio" onchange="setLiquidityInputs(this.value)" name="dexOperation" value="withdrawShares" style="width:auto;margin-right:8px;">
+                            <input type="radio" onchange="setDexOperation(this.value)" name="dexOperation" value="withdrawShares" style="width:auto;margin-right:8px;">
                             Withdraw Pool Shares
                         </label>
                         <label style="display:flex;align-items:center;cursor:pointer;">
-                            <input type="radio" onchange="setLiquidityInputs(this.value)" name="dexOperation" value="trade" style="width:auto;margin-right:8px;">
+                            <input type="radio" onchange="setDexOperation(this.value)" name="dexOperation" value="trade" style="width:auto;margin-right:8px;">
                             Trade
                         </label>
                     </div>
                 </div>
 
-                <div class="form-group" id="dex-share-fields" hidden>
+                <div class="form-group" data-dex-modes="withdrawShares" hidden>
                     <label for="dex-shares">Pool shares or percentage to withdraw</label>
                     <input type="text" id="dex-shares" placeholder="1000 or 25%">
                 </div>
-                <div class="form-group">
+                <div class="form-group" data-dex-modes="addLiquidity trade">
                     <label for="dexTokenAmount">Token amount (maximum for adding liquidity)</label>
                     <input type="number" id="dexTokenAmount" placeholder="0.00000000" step="0.00000001" min="0">
                 </div>
 
-                <div class="form-group">
-                    <label>Price limit in QWD (optional): most to pay when buying, least to receive when selling</label>
+                <div class="form-group" data-dex-modes="trade" hidden>
+                    <label for="dexLimit">Price limit in QWD (optional): most to pay when buying, least to receive when selling</label>
                     <input type="number" id="dexLimit" placeholder="no limit" step="0.00000001" min="0">
                 </div>
 
-                <div class="form-group">
+                <div class="form-group" data-dex-modes="addLiquidity">
                     <label for="dexQwdAmount">QWD amount (maximum for adding liquidity)</label>
                     <input type="number" id="dexQwdAmount" placeholder="0.00000000" step="0.00000001" min="0">
                 </div>
 
-                <div class="form-group" style="display:flex;gap:20px;">
-                </div>
-
                 <div style="display:flex;gap:10px;">
-                    <button class="btn-primary" onclick="executeDexOperation()">Execute</button>
-                    <button style="background:green;color:white;" class="btn" onclick="buyToken()">Buy Token</button>
-                    <button style="background:red;color:white;" class="btn" onclick="sellToken()">Sell Token</button>
+                    <button class="btn-primary" data-dex-modes="addLiquidity" onclick="executeDexOperation()">Add Liquidity</button>
+                    <button class="btn-primary" data-dex-modes="withdrawShares" onclick="executeDexOperation()" hidden>Withdraw Shares</button>
+                    <button style="background:green;color:white;" class="btn" data-dex-modes="trade" onclick="buyToken()" hidden>Buy Token</button>
+                    <button style="background:red;color:white;" class="btn" data-dex-modes="trade" onclick="sellToken()" hidden>Sell Token</button>
                 </div>
             </div>
 
@@ -793,6 +800,10 @@ contract Coin {
                 tab.classList.add('active');
                 document.getElementById('panel-' + tab.dataset.tab).classList.add('active');
                 // Load data for specific tabs
+                if (tab.dataset.tab === 'dex') {
+                    if (document.getElementById('dexTokenSelect').options.length === 1) refreshTokens();
+                    else updateDexToken();
+                }
                 if (tab.dataset.tab === 'peers') {
                     updatePeers();
                 }
@@ -960,12 +971,14 @@ contract Coin {
         }
 
         // Show message
+        let messageTimer;
         function showMessage(text, type = 'success') {
             const msg = document.getElementById('message');
             msg.textContent = text;
             msg.className = 'alert alert-' + type;
             msg.style.display = 'block';
-            setTimeout(() => msg.style.display = 'none', 5000);
+            clearTimeout(messageTimer);
+            messageTimer = setTimeout(() => msg.style.display = 'none', 5000);
         }
 
         // API calls
@@ -984,9 +997,101 @@ contract Coin {
         async function apiSigned(endpoint, body) {
             body.gasPrice = gasPrice();
             const q = await api(endpoint, 'POST', Object.assign({}, body, { quote: true }));
-            if (q.error || !q.quote) return q;
+            if (q.error) {
+                transactionNotice('Transaction not sent', q.error, 'error');
+                return q;
+            }
+            if (!q.quote) {
+                if (q.txHash) trackTransaction(q.txHash, endpoint);
+                return q;
+            }
             if (!confirm('Fee: at most ' + q.fee + '. Sign and send?')) return { error: 'Not sent.' };
-            return api(endpoint, 'POST', body);
+            let res;
+            try {
+                res = await api(endpoint, 'POST', body);
+            } catch (e) {
+                res = {error: 'No submission result received. Check Pending before retrying. ' + e.message, resend: false};
+            }
+            if (res.error) {
+                const title = res.resend === false ? 'Submission status unknown' :
+                    res.resend === true ? 'Transaction rejected' : 'Transaction not sent';
+                transactionNotice(title, res.error, 'error');
+            } else if (res.txHash) {
+                trackTransaction(res.txHash, endpoint);
+            }
+            return res;
+        }
+
+        function transactionNotice(title, message, kind, hash) {
+            const card = document.createElement('section');
+            card.className = 'tx-notice alert-' + kind;
+            const heading = document.createElement('strong');
+            heading.textContent = title;
+            const dismiss = document.createElement('button');
+            dismiss.type = 'button';
+            dismiss.textContent = '×';
+            dismiss.setAttribute('aria-label', 'Dismiss notification');
+            dismiss.onclick = () => card.remove();
+            const text = document.createElement('p');
+            text.textContent = message;
+            card.append(heading, dismiss, text);
+            if (hash) {
+                const details = document.createElement('button');
+                details.className = 'tx-hash';
+                details.title = 'View transaction details';
+                details.textContent = hash;
+                details.onclick = () => {
+                    showTab('details');
+                    document.getElementById('searchQuery').value = hash;
+                    searchDetails();
+                };
+                card.appendChild(details);
+            }
+            document.getElementById('transactionNotices').prepend(card);
+            return card;
+        }
+
+        async function trackTransaction(hash, endpoint) {
+            const isDex = endpoint.startsWith('/api/dex/');
+            const pending = transactionNotice('Transaction submitted', 'Waiting for block inclusion.', 'warning', hash);
+            const finish = (title, text, kind) => {
+                pending.remove();
+                transactionNotice(title, text, kind, hash);
+            };
+            const deadline = Date.now() + 5 * 60 * 1000;
+            while (Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 5000));
+                try {
+                    const res = await api('/api/details?summary=1&hash=' + encodeURIComponent(hash));
+                    if (res.type !== 'transaction') continue;
+                    if (res.location === 'confirmed_db') {
+                        if (res.execution === 'failed') {
+                            finish(isDex ? 'DEX order skipped' : 'Contract execution failed',
+                                (res.reason || 'Execution failed') + '. The transaction fee was charged.', 'error');
+                        } else if (res.execution === 'completed') {
+                            finish('Transaction confirmed', 'Included in a block and executed successfully.', 'success');
+                        } else {
+                            if (isDex) {
+                                finish('Included in a block', 'This node did not report the DEX execution result.', 'warning');
+                            } else {
+                                finish('Transaction confirmed', 'The node confirmed inclusion in a block.', 'success');
+                            }
+                        }
+                        return;
+                    }
+                    if (res.location === 'cancelled' || res.location === 'expired') {
+                        finish('Transaction ' + res.location, 'The node marked this transaction as ' + res.location + '.', 'warning');
+                        return;
+                    }
+                    if (res.location === 'confirmed_db+escrow' || res.location === 'confirmed_db+multisig') {
+                        finish('Transaction held', res.location.endsWith('escrow') ? 'Included and waiting in escrow.' : 'Included and waiting for multisig approvals.', 'warning');
+                        return;
+                    }
+                } catch {
+                    // A missed RPC response leaves the outcome unknown.
+                }
+            }
+            finish('Confirmation pending', 'Check Details for the latest status before sending again.', 'warning');
         }
 
         // Load wallet
@@ -1753,6 +1858,9 @@ contract Coin {
                             }
                         }
                     } else {
+                        if (res.execution) {
+                            content += 'Execution: ' + res.execution + (res.reason ? ' — ' + res.reason : '') + '\n';
+                        }
                         if (res.location) {
                             content += 'Location: ' + res.location + '\n\n';
                         }
@@ -1968,8 +2076,8 @@ contract Coin {
         }
 
         async function callSmartContract() {
-            const address = document.getElementById('scAddress').value;
-            const inputData = document.getElementById('scInputData').value;
+            const address = document.getElementById('scAddress').value.trim().replace(/^0x/i, '');
+            const inputData = document.getElementById('scInputData').value.trim().replace(/^0x/i, '');
 
             if (!address) {
                 showMessage('Please enter contract address', 'error');
@@ -1991,17 +2099,26 @@ contract Coin {
         }
 
         function prepareContractTx() {
-            const address = document.getElementById('scAddress').value;
-            const inputData = document.getElementById('scInputData').value;
+            const address = document.getElementById('scAddress').value.trim().replace(/^0x/i, '');
+            const inputData = document.getElementById('scInputData').value.trim().replace(/^0x/i, '');
             if (!address || !inputData) {
                 showMessage('Please enter address and encode input data first', 'error');
                 return;
             }
+            reviewContractTransaction(address, inputData);
+        }
+
+        function reviewContractTransaction(address, data) {
             document.getElementById('recipientAddress').value = address;
             document.getElementById('sendAmount').value = '0';
-            document.getElementById('smartContractData').value = inputData;
+            document.getElementById('smartContractData').value = data;
+            document.getElementById('sendLockedAmount').value = '0';
+            document.getElementById('releasePerBlock').value = '0';
+            document.getElementById('delegatedAccountForLocking').value = '1';
+            document.getElementById('multiSigTxHash').value = '';
             showTab('send');
-            showMessage('Contract call prepared in Send tab');
+            document.getElementById('recipientAddress').focus();
+            showMessage(address === '0' ? 'Contract deployment ready for review.' : 'Contract interaction ready for review.');
         }
 
         async function compileContract() {
@@ -2011,38 +2128,45 @@ contract Coin {
                 return;
             }
 
+            const compile = document.getElementById('scCompile');
+            const deploy = document.getElementById('scDeploy');
+            const output = document.getElementById('scBytecode');
+            const status = document.getElementById('scCompileStatus');
+            compile.disabled = deploy.disabled = output.readOnly = true;
+            status.textContent = 'Compiling…';
+            output.value = '';
             try {
                 const res = await api('/api/smartcontract/compile', 'POST', { code });
-                if (res.error) {
-                    showMessage(res.error, 'error');
+                if (res.error) throw new Error(res.error);
+                if (!/^(?:[0-9a-f]{2})+$/i.test(res.bytecode || '')) {
+                    throw new Error('The compiler returned no deployable bytecode.');
+                }
+                if (document.getElementById('scSourceCode').value !== code) {
+                    status.textContent = 'Source changed during compilation. Compile again.';
                     return;
                 }
-                document.getElementById('scBytecode').value = res.bytecode || '';
+                output.value = res.bytecode;
                 if (res.abi) {
                     document.getElementById('scABI').value = res.abi;
                     parseABI();
                 }
-                if (res.warning) {
-                    showMessage('Compiled with warning: ' + res.warning, 'error');
-                } else {
-                    showMessage('Contract compiled successfully');
-                }
+                status.textContent = 'Compiled ' + (res.bytecode.length / 2) + ' bytes of creation bytecode.' +
+                    (res.warning ? ' ' + res.warning : '');
             } catch (e) {
-                showMessage('Compilation failed: ' + e.message, 'error');
+                status.textContent = 'Compilation failed: ' + e.message;
+            } finally {
+                compile.disabled = deploy.disabled = output.readOnly = false;
             }
         }
 
         function deployContract() {
-            const bytecode = document.getElementById('scBytecode').value.trim();
-            if (!bytecode) {
-                showMessage('No bytecode to deploy. Compile first or paste bytecode.', 'error');
+            const bytecode = document.getElementById('scBytecode').value.trim().replace(/^0x/i, '');
+            if (!/^(?:[0-9a-f]{2})+$/i.test(bytecode)) {
+                showMessage('Compile the contract or paste creation bytecode as complete hex bytes.', 'error');
+                document.getElementById('scBytecode').focus();
                 return;
             }
-            document.getElementById('recipientAddress').value = '0';
-            document.getElementById('sendAmount').value = '0';
-            document.getElementById('smartContractData').value = bytecode;
-            showTab('send');
-            showMessage('Deploy prepared in Send tab - click Send Transaction to deploy');
+            reviewContractTransaction('0', bytecode);
         }
 
         // DEX functions
@@ -2050,6 +2174,8 @@ contract Coin {
             try {
                 const res = await api('/api/dex/tokens');
                 const select = document.getElementById('dexTokenSelect');
+                if (res.error) throw new Error(res.error);
+                const previous = select.value;
                 select.innerHTML = '<option value="">-- Select Token --</option>';
                 if (res.tokens) {
                     for (const [addr, info] of Object.entries(res.tokens)) {
@@ -2060,7 +2186,9 @@ contract Coin {
                         select.appendChild(opt);
                     }
                 }
-                showMessage('Tokens refreshed');
+                select.value = previous;
+                if (!select.value) select.selectedIndex = 0;
+                updateDexToken();
             } catch (e) {
                 showMessage('Failed to refresh tokens: ' + e.message, 'error');
             }
@@ -2079,24 +2207,46 @@ contract Coin {
             });
         }
 
+        let dexRequest = 0;
+        let dexRefreshTimer;
         async function updateDexToken() {
+            clearTimeout(dexRefreshTimer);
+            const request = ++dexRequest;
             const tokenAddr = document.getElementById('dexTokenSelect').value;
-            if (!tokenAddr) return;
-
+            const price = document.getElementById('dexSpotPrice');
+            const holdings = document.getElementById('dexHoldings');
+            const pool = document.getElementById('dexPoolInfo');
+            if (price.dataset.token !== tokenAddr) {
+                price.dataset.token = tokenAddr;
+                price.textContent = tokenAddr ? 'Loading…' : 'Select a token';
+                holdings.textContent = pool.textContent = '';
+            }
+            if (!tokenAddr || document.hidden || !document.getElementById('panel-dex').classList.contains('active')) return;
             try {
                 const res = await api('/api/dex/info?token=' + encodeURIComponent(tokenAddr));
+                if (request !== dexRequest) return;
                 if (res.error) throw new Error(res.error);
+                price.textContent = res.spotPriceLine || 'Price unavailable';
                 if (res.holdings) {
-                    document.getElementById('dexHoldings').textContent = [res.holdings.shareLine, res.holdings.tokenBalanceError || (res.holdings.tokenBalance === undefined ? '' : 'Token balance: ' + res.holdings.tokenBalance), res.addLiquidityNote, res.firstDepositNote].filter(Boolean).join(' · ');
+                    holdings.textContent = [res.holdings.shareLine, res.holdings.tokenBalanceError || (res.holdings.tokenBalance === undefined ? '' : 'Token balance: ' + res.holdings.tokenBalance), res.addLiquidityNote, res.firstDepositNote].filter(Boolean).join(' · ');
                 }
                 if (res.pool) {
-                    document.getElementById('dexPoolInfo').innerHTML = '<pre>' + JSON.stringify(res.pool, null, 2) + '</pre>';
+                    const pre = document.createElement('pre');
+                    pre.textContent = JSON.stringify(res.pool, null, 2);
+                    pool.replaceChildren(pre);
                 }
             } catch (e) {
-                document.getElementById('dexHoldings').textContent = e.message;
-                document.getElementById('dexPoolInfo').textContent = '';
+                if (request !== dexRequest) return;
+                price.textContent = 'Price unavailable';
+                holdings.textContent = e.message;
+                pool.textContent = '';
+            } finally {
+                if (request === dexRequest) dexRefreshTimer = setTimeout(updateDexToken, 10000);
             }
         }
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && document.getElementById('panel-dex').classList.contains('active')) updateDexToken();
+        });
 
         async function liquidityShares(token, text) {
     const value = text.trim();
@@ -2107,11 +2257,18 @@ contract Coin {
     if (burn === 0n) throw new Error('That percentage rounds to zero shares.');
     return burn.toString();
 }
-function setLiquidityInputs(op) {
-            const withdrawing = op === 'withdrawShares';
-            document.getElementById('dex-share-fields').hidden = !withdrawing;
-            for (const id of ['dexTokenAmount', 'dexQwdAmount']) document.getElementById(id).disabled = withdrawing;
+        function setDexOperation(operation) {
+            for (const element of document.querySelectorAll('[data-dex-modes]')) {
+                element.hidden = !element.dataset.dexModes.split(' ').includes(operation);
+            }
+            document.querySelector('label[for="dexTokenAmount"]').textContent =
+                operation === 'trade' ? 'Token amount' : 'Token amount (maximum for adding liquidity)';
         }
+
+        window.addEventListener('pageshow', () => {
+            setDexOperation(document.querySelector('input[name="dexOperation"]:checked').value);
+        });
+
         async function executeDexOperation() {
             const tokenAddr = document.getElementById('dexTokenSelect').value;
             const operation = document.querySelector('input[name="dexOperation"]:checked').value;
@@ -2127,20 +2284,13 @@ function setLiquidityInputs(op) {
                 const args = operation === 'withdrawShares'
                     ? { shares: await liquidityShares(tokenAddr, document.getElementById('dex-shares').value) }
                     : { tokenAmount, qwdAmount };
-                const res = await apiSigned('/api/dex/execute', { tokenAddress: tokenAddr, operation, ...args });
-                if (res.error) {
-                    showMessage(res.error, 'error');
-                } else {
-                    showMessage(res.message || 'DEX operation completed! Hash: ' + res.txHash);
-                }
+                await apiSigned('/api/dex/execute', { tokenAddress: tokenAddr, operation, ...args });
             } catch (e) {
                 showMessage('DEX operation failed: ' + e.message, 'error');
             }
         }
 
         async function buyToken() {
-            document.querySelector('input[name="dexOperation"][value="trade"]').checked = true;
-            setLiquidityInputs('trade');
             const tokenAddr = document.getElementById('dexTokenSelect').value;
             const tokenAmount = document.getElementById('dexTokenAmount').value.trim();
 
@@ -2150,25 +2300,18 @@ function setLiquidityInputs(op) {
             }
 
             try {
-                const res = await apiSigned('/api/dex/trade', {
+                await apiSigned('/api/dex/trade', {
                     tokenAddress: tokenAddr,
                     action: 'buy',
                     amount: tokenAmount,
                     limit: document.getElementById('dexLimit').value.trim()
                 });
-                if (res.error) {
-                    showMessage(res.error, 'error');
-                } else {
-                    showMessage('Buy order sent! Hash: ' + res.txHash);
-                }
             } catch (e) {
                 showMessage('Buy failed: ' + e.message, 'error');
             }
         }
 
         async function sellToken() {
-            document.querySelector('input[name="dexOperation"][value="trade"]').checked = true;
-            setLiquidityInputs('trade');
             const tokenAddr = document.getElementById('dexTokenSelect').value;
             const tokenAmount = document.getElementById('dexTokenAmount').value.trim();
 
@@ -2178,17 +2321,12 @@ function setLiquidityInputs(op) {
             }
 
             try {
-                const res = await apiSigned('/api/dex/trade', {
+                await apiSigned('/api/dex/trade', {
                     tokenAddress: tokenAddr,
                     action: 'sell',
                     amount: tokenAmount,
                     limit: document.getElementById('dexLimit').value.trim()
                 });
-                if (res.error) {
-                    showMessage(res.error, 'error');
-                } else {
-                    showMessage('Sell order sent! Hash: ' + res.txHash);
-                }
             } catch (e) {
                 showMessage('Sell failed: ' + e.message, 'error');
             }

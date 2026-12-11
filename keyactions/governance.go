@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -358,6 +359,24 @@ func displayUnits(value int64, decimals uint8) string {
 
 func RewardsLine(settled, accrued int64) string {
 	return fmt.Sprintf("Rewards: %s QWD settled + %s QWD accrued = %s QWD withdrawable", displayUnits(settled, 8), displayUnits(accrued, 8), displayUnits(settled+accrued, 8))
+}
+
+// PoolSpotPriceLine displays the node's reserve price in QWD per whole token.
+func PoolSpotPriceLine(view account.DexView, symbol string) string {
+	if view.CoinPool == 0 || view.TokenPool == 0 {
+		return "No liquidity"
+	}
+	if symbol == "" {
+		symbol = "token"
+	}
+	price := displayUnits(view.SpotPrice, common.Decimals)
+	switch view.SpotPrice {
+	case 0:
+		price = "< " + displayUnits(1, common.Decimals)
+	case math.MaxInt64:
+		price = "≥ " + price
+	}
+	return price + " QWD / " + symbol
 }
 
 // PoolShareLine receives the quoted value of the provider's shares in both assets.

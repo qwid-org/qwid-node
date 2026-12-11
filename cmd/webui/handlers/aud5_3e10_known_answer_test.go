@@ -14,13 +14,13 @@ import (
 )
 
 // encrReplyOf is the node's ENCR answer naming primary and spare.
-func encrReplyOf(t *testing.T, primary, spare string, sparePaused bool) []byte {
+func encrReplyOf(t *testing.T, primary, spare string, primaryPaused, sparePaused bool) []byte {
 	t.Helper()
 	var out []byte
 	for _, s := range []struct {
 		name   string
 		paused bool
-	}{{primary, false}, {spare, sparePaused}} {
+	}{{primary, primaryPaused}, {spare, sparePaused}} {
 		c, err := oqs.GenerateEncConfig(s.name)
 		if err != nil {
 			t.Skipf("liboqs has no %s: %v", s.name, err)
@@ -61,7 +61,7 @@ func TestKnownAnswerFailureRefusesSigningKeepsViews(t *testing.T) {
 	}
 	w.Account1 = acc
 
-	reply := encrReplyOf(t, "Falcon-padded-1024", failing, true)
+	reply := encrReplyOf(t, "Falcon-padded-1024", failing, false, true)
 	stop := make(chan struct{})
 	go func() {
 		for {
@@ -119,7 +119,7 @@ func TestLoadWalletAnswersKnownAnswerRefusal(t *testing.T) {
 	oqs.ResetKnownAnswersForTest()
 	t.Cleanup(oqs.ResetKnownAnswersForTest)
 	t.Cleanup(oqs.FailKnownAnswerForTest("ML-DSA-44"))
-	reply := encrReplyOf(t, "Falcon-padded-1024", "ML-DSA-44", true)
+	reply := encrReplyOf(t, "Falcon-padded-1024", "ML-DSA-44", false, true)
 	stop := make(chan struct{})
 	go func() {
 		for {

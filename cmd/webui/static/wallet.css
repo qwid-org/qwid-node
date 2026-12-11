@@ -52,3 +52,14 @@ pre { overflow: auto }
   .card div[style*="display:flex"] { flex-wrap: wrap }
   .header-brand { flex-wrap: wrap }
 }
+.sc-build { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,350px),1fr)); gap: 1rem; margin-bottom: 1rem }
+.sc-build .card { margin: 0 }
+.sc-build textarea { font: .85rem/1.45 monospace }
+.sc-note { color: var(--quiet); font-size: .88rem; white-space: pre-wrap }
+.sc-note:empty { display: none }
+#transactionNotices { position: fixed; right: 1rem; bottom: 1rem; z-index: 25; width: min(25rem,calc(100% - 2rem)); max-height: 48vh; overflow-y: auto }
+.tx-notice { margin-top: .5rem; border: 1px solid currentColor; border-radius: .65rem; padding: .8rem 1rem; overflow-wrap: anywhere }
+.tx-notice > strong { display: inline-block; max-width: 85% }
+.tx-notice > button:first-of-type { float: right; padding: 0 .45rem }
+.tx-notice p { margin: .35rem 0 }
+.tx-hash { display: block; padding: 0; border: 0; text-align: left; background: transparent; color: inherit; text-decoration: underline; font: .78rem/1.4 monospace; overflow-wrap: anywhere }

@@ -1276,11 +1276,14 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Failed to parse transaction", http.StatusInternalServerError)
 			return
 		}
-		jsonResponse(w, map[string]interface{}{
-			"type":     "transaction",
-			"data":     tx.GetString(),
-			"location": location,
-		})
+		result := map[string]string{"type": "transaction", "location": location}
+		if location == "confirmed_db" {
+			result["execution"], result["reason"] = tx.ExecutionResult()
+		}
+		if r.URL.Query().Get("summary") != "1" {
+			result["data"] = tx.GetString()
+		}
+		jsonResponse(w, result)
 	case "AC":
 		var acc account.Account
 		if err := acc.ReadReply(reply[2:]); err != nil {
@@ -2248,8 +2251,9 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 
 	resp := map[string]interface{}{
 		"addLiquidityNote": keyactions.AddLiquidityNote, "firstDepositNote": keyactions.FirstDepositNote,
-		"pool":     poolInfo,
-		"holdings": holdings,
+		"spotPriceLine": keyactions.PoolSpotPriceLine(dexAcc, symbol),
+		"pool":          poolInfo,
+		"holdings":      holdings,
 	}
 	if decErr == nil {
 		resp["tokenDecimals"] = decimals
@@ -2257,6 +2261,40 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 		resp["tokenError"] = decErr.Error()
 	}
 	jsonResponse(w, resp)
+}
+
+// dexSigningKey chooses the slot from the node for both the fee quote and
+// the signed order. A spare commitment permits spending with the primary
+// even when the spare public key has never been published.
+func dexSigningKey(w http.ResponseWriter, wl *wallet.Wallet) (bool, bool) {
+	first, second, err := SetCurrentEncryptions()
+	if err != nil {
+		jsonError(w, "Cannot read the node's signing schemes: "+err.Error(), http.StatusServiceUnavailable)
+		return false, false
+	}
+	primary := !common.IsPaused()
+	scheme, key := first, wl.Account1.Address
+	if !primary {
+		if common.IsPaused2() {
+			jsonError(w, "Both signing schemes are paused.", http.StatusBadRequest)
+			return false, false
+		}
+		scheme, key = second, wl.Account2.Address
+	}
+	if wl.GetSigName(primary) != scheme {
+		jsonError(w, "The signing scheme has changed. Reload the wallet before placing a DEX order.", http.StatusConflict)
+		return false, false
+	}
+	keys, err := nodeKeys(wl)
+	if err != nil {
+		jsonError(w, "Cannot check this wallet's registered keys: "+err.Error(), http.StatusServiceUnavailable)
+		return false, false
+	}
+	if !keys.HasKey(key.ByteValue, primary) || !keys.HasSpareCover() {
+		jsonError(w, "DEX order requires a registered active signing key and a registered or committed spare. Open Send → Register Key to check this wallet.", http.StatusBadRequest)
+		return false, false
+	}
+	return primary, true
 }
 
 func ExecuteDex(w http.ResponseWriter, r *http.Request) {
@@ -2275,14 +2313,13 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		GasPrice             string             `json:"gasPrice"`
-		Quote                bool               `json:"quote"`
-		TokenAddress         string             `json:"tokenAddress"`
-		Operation            string             `json:"operation"`
-		Shares               json.Number        `json:"shares"`
-		TokenAmount          common.DecimalText `json:"tokenAmount"`
-		QwdAmount            common.DecimalText `json:"qwdAmount"`
-		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
+		GasPrice     string             `json:"gasPrice"`
+		Quote        bool               `json:"quote"`
+		TokenAddress string             `json:"tokenAddress"`
+		Operation    string             `json:"operation"`
+		Shares       json.Number        `json:"shares"`
+		TokenAmount  common.DecimalText `json:"tokenAmount"`
+		QwdAmount    common.DecimalText `json:"qwdAmount"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -2349,8 +2386,10 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sender := common.Address{}
-	sender.Init(append([]byte{0}, wl.MainAddress.GetBytes()...))
+	signPrimary, ok := dexSigningKey(w, wl)
+	if !ok {
+		return
+	}
 
 	ar := common.GetDelegatedAccountAddress(int16(512 + operation))
 	txd := transactionsDefinition.TxData{
@@ -2364,8 +2403,8 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	par := transactionsDefinition.TxParam{
-		ChainID:     int16(23),
-		Sender:      sender,
+		ChainID:     common.GetChainID(),
+		Sender:      wl.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),
 	}
@@ -2408,7 +2447,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, keyactions.Quote(tx))
 		return
 	}
-	if err := tx.SignTx(wl, req.UsePrimaryEncryption); err != nil {
+	if err := tx.SignTx(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -2428,7 +2467,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]string{
 		"success": "true",
 		"txHash":  tx.Hash.GetHex(),
-		"message": "DEX operation completed",
+		"message": "DEX order submitted",
 	})
 }
 
@@ -2448,12 +2487,11 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		GasPrice             string             `json:"gasPrice"`
-		Quote                bool               `json:"quote"`
-		TokenAddress         string             `json:"tokenAddress"`
-		Action               string             `json:"action"` // buy or sell
-		Amount               common.DecimalText `json:"amount"`
-		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
+		GasPrice     string             `json:"gasPrice"`
+		Quote        bool               `json:"quote"`
+		TokenAddress string             `json:"tokenAddress"`
+		Action       string             `json:"action"` // buy or sell
+		Amount       common.DecimalText `json:"amount"`
 		// Limit (QWD, optional, S7-07): most to pay for a buy, least to
 		// receive for a sell. The order is not executed beyond it.
 		Limit common.DecimalText `json:"limit"`
@@ -2503,8 +2541,10 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sender := common.Address{}
-	sender.Init(append([]byte{0}, wl.MainAddress.GetBytes()...))
+	signPrimary, ok := dexSigningKey(w, wl)
+	if !ok {
+		return
+	}
 
 	ar := common.GetDelegatedAccountAddress(int16(512 + operation))
 	txd := transactionsDefinition.TxData{
@@ -2518,8 +2558,8 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	par := transactionsDefinition.TxParam{
-		ChainID:     int16(23),
-		Sender:      sender,
+		ChainID:     common.GetChainID(),
+		Sender:      wl.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),
 	}
@@ -2556,7 +2596,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, keyactions.Quote(tx))
 		return
 	}
-	if err := tx.SignTx(wl, req.UsePrimaryEncryption); err != nil {
+	if err := tx.SignTx(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -2576,7 +2616,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]string{
 		"success": "true",
 		"txHash":  tx.Hash.GetHex(),
-		"message": fmt.Sprintf("%s order completed", req.Action),
+		"message": fmt.Sprintf("%s order submitted", req.Action),
 	})
 }
 

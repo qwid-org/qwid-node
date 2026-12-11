@@ -21,7 +21,7 @@ func TestDexInfoShowsTokenPoolInTokenDecimals(t *testing.T) {
 	tokenDisplayFunc = func(*wallet.Wallet, common.Address) (uint8, string, error) { return 2, "TEST", nil }
 	t.Cleanup(func() { tokenDisplayFunc = savedDec })
 
-	dex := account.DexView{TokenPool: 12345, CoinPool: 300000000}
+	dex := account.DexView{TokenPool: 12345, CoinPool: 300000000, SpotPrice: 300000000 * 100 / 12345}
 	stop := make(chan struct{})
 	go func() {
 		for {
@@ -42,10 +42,14 @@ func TestDexInfoShowsTokenPoolInTokenDecimals(t *testing.T) {
 		Holdings struct {
 			ShareLine string `json:"shareLine"`
 		} `json:"holdings"`
-		TokenDecimals uint8 `json:"tokenDecimals"`
+		TokenDecimals uint8  `json:"tokenDecimals"`
+		SpotPriceLine string `json:"spotPriceLine"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("bad response %s: %v", rec.Body.String(), err)
+	}
+	if resp.SpotPriceLine != "0.02430133 QWD / TEST" {
+		t.Fatalf("unexpected pool price %q", resp.SpotPriceLine)
 	}
 	if !strings.Contains(resp.Holdings.ShareLine, " TEST now") {
 		t.Fatalf("share valuation omitted the registered symbol: %q", resp.Holdings.ShareLine)
@@ -128,10 +132,14 @@ func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
 }
 
 func TestWebUIWithdrawBuildsOperation5(t *testing.T) {
-	const body = `{"operation":"withdrawShares","shares":"9007199254740993","tokenAddress":"00000000000000000000000000000000000000aa","usePrimaryEncryption":true}`
+	const body = `{"operation":"withdrawShares","shares":"9007199254740993","tokenAddress":"00000000000000000000000000000000000000aa"}`
 	wl := identityTestWallet(t)
 	useWallet(t, wl)
-	node := startKeyNodeStub(t, "{}")
+	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), wl.Account2.Address.GetBytes(), nil))
+	reply := encrReplyOf(t, common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+	node.mu.Lock()
+	node.encr = reply
+	node.mu.Unlock()
 	rec := call(ExecuteDex, "POST", "/api/dex/execute", body)
 	if rec.Code != 200 {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
@@ -143,5 +151,55 @@ func TestWebUIWithdrawBuildsOperation5(t *testing.T) {
 	tx := sent[0]
 	if tx.TxData.Recipient != common.GetDelegatedAccountAddress(517) || tx.TxData.Amount != 0 || len(tx.TxData.OptData) != 8 || common.GetInt64FromByte(tx.TxData.OptData) != 9007199254740993 {
 		t.Fatalf("wrong withdrawal fields %+v", tx.TxData)
+	}
+}
+
+func TestDexSignsWithLiveKey(t *testing.T) {
+	wl := identityTestWallet(t)
+	useWallet(t, wl)
+	prevPrimary, prevSecondary := common.IsPaused(), common.IsPaused2()
+	defer common.SetIsPaused(prevPrimary, true)
+	defer common.SetIsPaused(prevSecondary, false)
+	saved := tokenDisplayFunc
+	tokenDisplayFunc = func(*wallet.Wallet, common.Address) (uint8, string, error) { return 2, "TEST", nil }
+	defer func() { tokenDisplayFunc = saved }()
+	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), wl.Account2.Address.GetBytes(), nil))
+	for _, primary := range []bool{true, false} {
+		reply := encrReplyOf(t, common.SigName(), common.SigName2(), !primary, primary)
+		node.mu.Lock()
+		node.encr = reply
+		if primary {
+			node.puba = pubaWith(wl.Account1.Address.GetBytes(), nil, wl.Account2.Address.GetBytes())
+		} else {
+			node.puba = pubaWith(wl.Account1.Address.GetBytes(), wl.Account2.Address.GetBytes(), nil)
+		}
+		node.mu.Unlock()
+		for _, order := range []struct {
+			path, body string
+			handler    http.HandlerFunc
+		}{
+			{"/api/dex/execute", `{"operation":"addLiquidity","qwdAmount":"1","tokenAmount":"2","tokenAddress":"00000000000000000000000000000000000000aa"}`, ExecuteDex},
+			{"/api/dex/trade", `{"action":"buy","amount":"2","tokenAddress":"00000000000000000000000000000000000000aa"}`, TradeDex},
+		} {
+			before := len(node.sent())
+			rec := call(order.handler, "POST", order.path, order.body)
+			sent := node.sent()
+			if rec.Code != 200 || len(sent) != before+1 {
+				t.Fatalf("%s: %d %s", order.path, rec.Code, rec.Body.String())
+			}
+			tx := sent[before]
+			hash := tx.Hash
+			if err := tx.CalcHashAndSet(); err != nil || tx.Hash != hash {
+				t.Fatal("wire transaction hash mismatch")
+			}
+			msg, err := common.SigningMessage(common.KindTx, hash.GetBytes())
+			pk := wl.Account1.PublicKey
+			if !primary {
+				pk = wl.Account2.PublicKey
+			}
+			if err != nil || !wallet.Verify(msg, tx.Signature.GetBytes(), pk.GetBytes(), common.SigName(), common.SigName2(), !primary, primary) {
+				t.Fatalf("%s: signature did not verify with the live key (primary=%v)", order.path, primary)
+			}
+		}
 	}
 }

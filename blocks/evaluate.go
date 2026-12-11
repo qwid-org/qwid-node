@@ -410,6 +410,16 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 			}
 		}
 
+		// A rewind can supply a locally archived body from the previous branch.
+		// Clear its outcome before an early exit (e.g. escrow on this branch).
+		if status, _ := t.ExecutionResult(); status != "" {
+			t.OutputLogs = nil
+			if err := t.StoreToDBPoolTx(poolprefix); err != nil {
+				loggerMain.GetLogger().Println(err)
+				return false, logs, addresses, optDatas, rets
+			}
+		}
+
 		if !account.SenderKnown(t.TxParam.Sender.ByteValue, 0) {
 			loggerMain.GetLogger().Println("no account exist with this address")
 			continue
@@ -451,25 +461,25 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 				// invalidate every block that carried it, while it stayed in
 				// the pool to poison the next one.
 				loggerMain.GetLogger().Println("DEX order skipped:", err)
-				continue
 			}
-			// transfering tokens
-			l, _, _, _, err := EvaluateSCDex(t.ContractAddress, fill.from, fill.data, t, bl)
-			if err != nil {
-				loggerMain.GetLogger().Println(err)
-				if isEVMExecutionError(err) {
-					// The token's transfer failed and the EVM reverted it;
-					// no coins have moved. Skip the order like above.
-					continue
+			var trace string
+			if err == nil {
+				trace, _, _, _, err = EvaluateSCDex(t.ContractAddress, fill.from, fill.data, t, bl)
+				if err != nil {
+					loggerMain.GetLogger().Println(err)
+					if !isEVMExecutionError(err) {
+						dropBadTransaction(t, bl, err)
+						return false, logs, map[[common.HashLength]byte]common.Address{}, map[[common.AddressLength]byte][]byte{}, map[[common.HashLength]byte][]byte{}
+					}
 				}
-				dropBadTransaction(t, bl, err)
+			}
+			t.RecordExecution(trace, err)
+			if storeErr := t.StoreToDBPoolTx(poolprefix); storeErr != nil {
+				loggerMain.GetLogger().Println(storeErr)
 				return false, logs, map[[common.HashLength]byte]common.Address{}, map[[common.AddressLength]byte][]byte{}, map[[common.HashLength]byte][]byte{}
 			}
-			t.OutputLogs = []byte(l)
-			err = t.StoreToDBPoolTx(poolprefix)
 			if err != nil {
-				loggerMain.GetLogger().Println(err)
-				return false, logs, map[[common.HashLength]byte]common.Address{}, map[[common.AddressLength]byte][]byte{}, map[[common.HashLength]byte][]byte{}
+				continue // fee charged; reserves, shares and balances stay put
 			}
 			aa := [common.AddressLength]byte{}
 			da := [common.AddressLength]byte{}
@@ -541,7 +551,7 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 				// transfer and storage writes. Include the tx (ProcessTransaction
 				// charges its size-based fee; value stays with the sender), record
 				// it as failed, register NO contract, and do NOT reject the block.
-				t.OutputLogs = []byte(l)
+				t.RecordExecution(l, err)
 				if serr := t.StoreToDBPoolTx(poolprefix); serr != nil {
 					loggerMain.GetLogger().Println(serr)
 					return false, logs, map[[common.HashLength]byte]common.Address{}, map[[common.AddressLength]byte][]byte{}, map[[common.HashLength]byte][]byte{}
@@ -560,9 +570,7 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 		//TODO we should refund left gas
 		//t.GasUsage -= int64(leftOverGas)
 		t.ContractAddress = address
-		outputLogs := []byte(l)
-
-		t.OutputLogs = outputLogs[:]
+		t.RecordExecution(l, nil)
 		err = t.StoreToDBPoolTx(poolprefix)
 		if err != nil {
 			loggerMain.GetLogger().Println(err)

@@ -197,6 +197,27 @@ func (mt *Transaction) GetHash() common.Hash {
 	return mt.Hash
 }
 
+// RecordExecution stores the local execution result with the unsigned trace.
+func (tx *Transaction) RecordExecution(trace string, failure error) {
+	header := "QWID execution: completed"
+	if failure != nil {
+		header = "QWID execution: failed: " + failure.Error()
+	}
+	tx.OutputLogs = []byte(header + "\n" + trace)
+}
+
+// ExecutionResult leaves older bodies without a recorded outcome undecided.
+func (tx *Transaction) ExecutionResult() (status, reason string) {
+	header, _, _ := bytes.Cut(tx.OutputLogs, []byte("\n"))
+	if bytes.Equal(header, []byte("QWID execution: completed")) {
+		return "completed", ""
+	}
+	if reason, ok := bytes.CutPrefix(header, []byte("QWID execution: failed: ")); ok {
+		return "failed", string(reason)
+	}
+	return "", ""
+}
+
 func (tx *Transaction) GetString() string {
 	t := "Common parameters:\n" + tx.TxParam.GetString() + "\n"
 	t += "Data:\n" + tx.TxData.GetString() + "\n"
