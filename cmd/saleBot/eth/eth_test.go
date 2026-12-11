@@ -13,6 +13,23 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient/simulated"
 )
 
+// adjustTime moves the simulated chain's clock by d. go-ethereum's
+// SimulatedBeacon refuses while its pool still lists a transaction, and the
+// pool drops a mined one asynchronously after Commit: retry that one refusal
+// for up to 5 s, fail at once on any other error.
+func adjustTime(t *testing.T, b *simulated.Backend, d time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		err := b.AdjustTime(d)
+		if err == nil {
+			return
+		}
+		if err.Error() != "could not adjust time on non-empty block" || time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+	}
+}
+
 // minedClient mines a block after every transaction, so WaitMined returns.
 type minedClient struct {
 	simulated.Client
@@ -130,9 +147,7 @@ func TestContractAgainstSimulatedChain(t *testing.T) {
 	if err := c.Accept(1, [32]byte{1}); err == nil {
 		t.Fatal("accepted during withdrawal window")
 	}
-	if err := b.AdjustTime(14 * 24 * time.Hour); err != nil {
-		t.Fatal(err)
-	}
+	adjustTime(t, b, 14*24*time.Hour)
 	if err := c.Accept(1, [32]byte{1}); err != nil {
 		t.Fatal(err)
 	}
