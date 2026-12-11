@@ -136,15 +136,13 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	// R2-WEB-01: an address held by a sign-up nobody confirmed, of any age,
 	// is released only by its mailbox: this registration creates nothing and
 	// mails that mailbox a link that discards the earlier sign-up.
+	// (c): its reply is the new account's, word for word; only the mail says
+	// which of the two happened.
 	if name, held := Users.EmailHolder(email); held != nil && unconfirmedSignup(held) {
-		msg := "This address has an earlier sign-up that was never confirmed. We sent a link to " + email +
-			": open it to discard that sign-up, then register again."
 		if err := sendReleaseMail(name, held.Email, held.CreatedAt, email); err != nil {
 			logger.GetLogger().Println("register: release mail for", name, "not sent:", err)
-			msg = "This address has an earlier sign-up that was never confirmed, and the mail that releases it " +
-				"could not be sent now. Try again later."
 		}
-		JsonResponse(w, map[string]interface{}{"success": true, "message": msg})
+		registrationReply(w, email)
 		return
 	}
 
@@ -232,25 +230,27 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	// The welcome QWD waits for the confirmed address: mail the link. A mail
 	// that cannot go out does not fail the registration - the user can ask
 	// for a new link after logging in.
-	mailNote := "We sent a confirmation link to " + email + ". Confirm your address to receive " +
-		fmt.Sprint(welcomeAmountQWD) + " test QWD."
 	if err := sendVerificationMail(username, email, true); err != nil {
 		logger.GetLogger().Println("register: verification mail for", username, "not sent:", err)
-		mailNote = "The confirmation mail could not be sent now; log in and use \"Resend confirmation\" to receive " +
-			fmt.Sprint(welcomeAmountQWD) + " test QWD."
 	}
+	registrationReply(w, email)
+}
 
-	// No recovery phrase here either: the phrase must never cross HTTP (design
-	// decision 3), so website wallets are generated with random keys. Say so,
-	// rather than letting the README's "new wallets are created from a 24-word
-	// recovery phrase" be read as covering this flow.
+// registrationReply is the one answer of a registration that went through
+// (c): a new account and an address held by an unconfirmed earlier sign-up
+// get the same text, whether its mail went out or not - the mail tells the
+// mailbox which happened. No recovery phrase either: the phrase must never
+// cross HTTP (design decision 3), so website wallets are generated with
+// random keys. Say so, rather than letting the README's "new wallets are
+// created from a 24-word recovery phrase" be read as covering this flow.
+func registrationReply(w http.ResponseWriter, email string) {
 	JsonResponse(w, map[string]interface{}{
 		"success":  true,
-		"address":  address,
 		"mnemonic": false,
-		"message": "Account created successfully. " + mailNote + " Please login. NOTE: this wallet has NO 24-word recovery phrase — " +
-			"recovery phrases are never sent over the network. Your password and this site's encrypted wallet file " +
-			"are the only way to reach these funds.",
+		"message": "We sent a mail to " + email + ": follow it to finish. If none arrives within a few minutes, " +
+			"log in and use \"Resend confirmation\", or register again later. NOTE: website wallets have NO 24-word " +
+			"recovery phrase — recovery phrases are never sent over the network. Your password and this site's " +
+			"encrypted wallet file are the only way to reach their funds.",
 	})
 }
 

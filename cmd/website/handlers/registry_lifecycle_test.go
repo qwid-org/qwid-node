@@ -72,7 +72,7 @@ func TestResearchR2Web01_ResentLinkLosesToNewcomer(t *testing.T) {
 	fresh := confirm[len(confirm)-1]
 
 	rr := postRegister(t, `{"email":"`+addr+`","password":"newcomer-pw-22"}`)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "We sent a link") {
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "We sent a mail to") {
 		t.Fatalf("newcomer registration: %d %s", rr.Code, rr.Body.String())
 	}
 	if _, rel := mailedTokens(env, addr); len(rel) != 1 {
