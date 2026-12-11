@@ -341,9 +341,7 @@ func TestAttestedOrderWindows(t *testing.T) {
 		if err != nil || head.Time >= created+offset {
 			t.Fatalf("head %v at %d already past %d: %v", head, head.Time, created+offset, err)
 		}
-		if err := c.b.AdjustTime(time.Duration(created+offset-head.Time) * time.Second); err != nil {
-			t.Fatal(err)
-		}
+		adjustTime(t, c.b, time.Duration(created+offset-head.Time)*time.Second)
 		for i := 0; i < 40; i++ { // finalized
 			c.b.Commit()
 		}

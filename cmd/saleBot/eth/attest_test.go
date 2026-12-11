@@ -63,9 +63,7 @@ func TestAttestedOrderAndApprove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.b.AdjustTime(time.Duration(p.CreatedAt+WithdrawalPeriodSeconds-head.Time) * time.Second); err != nil {
-		t.Fatal(err)
-	}
+	adjustTime(t, c.b, time.Duration(p.CreatedAt+WithdrawalPeriodSeconds-head.Time)*time.Second)
 	tx, err = c.sale.AcceptWithIntent(c.owner, big.NewInt(1), [32]byte{7})
 	c.mined(t, tx, err)
 	if _, err := order(); err == nil {
