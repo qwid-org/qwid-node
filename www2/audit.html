@@ -261,7 +261,7 @@ a:hover{text-decoration:underline}
 <main class="page-body">
 <div class="md-content" id="content">
 <h2>Remediation Status — Comprehensive Re-Audit (July 2026)</h2>
-<p>A full line-by-line re-audit of the codebase (284 Go files, 45 packages) enumerated <strong>158 findings</strong> across every layer and severity. The July 13, 2026 status below lists each as remediated and <strong>re-verified against the source</strong>. <strong>Corrected December 2026:</strong> six entries listed fixed are only partly fixed (NP-C6, AC-H3, CW-C4, CW-H2, CW-H6, NP-M5), and open findings are not zero. Known limits are documented in the repository (<a href="https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md" rel="noopener" target="_blank">CLAUDE.md</a>). This page also corrects the signature schemes (the defaults are Falcon-padded-512 and MAYO-2; a chain vote can replace either), their sizes, how keys are registered, the consensus description (no proof-of-work or proof-of-authority part), scheme voting, the gas limits, and the finality claims below.</p>
+<p>A full line-by-line re-audit of the codebase (284 Go files, 45 packages) enumerated <strong>158 findings</strong> across every layer and severity. The July 13, 2026 status below lists each as remediated and <strong>re-verified against the source</strong>. <strong>Corrected December 2026:</strong> six entries listed fixed are only partly fixed (NP-C6, AC-H3, CW-C4, CW-H2, CW-H6, NP-M5), and open findings are not zero. Known limits are documented in the repository (<a href="https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md" rel="noopener" target="_blank">CLAUDE.md</a>). This page also corrects the signature schemes (the defaults are Falcon-padded-512 and MAYO-2; a chain vote can replace either), their sizes, how keys are registered, the consensus description (no proof-of-work or proof-of-authority part, no slashing), the difficulty adjustment, scheme voting, the gas limits, and the finality claims below.</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -493,14 +493,13 @@ address = Blake2b(publicKey)
 <h4>Part 2: Delegated Proof-of-Stake (Validator Selection)</h4>
 <pre><code>Staked validators (min 1M QWD) selected to propose blocks
 - Only staked validators can create valid blocks
-- Stake is collateral for honesty
+- Stake makes an account eligible; it is never slashed
 - Unstaking takes 36 blocks (~6 minutes)
 </code></pre>
 <p><strong>Why It Works:</strong></p>
 <ul>
 <li>Validator has financial incentive to stay honest</li>
-<li>Slash penalties discourage attacks</li>
-<li><strong>WAIT: QWID has NO SLASHING</strong> (intentional design)</li>
+<li><strong>QWID has NO SLASHING</strong> (intentional design)</li>
 <li>Still works because reputation + future rewards incentivize honesty</li>
 </ul>
 <h4>Part 3: One producer per block (fork choice)</h4>
@@ -519,37 +518,27 @@ address = Blake2b(publicKey)
 <hr>
 <h3>2.2 Difficulty Adjustment ✅ INTENTIONAL DESIGN (NOT A VULNERABILITY)</h3>
 <p><strong>Status:</strong> ✅ <strong>NO VULNERABILITIES FOUND</strong></p>
-<p><strong>Location:</strong> <code>blocks/proofOfSynergy.go:AdjustDifficulty()</code></p>
-<p><strong>Current Implementation:</strong></p>
-<pre><code class="language-go">// Adjusts difficulty based on PREVIOUS block only
-// Tolerance: ±33% variance from target (7.5-13.3 seconds)
-// Block time target: 10 seconds
+<p><strong>Location:</strong> <code>blocks/difficulty.go</code> (<code>DifficultyAt</code>, <code>ValidDifficulty</code>)</p>
+<p><strong>Current Implementation</strong> (corrected December 2026: this section described an earlier single-block rule with a ±33% band):</p>
+<pre><code class="language-go">// One difficulty per block, from the parent&#39;s difficulty and two timestamps:
+// span = parent&#39;s timestamp - timestamp w blocks earlier, w = min(4, h-2)
+// step = 4 x (10 x w - span) / w, clamped to ±120 (heights 1-2 keep the parent&#39;s)
+// difficulty = parent&#39;s difficulty + step, kept within 500..12,800
 </code></pre>
-<p><strong>Why Single-Block Feedback Works:</strong></p>
+<p><strong>How It Works:</strong></p>
 <ol>
-<li><strong>Target Block Time:</strong> 10 seconds</li>
-<li><strong>Tolerance Range:</strong> 7.5 - 13.3 seconds (±33%)</li>
-<li><strong>Adjustment Logic:</strong><ul>
-<li>Last block &lt; 7.5s? → Increase difficulty</li>
-<li>Last block &gt; 13.3s? → Decrease difficulty</li>
-<li>Last block 7.5-13.3s? → No change</li>
-</ul>
-</li>
+<li><strong>Target Block Time:</strong> 10 seconds (genesis <code>block_time_interval</code>)</li>
+<li><strong>Window:</strong> the last 4 block intervals; the block&#39;s own timestamp does not enter it</li>
+<li><strong>Adjustment Logic:</strong> one unit per second the last four intervals deviate from 40 s; at most +36 up and 120 down per block</li>
+<li><strong>Bounds:</strong> 500..12,800; at 500 an eligible account still wins about 24% of its seconds</li>
 </ol>
 <p><strong>Is This Too Responsive?</strong></p>
-<p>Common concern: &quot;Single-block feedback is unstable&quot;</p>
 <p><strong>Answer:</strong> No, because:</p>
 <ul>
-<li>33% tolerance band smooths small fluctuations</li>
-<li>Block producers can&#39;t game it (nonces are random)</li>
-<li>±33% variance is acceptable (not 100% variance)</li>
-<li>Network naturally reaches equilibrium</li>
+<li>Integer arithmetic only, so every node derives the same difficulty</li>
+<li>Block times stay geometric: the controller steers the mean (simulated: 10.00 s with 1, 4 and 32 validators), not each block</li>
+<li>A producer may pick its timestamp among its winning seconds, which moves only the next blocks&#39; windows</li>
 </ul>
-<p><strong>Proof in Code:</strong></p>
-<pre><code>Target: 10s
-Variance: 7.5-13.3s = ±33%
-This is TIGHT control (Bitcoin allows ±20%)
-</code></pre>
 <p><strong>Verdict:</strong> ✅ <strong>INTENTIONAL DESIGN</strong> - Not a bug, not a vulnerability</p>
 <hr>
 <h2>3. Transaction Validation Analysis</h2>

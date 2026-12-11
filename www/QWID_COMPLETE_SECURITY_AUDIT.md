@@ -1,6 +1,6 @@
 # QWID Blockchain - Complete Internal Security Review
 
-> **Scope and provenance.** This is an *internal* review, conducted by the QWID team with AI assistance. It is **not** a third-party audit and no external firm attests to it. It is published as written, except for the December 2026 corrections (open findings, signature schemes and sizes, key registration, consensus type, scheme voting, gas limits, finality), so that readers can verify the findings against the source themselves. An external audit is planned before mainnet.
+> **Scope and provenance.** This is an *internal* review, conducted by the QWID team with AI assistance. It is **not** a third-party audit and no external firm attests to it. It is published as written, except for the December 2026 corrections (open findings, signature schemes and sizes, key registration, consensus type, difficulty adjustment, scheme voting, gas limits, finality), so that readers can verify the findings against the source themselves. An external audit is planned before mainnet.
 
 **Review Date:** May 17-18, 2026 &nbsp;·&nbsp; **Comprehensive re-review & remediation:** through July 13, 2026  
 **Repository:** https://github.com/qwid-org/qwid-node (branch: security-fixes)  
@@ -10,7 +10,7 @@
 
 ## Remediation Status — Comprehensive Re-Audit (July 2026)
 
-A full line-by-line re-audit of the codebase (284 Go files, 45 packages) enumerated **158 findings** across every layer and severity. The July 13, 2026 status below lists each as remediated and **re-verified against the source**. **Corrected December 2026:** six entries listed fixed are only partly fixed (NP-C6, AC-H3, CW-C4, CW-H2, CW-H6, NP-M5), and open findings are not zero. Known limits are documented in the repository ([CLAUDE.md](https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md)). This page also corrects the signature schemes (the defaults are Falcon-padded-512 and MAYO-2; a chain vote can replace either), their sizes, how keys are registered, the consensus description (no proof-of-work or proof-of-authority part), scheme voting, the gas limits, and the finality claims below.
+A full line-by-line re-audit of the codebase (284 Go files, 45 packages) enumerated **158 findings** across every layer and severity. The July 13, 2026 status below lists each as remediated and **re-verified against the source**. **Corrected December 2026:** six entries listed fixed are only partly fixed (NP-C6, AC-H3, CW-C4, CW-H2, CW-H6, NP-M5), and open findings are not zero. Known limits are documented in the repository ([CLAUDE.md](https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md)). This page also corrects the signature schemes (the defaults are Falcon-padded-512 and MAYO-2; a chain vote can replace either), their sizes, how keys are registered, the consensus description (no proof-of-work or proof-of-authority part, no slashing), the difficulty adjustment, scheme voting, the gas limits, and the finality claims below.
 
 | Severity | Fixed | Partial / deferred-by-design | Listed fixed, only partly (Dec 2026) |
 |----------|-------|------------------------------|------|
@@ -217,14 +217,13 @@ Ticket = hash of the block nonce (block second, delegated account, parent's Rand
 ```
 Staked validators (min 1M QWD) selected to propose blocks
 - Only staked validators can create valid blocks
-- Stake is collateral for honesty
+- Stake makes an account eligible; it is never slashed
 - Unstaking takes 36 blocks (~6 minutes)
 ```
 
 **Why It Works:**
 - Validator has financial incentive to stay honest
-- Slash penalties discourage attacks
-- **WAIT: QWID has NO SLASHING** (intentional design)
+- **QWID has NO SLASHING** (intentional design)
 - Still works because reputation + future rewards incentivize honesty
 
 #### Part 3: One producer per block (fork choice)
@@ -249,40 +248,29 @@ The account with the earliest winning second produces the block
 
 **Status:** ✅ **NO VULNERABILITIES FOUND**
 
-**Location:** `blocks/proofOfSynergy.go:AdjustDifficulty()`
+**Location:** `blocks/difficulty.go` (`DifficultyAt`, `ValidDifficulty`)
 
-**Current Implementation:**
+**Current Implementation** (corrected December 2026: this section described an earlier single-block rule with a ±33% band):
 ```go
-// Adjusts difficulty based on PREVIOUS block only
-// Tolerance: ±33% variance from target (7.5-13.3 seconds)
-// Block time target: 10 seconds
+// One difficulty per block, from the parent's difficulty and two timestamps:
+// span = parent's timestamp - timestamp w blocks earlier, w = min(4, h-2)
+// step = 4 x (10 x w - span) / w, clamped to ±120 (heights 1-2 keep the parent's)
+// difficulty = parent's difficulty + step, kept within 500..12,800
 ```
 
-**Why Single-Block Feedback Works:**
+**How It Works:**
 
-1. **Target Block Time:** 10 seconds
-2. **Tolerance Range:** 7.5 - 13.3 seconds (±33%)
-3. **Adjustment Logic:**
-   - Last block < 7.5s? → Increase difficulty
-   - Last block > 13.3s? → Decrease difficulty
-   - Last block 7.5-13.3s? → No change
+1. **Target Block Time:** 10 seconds (genesis `block_time_interval`)
+2. **Window:** the last 4 block intervals; the block's own timestamp does not enter it
+3. **Adjustment Logic:** one unit per second the last four intervals deviate from 40 s; at most +36 up and 120 down per block
+4. **Bounds:** 500..12,800; at 500 an eligible account still wins about 24% of its seconds
 
 **Is This Too Responsive?**
 
-Common concern: "Single-block feedback is unstable"
-
 **Answer:** No, because:
-- 33% tolerance band smooths small fluctuations
-- Block producers can't game it (nonces are random)
-- ±33% variance is acceptable (not 100% variance)
-- Network naturally reaches equilibrium
-
-**Proof in Code:**
-```
-Target: 10s
-Variance: 7.5-13.3s = ±33%
-This is TIGHT control (Bitcoin allows ±20%)
-```
+- Integer arithmetic only, so every node derives the same difficulty
+- Block times stay geometric: the controller steers the mean (simulated: 10.00 s with 1, 4 and 32 validators), not each block
+- A producer may pick its timestamp among its winning seconds, which moves only the next blocks' windows
 
 **Verdict:** ✅ **INTENTIONAL DESIGN** - Not a bug, not a vulnerability
 
