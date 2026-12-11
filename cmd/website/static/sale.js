@@ -234,13 +234,23 @@
             throw new Error('Unsupported sale contract.');
         }
         const trust = await attestedTerms(sale);
-        const [qwd, minUsd, maxUsd] = await Promise.all([
+        const [qwd, minUsd, maxUsd, price] = await Promise.all([
             asset === 'USDC' ? sale.quoteUSDC(amount) : sale.quoteETH(amount),
-            sale.minUsd(), sale.maxUsd()
+            sale.minUsd(), sale.maxUsd(), sale.priceUsd()
         ]);
         if (maxUsd === 0n) throw new Error('Purchases are closed.');
         $('sale-quote').textContent = 'You receive about ' + fmtQwd(qwd) + ' (at least ' + fmtQwd(qwd * 99n / 100n) +
             '). Purchase limits: $' + ethers.formatUnits(minUsd, 8) + ' to $' + ethers.formatUnits(maxUsd, 8) + '.' + trust;
+        // The contract refuses an order outside its limits (OutsideLimits)
+        // only after the checkout charged a KYC voucher and a USDC order paid
+        // for its approve: refuse it here, before buy() asks for either.
+        // qwd = floor(usd x 1e8 / price), so the order is worth at least
+        // qwd x price / 1e8 and less than (qwd + 1) x price / 1e8; only an
+        // order surely outside is refused, the contract decides the rest.
+        const range = ' to stay within the purchase range of $' + ethers.formatUnits(minUsd, 8) + ' to $' +
+            ethers.formatUnits(maxUsd, 8) + '.';
+        if ((qwd + 1n) * price <= minUsd * 100000000n) throw new Error('Increase the amount' + range);
+        if (qwd * price > maxUsd * 100000000n) throw new Error('Reduce the amount' + range);
         return { asset, amount, qwd, sale, minUsd, maxUsd };
     }
 
