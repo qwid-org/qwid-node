@@ -153,8 +153,8 @@ func main() {
 
 	// DEVNET-01: from here on services apply blocks. On every exit of main
 	// this runs before the deferred merkle-tree Destroy and CloseDB above: it
-	// waits for the block being applied or persisted and keeps every later
-	// one out, so no block is cut off by the close. Never released - the
+	// waits for the block or sync batch being applied or persisted and keeps
+	// every later one out, so none is cut off by the close. Never released - the
 	// process ends; a second signal stops it at once.
 	defer common.BlockMutex.Lock()
 
