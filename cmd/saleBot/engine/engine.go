@@ -76,6 +76,14 @@ type Config struct {
 	// RPC's finalized block. When set, a purchase is stored Confirmed only
 	// once it reads Confirmed there (R2-SALE-06), never on the primary's word.
 	WitnessFinalizedStatus func(id uint64) (uint8, error)
+	// WitnessHeadStatus reads it at the independent RPC's latest block, to
+	// tell Ethereum finality from a confirm() the witness never saw. Nil: the
+	// finalized status stands in for it (a confirm() not yet final reads as
+	// unseen).
+	WitnessHeadStatus func(id uint64) (uint8, error)
+	// Clock is the bot's own clock for the witness alerts, which neither
+	// Ethereum RPC can fake. Default time.Now.
+	Clock func() time.Time
 
 	// HotAddress is the QWID sale account deliveries are sent from.
 	HotAddress common.Address
@@ -109,6 +117,9 @@ func (c Config) withDefaults() Config {
 	if c.DeliveryFee == 0 {
 		c.DeliveryFee = 100_000_000
 	}
+	if c.Clock == nil {
+		c.Clock = time.Now
+	}
 	return c
 }
 
@@ -140,9 +151,9 @@ type Engine struct {
 	build   BuildFunc
 	al      Alerter
 	alerted map[string]bool
-	// confirmWait is the QWID height at which storeConfirmed first found the
-	// witness not reading a purchase Confirmed (memory only).
-	confirmWait map[uint64]int64
+	// witnessDownSince is when the witness stopped answering the confirm
+	// side's reads (zero while it answers; memory only).
+	witnessDownSince time.Time
 	// canSign is this pass's qwid.Client.CanSign answer (false on error).
 	canSign bool
 	// hotClean is this pass's restored-store guard answer (hotGuard): every
@@ -158,7 +169,7 @@ func New(cfg Config, st *store.Store, chain eth.Chain, q qwid.Client, build Buil
 	if al == nil {
 		al = LogAlerter{}
 	}
-	return &Engine{cfg: cfg.withDefaults(), st: st, chain: chain, q: q, build: build, al: al, alerted: map[string]bool{}, confirmWait: map[uint64]int64{}, stamp: qwid.StampHeight}
+	return &Engine{cfg: cfg.withDefaults(), st: st, chain: chain, q: q, build: build, al: al, alerted: map[string]bool{}, stamp: qwid.StampHeight}
 }
 
 // alertOnce raises msg once per key for the life of this Engine.
@@ -182,6 +193,7 @@ func (e *Engine) put(r store.Record) error {
 // pass, and the affected purchase is retried next Step. Each purchase moves
 // at most one state per Step.
 func (e *Engine) Step() error {
+	e.AlertDeadlines()
 	// Load the node's live schemes before anything can be signed: after a
 	// primary pause a delivery signed with the paused scheme would never be
 	// included, and could never be replaced.
@@ -700,6 +712,21 @@ func (e *Engine) signed() error {
 	return errors.Join(errs...)
 }
 
+// AlertDeadlines alerts once per settled purchase not stored as confirmed
+// confirmAlertMargin before the buyer can refund it, on the bot's own clock
+// and reading neither chain: whatever keeps it from Confirmed (a refusing or
+// silent witness, a confirmer without ETH, a proof not relayed, a QWID node
+// down or stalled), a human hears of it in time (R2-SALE-06, D2). Step runs
+// it first; the main loop also on a pass it skips.
+func (e *Engine) AlertDeadlines() {
+	clock := e.cfg.Clock().Unix()
+	for _, r := range e.st.ByState(store.StateSettled) {
+		if deadline := r.CreatedAt + int64(RefundTimeout/time.Second); clock >= deadline-int64(confirmAlertMargin/time.Second) {
+			e.alertOnce(fmt.Sprintf("unconfirmed:%d", r.ID), fmt.Sprintf("purchase %d: delivered and settled but not stored as confirmed; the buyer can refund in %d minutes (runbook)", r.ID, max(0, deadline-clock)/60))
+		}
+	}
+}
+
 // settled confirms deliveries SettleConfirmations blocks after settlement.
 func (e *Engine) settled() error {
 	recs := e.st.ByState(store.StateSettled)
@@ -727,14 +754,21 @@ func (e *Engine) settled() error {
 			e.al.Alert(fmt.Sprintf("purchase %d: %s; QWID transaction %x", r.ID, r.Note, r.QwidTxHash))
 			continue
 		case eth.StatusConfirmed:
-			// confirm() was mined (in an earlier pass, or before a stop).
-			if err := e.storeConfirmed(r, height); err != nil {
+			// The primary reads confirm() mined (in an earlier pass, or
+			// before a stop).
+			send, err := e.storeConfirmed(&r)
+			if err != nil {
 				if IsFatal(err) {
 					return err
 				}
 				errs = append(errs, err)
+				continue
 			}
-			continue
+			if !send {
+				continue
+			}
+			// The witness does not see it: confirm through the witness
+			// checks below, never trusting the primary's status alone.
 		default:
 			e.alertOnce(fmt.Sprintf("status:%d", r.ID), fmt.Sprintf("purchase %d: delivered but contract status %d; cannot confirm", r.ID, st))
 			continue
@@ -770,15 +804,30 @@ func (e *Engine) settled() error {
 		}
 		if e.cfg.CheckConfirmation != nil {
 			if err := e.cfg.CheckConfirmation(r); err != nil {
-				errs = append(errs, fmt.Errorf("purchase %d confirmation witness: %w", r.ID, err))
+				errs = append(errs, e.witnessCheckFailed(&r, fmt.Errorf("purchase %d: confirm() not sent; witness check: %w", r.ID, err)))
 				continue
+			}
+			e.witnessUp()
+			if r.CheckFailSince != 0 {
+				r.CheckFailSince = 0
+				if err := e.put(r); err != nil {
+					return err
+				}
 			}
 		}
 		if err := e.chain.Confirm(r.ID, r.QwidTxHash); err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d confirm: %w", r.ID, err))
 			continue
 		}
-		if err := e.storeConfirmed(r, height); err != nil {
+		if r.ConfirmSince == 0 && e.cfg.WitnessFinalizedStatus != nil {
+			// The witness clock starts at the first confirm() the primary
+			// reports mined; a crash before this write costs one early alert.
+			r.ConfirmSince = e.cfg.Clock().Unix()
+			if err := e.put(r); err != nil {
+				return err
+			}
+		}
+		if _, err := e.storeConfirmed(&r); err != nil {
 			if IsFatal(err) {
 				return err
 			}
@@ -788,41 +837,130 @@ func (e *Engine) settled() error {
 	return errors.Join(errs...)
 }
 
-// witnessFinalityAlertBlocks is how long (QWID blocks, about an hour) the
-// witness may read a purchase Accepted after the primary reads confirm()
-// mined before storeConfirmed alerts: four times Ethereum's finality.
-const witnessFinalityAlertBlocks = 360
+// Witness alert bounds (R2-SALE-06), on the bot's own clock.
+const (
+	// witnessSeen: how long after its own confirm() was sent the bot lets the
+	// witness's head not see it (inclusion and the witness lagging a block or
+	// two) before it alerts and sends again.
+	witnessSeen = 2 * time.Minute
+	// witnessFinalityAlert: how long the witness may see confirm() at its
+	// head but not at its finalized block (Ethereum finality, about 15
+	// minutes) before the bot alerts.
+	witnessFinalityAlert = time.Hour
+	// witnessDownAlert: how long the witness reads may fail before the bot
+	// alerts.
+	witnessDownAlert = 5 * time.Minute
+	// confirmAlertMargin: a settled purchase not stored confirmed this long
+	// before its refund deadline gets an alert. One twenty-fourth of the
+	// confirm window (RefundTimeout - WithdrawalPeriod, 24 h): the bot
+	// delivers no later than AcceptMargin (at least 4 h by default) before
+	// the deadline and the escrow takes 720 blocks (about 2 h), so an honest
+	// purchase is stored confirmed more than this before it.
+	confirmAlertMargin = (RefundTimeout - WithdrawalPeriod) / 24
+)
 
-// storeConfirmed stores r as Confirmed (terminal) once confirm() is mined. With
-// a witness it waits until the witness reads Confirmed at its finalized block
-// (R2-SALE-06): the primary's status or receipt alone may be made up, and a
-// record stored Confirmed is never confirmed again while the buyer refunds the
-// purchase at day 15. Until then r stays settled; a later pass asks again.
-// The wait is silent while the witness reads Accepted (Ethereum finality,
-// about 15 minutes) for less than witnessFinalityAlertBlocks QWID blocks, a
-// clock the Ethereum primary cannot fake; then, or at once for any other
-// status, it alerts once.
-func (e *Engine) storeConfirmed(r store.Record, height int64) error {
-	if e.cfg.WitnessFinalizedStatus != nil {
-		st, err := e.cfg.WitnessFinalizedStatus(r.ID)
-		if err != nil {
-			return fmt.Errorf("purchase %d confirmation witness: %w", r.ID, err)
-		}
-		if st != eth.StatusConfirmed {
-			first, ok := e.confirmWait[r.ID]
-			if !ok {
-				first = height
-				e.confirmWait[r.ID] = height
-			}
-			if st != eth.StatusAccepted || height-first >= witnessFinalityAlertBlocks {
-				e.alertOnce(fmt.Sprintf("witness:%d", r.ID), fmt.Sprintf("purchase %d: the primary Ethereum RPC reads confirm() mined, the witness reads status %d at its finalized block %d QWID blocks later; not stored as confirmed", r.ID, st, height-first))
-			}
-			return nil
-		}
-		delete(e.confirmWait, r.ID)
+// storeConfirmed stores r as Confirmed (terminal) once the witness reads it
+// Confirmed at its finalized block (R2-SALE-06): the primary's status or
+// receipt alone may be made up, and a record stored Confirmed is never
+// confirmed again while the buyer refunds the purchase at day 15. Until then
+// r stays settled. It reports send when the witness does not see confirm()
+// at all, neither at its finalized block nor at its head, beyond witnessSeen
+// after this store's own confirm(): the caller then confirms through the
+// witness checks again. It alerts once per purchase for a disagreement - at
+// once when the witness does not see confirm() at all, after
+// witnessFinalityAlert when it sees it only at its head - and once more if
+// the witness's finalized block reads neither Accepted nor Confirmed (the
+// buyer refunded). The witness is never asked isSettled at its finalized
+// block: confirm() checks it on chain, so Confirmed there implies it held,
+// and the pre-send check (Config.CheckConfirmation) simulates confirm() at
+// the witness's head, which reads it with the exact arguments.
+func (e *Engine) storeConfirmed(r *store.Record) (send bool, err error) {
+	if e.cfg.WitnessFinalizedStatus == nil {
+		r.State = store.StateConfirmed
+		return false, e.put(*r)
 	}
-	r.State = store.StateConfirmed
-	return e.put(r)
+	fin, err := e.cfg.WitnessFinalizedStatus(r.ID)
+	head := fin
+	if err == nil && fin == eth.StatusAccepted && e.cfg.WitnessHeadStatus != nil {
+		head, err = e.cfg.WitnessHeadStatus(r.ID)
+	}
+	if err != nil {
+		return false, e.witnessDown(fmt.Errorf("purchase %d: confirm() mined per the primary RPC; witness read: %w", r.ID, err))
+	}
+	e.witnessUp()
+	now := e.cfg.Clock().Unix()
+	switch {
+	case fin == eth.StatusConfirmed:
+		r.State = store.StateConfirmed
+		return false, e.put(*r)
+	case fin != eth.StatusAccepted:
+		e.alertOnce(fmt.Sprintf("witness-status:%d", r.ID), fmt.Sprintf("purchase %d: the primary Ethereum RPC reads confirm() mined, the witness reads status %d at its finalized block; not stored as confirmed", r.ID, fin))
+		return false, nil
+	case head == eth.StatusConfirmed: // Ethereum finality
+		if r.ConfirmSince == 0 {
+			r.ConfirmSince = now
+			if err := e.put(*r); err != nil {
+				return false, err
+			}
+		}
+		if now-r.ConfirmSince >= int64(witnessFinalityAlert/time.Second) {
+			e.alertOnce(fmt.Sprintf("witness:%d", r.ID), fmt.Sprintf("purchase %d: the witness Ethereum RPC reads confirm() at its head but not at its finalized block, %d minutes on; not stored as confirmed (Ethereum finality stalled, or the witness's finalized block is stale)", r.ID, (now-r.ConfirmSince)/60))
+		}
+		return false, nil
+	case r.ConfirmSince != 0 && now-r.ConfirmSince < int64(witnessSeen/time.Second):
+		return false, nil // this store's confirm() may be just mined
+	default:
+		e.alertOnce(fmt.Sprintf("witness:%d", r.ID), fmt.Sprintf("purchase %d: the primary Ethereum RPC reads confirm() mined, the witness does not (status %d at its head); confirming through the witness checks again - one of the two RPCs is wrong (runbook)", r.ID, head))
+		return true, nil
+	}
+}
+
+// witnessDown notes a failed witness read or check and alerts once when the
+// witness reads have failed, with no success in between, for
+// witnessDownAlert: fail-closed, never silent (no confirm() is sent and none
+// stored while the witness does not answer). It returns err.
+func (e *Engine) witnessDown(err error) error {
+	now := e.cfg.Clock()
+	if e.witnessDownSince.IsZero() {
+		e.witnessDownSince = now
+	}
+	if d := now.Sub(e.witnessDownSince); d >= witnessDownAlert {
+		e.alertOnce("witness-down", fmt.Sprintf("the witness Ethereum RPC reads have failed for %v: no confirm() is sent and none stored as confirmed until it answers (last: %v)", d.Truncate(time.Second), err))
+	}
+	return err
+}
+
+// witnessCheckFailed tells a witness that does not answer - its status read
+// fails too: counted toward the down alert - from one that answers and
+// refuses or fails the confirm() simulation (the delivery proof not relayed
+// yet, a disagreement, its eth_call alone failing): that alerts once per
+// purchase, on the witness key, witnessFinalityAlert after the first such
+// failure on the bot's clock, kept in the store across restarts (R2-SALE-06,
+// F4 residual). It returns err.
+func (e *Engine) witnessCheckFailed(r *store.Record, err error) error {
+	if e.cfg.WitnessFinalizedStatus == nil {
+		return err
+	}
+	if _, rerr := e.cfg.WitnessFinalizedStatus(r.ID); rerr != nil {
+		return e.witnessDown(err)
+	}
+	e.witnessUp()
+	now := e.cfg.Clock().Unix()
+	if r.CheckFailSince == 0 {
+		r.CheckFailSince = now
+		if perr := e.put(*r); perr != nil {
+			return perr
+		}
+	}
+	if now-r.CheckFailSince >= int64(witnessFinalityAlert/time.Second) {
+		e.alertOnce(fmt.Sprintf("witness:%d", r.ID), fmt.Sprintf("purchase %d: the witness Ethereum RPC answers but has refused or failed the confirm() simulation for %d minutes; confirm() not sent (delivery proof not relayed, or the witness's eth_call failing; last: %v)", r.ID, (now-r.CheckFailSince)/60, err))
+	}
+	return err
+}
+
+func (e *Engine) witnessUp() {
+	e.witnessDownSince = time.Time{}
+	delete(e.alerted, "witness-down") // alert again on the next outage
 }
 
 // mayDeliver: new purchases may be accepted and deliveries built this pass.

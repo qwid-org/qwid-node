@@ -266,7 +266,8 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	h := &harness{t: t, path: filepath.Join(t.TempDir(), "sale.json"), chain: newChain(), q: newQwid(), al: &alerts{}}
 	h.b = &builder{q: h.q}
-	h.cfg = Config{HotAddress: addrOf(t, bytes.Repeat([]byte{0x77}, 20))}
+	// The bot's clock follows the fake Ethereum clock, so tests move both.
+	h.cfg = Config{HotAddress: addrOf(t, bytes.Repeat([]byte{0x77}, 20)), Clock: func() time.Time { return time.Unix(h.chain.now, 0) }}
 	h.reopen()
 	return h
 }

@@ -83,7 +83,18 @@ type Record struct {
 	// voided (0: not voided). A rewind can undo the void until it is final
 	// (qwid.VoidFinal); any other reading clears it (R2-SALE-02).
 	VoidedHeight int64
-	Note         string
+	// ConfirmSince is the bot's clock (Unix seconds) when the primary first
+	// reported this store's confirm() mined, or when the witness first read
+	// confirm() at its head (0: neither); the witness alerts count from it
+	// (R2-SALE-06).
+	ConfirmSince int64
+	// CheckFailSince is the bot's clock (Unix seconds) when the witness,
+	// its status reads working, first refused or failed the confirm()
+	// simulation in the current run of failures (0: none, or the last one
+	// passed); the per-purchase witness alert counts from it (R2-SALE-06,
+	// F4 residual).
+	CheckFailSince int64
+	Note           string
 }
 
 type fileFormat struct {

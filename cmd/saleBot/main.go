@@ -161,6 +161,7 @@ func run(cfg config) error {
 	if err != nil {
 		return err
 	}
+	witnessChain.Timeout = time.Minute // as the other witness reads: a stalled witness must not hold up deliveries
 	for _, backend := range []*ethclient.Client{client, witness} {
 		contract, err := eth.NewQwidSale(cfg.Contract, backend)
 		if err != nil {
@@ -242,6 +243,7 @@ func run(cfg config) error {
 		CheckDelivery:          func(r store.Record) error { return checkOrder(r, false) },
 		CheckConfirmation:      func(r store.Record) error { return checkOrder(r, true) },
 		WitnessFinalizedStatus: witnessChain.FinalizedStatus,
+		WitnessHeadStatus:      witnessChain.Status,
 		HotAddress:             hot,
 		AcceptMargin:           cfg.AcceptMargin,
 		SettleConfirmations:    cfg.Confirmations,
@@ -292,6 +294,7 @@ func loop(eng *engine.Engine, poll time.Duration, nodeCheck func() error) error 
 				return fmt.Errorf("fatal, stopping: %w", err)
 			}
 			log.Printf("saleBot: pass skipped, retrying in %v: %v", poll, err)
+			eng.AlertDeadlines() // reads no chain
 		} else if err := eng.Step(); err != nil {
 			if engine.IsFatal(err) || errors.Is(err, clientrpc.ErrNodeOnAnotherNetwork) {
 				return fmt.Errorf("fatal, stopping: %w", err)
