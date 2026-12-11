@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	ec "github.com/ethereum/go-ethereum/common"
@@ -19,7 +18,6 @@ import (
 // revAcceptedPurchase buys, accepts and finalizes purchase 1 of c.
 func revAcceptedPurchase(t *testing.T, c *attestedCampaign) {
 	t.Helper()
-	ctx := context.Background()
 	tx, err := c.sale.SetLimits(c.owner, big.NewInt(1), big.NewInt(1e15))
 	c.mined(t, tx, err)
 	tx, err = c.sale.SetRemainingQwd(c.owner, 1e17)
@@ -32,13 +30,7 @@ func revAcceptedPurchase(t *testing.T, c *attestedCampaign) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, err := c.client.HeaderByNumber(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.b.AdjustTime(time.Duration(p.CreatedAt+WithdrawalPeriodSeconds-head.Time) * time.Second); err != nil {
-		t.Fatal(err)
-	}
+	c.advanceTo(t, p.CreatedAt+WithdrawalPeriodSeconds)
 	tx, err = c.sale.AcceptWithIntent(c.owner, big.NewInt(1), [32]byte{7})
 	c.mined(t, tx, err)
 	for i := 0; i < 40; i++ {

@@ -217,6 +217,24 @@ func (c *attestedCampaign) mined(t *testing.T, tx *types.Transaction, err error)
 	}
 }
 
+// advanceTo moves the simulated head to the requested Unix timestamp.
+func (c *attestedCampaign) advanceTo(t *testing.T, target uint64) {
+	t.Helper()
+	// A receipt can be visible before the pool has removed the mined tx.
+	// Commit synchronizes the pool before sealing this empty block.
+	c.b.Commit()
+	head, err := c.client.HeaderByNumber(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.Time >= target {
+		t.Fatalf("cannot advance from %d to %d", head.Time, target)
+	}
+	if err := c.b.AdjustTime(time.Duration(target-head.Time) * time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Attested mode: the manifest pins the sale's and the bridge's code and the
 // three attesters in order, and its gate re-reads them at the endpoint it is
 // given. The campaign check covers the attested bridge and PROOF_GRACE.
@@ -337,13 +355,7 @@ func TestAttestedOrderWindows(t *testing.T) {
 	created := p.CreatedAt
 	at := func(offset uint64) {
 		t.Helper()
-		head, err := c.client.HeaderByNumber(ctx, nil)
-		if err != nil || head.Time >= created+offset {
-			t.Fatalf("head %v at %d already past %d: %v", head, head.Time, created+offset, err)
-		}
-		if err := c.b.AdjustTime(time.Duration(created+offset-head.Time) * time.Second); err != nil {
-			t.Fatal(err)
-		}
+		c.advanceTo(t, created+offset)
 		for i := 0; i < 40; i++ { // finalized
 			c.b.Commit()
 		}
