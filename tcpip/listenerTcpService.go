@@ -324,6 +324,20 @@ func dispatch(topic [2]byte, s []byte) *sharedFrame {
 	return f
 }
 
+// dialPeer opens the TCP connection of an outbound dial, given at most the
+// handshake's own deadline (handshakeTimeout, 10 s) to connect (NP-H12,
+// LEDGER-09). Without it a blackholed address held the dial - and the
+// discovery slot it was started under - for the kernel's SYN retries, about
+// two minutes per attempt and 6.5 minutes over the three attempts.
+func dialPeer(addr *net.TCPAddr) (*net.TCPConn, error) {
+	_, _, deadline := currentHandshakeTimeouts()
+	c, err := net.DialTimeout("tcp", addr.String(), deadline)
+	if err != nil {
+		return nil, err
+	}
+	return c.(*net.TCPConn), nil
+}
+
 func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	// Reconnect notifications may carry a virtual peer handle (the key its dead
 	// connection was registered under); dialing needs the transport address.
@@ -382,7 +396,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	var tcpConn *net.TCPConn
 	maxRetries := 3
 	for i := 0; i < maxRetries; i++ {
-		tcpConn, err = net.DialTCP("tcp", nil, tcpAddr)
+		tcpConn, err = dialPeer(tcpAddr)
 		if err == nil {
 			break
 		}
@@ -617,7 +631,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 					logger.GetLogger().Println("error in read. Closing connection", ip, string(r))
 					conn.Close()
 					stopSender(conn)
-					tcpConn, err = net.DialTCP("tcp", nil, tcpAddr)
+					tcpConn, err = dialPeer(tcpAddr)
 					if err != nil {
 						logger.GetLogger().Printf("Connection attempt to %s failed: %v", ipport, err.Error())
 						// The old stream is closed: unregister it by pointer

@@ -151,6 +151,13 @@ func main() {
 	logger.GetLogger().Printf("start-up D0 sweep: deleted %d stored body(ies) no block, pool or confirmed record needs",
 		transactionsPool.SweepOrphanBodies())
 
+	// DEVNET-01: from here on services apply blocks. On every exit of main
+	// this runs before the deferred merkle-tree Destroy and CloseDB above: it
+	// waits for the block or sync batch being applied or persisted and keeps
+	// every later one out, so none is cut off by the close. Never released - the
+	// process ends; a second signal stops it at once.
+	defer common.BlockMutex.Lock()
+
 	// Initialize services
 	logger.GetLogger().Println("Initializing transaction service...")
 	transactionServices.InitTransactionService()

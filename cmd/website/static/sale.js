@@ -108,7 +108,7 @@
         if (revert?.name === 'OutsideLimits' && revert.args?.length) {
             const value = revert.args[0];
             const payment = 'The contract valued your payment at $' + ethers.formatUnits(value, 8) + '. ';
-            if (!limits) return payment + ERROR_TEXT.OutsideLimits;
+            if (!limits || limits.minUsd === undefined) return payment + ERROR_TEXT.OutsideLimits;
             const action = value < limits.minUsd ? 'Increase the amount' :
                 value > limits.maxUsd ? 'Reduce the amount' : 'Adjust the amount';
             return payment + action + ' to stay within the purchase range of $' +
@@ -234,13 +234,32 @@
             throw new Error('Unsupported sale contract.');
         }
         const trust = await attestedTerms(sale);
-        const [qwd, minUsd, maxUsd] = await Promise.all([
+        // The limits are read from the contract at every quote. A failed read
+        // blocks nothing: the contract judges the limits at the purchase.
+        const [qwd, limits] = await Promise.all([
             asset === 'USDC' ? sale.quoteUSDC(amount) : sale.quoteETH(amount),
-            sale.minUsd(), sale.maxUsd()
+            Promise.all([sale.minUsd(), sale.maxUsd(), sale.priceUsd()]).catch(() => null)
         ]);
+        const receive = 'You receive about ' + fmtQwd(qwd) + ' (at least ' + fmtQwd(qwd * 99n / 100n) + ').';
+        if (!limits) {
+            $('sale-quote').textContent = receive + ' The purchase limits could not be read; the sale contract checks them when you buy.' + trust;
+            return { asset, amount, qwd, sale };
+        }
+        const [minUsd, maxUsd, price] = limits;
         if (maxUsd === 0n) throw new Error('Purchases are closed.');
-        $('sale-quote').textContent = 'You receive about ' + fmtQwd(qwd) + ' (at least ' + fmtQwd(qwd * 99n / 100n) +
-            '). Purchase limits: $' + ethers.formatUnits(minUsd, 8) + ' to $' + ethers.formatUnits(maxUsd, 8) + '.' + trust;
+        $('sale-quote').textContent = receive + ' Purchase limits: $' + ethers.formatUnits(minUsd, 8) + ' to $' +
+            ethers.formatUnits(maxUsd, 8) + '.' + trust;
+        // The contract refuses an order outside its limits (OutsideLimits)
+        // only after the checkout charged a KYC voucher and a USDC order paid
+        // for its approve: refuse it here, before buy() asks for either.
+        // qwd is the contract's own quote of this order (for ETH through its
+        // ETH/USD feed), floor(usd x 1e8 / price), so the order is worth at
+        // least qwd x price / 1e8 and less than (qwd + 1) x price / 1e8; only
+        // an order surely outside is refused, the contract decides the rest.
+        const range = ' to stay within the purchase range of $' + ethers.formatUnits(minUsd, 8) + ' to $' +
+            ethers.formatUnits(maxUsd, 8) + '.';
+        if ((qwd + 1n) * price <= minUsd * 100000000n) throw new Error('Increase the amount' + range);
+        if (qwd * price > maxUsd * 100000000n) throw new Error('Reduce the amount' + range);
         return { asset, amount, qwd, sale, minUsd, maxUsd };
     }
 

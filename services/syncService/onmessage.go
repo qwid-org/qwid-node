@@ -54,7 +54,10 @@ func batchIndicesConsecutive(indices []int64) bool {
 }
 
 var (
-	connectingPeers      = make(map[[6]byte]bool)
+	// connectingPeers holds the discovery dials in flight, keyed by topic
+	// and address, each with the transport IP of the peer whose 'hi'
+	// advertised it. A dial keeps its entry until its connection ends.
+	connectingPeers      = make(map[[6]byte][4]byte)
 	connectingPeersMutex sync.Mutex
 	syncProcessMutex     sync.Mutex
 )
@@ -62,11 +65,38 @@ var (
 // maxPendingDials is the global budget of discovery dials in flight (NP-H12).
 func maxPendingDials() int { return 3 * common.MaxPeersConnected }
 
-// reserveDialSlot reports whether another discovery dial may start. The caller
-// holds connectingPeersMutex and adds the dial's key right after a true answer;
-// a dial over the budget is skipped (discovery repeats in every 'hi'), never
-// queued. The slot is freed when the dial's goroutine deletes its key.
-func reserveDialSlot() bool { return len(connectingPeers) < maxPendingDials() }
+// maxDialsPerAdvertiser is the part of that budget the 'hi' messages of one
+// advertiser hold together (NP-H12, LEDGER-09): what one 'hi' can start, its
+// MaxPeersSharedInHi addresses on the three topics. Without it one peer
+// listing new unreachable addresses in each 'hi' took every slot and stalled
+// discovery for every other peer.
+func maxDialsPerAdvertiser() int { return 3 * common.MaxPeersSharedInHi }
+
+// dialPending reports whether a discovery dial for key is in flight. The
+// caller holds connectingPeersMutex.
+func dialPending(key [6]byte) bool {
+	_, ok := connectingPeers[key]
+	return ok
+}
+
+// reserveDialSlot reports whether another discovery dial advertised by
+// advertiser (a transport IP) may start: within the budget and within the
+// advertiser's share. The caller holds connectingPeersMutex and adds the
+// dial's key right after a true answer; a dial over either is skipped
+// (discovery repeats in every 'hi'), never queued. The slot is freed when the
+// dial's goroutine deletes its key.
+func reserveDialSlot(advertiser [4]byte) bool {
+	if len(connectingPeers) >= maxPendingDials() {
+		return false
+	}
+	n := 0
+	for _, a := range connectingPeers {
+		if a == advertiser {
+			n++
+		}
+	}
+	return n < maxDialsPerAdvertiser()
+}
 
 // peerHeightClaim tracks a peer's claimed height with timestamp
 type peerHeightClaim struct {
@@ -767,6 +797,12 @@ func OnMessage(addr [4]byte, m []byte) {
 
 		var topicip [6]byte
 		var ip4 [4]byte
+		// The advertiser's share is counted per transport IP: every node id
+		// behind one address shares it (NP-H12).
+		advertiser, ok := tcpip.RealIPForHandle(addr)
+		if !ok {
+			advertiser = addr
+		}
 		if tcpip.GetPeersCount() < common.MaxPeersConnected {
 			peers := txn[[2]byte{'P', 'P'}]
 			// S2-04: honest peers share at most MaxPeersSharedInHi addresses;
@@ -804,8 +840,8 @@ func OnMessage(addr [4]byte, m []byte) {
 				// already connected" must translate through the handle table.
 				connectingPeersMutex.Lock()
 				copy(topicip[:2], tcpip.NonceTopic[:])
-				if !tcpip.IsTransportConnected(tcpip.NonceTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] && reserveDialSlot() {
-					connectingPeers[topicip] = true
+				if !tcpip.IsTransportConnected(tcpip.NonceTopic, ip4) && !tcpip.IsIPBanned(ip4) && !dialPending(topicip) && reserveDialSlot(advertiser) {
+					connectingPeers[topicip] = advertiser
 					go func(pip [4]byte, key [6]byte) {
 						nonceServices.StartSubscribingNonceMsg(pip)
 						connectingPeersMutex.Lock()
@@ -814,8 +850,8 @@ func OnMessage(addr [4]byte, m []byte) {
 					}(ip4, topicip)
 				}
 				copy(topicip[:2], tcpip.SyncTopic[:])
-				if !tcpip.IsTransportConnected(tcpip.SyncTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] && reserveDialSlot() {
-					connectingPeers[topicip] = true
+				if !tcpip.IsTransportConnected(tcpip.SyncTopic, ip4) && !tcpip.IsIPBanned(ip4) && !dialPending(topicip) && reserveDialSlot(advertiser) {
+					connectingPeers[topicip] = advertiser
 					go func(pip [4]byte, key [6]byte) {
 						StartSubscribingSyncMsg(pip)
 						connectingPeersMutex.Lock()
@@ -824,8 +860,8 @@ func OnMessage(addr [4]byte, m []byte) {
 					}(ip4, topicip)
 				}
 				copy(topicip[:2], tcpip.TransactionTopic[:])
-				if !tcpip.IsTransportConnected(tcpip.TransactionTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] && reserveDialSlot() {
-					connectingPeers[topicip] = true
+				if !tcpip.IsTransportConnected(tcpip.TransactionTopic, ip4) && !tcpip.IsIPBanned(ip4) && !dialPending(topicip) && reserveDialSlot(advertiser) {
+					connectingPeers[topicip] = advertiser
 					go func(pip [4]byte, key [6]byte) {
 						transactionServices.StartSubscribingTransactionMsg(pip)
 						connectingPeersMutex.Lock()
