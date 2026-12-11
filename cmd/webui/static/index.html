@@ -4,256 +4,20 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>QWID Wallet</title>
-    <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
-            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-            min-height: 100vh;
-            color: #e0e0e0;
-        }
-        .header {
-            background: rgba(0,0,0,0.3);
-            padding: 15px 20px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-bottom: 1px solid rgba(255,255,255,0.1);
-        }
-        .header h1 {
-            color: #00d4ff;
-            font-size: 24px;
-        }
-        .header-info {
-            font-size: 14px;
-            color: #888;
-        }
-        .tabs {
-            display: flex;
-            background: rgba(0,0,0,0.2);
-            overflow-x: auto;
-            border-bottom: 1px solid rgba(255,255,255,0.1);
-        }
-        .tab {
-            padding: 12px 20px;
-            cursor: pointer;
-            border: none;
-            background: transparent;
-            color: #888;
-            font-size: 14px;
-            white-space: nowrap;
-            transition: all 0.3s;
-        }
-        .tab:hover {
-            background: rgba(255,255,255,0.05);
-            color: #fff;
-        }
-        .tab.active {
-            background: rgba(0,212,255,0.1);
-            color: #00d4ff;
-            border-bottom: 2px solid #00d4ff;
-        }
-        .container {
-            max-width: 1200px;
-            margin: 0 auto;
-            padding: 20px;
-        }
-        .panel {
-            display: none;
-            background: rgba(255,255,255,0.05);
-            border-radius: 10px;
-            padding: 20px;
-            margin-top: 20px;
-        }
-        .panel.active {
-            display: block;
-        }
-        .card {
-            background: rgba(0,0,0,0.3);
-            border-radius: 8px;
-            padding: 20px;
-            margin-bottom: 15px;
-        }
-        .card h3 {
-            color: #00d4ff;
-            margin-bottom: 15px;
-            font-size: 16px;
-        }
-        .stats-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 15px;
-        }
-        .stat-item {
-            background: rgba(0,0,0,0.2);
-            padding: 15px;
-            border-radius: 8px;
-        }
-        .stat-label {
-            font-size: 12px;
-            color: #888;
-            margin-bottom: 5px;
-        }
-        .stat-value {
-            font-size: 20px;
-            font-weight: bold;
-            color: #fff;
-        }
-        .stat-value.highlight {
-            color: #00d4ff;
-        }
-        input, select {
-            width: 100%;
-            padding: 12px;
-            border: 1px solid rgba(255,255,255,0.1);
-            border-radius: 6px;
-            background: rgba(0,0,0,0.3);
-            color: #fff;
-            font-size: 14px;
-            margin-bottom: 10px;
-        }
-        input:focus, select:focus {
-            outline: none;
-            border-color: #00d4ff;
-        }
-        input::placeholder {
-            color: #666;
-        }
-        button {
-            padding: 12px 24px;
-            border: none;
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 14px;
-            font-weight: 500;
-            transition: all 0.3s;
-        }
-        .btn-primary {
-            background: linear-gradient(135deg, #00d4ff 0%, #0099cc 100%);
-            color: #000;
-        }
-        .btn-primary:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 5px 20px rgba(0,212,255,0.3);
-        }
-        .btn-secondary {
-            background: rgba(255,255,255,0.1);
-            color: #fff;
-        }
-        .btn-secondary:hover {
-            background: rgba(255,255,255,0.2);
-        }
-        .btn-danger {
-            background: linear-gradient(135deg, #ff4757 0%, #cc0000 100%);
-            color: #fff;
-        }
-        .alert {
-            padding: 12px 15px;
-            border-radius: 6px;
-            margin-bottom: 15px;
-        }
-        .alert-success {
-            background: rgba(0,255,100,0.1);
-            border: 1px solid rgba(0,255,100,0.3);
-            color: #00ff64;
-        }
-        .alert-error {
-            background: rgba(255,0,0,0.1);
-            border: 1px solid rgba(255,0,0,0.3);
-            color: #ff4757;
-        }
-        .alert-warning {
-            background: rgba(255,200,0,0.1);
-            border: 1px solid rgba(255,200,0,0.3);
-            color: #ffc800;
-        }
-        .wallet-info {
-            font-family: monospace;
-            word-break: break-all;
-            background: rgba(0,0,0,0.3);
-            padding: 10px;
-            border-radius: 4px;
-            font-size: 12px;
-        }
-        .balance-display {
-            text-align: center;
-            padding: 30px;
-        }
-        .balance-amount {
-            font-size: 48px;
-            font-weight: bold;
-            color: #00d4ff;
-        }
-        .balance-label {
-            font-size: 14px;
-            color: #888;
-            margin-top: 5px;
-        }
-        .form-group {
-            margin-bottom: 15px;
-        }
-        .form-group label {
-            display: block;
-            margin-bottom: 5px;
-            color: #888;
-            font-size: 12px;
-        }
-        .hidden {
-            display: none !important;
-        }
-        .syncing-indicator {
-            display: inline-block;
-            width: 10px;
-            height: 10px;
-            border-radius: 50%;
-            background: #ffc800;
-            animation: pulse 1s infinite;
-            margin-right: 5px;
-        }
-        .syncing-indicator.synced {
-            background: #00ff64;
-            animation: none;
-        }
-        @keyframes pulse {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.5; }
-        }
-        .staking-details {
-            margin-top: 15px;
-        }
-        .staking-row {
-            display: flex;
-            justify-content: space-between;
-            padding: 10px;
-            background: rgba(0,0,0,0.2);
-            border-radius: 4px;
-            margin-bottom: 5px;
-        }
-        #message {
-            position: fixed;
-            top: 20px;
-            right: 20px;
-            padding: 15px 25px;
-            border-radius: 8px;
-            z-index: 1000;
-            display: none;
-        }
-    </style>
+    <link rel="icon" href="/favicon.ico">
+    <link rel="stylesheet" href="/brand.css">
+    <link rel="stylesheet" href="/wallet.css">
 </head>
 <body>
     <div class="header">
-        <h1>QWID Wallet</h1>
+        <h1 class="header-brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="nav-logo-text">QW<span>ID</span></span><span class="header-sub">Local wallet</span></h1>
         <div class="header-info">
             <span id="nodeInfo">Connecting...</span>
             <span class="syncing-indicator" id="syncIndicator"></span>
         </div>
     </div>
 
-    <div class="tabs">
+    <nav class="tabs" aria-label="Wallet sections">
         <button class="tab active" data-tab="wallet">Wallet</button>
         <button class="tab" data-tab="account">Account</button>
         <button class="tab" data-tab="send">Send</button>
@@ -267,9 +31,9 @@
         <button class="tab" data-tab="dex">DEX</button>
         <button class="tab" data-tab="peers">Peers</button>
         <button class="tab" data-tab="logs">Logs</button>
-    </div>
+    </nav>
 
-    <div class="container">
+    <main class="container">
         <div id="message"></div>
 
         <!-- Wallet Panel -->
@@ -334,7 +98,7 @@
                          money actually left. Watching the balance change is the
                          only direct evidence, and it was invisible because the
                          figure was simply overwritten on every refresh. -->
-                    <div id="balanceDelta" style="font-size:13px;margin-top:6px;min-height:18px;color:#888;"></div>
+                    <div id="balanceDelta" style="font-size:13px;margin-top:6px;min-height:18px;color:var(--quiet);"></div>
                 </div>
             </div>
 
@@ -401,14 +165,14 @@
             <div class="card">
                 <h3>Staking Details</h3>
                 <div id="stakingDetails" class="staking-details">
-                    <p style="color:#666;">No staking information available</p>
+                    <p style="color:var(--quiet);">No staking information available</p>
                 </div>
             </div>
 
             <div class="card">
                 <h3>PubKey Registration</h3>
                 <div id="pubkeyInfo" style="font-family:monospace;">
-                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:15px;margin-bottom:15px;">
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:15px;margin-bottom:15px;">
                         <div>
                             <div style="margin-bottom:5px;">Primary PubKey:</div>
                             <span id="primaryPubKeyStatus" style="font-weight:bold;">Loading...</span>
@@ -425,11 +189,11 @@
             <div class="card">
                 <h3>Account Details</h3>
                 <div id="accountDetails" style="font-family:monospace;">
-                    <p>Escrow Delay: <span id="accountEscrowDelay" style="color:#aaa;">-</span> blocks</p>
-                    <p>Multi-Sig Required: <span id="accountMultiSig" style="color:#aaa;">-</span></p>
-                    <p>Pending Policy: <span id="accountPendingPolicy" style="color:#aaa;">none</span></p>
-                    <p>Sent Transactions: <span id="accountSentCount" style="color:#aaa;">-</span></p>
-                    <p>Received Transactions: <span id="accountRecvCount" style="color:#aaa;">-</span></p>
+                    <p>Escrow Delay: <span id="accountEscrowDelay" style="color:var(--quiet);">-</span> blocks</p>
+                    <p>Multi-Sig Required: <span id="accountMultiSig" style="color:var(--quiet);">-</span></p>
+                    <p>Pending Policy: <span id="accountPendingPolicy" style="color:var(--quiet);">none</span></p>
+                    <p>Sent Transactions: <span id="accountSentCount" style="color:var(--quiet);">-</span></p>
+                    <p>Received Transactions: <span id="accountRecvCount" style="color:var(--quiet);">-</span></p>
                 </div>
             </div>
         </div>
@@ -453,8 +217,8 @@
                 <div class="form-group">
                     <label>Release Per Block (QWD) - required with a lock</label>
                     <input type="number" id="releasePerBlock" placeholder="0" step="0.00000001" min="0" value="0">
-                    <p id="lockBoundNote" style="color:#666;font-size:11px;margin-top:5px;"></p>
-                    <p id="thirdPartyLockNote" style="color:#666;font-size:11px;margin-top:5px;"></p>
+                    <p id="lockBoundNote" style="color:var(--quiet);font-size:11px;margin-top:5px;"></p>
+                    <p id="thirdPartyLockNote" style="color:var(--quiet);font-size:11px;margin-top:5px;"></p>
                 </div>
                 <div class="form-group">
                     <label>Delegated Account For Locking (1-255)</label>
@@ -466,22 +230,22 @@
                 </div>
                 <div class="form-group">
                     <label>Smart Contract Data (hex, optional)</label>
-                    <textarea id="smartContractData" rows="3" style="width:100%;padding:12px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);border-radius:6px;color:#fff;font-family:monospace;" placeholder="Enter hex data for smart contract"></textarea>
+                    <textarea id="smartContractData" rows="3" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;" placeholder="Enter hex data for smart contract"></textarea>
                 </div>
                 <button class="btn-primary" onclick="sendTransaction()">Send Transaction</button>
             </div>
 
             <div class="card">
                 <h3>Register Key</h3>
-                <p style="color:#aaa;font-size:0.85em;margin:0 0 10px">
+                <p style="color:var(--quiet);font-size:0.85em;margin:0 0 10px">
                     A public key travels only in a key registration. This opens an account that has none yet, or registers
                     the wallet's key the chain does not hold (after a voted scheme change, or your second key so it can sign).
                 </p>
-                <p id="registrationHint" style="color:#00d4ff;font-size:0.85em;margin:0 0 12px;"></p>
+                <p id="registrationHint" style="color:var(--clay);font-size:0.85em;margin:0 0 12px;"></p>
                 <button class="btn-secondary" onclick="previewRegisterKey()">Check what will be sent</button>
                 <button class="btn-primary" onclick="registerKey()">Register Key</button>
                 <div id="recoveryCommitmentBox" style="display:none;margin-top:12px;">
-                    <p style="color:#aaa;font-size:0.85em;margin:0 0 10px">
+                    <p style="color:var(--quiet);font-size:0.85em;margin:0 0 10px">
                         Your account is open but has no recovery commitment (an escrow or multisig account opens without
                         one, as does an opening signed by a paused scheme's key). Set it from your recovery phrase; from an
                         escrow or multisig account it waits for the delay or the approvals, and pays the hold.
@@ -492,7 +256,7 @@
 
             <div class="card">
                 <h3>Cancel Transaction</h3>
-                <p style="color:#aaa;font-size:0.85em;margin:0 0 10px">
+                <p style="color:var(--quiet);font-size:0.85em;margin:0 0 10px">
                     Removes the transaction from THIS node's pending pools only. Other nodes
                     that already received it may still include it in a block. Cancelling a
                     multisig transaction also drops the co-signatures collected for it here.
@@ -543,7 +307,7 @@
                         <input type="checkbox" id="intendOperator" style="width:auto;margin-right:8px;">
                         <span id="operatorCheckboxText">Intend to be an Operator</span>
                     </label>
-                    <p id="operatorFlagNote" style="color:#666;font-size:11px;margin-top:5px;"></p>
+                    <p id="operatorFlagNote" style="color:var(--quiet);font-size:11px;margin-top:5px;"></p>
                 </div>
 
                 <div class="form-group" style="display:flex;gap:20px;">
@@ -559,7 +323,7 @@
                 <h3>Pending Transactions</h3>
                 <button class="btn-secondary" onclick="refreshPending()" style="margin-bottom:15px;">Refresh Pending</button>
                 <div id="pendingList">
-                    <p style="color:#666;">Click Refresh to load pending transactions</p>
+                    <p style="color:var(--quiet);">Click Refresh to load pending transactions</p>
                 </div>
             </div>
 
@@ -570,7 +334,7 @@
                     <h3>Transaction History</h3>
                 <button class="btn-primary" onclick="refreshHistory()" style="margin-bottom:15px;">Refresh History</button>
                 <div id="historyList">
-                    <p style="color:#666;">Click Refresh to load transactions</p>
+                    <p style="color:var(--quiet);">Click Refresh to load transactions</p>
                 </div>
             </div>
         </div>
@@ -595,29 +359,29 @@
         <div class="panel" id="panel-escrow">
             <div class="card">
                 <h3>Account Security Settings</h3>
-                <p style="color:#888;margin-bottom:10px;">Configure escrow delay and multi-signature requirements for your account.</p>
-                <p id="policyMaturityNote" style="color:#888;font-size:12px;margin-bottom:10px;"></p>
-                <p id="policyWarningNote" style="color:#ffc800;font-size:12px;margin-bottom:10px;"></p>
-                <div id="pendingPolicyBox" style="display:none;margin-bottom:20px;padding:10px;border:1px solid rgba(255,200,0,0.4);border-radius:6px;">
-                    <p id="pendingPolicyText" style="color:#ffc800;font-size:12px;margin-bottom:10px;"></p>
+                <p style="color:var(--quiet);margin-bottom:10px;">Configure escrow delay and multi-signature requirements for your account.</p>
+                <p id="policyMaturityNote" style="color:var(--quiet);font-size:12px;margin-bottom:10px;"></p>
+                <p id="policyWarningNote" style="color:#815419;font-size:12px;margin-bottom:10px;"></p>
+                <div id="pendingPolicyBox" style="display:none;margin-bottom:20px;padding:10px;border:1px solid #c3a269;border-radius:6px;">
+                    <p id="pendingPolicyText" style="color:#815419;font-size:12px;margin-bottom:10px;"></p>
                     <button class="btn-secondary" onclick="cancelPendingPolicy()">Cancel Pending Policy</button>
                 </div>
 
                 <div class="form-group">
                     <label>Escrow Transaction Delay (blocks)</label>
                     <input type="number" id="escrowDelay" placeholder="0" min="0" value="0">
-                    <p style="color:#666;font-size:11px;margin-top:5px;">Number of blocks to delay transactions (0 = no delay)</p>
+                    <p style="color:var(--quiet);font-size:11px;margin-top:5px;">Number of blocks to delay transactions (0 = no delay)</p>
                 </div>
 
                 <div class="form-group">
                     <label>Multi-Signature Approvals Required</label>
                     <input type="number" id="multiSigNumber" placeholder="0" min="0" max="255" value="0">
-                    <p style="color:#666;font-size:11px;margin-top:5px;">Number of approvals needed (0-255)</p>
+                    <p style="color:var(--quiet);font-size:11px;margin-top:5px;">Number of approvals needed (0-255)</p>
                 </div>
 
                 <div class="form-group">
                     <label>Multi-Signature Addresses (comma separated)</label>
-                    <textarea id="multiSigAddresses" rows="3" style="width:100%;padding:12px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);border-radius:6px;color:#fff;font-family:monospace;" placeholder="address1, address2, address3..."></textarea>
+                    <textarea id="multiSigAddresses" rows="3" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;" placeholder="address1, address2, address3..."></textarea>
                 </div>
 
 
@@ -629,7 +393,7 @@
         <div class="panel" id="panel-smartcontract">
             <div class="card">
                 <h3>Call Smart Contract</h3>
-                <p style="color:#aaa;font-size:0.85em;margin:0 0 10px">
+                <p style="color:var(--quiet);font-size:0.85em;margin:0 0 10px">
                     A view call runs the contract on your own node, at the current height.
                     Call only contracts you trust: a hostile one can keep your node busy.
                 </p>
@@ -641,14 +405,14 @@
 
                 <div class="form-group">
                     <label>ABI</label>
-                    <textarea id="scABI" rows="3" style="width:100%;padding:12px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);border-radius:6px;color:#fff;font-family:monospace;font-size:12px;" placeholder="Paste contract ABI JSON here"></textarea>
+                    <textarea id="scABI" rows="3" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;font-size:12px;" placeholder="Paste contract ABI JSON here"></textarea>
                 </div>
 
                 <button class="btn-secondary" onclick="parseABI()" style="margin-bottom:15px;">Update ABI</button>
 
                 <div class="form-group">
                     <label>Function</label>
-                    <select id="scFunctionSelect" style="width:100%;padding:12px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);border-radius:6px;color:#fff;" onchange="onFunctionSelected()">
+                    <select id="scFunctionSelect" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);" onchange="onFunctionSelected()">
                         <option value="">-- Select Function --</option>
                     </select>
                 </div>
@@ -662,7 +426,7 @@
 
                 <div class="form-group">
                     <label>Encoded Input Data (hex)</label>
-                    <textarea id="scInputData" rows="3" style="width:100%;padding:12px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);border-radius:6px;color:#fff;font-family:monospace;font-size:12px;" placeholder="Function selector + encoded parameters"></textarea>
+                    <textarea id="scInputData" rows="3" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;font-size:12px;" placeholder="Function selector + encoded parameters"></textarea>
                 </div>
 
                 <div style="display:flex;gap:10px;margin-bottom:15px;">
@@ -672,7 +436,7 @@
 
                 <div class="form-group">
                     <label>Output</label>
-                    <textarea id="scOutput" rows="3" readonly style="width:100%;padding:12px;background:rgba(0,0,0,0.5);border:1px solid rgba(255,255,255,0.1);border-radius:6px;color:#0f0;font-family:monospace;font-size:12px;"></textarea>
+                    <textarea id="scOutput" rows="3" readonly style="width:100%;padding:12px;background:#f1e8d9;border:1px solid var(--line);border-radius:6px;color:#31633e;font-family:monospace;font-size:12px;"></textarea>
                 </div>
             </div>
 
@@ -681,7 +445,7 @@
 
                 <div class="form-group">
                     <label>Solidity Source Code</label>
-                    <textarea id="scSourceCode" rows="20" style="width:100%;padding:12px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);border-radius:6px;color:#fff;font-family:monospace;font-size:12px;">// SPDX-License-Identifier: GPL-3.0
+                    <textarea id="scSourceCode" rows="20" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;font-size:12px;">// SPDX-License-Identifier: GPL-3.0
 pragma solidity ^0.8.4;
 
 contract Coin {
@@ -735,11 +499,11 @@ contract Coin {
 
                 <div class="form-group">
                     <label>Compiled Bytecode</label>
-                    <textarea id="scBytecode" rows="3" style="width:100%;padding:12px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);border-radius:6px;color:#fff;font-family:monospace;font-size:12px;" placeholder="Compiled bytecode will appear here (or paste pre-compiled bytecode)"></textarea>
+                    <textarea id="scBytecode" rows="3" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;font-size:12px;" placeholder="Compiled bytecode will appear here (or paste pre-compiled bytecode)"></textarea>
                 </div>
 
                 <button class="btn-secondary" onclick="deployContract()">Deploy Contract</button>
-                <p style="color:#888;margin-top:10px;font-size:12px;">Deploy sets recipient to "0", amount to "0", and bytecode as Smart Contract Data in the Send tab.</p>
+                <p style="color:var(--quiet);margin-top:10px;font-size:12px;">Deploy sets recipient to "0", amount to "0", and bytecode as Smart Contract Data in the Send tab.</p>
             </div>
         </div>
 
@@ -747,7 +511,7 @@ contract Coin {
         <div class="panel" id="panel-recovery">
             <div class="card">
                 <h3>Account Recovery</h3>
-                <p style="color:#888;margin-bottom:15px;">
+                <p style="color:var(--quiet);margin-bottom:15px;">
                     Use this when none of your registered keys works any more (its signature scheme was paused
                     or replaced), or when funds sit on an address that never registered a key and whose two schemes the
                     chain no longer uses (an address with a key of a scheme in force opens with "Register Key" instead). Ownership is proven from your recovery phrase, which never leaves this
@@ -759,7 +523,7 @@ contract Coin {
 
             <div class="card" id="recoveryBindCard" style="display:none;">
                 <h3>Step 1 &middot; Bind</h3>
-                <p style="color:#888;margin-bottom:15px;">
+                <p style="color:var(--quiet);margin-bottom:15px;">
                     The bind fixes in advance which new key your account receives, without revealing your secret.
                     Your own account usually cannot pay for it, so another wallet on this machine that can still
                     send pays the small fee. That wallet is opened only to sign the bind, in advance at doubling
@@ -777,10 +541,10 @@ contract Coin {
                 <div class="form-group">
                     <label>Most the bind may cost in total (QWD)</label>
                     <input type="text" id="recoveryBindSpend" inputmode="decimal" placeholder="e.g. 0.1">
-                    <small style="color:#888;">Each copy a block includes pays its fee: without a limit the copies, doubling in price, could cost up to about 63 QWD together. You see what they cost within your limit and confirm before any is sent; a second "Send bind" signs new copies, and copies already sent may still be included.</small>
+                    <small style="color:var(--quiet);">Each copy a block includes pays its fee: without a limit the copies, doubling in price, could cost up to about 63 QWD together. You see what they cost within your limit and confirm before any is sent; a second "Send bind" signs new copies, and copies already sent may still be included.</small>
                 </div>
                 <button class="btn-primary" onclick="recoveryBind()">Send bind</button>
-                <details style="margin-top:15px;color:#888;">
+                <details style="margin-top:15px;color:var(--quiet);">
                     <summary style="cursor:pointer;">Or send it from another device</summary>
                     <p style="margin-top:8px;">Send a transaction with amount 0 to the address below, with this data as
                     Smart Contract Data, from any account that can still send. It counts only if a block includes it
@@ -792,7 +556,7 @@ contract Coin {
 
             <div class="card" id="recoveryRevealCard" style="display:none;">
                 <h3>Step 2 &middot; Reveal</h3>
-                <p style="color:#888;margin-bottom:15px;">
+                <p style="color:var(--quiet);margin-bottom:15px;">
                     Possible once the bind is old enough. It registers your new key, even if its scheme is still
                     paused, and sets your next recovery commitment.
                 </p>
@@ -806,7 +570,7 @@ contract Coin {
         <div class="panel" id="panel-vote">
             <div class="card">
                 <h3>Vote on Encryption Changes</h3>
-                <p style="color:#888;margin-bottom:20px;">Vote to pause, unpause, or replace the blockchain's cryptographic algorithms. These votes affect the entire network.</p>
+                <p style="color:var(--quiet);margin-bottom:20px;">Vote to pause, unpause, or replace the blockchain's cryptographic algorithms. These votes affect the entire network.</p>
 
                 <div class="form-group">
                     <label>Primary Encryption Actions</label>
@@ -822,11 +586,11 @@ contract Coin {
                     <input type="text" id="newPrimaryEncryption" placeholder="e.g., Falcon-512, MAYO-5">
                 </div>
 
-                <div style="border-top:1px solid rgba(255,255,255,0.1);margin:20px 0;"></div>
+                <div style="border-top:1px solid var(--line);margin:20px 0;"></div>
 
                 <div class="form-group">
                     <label>Secondary Encryption Actions</label>
-                    <p style="color:#888;font-size:12px;margin-bottom:10px;">
+                    <p style="color:var(--quiet);font-size:12px;margin-bottom:10px;">
                         The secondary scheme is the spare. It is paused whenever the primary is live and becomes
                         usable the moment the primary is paused, so there is nothing to pause or unpause here &mdash;
                         that follows from the primary. Only which algorithm the spare is can be voted on.
@@ -845,24 +609,24 @@ contract Coin {
             <div class="card">
                 <h3>Current Encryption Status</h3>
                 <div id="encryptionStatus" style="font-family:monospace;">
-                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;">
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:20px;">
                         <div>
-                            <h4 style="margin-bottom:10px;color:#4fc3f7;">Primary Encryption</h4>
-                            <p>Name: <span id="currentPrimary" style="color:#fff;">Loading...</span></p>
+                            <h4 style="margin-bottom:10px;color:#315e73;">Primary Encryption</h4>
+                            <p>Name: <span id="currentPrimary" style="color:var(--ink);">Loading...</span></p>
                             <p>Status: <span id="primaryPausedStatus">Loading...</span></p>
-                            <p>PubKey Size: <span id="primaryPubKeyLen" style="color:#aaa;">-</span> bytes</p>
-                            <p>Signature Size: <span id="primarySigLen" style="color:#aaa;">-</span> bytes</p>
+                            <p>PubKey Size: <span id="primaryPubKeyLen" style="color:var(--quiet);">-</span> bytes</p>
+                            <p>Signature Size: <span id="primarySigLen" style="color:var(--quiet);">-</span> bytes</p>
                         </div>
                         <div>
-                            <h4 style="margin-bottom:10px;color:#ce93d8;">Secondary Encryption</h4>
-                            <p>Name: <span id="currentSecondary" style="color:#fff;">Loading...</span></p>
+                            <h4 style="margin-bottom:10px;color:#68446c;">Secondary Encryption</h4>
+                            <p>Name: <span id="currentSecondary" style="color:var(--ink);">Loading...</span></p>
                             <p>Status: <span id="secondaryPausedStatus">Loading...</span></p>
-                            <p>PubKey Size: <span id="secondaryPubKeyLen" style="color:#aaa;">-</span> bytes</p>
-                            <p>Signature Size: <span id="secondarySigLen" style="color:#aaa;">-</span> bytes</p>
+                            <p>PubKey Size: <span id="secondaryPubKeyLen" style="color:var(--quiet);">-</span> bytes</p>
+                            <p>Signature Size: <span id="secondarySigLen" style="color:var(--quiet);">-</span> bytes</p>
                         </div>
                     </div>
-                    <div style="border-top:1px solid rgba(255,255,255,0.1);margin:15px 0;"></div>
-                    <p>Voting Window: every <span id="encVotingWindow" style="color:#aaa;">-</span> blocks</p>
+                    <div style="border-top:1px solid var(--line);margin:15px 0;"></div>
+                    <p>Voting Window: every <span id="encVotingWindow" style="color:var(--quiet);">-</span> blocks</p>
                 </div>
             </div>
         </div>
@@ -933,14 +697,14 @@ contract Coin {
             <div class="card">
                 <h3>My Holdings</h3>
                 <div id="dexHoldings" style="font-family:monospace;font-size:12px;">
-                    <p style="color:#666;">Select a token to view holdings</p>
+                    <p style="color:var(--quiet);">Select a token to view holdings</p>
                 </div>
             </div>
 
             <div class="card">
                 <h3>Pool Information</h3>
                 <div id="dexPoolInfo" style="font-family:monospace;font-size:12px;">
-                    <p style="color:#666;">Select a token to view pool info</p>
+                    <p style="color:var(--quiet);">Select a token to view pool info</p>
                 </div>
             </div>
         </div>
@@ -951,28 +715,28 @@ contract Coin {
                 <h3>Network Peers</h3>
                 <div style="display:flex;gap:10px;margin-bottom:15px;align-items:center;">
                     <button class="btn-secondary" onclick="updatePeers()">Refresh</button>
-                    <span id="peerSummary" style="color:#888;font-size:12px;margin-left:auto;"></span>
+                    <span id="peerSummary" style="color:var(--quiet);font-size:12px;margin-left:auto;"></span>
                 </div>
             </div>
 
             <div class="card">
                 <h3>Connected Peers</h3>
                 <div id="connectedPeersContainer">
-                    <p style="color:#666;">Loading peer information...</p>
+                    <p style="color:var(--quiet);">Loading peer information...</p>
                 </div>
             </div>
 
             <div class="card">
                 <h3>Banned Peers</h3>
                 <div id="bannedPeersContainer">
-                    <p style="color:#666;">No banned peers</p>
+                    <p style="color:var(--quiet);">No banned peers</p>
                 </div>
             </div>
 
             <div class="card">
                 <h3>Whitelisted IPs</h3>
                 <div id="whitelistedIPsContainer">
-                    <p style="color:#666;">Loading...</p>
+                    <p style="color:var(--quiet);">Loading...</p>
                 </div>
             </div>
         </div>
@@ -988,7 +752,7 @@ contract Coin {
                             <option value="">Today's Log</option>
                         </select>
                     </div>
-                    <div class="form-group" style="flex:2;min-width:300px;">
+                    <div class="form-group" style="flex:2;min-width:min(100%,300px);">
                         <label>Filter (contains)</label>
                         <input type="text" id="logFilter" placeholder="e.g., pubkey, transaction, error" onkeyup="if(event.key==='Enter')loadLogs()">
                     </div>
@@ -1001,21 +765,21 @@ contract Coin {
                     <button class="btn-secondary" onclick="loadLogs()">Refresh</button>
                     <button class="btn-secondary" onclick="loadLogFiles()">Refresh Files</button>
                     <button class="btn-secondary" onclick="clearLogFilter()">Clear Filter</button>
-                    <span id="logInfo" style="margin-left:auto;color:#888;font-size:12px;"></span>
+                    <span id="logInfo" style="margin-left:auto;color:var(--quiet);font-size:12px;"></span>
                 </div>
                 <div style="display:flex;gap:10px;margin-bottom:15px;">
                     <button class="btn-secondary" onclick="logsNewerPage()">&larr; Newer</button>
-                    <span id="logPageInfo" style="color:#888;font-size:12px;align-self:center;"></span>
+                    <span id="logPageInfo" style="color:var(--quiet);font-size:12px;align-self:center;"></span>
                     <button class="btn-secondary" onclick="logsOlderPage()">Older &rarr;</button>
                 </div>
             </div>
             <div class="card">
-                <div id="logContent" style="font-family:monospace;font-size:11px;max-height:600px;overflow-y:auto;background:rgba(0,0,0,0.4);padding:10px;border-radius:4px;white-space:pre-wrap;word-break:break-all;">
+                <div id="logContent" style="font-family:monospace;font-size:11px;max-height:600px;overflow-y:auto;background:#f1e8d9;padding:10px;border-radius:4px;white-space:pre-wrap;word-break:break-all;">
                     Click Refresh to load logs...
                 </div>
             </div>
         </div>
-    </div>
+    </main>
 
     <script>
         const API_BASE = window.location.pathname.replace(/\/+$/, '');
@@ -1070,7 +834,7 @@ contract Coin {
                 }
                 let html = 'Account: ' + escapeHtml(res.identity) + '<br>';
                 if (res.mode === 'none') {
-                    html += '<span style="color:#00d4ff;">Nothing to recover.</span> ' + escapeHtml(res.reason || '');
+                    html += '<span style="color:var(--clay);">Nothing to recover.</span> ' + escapeHtml(res.reason || '');
                     box.innerHTML = html;
                     bindCard.style.display = 'none';
                     revealCard.style.display = 'none';
@@ -1422,14 +1186,14 @@ contract Coin {
                 if (Math.abs(diff) < 1e-8) continue;
                 if (key === 'available') touchedAvailable = true;
                 const up = diff > 0;
-                parts.push('<span style="color:' + (up ? '#2ed573' : '#ff6b6b') + ';">' +
+                parts.push('<span style="color:' + (up ? '#31633e' : '#93353e') + ';">' +
                     (up ? '▲ +' : '▼ ') + diff.toFixed(8) + ' ' + key + '</span>');
             }
             lastAmounts = now;
             if (parts.length === 0) return;   // unchanged: keep the previous note
 
             const stamp = new Date().toLocaleTimeString();
-            el.innerHTML = parts.join(' &nbsp; ') + ' <span style="color:#666;">at ' + stamp + '</span>';
+            el.innerHTML = parts.join(' &nbsp; ') + ' <span style="color:var(--quiet);">at ' + stamp + '</span>';
             // A change in "available" is the one that can mean an escrow just
             // settled, so keep it emphasised for longer than reward noise.
             clearTimeout(balanceDeltaTimer);
@@ -1461,10 +1225,10 @@ contract Coin {
                             html += '</div>';
                             // Stage 2C: the operator and a recorded change, and whose each lock is.
                             if (s.operatorNote) {
-                                html += '<div style="font-size:11px;color:#888;margin:0 0 4px 10px;word-break:break-all;">' + escapeHtml(s.operatorNote) + '</div>';
+                                html += '<div style="font-size:11px;color:var(--quiet);margin:0 0 4px 10px;word-break:break-all;">' + escapeHtml(s.operatorNote) + '</div>';
                             }
                             (s.locks || []).forEach(l => {
-                                html += '<div style="font-size:11px;color:#888;margin:0 0 4px 10px;word-break:break-all;">Locked ' +
+                                html += '<div style="font-size:11px;color:var(--quiet);margin:0 0 4px 10px;word-break:break-all;">Locked ' +
                                     l.remaining.toFixed(8) + ' QWD, fully released at block ' + escapeHtml(l.releasedAt) + ' - ' +
                                     (l.own ? 'your own lock' : escapeHtml(l.note)) + '</div>';
                             });
@@ -1478,7 +1242,7 @@ contract Coin {
                     if (res.multiSignNumber && res.multiSignAddresses && res.multiSignAddresses.length) {
                         // Show who may sign, not just how many are needed.
                         msEl.innerHTML = res.multiSignNumber + ' of ' + res.multiSignAddresses.length +
-                            '<div style="font-size:11px;font-family:monospace;color:#777;margin-top:4px;">' +
+                            '<div style="font-size:11px;font-family:monospace;color:var(--quiet);margin-top:4px;">' +
                             res.multiSignAddresses.map(a => a.substring(0, 20) + '&hellip;').join('<br>') +
                             '</div>';
                     } else {
@@ -1518,37 +1282,37 @@ contract Coin {
                 const primaryEl = document.getElementById('primaryPubKeyStatus');
                 if (pk.hasPrimary) {
                     primaryEl.textContent = 'Registered';
-                    primaryEl.style.color = '#66bb6a';
+                    primaryEl.style.color = '#31633e';
                 } else {
                     primaryEl.textContent = 'NOT Registered';
-                    primaryEl.style.color = '#ef5350';
+                    primaryEl.style.color = '#93353e';
                 }
 
                 const secondaryEl = document.getElementById('secondaryPubKeyStatus');
                 if (pk.hasSecondary) {
                     secondaryEl.textContent = 'Registered';
-                    secondaryEl.style.color = '#66bb6a';
+                    secondaryEl.style.color = '#31633e';
                 } else {
                     secondaryEl.textContent = 'NOT Registered';
-                    secondaryEl.style.color = '#ef5350';
+                    secondaryEl.style.color = '#93353e';
                 }
 
                 if (pk.addresses && pk.addresses.length > 0) {
-                    let html = '<div style="font-size:12px;color:#888;margin-top:5px;">';
+                    let html = '<div style="font-size:12px;color:var(--quiet);margin-top:5px;">';
                     html += '<div style="margin-bottom:5px;">Registered Addresses:</div>';
                     pk.addresses.forEach(a => {
                         const label = a.primary ? 'Primary' : 'Secondary';
-                        const color = a.primary ? '#4fc3f7' : '#ce93d8';
+                        const color = a.primary ? '#315e73' : '#68446c';
                         html += '<div style="margin-bottom:3px;">';
                         html += '<span style="color:' + color + ';">[' + label + ']</span> ';
-                        html += '<span style="color:#aaa;">' + a.address + '</span>';
+                        html += '<span style="color:var(--quiet);">' + a.address + '</span>';
                         html += '</div>';
                     });
                     html += '</div>';
                     document.getElementById('pubkeyAddresses').innerHTML = html;
                 } else {
                     document.getElementById('pubkeyAddresses').innerHTML =
-                        '<p style="color:#888;font-size:12px;">No pubkey addresses registered. Open the account with "Register Key" (Send tab) to register one.</p>';
+                        '<p style="color:var(--quiet);font-size:12px;">No pubkey addresses registered. Open the account with "Register Key" (Send tab) to register one.</p>';
                 }
             } catch (e) {
                 for (const id of ['primaryPubKeyStatus', 'secondaryPubKeyStatus']) {
@@ -1572,16 +1336,16 @@ contract Coin {
                     // Connected peers
                     if (res.connectedPeers && res.connectedPeers.length > 0) {
                         let html = '<table style="width:100%;border-collapse:collapse;font-size:13px;">';
-                        html += '<tr style="background:#1a1a2e;"><th style="padding:8px;text-align:left;">IP Address</th>';
+                        html += '<tr style="background:var(--paper);"><th style="padding:8px;text-align:left;">IP Address</th>';
                         html += '<th style="padding:8px;text-align:center;">Trust</th>';
                         html += '<th style="padding:8px;text-align:center;">Node Peer</th>';
                         html += '<th style="padding:8px;text-align:left;">Topics</th></tr>';
                         res.connectedPeers.forEach((p, i) => {
-                            const bg = i % 2 === 0 ? '#16213e' : '#1a1a2e';
+                            const bg = i % 2 === 0 ? 'var(--cream)' : 'var(--paper)';
                             html += `<tr style="background:${bg};">`;
                             html += `<td style="padding:8px;font-family:monospace;">${p.ip}</td>`;
                             html += `<td style="padding:8px;text-align:center;">${p.trustLevel}</td>`;
-                            html += `<td style="padding:8px;text-align:center;">${p.isNodePeer ? '<span style="color:#00ff64;">Yes</span>' : '<span style="color:#666;">No</span>'}</td>`;
+                            html += `<td style="padding:8px;text-align:center;">${p.isNodePeer ? '<span style="color:#31633e;">Yes</span>' : '<span style="color:var(--quiet);">No</span>'}</td>`;
                             html += `<td style="padding:8px;">${p.topics ? p.topics.join(', ') : '-'}</td>`;
                             html += '</tr>';
                         });
@@ -1589,20 +1353,20 @@ contract Coin {
                         document.getElementById('connectedPeersContainer').innerHTML = html;
                     } else {
                         document.getElementById('connectedPeersContainer').innerHTML =
-                            '<p style="color:#666;">No connected peers</p>';
+                            '<p style="color:var(--quiet);">No connected peers</p>';
                     }
 
                     // Banned peers
                     if (res.bannedPeers && res.bannedPeers.length > 0) {
                         let html = '<table style="width:100%;border-collapse:collapse;font-size:13px;">';
-                        html += '<tr style="background:#1a1a2e;"><th style="padding:8px;text-align:left;">IP Address</th>';
+                        html += '<tr style="background:var(--paper);"><th style="padding:8px;text-align:left;">IP Address</th>';
                         html += '<th style="padding:8px;text-align:center;">Remaining Time</th></tr>';
                         res.bannedPeers.forEach((p, i) => {
-                            const bg = i % 2 === 0 ? '#16213e' : '#1a1a2e';
+                            const bg = i % 2 === 0 ? 'var(--cream)' : 'var(--paper)';
                             const mins = Math.floor(p.remainingTime / 60);
                             const secs = p.remainingTime % 60;
                             html += `<tr style="background:${bg};">`;
-                            html += `<td style="padding:8px;font-family:monospace;color:#ff6b6b;">${p.ip}</td>`;
+                            html += `<td style="padding:8px;font-family:monospace;color:#93353e;">${p.ip}</td>`;
                             html += `<td style="padding:8px;text-align:center;">${mins}m ${secs}s</td>`;
                             html += '</tr>';
                         });
@@ -1610,20 +1374,20 @@ contract Coin {
                         document.getElementById('bannedPeersContainer').innerHTML = html;
                     } else {
                         document.getElementById('bannedPeersContainer').innerHTML =
-                            '<p style="color:#666;">No banned peers</p>';
+                            '<p style="color:var(--quiet);">No banned peers</p>';
                     }
 
                     // Whitelisted IPs
                     if (res.whitelistedIPs && res.whitelistedIPs.length > 0) {
                         let html = '<div style="display:flex;flex-wrap:wrap;gap:10px;">';
                         res.whitelistedIPs.forEach(ip => {
-                            html += `<span style="background:#1a1a2e;padding:5px 10px;border-radius:4px;font-family:monospace;font-size:12px;">${ip}</span>`;
+                            html += `<span style="background:var(--paper);padding:5px 10px;border-radius:4px;font-family:monospace;font-size:12px;">${ip}</span>`;
                         });
                         html += '</div>';
                         document.getElementById('whitelistedIPsContainer').innerHTML = html;
                     } else {
                         document.getElementById('whitelistedIPsContainer').innerHTML =
-                            '<p style="color:#666;">No whitelisted IPs</p>';
+                            '<p style="color:var(--quiet);">No whitelisted IPs</p>';
                     }
                 }
             } catch (e) {
@@ -1641,9 +1405,9 @@ contract Coin {
                 document.getElementById('recoveryCommitmentBox').style.display = res.needsRecoveryCommitment ? 'block' : 'none';
                 if (res.error) {
                     hint.textContent = res.error;
-                    hint.style.color = '#ff6b6b';
+                    hint.style.color = '#93353e';
                 } else {
-                    hint.style.color = '#00d4ff';
+                    hint.style.color = 'var(--clay)';
                     hint.textContent = res.note + ' Recipient: ' + res.recipient;
                 }
             } catch (e) {
@@ -1810,14 +1574,14 @@ contract Coin {
 
                 const pendingList = document.getElementById('pendingList');
                 if (!res.transactions || res.transactions.length === 0) {
-                    pendingList.innerHTML = '<p style="color:#666;">No pending transactions</p>';
+                    pendingList.innerHTML = '<p style="color:var(--quiet);">No pending transactions</p>';
                     return;
                 }
 
                 let html = '<div style="overflow-x:auto;">';
-                html += '<p style="color:#888;margin-bottom:10px;">Total pending: ' + res.count + '</p>';
+                html += '<p style="color:var(--quiet);margin-bottom:10px;">Total pending: ' + res.count + '</p>';
                 html += '<table style="width:100%;border-collapse:collapse;font-size:12px;">';
-                html += '<tr style="border-bottom:1px solid rgba(255,255,255,0.1);">';
+                html += '<tr style="border-bottom:1px solid var(--line);">';
                 html += '<th style="padding:8px;text-align:left;">Pool</th>';
                 html += '<th style="padding:8px;text-align:left;">Status</th>';
                 html += '<th style="padding:8px;text-align:left;">Amount</th>';
@@ -1849,7 +1613,7 @@ contract Coin {
                         // "0 of 2" on a transaction you submitted is correct.
                         if (tx.required) {
                             const done = tx.approvals || 0;
-                            const short = done >= tx.required ? '#2ed573' : '#ffc800';
+                            const short = done >= tx.required ? '#31633e' : '#815419';
                             return '<span style="color:' + short + ';">' + done + ' of ' +
                                 tx.required + ' signatures</span>';
                         }
@@ -1859,10 +1623,10 @@ contract Coin {
                 }
 
                 for (const tx of res.transactions) {
-                    const poolColor = tx.pool === 'main' ? '#00d4ff' : (tx.pool === 'escrow' ? '#ffc800' : '#ff4757');
-                    html += '<tr style="border-bottom:1px solid rgba(255,255,255,0.05);">';
+                    const poolColor = tx.pool === 'main' ? 'var(--clay)' : (tx.pool === 'escrow' ? '#815419' : '#93353e');
+                    html += '<tr style="border-bottom:1px solid var(--cream);">';
                     html += '<td style="padding:8px;color:' + poolColor + ';">' + tx.pool.toUpperCase() + '</td>';
-                    html += '<td style="padding:8px;color:#aaa;">' + statusOf(tx) + '</td>';
+                    html += '<td style="padding:8px;color:var(--quiet);">' + statusOf(tx) + '</td>';
                     html += '<td style="padding:8px;">' + tx.amount.toFixed(8) + ' QWD</td>';
                     html += '<td style="padding:8px;font-family:monospace;font-size:10px;">' + tx.sender.substring(0, 12) + '...</td>';
                     html += '<td style="padding:8px;font-family:monospace;font-size:10px;">' + tx.recipient.substring(0, 12) + '...</td>';
@@ -1900,13 +1664,13 @@ contract Coin {
                 older.onclick = () => refreshHistory(res.next);
                 const historyList = document.getElementById('historyList');
                 if (!res.transactions || res.transactions.length === 0) {
-                    historyList.innerHTML = '<p style="color:#666;">No transactions found</p>';
+                    historyList.innerHTML = '<p style="color:var(--quiet);">No transactions found</p>';
                     return;
                 }
 
                 let html = '<div style="overflow-x:auto;">';
                 html += '<table style="width:100%;border-collapse:collapse;font-size:12px;">';
-                html += '<tr style="border-bottom:1px solid rgba(255,255,255,0.1);">';
+                html += '<tr style="border-bottom:1px solid var(--line);">';
                 html += '<th style="padding:8px;text-align:left;">Type</th>';
                 html += '<th style="padding:8px;text-align:left;">Status</th>';
                 html += '<th style="padding:8px;text-align:left;">Amount</th>';
@@ -1925,27 +1689,27 @@ contract Coin {
                     // mistaken for its opposite: the transaction IS on the
                     // chain, so everything except the value transfer looks
                     // like a completed one.
-                    cancelled:               ['Cancelled &middot; not transferred', '#ff4757'],
-                    expired:                 ['Expired &middot; not enough signatures', '#ff4757'],
-                    confirmed_db:            ['Confirmed',                       '#00ff64'],
-                    'confirmed_db+escrow':   ['Confirmed &middot; not settled',  '#ff9f43'],
-                    'confirmed_db+multisig': ['Confirmed &middot; needs signatures', '#ff9f43'],
-                    pool_db:                 ['In pool',                         '#ffc800'],
-                    memory_main:             ['Pending',                         '#ffc800'],
-                    memory_escrow:           ['Escrow, not settled',             '#ff9f43'],
-                    memory_multisign:        ['Awaiting signatures',             '#ff9f43']
+                    cancelled:               ['Cancelled &middot; not transferred', '#93353e'],
+                    expired:                 ['Expired &middot; not enough signatures', '#93353e'],
+                    confirmed_db:            ['Confirmed',                       '#31633e'],
+                    'confirmed_db+escrow':   ['Confirmed &middot; not settled',  '#815419'],
+                    'confirmed_db+multisig': ['Confirmed &middot; needs signatures', '#815419'],
+                    pool_db:                 ['In pool',                         '#815419'],
+                    memory_main:             ['Pending',                         '#815419'],
+                    memory_escrow:           ['Escrow, not settled',             '#815419'],
+                    memory_multisign:        ['Awaiting signatures',             '#815419']
                 };
                 function historyStatus(tx) {
                     const known = LOCATIONS[tx.location];
                     if (known) return '<span style="color:' + known[1] + ';">' + known[0] + '</span>';
-                    return '<span style="color:#888;">' + (tx.location || 'unknown') + '</span>';
+                    return '<span style="color:var(--quiet);">' + (tx.location || 'unknown') + '</span>';
                 }
 
                 for (const tx of res.transactions) {
-                    const typeColor = tx.type === 'sent' ? '#ff4757' : '#00ff64';
+                    const typeColor = tx.type === 'sent' ? '#93353e' : '#31633e';
                     const typeSign = tx.type === 'sent' ? '-' : '+';
                     const addr = tx.type === 'sent' ? tx.recipient : tx.sender;
-                    html += '<tr style="border-bottom:1px solid rgba(255,255,255,0.05);">';
+                    html += '<tr style="border-bottom:1px solid var(--cream);">';
                     html += '<td style="padding:8px;color:' + typeColor + ';">' + tx.type.toUpperCase() + '</td>';
                     html += '<td style="padding:8px;">' + historyStatus(tx) + '</td>';
                     html += '<td style="padding:8px;color:' + typeColor + ';">' + typeSign + tx.amount.toFixed(8) + ' QWD</td>';
@@ -2041,19 +1805,19 @@ contract Coin {
                 const primaryStatus = document.getElementById('primaryPausedStatus');
                 if (res.primaryPaused) {
                     primaryStatus.textContent = 'PAUSED';
-                    primaryStatus.style.color = '#ef5350';
+                    primaryStatus.style.color = '#93353e';
                 } else {
                     primaryStatus.textContent = 'Active';
-                    primaryStatus.style.color = '#66bb6a';
+                    primaryStatus.style.color = '#31633e';
                 }
 
                 const secondaryStatus = document.getElementById('secondaryPausedStatus');
                 if (res.secondaryPaused) {
                     secondaryStatus.textContent = 'PAUSED';
-                    secondaryStatus.style.color = '#ef5350';
+                    secondaryStatus.style.color = '#93353e';
                 } else {
                     secondaryStatus.textContent = 'Active';
-                    secondaryStatus.style.color = '#66bb6a';
+                    secondaryStatus.style.color = '#31633e';
                 }
 
                 document.getElementById('primaryPubKeyLen').textContent = res.primaryPubKeyLength || '-';
@@ -2475,7 +2239,7 @@ function setLiquidityInputs(op) {
 
                 const res = await api(url);
                 if (res.error) {
-                    document.getElementById('logContent').innerHTML = '<span style="color:#ff4757;">Error: ' + res.error + '</span>';
+                    document.getElementById('logContent').innerHTML = '<span style="color:#93353e;">Error: ' + res.error + '</span>';
                     return;
                 }
 
@@ -2492,7 +2256,7 @@ function setLiquidityInputs(op) {
                     'Showing lines ' + (startLine + 1) + '-' + endLine + ' of ' + logTotalLines;
 
                 if (lines.length === 0) {
-                    document.getElementById('logContent').innerHTML = '<span style="color:#666;">No logs found' +
+                    document.getElementById('logContent').innerHTML = '<span style="color:var(--quiet);">No logs found' +
                         (filter ? ' matching "' + filter + '"' : '') + '</span>';
                     return;
                 }
@@ -2500,26 +2264,26 @@ function setLiquidityInputs(op) {
                 // Color code log lines
                 let html = '';
                 for (const line of lines) {
-                    let color = '#e0e0e0';
+                    let color = 'var(--ink)';
                     if (line.includes('ERROR') || line.includes('error') || line.includes('fails') || line.includes('cannot')) {
-                        color = '#ff4757';
+                        color = '#93353e';
                     } else if (line.includes('WARNING') || line.includes('warning') || line.includes('WARN')) {
-                        color = '#ffc800';
+                        color = '#815419';
                     } else if (line.includes('success') || line.includes('SUCCESS') || line.includes('OK')) {
-                        color = '#00ff64';
+                        color = '#31633e';
                     } else if (line.includes('pubkey') || line.includes('PubKey') || line.includes('Pubkey')) {
-                        color = '#00d4ff';
+                        color = 'var(--clay)';
                     } else if (line.includes('transaction') || line.includes('Transaction')) {
-                        color = '#b388ff';
+                        color = '#68446c';
                     }
                     // Escape HTML and add color
                     const escaped = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                    html += '<div style="color:' + color + ';border-bottom:1px solid rgba(255,255,255,0.05);padding:2px 0;">' + escaped + '</div>';
+                    html += '<div style="color:' + color + ';border-bottom:1px solid var(--cream);padding:2px 0;">' + escaped + '</div>';
                 }
                 document.getElementById('logContent').innerHTML = html;
 
             } catch (e) {
-                document.getElementById('logContent').innerHTML = '<span style="color:#ff4757;">Failed to load logs: ' + e.message + '</span>';
+                document.getElementById('logContent').innerHTML = '<span style="color:#93353e;">Failed to load logs: ' + e.message + '</span>';
             }
         }
 
