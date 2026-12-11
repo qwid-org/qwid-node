@@ -31,7 +31,7 @@ func TestBudgetFloorDerived(t *testing.T) {
 		t.Fatalf("BudgetFloorSeconds() = %d, derived %d", got, want)
 	}
 	t.Logf("budget floor B = %d s (T %d, E %d, I %d, F %d)", want, qwid.BlockIntervalSeconds, qwid.EscrowDelayBlocks, InclusionAllowanceBlocks, common.MaxBlockForwardInTime)
-	att := Deployment{Mode: ModeAttested, Attesters: someAttesters(), DeliveryBudgetSeconds: uint64(want)}
+	att := Deployment{Mode: ModeAttested, Attesters: someAttesters(), DeliveryAccount: ec.Address{2}, ChainTag: ec.Hash{1}, DeliveryBudgetSeconds: uint64(want)}
 	lc := Deployment{Mode: ModeLightClient, ProvingAndRelaySeconds: 600, DeliveryBudgetSeconds: uint64(want) + 600}
 	for _, d := range []Deployment{att, lc} {
 		if got, err := d.Budget(); err != nil || got != time.Duration(d.DeliveryBudgetSeconds)*time.Second {
@@ -57,7 +57,7 @@ func someAttesters() []ec.Address {
 func TestDeploymentModes(t *testing.T) {
 	floor := BudgetFloorSeconds()
 	attested := func(f func(*Deployment)) Deployment {
-		d := Deployment{Mode: ModeAttested, Attesters: someAttesters(), DeliveryBudgetSeconds: floor}
+		d := Deployment{Mode: ModeAttested, Attesters: someAttesters(), DeliveryAccount: ec.Address{2}, ChainTag: ec.Hash{1}, DeliveryBudgetSeconds: floor}
 		f(&d)
 		return d
 	}
@@ -84,6 +84,10 @@ func TestDeploymentModes(t *testing.T) {
 		"attester twice (1, 2)":           attested(func(d *Deployment) { d.Attesters[2] = d.Attesters[1] }),
 		"attester twice (0, 2)":           attested(func(d *Deployment) { d.Attesters[2] = d.Attesters[0] }),
 		"light client with attesters":     lightClient(func(d *Deployment) { d.Attesters = someAttesters() }),
+		"light client with an account":    lightClient(func(d *Deployment) { d.DeliveryAccount = ec.Address{2} }),
+		"light client with a chain tag":   lightClient(func(d *Deployment) { d.ChainTag = ec.Hash{1} }),
+		"attested without an account":     attested(func(d *Deployment) { d.DeliveryAccount = ec.Address{} }),
+		"attested without a chain tag":    attested(func(d *Deployment) { d.ChainTag = ec.Hash{} }),
 		"light client without proving":    lightClient(func(d *Deployment) { d.ProvingAndRelaySeconds = 0 }),
 		"light client with a day proving": lightClient(func(d *Deployment) { d.ProvingAndRelaySeconds = 86400 }),
 	} {
@@ -92,11 +96,11 @@ func TestDeploymentModes(t *testing.T) {
 		}
 	}
 	var d Deployment
-	manifest := `{"Mode":"attested","Attesters":["0x00000000000000000000000000000000000000a1","0x00000000000000000000000000000000000000a2","0x00000000000000000000000000000000000000a3"],"DeliveryBudgetSeconds":` + big.NewInt(int64(floor)).String() + `}`
+	manifest := `{"Mode":"attested","Attesters":["0x00000000000000000000000000000000000000a1","0x00000000000000000000000000000000000000a2","0x00000000000000000000000000000000000000a3"],"DeliveryAccount":"0x0200000000000000000000000000000000000000","ChainTag":"0x0100000000000000000000000000000000000000000000000000000000000000","DeliveryBudgetSeconds":` + big.NewInt(int64(floor)).String() + `}`
 	if err := json.Unmarshal([]byte(manifest), &d); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Budget(); err != nil || d.Attesters[2] != a[2] {
+	if _, err := d.Budget(); err != nil || d.Attesters[2] != a[2] || d.DeliveryAccount != (ec.Address{2}) || d.ChainTag != (ec.Hash{1}) {
 		t.Fatalf("attested manifest: %+v %v", d, err)
 	}
 }
@@ -197,8 +201,8 @@ func newAttestedCampaign(t *testing.T, voucherSigner ec.Address) *attestedCampai
 		t.Fatal(err)
 	}
 	c.d = Deployment{Mode: ModeAttested, SaleCode: codeHash(c.saleAddr), BridgeCode: codeHash(c.bridgeAddr), Bridge: c.bridgeAddr,
-		Attesters:    []ec.Address{c.attesters[0].From, c.attesters[1].From, c.attesters[2].From},
-		ChainGenesis: genesis.Hash(), DeliveryBudgetSeconds: BudgetFloorSeconds()}
+		Attesters:       []ec.Address{c.attesters[0].From, c.attesters[1].From, c.attesters[2].From},
+		DeliveryAccount: c.hot, ChainTag: c.tag, ChainGenesis: genesis.Hash(), DeliveryBudgetSeconds: BudgetFloorSeconds()}
 	return c
 }
 
@@ -239,7 +243,12 @@ func TestAttestedDeploymentCheck(t *testing.T) {
 	otherBridge.BridgeCode = ec.Hash{1}
 	otherSale := c.d
 	otherSale.SaleCode = ec.Hash{1}
-	for name, d := range map[string]Deployment{"attesters swapped": swapped, "a stranger attests": stranger, "bridge code": otherBridge} {
+	otherAccount := c.d
+	otherAccount.DeliveryAccount = ec.Address{0xee}
+	otherTag := c.d
+	otherTag.ChainTag = ec.Hash{0x99}
+	for name, d := range map[string]Deployment{"attesters swapped": swapped, "a stranger attests": stranger, "bridge code": otherBridge,
+		"delivery account": otherAccount, "chain tag": otherTag} {
 		if err := d.Live(ctx, c.client); err == nil {
 			t.Errorf("Live, %s: accepted", name)
 		}
@@ -249,6 +258,11 @@ func TestAttestedDeploymentCheck(t *testing.T) {
 	}
 	if err := otherSale.Check(ctx, c.client, c.sale, c.saleAddr); err == nil {
 		t.Error("Check, sale code: accepted")
+	}
+	otherChain := c.d // a manifest of another Ethereum chain (review rev-attested-bot E11)
+	otherChain.ChainGenesis = ec.Hash{1}
+	if err := otherChain.Check(ctx, c.client, c.sale, c.saleAddr); err == nil || !strings.Contains(err.Error(), "genesis") {
+		t.Errorf("Check, Ethereum genesis: %v", err)
 	}
 
 	abi, err := QwidSaleMetaData.GetAbi()

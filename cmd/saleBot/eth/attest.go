@@ -16,7 +16,7 @@ import (
 // AttestedOrder is what an attester approves for a purchase besides the QWID
 // transaction hash: the arguments QwidSale.confirm passes to the bridge's
 // isSettled, and the bridge's delivery account and chain tag, which the
-// attester's node must show.
+// attester's node must show - the manifest's, pinned against the bridge.
 type AttestedOrder struct {
 	ID               uint64
 	Recipient        [20]byte
@@ -27,11 +27,28 @@ type AttestedOrder struct {
 	ChainTag         [32]byte
 }
 
-// AttestedOrder reads purchase id for attester at Ethereum's finalized block,
-// from the sale and the code-pinned bridge (call Check first). The attester
-// must be one of the manifest's, the bridge bound to the sale, the purchase
-// Accepted. Nothing comes from the caller but the id.
+// AttestedOrder checks the deployment (Check) and reads purchase id for
+// attester at Ethereum's finalized block, from the sale and the code-pinned
+// bridge. The attester must be one of the manifest's, the bridge bound to the
+// sale, the purchase Accepted. The delivery account and chain tag are the
+// manifest's: the bridge puts its own immutables into the statement, so an
+// endpoint answering others would make the attester check another
+// deployment's delivery (review rev-attested-bot finding 5). Nothing comes
+// from the caller but the id.
 func (d Deployment) AttestedOrder(ctx context.Context, b Backend, saleAddr, attester ec.Address, id uint64) (AttestedOrder, error) {
+	sale, err := NewQwidSale(saleAddr, b)
+	if err != nil {
+		return AttestedOrder{}, err
+	}
+	if err := d.Check(ctx, b, sale, saleAddr); err != nil {
+		return AttestedOrder{}, err
+	}
+	return d.attestedOrder(ctx, b, saleAddr, attester, id)
+}
+
+// attestedOrder is AttestedOrder without Check (tests run it on a campaign
+// without vouchers).
+func (d Deployment) attestedOrder(ctx context.Context, b Backend, saleAddr, attester ec.Address, id uint64) (AttestedOrder, error) {
 	if d.Mode != ModeAttested {
 		return AttestedOrder{}, fmt.Errorf("deployment mode %q has no attesters", d.Mode)
 	}
@@ -64,15 +81,9 @@ func (d Deployment) AttestedOrder(ctx context.Context, b Backend, saleAddr, atte
 	if p.Status != StatusAccepted {
 		return AttestedOrder{}, fmt.Errorf("purchase %d has status %d at Ethereum's finalized block, not Accepted", id, p.Status)
 	}
-	o := AttestedOrder{ID: id, Recipient: p.Qwid, Amount: p.QwdAmount,
-		EarliestDelivery: p.CreatedAt + WithdrawalPeriodSeconds, SettleDeadline: p.CreatedAt + RefundTimeoutSeconds}
-	if o.DeliveryAccount, err = bridge.DeliveryAccount(opts); err != nil {
-		return AttestedOrder{}, err
-	}
-	if o.ChainTag, err = bridge.QwidChainTag(opts); err != nil {
-		return AttestedOrder{}, err
-	}
-	return o, nil
+	return AttestedOrder{ID: id, Recipient: p.Qwid, Amount: p.QwdAmount,
+		EarliestDelivery: p.CreatedAt + WithdrawalPeriodSeconds, SettleDeadline: p.CreatedAt + RefundTimeoutSeconds,
+		DeliveryAccount: d.DeliveryAccount, ChainTag: d.ChainTag}, nil
 }
 
 // Approve sends auth's approval of o's statement with txHash and waits for a

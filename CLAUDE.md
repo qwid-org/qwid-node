@@ -57,7 +57,7 @@ go run ./cmd/genesisTool tag -genesis genesis.json     # "chain tag:" and this b
 # genesis hash, DeliveryBudgetSeconds from eth.BudgetFloorSeconds (9,915; plus ProvingAndRelaySeconds in light-client mode) to 86399; cmd/saleBot/eth/deployment.go)
 go run ./cmd/saleBot -eth-rpc <url> -eth-witness-rpc <independent-url> -deployment <approved-manifest.json> -contract 0x<QwidSale> -confirmer-key <file> -store <file> -start-block <n>
 # attested mode: an attester's approval of one delivery, checked on the attester's OWN node (docs/sale-runbook.md, "Attester procedure")
-go run ./cmd/saleBot attest -eth-rpc <url> -deployment <attested-manifest.json> -contract 0x<QwidSale> -attester-key <file> -id <n> -tx <hash> [-node <ip>]
+go run ./cmd/saleBot attest -eth-rpc <url> -deployment <attested-manifest.json> -contract 0x<QwidSale> -attester-key <file> -id <n> -tx <hash> [-node <ip>] [-dry-run]
 # circuit breaker: a delivered purchase still unconfirmed at day 22 stops accept and new deliveries until acknowledged, bot stopped (docs/sale-runbook.md, "Circuit breaker")
 go run ./cmd/saleBot ack-breaker -store <file>
 (cd ethereum/sale && forge build && forge test)

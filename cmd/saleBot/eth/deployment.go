@@ -63,8 +63,14 @@ type Deployment struct {
 	Mode                                                             string
 	SaleCode, BridgeCode, ClientCode, VerifierCode, ProofBackendCode ec.Hash
 	Bridge, Client, Verifier, ProofBackend                           ec.Address
-	// Attesters are the attested bridge's attester0..attester2, in order.
+	// Attesters are the attested bridge's attester0..attester2, in order;
+	// DeliveryAccount and ChainTag its deliveryAccount() and qwidChainTag()
+	// (the QWID hot account and network Deploy's approved commitment names).
+	// An attester checks its node against these, never against an eth_call
+	// its endpoint answers (review rev-attested-bot finding 5).
 	Attesters              []ec.Address
+	DeliveryAccount        ec.Address
+	ChainTag               ec.Hash
 	ChainGenesis           ec.Hash
 	DeliveryBudgetSeconds  uint64
 	ProvingAndRelaySeconds uint64
@@ -76,8 +82,8 @@ func (d Deployment) shapeRefusal() error {
 		d.Client != (ec.Address{}) || d.Verifier != (ec.Address{}) || d.ProofBackend != (ec.Address{}) || d.ProvingAndRelaySeconds != 0
 	switch d.Mode {
 	case ModeLightClient:
-		if len(d.Attesters) != 0 {
-			return errors.New("light-client deployment names attesters: a mixed manifest is refused")
+		if len(d.Attesters) != 0 || d.DeliveryAccount != (ec.Address{}) || d.ChainTag != (ec.Hash{}) {
+			return errors.New("light-client deployment names attesters, a delivery account or a chain tag: a mixed manifest is refused")
 		}
 		if d.ProvingAndRelaySeconds == 0 || d.ProvingAndRelaySeconds >= 86400 {
 			return errors.New("light-client deployment needs a measured ProvingAndRelaySeconds below 24 hours")
@@ -92,6 +98,9 @@ func (d Deployment) shapeRefusal() error {
 		a, zero := d.Attesters, ec.Address{}
 		if a[0] == zero || a[1] == zero || a[2] == zero || a[0] == a[1] || a[1] == a[2] || a[0] == a[2] {
 			return errors.New("attested deployment needs three distinct non-zero attesters")
+		}
+		if d.DeliveryAccount == zero || d.ChainTag == (ec.Hash{}) {
+			return errors.New("attested deployment needs the bridge's DeliveryAccount and ChainTag")
 		}
 	default:
 		return fmt.Errorf("deployment mode %q: want %q or %q", d.Mode, ModeLightClient, ModeAttested)
@@ -197,19 +206,27 @@ func codePin(ctx context.Context, b Backend, at ec.Address, want ec.Hash) error 
 	return nil
 }
 
-// attestedPins: the attested bridge's code and its three attesters, in order.
+// attestedPins: the attested bridge's code, its three attesters in order, its
+// delivery account (bytes20, left-aligned) and chain tag.
 func (d Deployment) attestedPins(ctx context.Context, b Backend) error {
 	if err := codePin(ctx, b, d.Bridge, d.BridgeCode); err != nil {
 		return err
 	}
-	for i, want := range d.Attesters {
-		method := fmt.Sprintf("attester%d()", i)
-		word, err := readWord(ctx, b, d.Bridge, method)
+	type pin struct {
+		method string
+		want   []byte
+	}
+	pins := []pin{{"deliveryAccount()", ec.RightPadBytes(d.DeliveryAccount.Bytes(), 32)}, {"qwidChainTag()", d.ChainTag.Bytes()}}
+	for i, a := range d.Attesters {
+		pins = append(pins, pin{fmt.Sprintf("attester%d()", i), ec.LeftPadBytes(a.Bytes(), 32)})
+	}
+	for _, p := range pins {
+		word, err := readWord(ctx, b, d.Bridge, p.method)
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(word, ec.LeftPadBytes(want.Bytes(), 32)) {
-			return fmt.Errorf("unexpected %s", method)
+		if !bytes.Equal(word, p.want) {
+			return fmt.Errorf("unexpected %s", p.method)
 		}
 	}
 	return nil

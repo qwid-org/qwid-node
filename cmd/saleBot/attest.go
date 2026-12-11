@@ -24,11 +24,11 @@ import (
 )
 
 // saleBot attest -eth-rpc URL -deployment FILE -contract 0x... -attester-key
-// FILE -id N -tx H [-node IP] approves, as one of the attested bridge's three
+// FILE -id N -tx H [-node IP] [-dry-run] approves, as one of the attested bridge's three
 // attesters, purchase N's delivery H once this attester's own QWID node shows
 // it credited as the statement says (R3-WEB-02; docs/sale-runbook.md,
 // "Attester procedure"). The statement's fields come from the finalized
-// purchase and the code-pinned bridge, never from the command line; every
+// purchase and the manifest pinned against the bridge, never from the command line; every
 // answer it cannot read is a refusal. No wallet, no store.
 
 // attestDepthBlocks: an attester approves a credit only this many blocks
@@ -111,6 +111,7 @@ func runAttest(args []string, out io.Writer) error {
 	id := fs.Uint64("id", 0, "purchase id")
 	txHex := fs.String("tx", "", "the delivery's QWID transaction hash, 64 hex digits")
 	node := fs.String("node", "127.0.0.1", "this attester's QWID node (its wallet RPC)")
+	dryRun := fs.Bool("dry-run", false, "run every check, print the crediting block and the tip to compare with a second node, send nothing")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -140,14 +141,7 @@ func runAttest(args []string, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	saleAddr := ethcommon.HexToAddress(*contract)
-	sale, err := eth.NewQwidSale(saleAddr, client)
-	if err != nil {
-		return err
-	}
-	if err := d.Check(ctx, client, sale, saleAddr); err != nil {
-		return err
-	}
-	o, err := d.AttestedOrder(ctx, client, saleAddr, me, *id)
+	o, err := d.AttestedOrder(ctx, client, saleAddr, me, *id) // runs d.Check
 	if err != nil {
 		return err
 	}
@@ -160,8 +154,25 @@ func runAttest(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := attestRefusal(tag, qwid.NewRPCClient(nil), o, hash); err != nil {
+	q := qwid.NewRPCClient(nil)
+	if err := attestRefusal(tag, q, o, hash); err != nil {
 		return fmt.Errorf("no approval of purchase %d delivery %x: %w", *id, hash, err)
+	}
+	if *dryRun {
+		c, _, err := q.Credit(hash)
+		if err != nil {
+			return err
+		}
+		at, err := q.BlockHash(c.Settled)
+		if err != nil {
+			return err
+		}
+		tip, err := q.Height()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "every check holds, nothing sent: purchase %d delivery %x credited in QWID block %d (hash %x), node tip %d - compare both with a second, independent node, then run without -dry-run\n", o.ID, hash, c.Settled, at, tip)
+		return nil
 	}
 
 	chainID, err := client.ChainID(ctx)

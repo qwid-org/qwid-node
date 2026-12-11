@@ -27,7 +27,8 @@ func (l hashLiar) CallContractAtHash(ctx context.Context, call ethereum.CallMsg,
 }
 
 // TestAttestedOrderAndApprove (R3-WEB-02, saleBot attest): the statement comes
-// from the finalized purchase and the pinned bridge alone, two approvals of
+// from the finalized purchase, the pinned bridge and the manifest alone (a
+// campaign without vouchers, so attestedOrder, AttestedOrder without Check), two approvals of
 // it let QwidSale.confirm pay, and an approval that would revert is never
 // sent.
 func TestAttestedOrderAndApprove(t *testing.T) {
@@ -52,7 +53,7 @@ func TestAttestedOrderAndApprove(t *testing.T) {
 		}
 	}
 	me := c.attesters[0]
-	order := func() (AttestedOrder, error) { return c.d.AttestedOrder(ctx, c.client, c.saleAddr, me.From, 1) }
+	order := func() (AttestedOrder, error) { return c.d.attestedOrder(ctx, c.client, c.saleAddr, me.From, 1) }
 
 	finalize()
 	if _, err := order(); err == nil || !strings.Contains(err.Error(), "not Accepted") {
@@ -79,25 +80,25 @@ func TestAttestedOrderAndApprove(t *testing.T) {
 	}
 
 	stranger := *c.buyer
-	if _, err := c.d.AttestedOrder(ctx, c.client, c.saleAddr, stranger.From, 1); err == nil {
+	if _, err := c.d.attestedOrder(ctx, c.client, c.saleAddr, stranger.From, 1); err == nil {
 		t.Error("a key outside the deployment's attesters read an order")
 	}
-	if _, err := c.d.AttestedOrder(ctx, c.client, c.owner.From, me.From, 1); err == nil {
+	if _, err := c.d.attestedOrder(ctx, c.client, c.owner.From, me.From, 1); err == nil {
 		t.Error("another sale's address accepted")
 	}
 	elsewhere := hashLiar{minedClient: c.client, selector: crypto.Keccak256([]byte("saleContract()"))[:4],
 		answer: ec.LeftPadBytes(c.owner.From.Bytes(), 32)}
-	if _, err := c.d.AttestedOrder(ctx, elsewhere, c.saleAddr, me.From, 1); err == nil || !strings.Contains(err.Error(), "serves sale") {
+	if _, err := c.d.attestedOrder(ctx, elsewhere, c.saleAddr, me.From, 1); err == nil || !strings.Contains(err.Error(), "serves sale") {
 		t.Errorf("a bridge bound to another sale accepted: %v", err)
 	}
 	swapped := c.d
 	swapped.Attesters = []ec.Address{c.d.Attesters[1], c.d.Attesters[0], c.d.Attesters[2]}
-	if _, err := swapped.AttestedOrder(ctx, c.client, c.saleAddr, me.From, 1); err == nil {
+	if _, err := swapped.attestedOrder(ctx, c.client, c.saleAddr, me.From, 1); err == nil {
 		t.Error("a manifest whose attesters the bridge does not have accepted")
 	}
 	light := c.d
 	light.Mode = ModeLightClient
-	if _, err := light.AttestedOrder(ctx, c.client, c.saleAddr, me.From, 1); err == nil || !strings.Contains(err.Error(), "no attesters") {
+	if _, err := light.attestedOrder(ctx, c.client, c.saleAddr, me.From, 1); err == nil || !strings.Contains(err.Error(), "no attesters") {
 		t.Error("a light-client manifest read an attested order")
 	}
 
