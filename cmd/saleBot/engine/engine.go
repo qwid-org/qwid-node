@@ -35,7 +35,10 @@
 // -> Rejected without building one; Signed -> never broadcast again, never
 // re-signed, alert once; it stays Signed until the delivery is voided
 // (-> Halted, the runbook's cancel) or settles (-> Halted with an alert: QWD
-// was delivered for a refunded purchase).
+// was delivered for a refunded purchase). For a Signed or Settled record the
+// alert and the halt also need the witness's finalized block to read the
+// purchase Refunded; otherwise one alert names the disagreement and the
+// record stays (refundFinal, R2-SALE-06 N3).
 package engine
 
 import (
@@ -591,12 +594,12 @@ func (e *Engine) signed() error {
 	var height int64
 	haveHeight := false
 	for _, r := range e.st.ByState(store.StateSigned) {
+		e.AlertDeadlines() // a slow pass must not hold the deadline alert back (N2)
 		st, err := e.chain.Status(r.ID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
 			continue
 		}
-		refunded := st == eth.StatusRefunded
 		loc, err := e.q.Location(r.QwidTxHash)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d location: %w", r.ID, err))
@@ -638,8 +641,13 @@ func (e *Engine) signed() error {
 		}
 		switch loc {
 		case qwid.LocPending, qwid.LocUnknown, qwid.LocInEscrow:
-			if refunded {
-				e.alertOnce(fmt.Sprintf("refunded:%d", r.ID), fmt.Sprintf("purchase %d was refunded on Ethereum while its delivery %s is %s: not re-broadcasting; cancel it or drain the hot account (runbook)", r.ID, h, loc))
+			if st == eth.StatusRefunded {
+				// Not re-broadcast either way (st is not Accepted).
+				if final, err := e.refundFinal(r.ID); err != nil {
+					errs = append(errs, err)
+				} else if final {
+					e.alertOnce(fmt.Sprintf("refunded:%d", r.ID), fmt.Sprintf("purchase %d was refunded on Ethereum while its delivery %s is %s: not re-broadcasting; cancel it or drain the hot account (runbook)", r.ID, h, loc))
+				}
 				continue
 			}
 			if loc == qwid.LocInEscrow {
@@ -666,7 +674,13 @@ func (e *Engine) signed() error {
 				errs = append(errs, fmt.Errorf("purchase %d re-broadcast %s: %w", r.ID, h, err))
 			}
 		case qwid.LocSettled:
-			if refunded {
+			if st == eth.StatusRefunded {
+				if final, err := e.refundFinal(r.ID); err != nil || !final {
+					if err != nil {
+						errs = append(errs, err)
+					}
+					continue
+				}
 				r.State, r.Note = store.StateHalted, "delivery settled but the purchase was refunded on Ethereum"
 				if err := e.put(r); err != nil {
 					return err
@@ -730,17 +744,28 @@ func (e *Engine) signed() error {
 	return errors.Join(errs...)
 }
 
-// AlertDeadlines alerts once per settled purchase not stored as confirmed
-// confirmAlertMargin before the buyer can refund it, on the bot's own clock
-// and reading neither chain: whatever keeps it from Confirmed (a refusing or
-// silent witness, a confirmer without ETH, a proof not relayed, a QWID node
-// down or stalled), a human hears of it in time (R2-SALE-06, D2). Step runs
-// it first; the main loop also on a pass it skips.
+// AlertDeadlines alerts once per purchase whose delivery is signed or
+// settled but not stored as confirmed confirmAlertMargin before the buyer can
+// refund it, on the bot's own clock and reading neither chain: whatever keeps
+// it from Confirmed, a human hears of it in time (R2-SALE-06, D2) - for a
+// settled delivery a refusing or silent witness, a confirmer without ETH, a
+// proof not relayed; for a signed one a delivery still pending or in escrow
+// (the QWID node down, the chain stalled), which an escrow cancellation can
+// still stop (N5). Step runs it first and before each signed or settled
+// record (a slow pass, N2); the main loop also on a pass it skips.
 func (e *Engine) AlertDeadlines() {
 	clock := e.cfg.Clock().Unix()
-	for _, r := range e.st.ByState(store.StateSettled) {
-		if deadline := r.CreatedAt + int64(RefundTimeout/time.Second); clock >= deadline-int64(confirmAlertMargin/time.Second) {
-			e.alertOnce(fmt.Sprintf("unconfirmed:%d", r.ID), fmt.Sprintf("purchase %d: delivered and settled but not stored as confirmed; the buyer can refund in %d minutes (runbook)", r.ID, max(0, deadline-clock)/60))
+	for _, st := range []store.State{store.StateSigned, store.StateSettled} {
+		for _, r := range e.st.ByState(st) {
+			deadline := r.CreatedAt + int64(RefundTimeout/time.Second)
+			if clock < deadline-int64(confirmAlertMargin/time.Second) {
+				continue
+			}
+			if st == store.StateSigned {
+				e.alertOnce(fmt.Sprintf("unsettled-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x signed but not settled on QWID; the buyer can refund in %d minutes - if it cannot settle and be confirmed by then, cancel the escrow transfer (runbook)", r.ID, r.QwidTxHash, max(0, deadline-clock)/60))
+			} else {
+				e.alertOnce(fmt.Sprintf("unconfirmed:%d", r.ID), fmt.Sprintf("purchase %d: delivered and settled but not stored as confirmed; the buyer can refund in %d minutes (runbook)", r.ID, max(0, deadline-clock)/60))
+			}
 		}
 	}
 }
@@ -757,6 +782,7 @@ func (e *Engine) settled() error {
 	}
 	var errs []error
 	for _, r := range recs {
+		e.AlertDeadlines() // a slow pass must not hold the deadline alert back (N2)
 		st, err := e.chain.Status(r.ID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
@@ -765,6 +791,12 @@ func (e *Engine) settled() error {
 		switch st {
 		case eth.StatusAccepted:
 		case eth.StatusRefunded:
+			if final, err := e.refundFinal(r.ID); err != nil || !final {
+				if err != nil {
+					errs = append(errs, err)
+				}
+				continue
+			}
 			r.State, r.Note = store.StateHalted, "payment refunded after native delivery settled"
 			if err := e.put(r); err != nil {
 				return err
@@ -829,7 +861,7 @@ func (e *Engine) settled() error {
 		}
 		if e.cfg.CheckConfirmation != nil {
 			if err := e.cfg.CheckConfirmation(r); err != nil {
-				errs = append(errs, e.witnessCheckFailed(&r, fmt.Errorf("purchase %d: confirm() not sent; witness check: %w", r.ID, err)))
+				errs = append(errs, e.confirmCheckFailed(&r, fmt.Errorf("purchase %d: confirm() not sent; pre-send check: %w", r.ID, err)))
 				continue
 			}
 			e.witnessUp()
@@ -844,10 +876,13 @@ func (e *Engine) settled() error {
 			errs = append(errs, fmt.Errorf("purchase %d confirm: %w", r.ID, err))
 			continue
 		}
-		if r.ConfirmSince == 0 && e.cfg.WitnessFinalizedStatus != nil {
+		if e.cfg.WitnessFinalizedStatus != nil && (r.ConfirmSince == 0 || (st == eth.StatusAccepted && r.ConfirmSeen)) {
 			// The witness clock starts at the first confirm() the primary
-			// reports mined; a crash before this write costs one early alert.
-			r.ConfirmSince = e.cfg.Clock().Unix()
+			// reports mined, and again at one sent after the witness had read
+			// the last one at its head - a reorg dropped it (N4); never for a
+			// receipt the witness never saw (F2). A crash before this write
+			// costs one early alert.
+			r.ConfirmSince, r.ConfirmSeen = e.cfg.Clock().Unix(), false
 			if err := e.put(r); err != nil {
 				return err
 			}
@@ -922,20 +957,23 @@ func (e *Engine) storeConfirmed(r *store.Record) (send bool, err error) {
 		e.alertOnce(fmt.Sprintf("witness-status:%d", r.ID), fmt.Sprintf("purchase %d: the primary Ethereum RPC reads confirm() mined, the witness reads status %d at its finalized block; not stored as confirmed", r.ID, fin))
 		return false, nil
 	case head == eth.StatusConfirmed: // Ethereum finality
-		if r.ConfirmSince == 0 {
-			r.ConfirmSince = now
+		if r.ConfirmSince == 0 || !r.ConfirmSeen {
+			if r.ConfirmSince == 0 {
+				r.ConfirmSince = now
+			}
+			r.ConfirmSeen = true
 			if err := e.put(*r); err != nil {
 				return false, err
 			}
 		}
 		if now-r.ConfirmSince >= int64(witnessFinalityAlert/time.Second) {
-			e.alertOnce(fmt.Sprintf("witness:%d", r.ID), fmt.Sprintf("purchase %d: the witness Ethereum RPC reads confirm() at its head but not at its finalized block, %d minutes on; not stored as confirmed (Ethereum finality stalled, or the witness's finalized block is stale)", r.ID, (now-r.ConfirmSince)/60))
+			e.alertOnce(fmt.Sprintf("witness-final:%d", r.ID), fmt.Sprintf("purchase %d: the witness Ethereum RPC reads confirm() at its head but not at its finalized block, %d minutes on; not stored as confirmed (Ethereum finality stalled, or the witness's finalized block is stale)", r.ID, (now-r.ConfirmSince)/60))
 		}
 		return false, nil
 	case r.ConfirmSince != 0 && now-r.ConfirmSince < int64(witnessSeen/time.Second):
 		return false, nil // this store's confirm() may be just mined
 	default:
-		e.alertOnce(fmt.Sprintf("witness:%d", r.ID), fmt.Sprintf("purchase %d: the primary Ethereum RPC reads confirm() mined, the witness does not (status %d at its head); confirming through the witness checks again - one of the two RPCs is wrong (runbook)", r.ID, head))
+		e.alertOnce(fmt.Sprintf("witness-seen:%d", r.ID), fmt.Sprintf("purchase %d: the primary Ethereum RPC reads confirm() mined, the witness does not (status %d at its head); confirming through the witness checks again - one of the two RPCs is wrong (runbook)", r.ID, head))
 		return true, nil
 	}
 }
@@ -955,21 +993,32 @@ func (e *Engine) witnessDown(err error) error {
 	return err
 }
 
-// witnessCheckFailed tells a witness that does not answer - its status read
-// fails too: counted toward the down alert - from one that answers and
-// refuses or fails the confirm() simulation (the delivery proof not relayed
-// yet, a disagreement, its eth_call alone failing): that alerts once per
-// purchase, on the witness key, witnessFinalityAlert after the first such
-// failure on the bot's clock, kept in the store across restarts (R2-SALE-06,
-// F4 residual). It returns err.
-func (e *Engine) witnessCheckFailed(r *store.Record, err error) error {
+// ErrPrimaryCheck marks a failure of confirm()'s pre-send check at the
+// primary Ethereum RPC - its read of the purchase's finalized delivery
+// intent - rather than at the witness (R2-SALE-06 N7); Config.
+// CheckConfirmation wraps it.
+var ErrPrimaryCheck = errors.New("primary Ethereum RPC")
+
+// confirmCheckFailed notes a failed pre-send check of confirm() (err, from
+// Config.CheckConfirmation). One that failed at the witness while its status
+// read fails too counts toward the down alert. Otherwise - the witness
+// answers and refused or failed the confirm() simulation (the delivery proof
+// not relayed yet, a disagreement, its eth_call alone failing), or the
+// primary failed (ErrPrimaryCheck) - it alerts once per purchase
+// witnessFinalityAlert after the first such failure on the bot's clock, kept
+// in the store across restarts (CheckFailSince; F4 residual), naming the RPC
+// that failed last. It returns err.
+func (e *Engine) confirmCheckFailed(r *store.Record, err error) error {
 	if e.cfg.WitnessFinalizedStatus == nil {
 		return err
 	}
-	if _, rerr := e.cfg.WitnessFinalizedStatus(r.ID); rerr != nil {
-		return e.witnessDown(err)
+	primary := errors.Is(err, ErrPrimaryCheck)
+	if !primary {
+		if _, rerr := e.cfg.WitnessFinalizedStatus(r.ID); rerr != nil {
+			return e.witnessDown(err)
+		}
+		e.witnessUp()
 	}
-	e.witnessUp()
 	now := e.cfg.Clock().Unix()
 	if r.CheckFailSince == 0 {
 		r.CheckFailSince = now
@@ -978,9 +1027,43 @@ func (e *Engine) witnessCheckFailed(r *store.Record, err error) error {
 		}
 	}
 	if now-r.CheckFailSince >= int64(witnessFinalityAlert/time.Second) {
-		e.alertOnce(fmt.Sprintf("witness:%d", r.ID), fmt.Sprintf("purchase %d: the witness Ethereum RPC answers but has refused or failed the confirm() simulation for %d minutes; confirm() not sent (delivery proof not relayed, or the witness's eth_call failing; last: %v)", r.ID, (now-r.CheckFailSince)/60, err))
+		if primary {
+			e.alertOnce(fmt.Sprintf("primary-check:%d", r.ID), fmt.Sprintf("purchase %d: confirm()'s pre-send check has failed for %d minutes, last at the primary Ethereum RPC reading the purchase's finalized delivery intent; confirm() not sent (last: %v)", r.ID, (now-r.CheckFailSince)/60, err))
+		} else {
+			e.alertOnce(fmt.Sprintf("witness-sim:%d", r.ID), fmt.Sprintf("purchase %d: confirm()'s pre-send check has failed for %d minutes, last because the witness Ethereum RPC, which answers, refused or failed the confirm() simulation; confirm() not sent (delivery proof not relayed, or the witness's eth_call failing; last: %v)", r.ID, (now-r.CheckFailSince)/60, err))
+		}
 	}
 	return err
+}
+
+// refundFinal reports whether purchase id, which the primary reads
+// Refunded, reads Refunded at the witness's finalized block too. A halt is
+// terminal and the primary's word alone halts nothing: a lying primary would
+// leave a delivered purchase unconfirmed until the buyer refunds it too
+// (R2-SALE-06 N3). While the witness's head does not read Refunded either it
+// alerts once; the record stays as it is either way. A failed witness read
+// counts toward the down alert. Without a witness (Config) the primary
+// decides.
+func (e *Engine) refundFinal(id uint64) (bool, error) {
+	if e.cfg.WitnessFinalizedStatus == nil {
+		return true, nil
+	}
+	fin, err := e.cfg.WitnessFinalizedStatus(id)
+	head := fin
+	if err == nil && fin != eth.StatusRefunded && e.cfg.WitnessHeadStatus != nil {
+		head, err = e.cfg.WitnessHeadStatus(id)
+	}
+	if err != nil {
+		return false, e.witnessDown(fmt.Errorf("purchase %d: refunded per the primary RPC; witness read: %w", id, err))
+	}
+	e.witnessUp()
+	if fin == eth.StatusRefunded {
+		return true, nil
+	}
+	if head != eth.StatusRefunded {
+		e.alertOnce(fmt.Sprintf("witness-refund:%d", id), fmt.Sprintf("purchase %d: the primary Ethereum RPC reads it refunded, the witness reads status %d at its head; not halting - one of the two RPCs is wrong (runbook)", id, head))
+	}
+	return false, nil
 }
 
 func (e *Engine) witnessUp() {

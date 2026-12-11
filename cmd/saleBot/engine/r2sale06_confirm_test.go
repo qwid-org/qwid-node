@@ -269,11 +269,12 @@ func TestRevSale06FakeReceiptNoAlertBeforeDeadline(t *testing.T) {
 	}
 }
 
-// One alert per purchase for one disagreement (sale06 review: no double
-// alert): the primary lies Confirmed, the bot confirms, the witness sees it at
-// its head but its finalized block never moves; the finality alert is not
-// raised on top of the disagreement alert.
-func TestWitnessAlertsOncePerPurchase(t *testing.T) {
+// One alert per purchase and kind (sale06 review: no repeated alert; since
+// the follow-up review's N1 each kind has its own key, so one cannot hide
+// another): the primary lies Confirmed, the bot confirms, the witness sees it
+// at its head but its finalized block never moves - the disagreement alert
+// once, then the finality alert once.
+func TestWitnessAlertsOncePerKind(t *testing.T) {
 	h, rc, _ := revSettled(t)
 	h.cfg.WitnessFinalizedStatus = func(uint64) (uint8, error) { return eth.StatusAccepted, nil }
 	h.cfg.WitnessHeadStatus = func(id uint64) (uint8, error) { return rc.fakeChain.status[id], nil }
@@ -287,8 +288,8 @@ func TestWitnessAlertsOncePerPurchase(t *testing.T) {
 	if rc.confirms != 1 || h.chain.status[1] != eth.StatusConfirmed || h.rec(1).State != store.StateSettled {
 		t.Fatalf("confirms %d, true status %d, state %s", rc.confirms, h.chain.status[1], h.rec(1).State)
 	}
-	if len(h.al.msgs) != 1 || h.al.count("the witness does not") != 1 {
-		t.Fatalf("want one alert, got %q", h.al.msgs)
+	if len(h.al.msgs) != 2 || h.al.count("the witness does not") != 1 || h.al.count("at its head but not at its finalized block") != 1 {
+		t.Fatalf("want one alert of each kind, got %q", h.al.msgs)
 	}
 }
 
@@ -484,7 +485,7 @@ func TestWitnessDownAlertsOnce(t *testing.T) {
 		h2.q.height = 50 + qwid.EscrowDelayBlocks
 		h2.step()
 		h2.q.height += 6
-		if err := h2.e.Step(); err == nil || !strings.Contains(err.Error(), "confirm() not sent; witness check") {
+		if err := h2.e.Step(); err == nil || !strings.Contains(err.Error(), "confirm() not sent; pre-send check") {
 			t.Fatalf("down %v: Step error %v", down, err)
 		}
 		h2.chain.now += int64(witnessDownAlert / time.Second)
@@ -503,7 +504,7 @@ func TestWitnessDownAlertsOnce(t *testing.T) {
 // failing the confirm() simulation alerts once per purchase, on the witness
 // key, witnessFinalityAlert after the first failure on the bot's clock, also
 // across a restart; a passing simulation clears the clock. Guard: the
-// CheckFailSince clock in witnessCheckFailed.
+// CheckFailSince clock in confirmCheckFailed.
 func TestWitnessSimulationFailingAlertsOnce(t *testing.T) {
 	h := newHarness(t)
 	failing := true
@@ -534,7 +535,7 @@ func TestWitnessSimulationFailingAlertsOnce(t *testing.T) {
 	h.chain.now++
 	_ = h.e.Step()
 	_ = h.e.Step()
-	if n := h.al.count("refused or failed the confirm() simulation for 60 minutes"); n != 1 || len(h.chain.confirmed) != 0 || h.rec(1).State != store.StateSettled {
+	if n := h.al.count("has failed for 60 minutes, last because the witness Ethereum RPC, which answers, refused or failed the confirm() simulation"); n != 1 || len(h.chain.confirmed) != 0 || h.rec(1).State != store.StateSettled {
 		t.Fatalf("alerts %q, confirms %d, state %s", h.al.msgs, len(h.chain.confirmed), h.rec(1).State)
 	}
 	failing = false

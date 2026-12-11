@@ -173,7 +173,6 @@ func run(cfg config) error {
 	if err != nil {
 		return err
 	}
-	witnessChain.Timeout = time.Minute // as the other witness reads: a stalled witness must not hold up deliveries
 	for _, backend := range []*ethclient.Client{client, witness} {
 		contract, err := eth.NewQwidSale(cfg.Contract, backend)
 		if err != nil {
@@ -220,12 +219,9 @@ func run(cfg config) error {
 	checkOrder := func(rec store.Record, confirm bool) error {
 		checkCtx, done := context.WithTimeout(context.Background(), time.Minute)
 		defer done()
-		intent, err := sale.AcceptIntent(&bind.CallOpts{Context: checkCtx, BlockNumber: big.NewInt(int64(rpc.FinalizedBlockNumber))}, new(big.Int).SetUint64(rec.ID))
+		intent, err := finalizedIntent(checkCtx, sale, rec)
 		if err != nil {
 			return err
-		}
-		if !rec.ReleasedByOperator && rec.AcceptIntent != intent {
-			return errors.New("finalized delivery intent changed")
 		}
 		if confirm {
 			return deployment.CheckConfirmation(checkCtx, witness, witnessSale, rec.ID, rec.Qwid, rec.QwdAmount, intent, rec.QwidTxHash, cfg.Contract, onChain)
@@ -246,27 +242,50 @@ func run(cfg config) error {
 		}
 		return qwid.BuildDelivery(w, id, to, amount, h, acc)
 	}
-	eng := engine.New(engine.Config{
+	eng := engine.New(witnessReads(engine.Config{
 		CheckProofClient: func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			return deployment.Live(ctx, witness)
 		},
-		CheckDelivery:          func(r store.Record) error { return checkOrder(r, false) },
-		CheckConfirmation:      func(r store.Record) error { return checkOrder(r, true) },
-		WitnessFinalizedStatus: witnessChain.FinalizedStatus,
-		WitnessHeadStatus:      witnessChain.Status,
-		HotAddress:             hot,
-		AcceptMargin:           cfg.AcceptMargin,
-		SettleConfirmations:    cfg.Confirmations,
-		StartBlock:             cfg.StartBlock,
-		BlockRange:             cfg.BlockRange,
-		DeliveryFee:            cfg.DeliveryFee,
-	}, st, chain, q, build, engine.LogAlerter{})
+		CheckDelivery:       func(r store.Record) error { return checkOrder(r, false) },
+		CheckConfirmation:   func(r store.Record) error { return checkOrder(r, true) },
+		HotAddress:          hot,
+		AcceptMargin:        cfg.AcceptMargin,
+		SettleConfirmations: cfg.Confirmations,
+		StartBlock:          cfg.StartBlock,
+		BlockRange:          cfg.BlockRange,
+		DeliveryFee:         cfg.DeliveryFee,
+	}, witnessChain), st, chain, q, build, engine.LogAlerter{})
 
 	log.Printf("saleBot: hot account %s, contract %s (chain %s), confirmer %s, polling every %v",
 		hot.GetHex(), cfg.Contract.Hex(), chainID, crypto.PubkeyToAddress(key.PublicKey).Hex(), cfg.Poll)
 	return loop(eng, cfg.Poll, clientrpc.EnsureChainTag)
+}
+
+// finalizedIntent reads rec's delivery intent at the primary's finalized
+// block and checks it against the store's; a failure here is the primary's,
+// not the witness's (engine.ErrPrimaryCheck, R2-SALE-06 N7).
+func finalizedIntent(ctx context.Context, sale *eth.QwidSale, rec store.Record) ([32]byte, error) {
+	intent, err := sale.AcceptIntent(&bind.CallOpts{Context: ctx, BlockNumber: big.NewInt(int64(rpc.FinalizedBlockNumber))}, new(big.Int).SetUint64(rec.ID))
+	if err != nil {
+		return intent, fmt.Errorf("%w: finalized delivery intent: %v", engine.ErrPrimaryCheck, err)
+	}
+	if !rec.ReleasedByOperator && rec.AcceptIntent != intent {
+		return intent, fmt.Errorf("%w: finalized delivery intent changed", engine.ErrPrimaryCheck)
+	}
+	return intent, nil
+}
+
+// witnessReads gives the engine the witness's purchase status at its
+// finalized block and at its head (R2-SALE-06), each read bounded to a minute
+// as the other witness reads: a stalled witness must not hold up deliveries.
+// main and TestWitnessReadsWiring call it.
+func witnessReads(c engine.Config, w *eth.Contract) engine.Config {
+	w.Timeout = time.Minute
+	c.WitnessFinalizedStatus = w.FinalizedStatus
+	c.WitnessHeadStatus = w.Status
+	return c
 }
 
 // bindStoreToNode takes the ChainTag of the node's network (fetch sets it in

@@ -86,15 +86,20 @@ type Record struct {
 	// the void would have to be (R2-SALE-02).
 	VoidedHeight int64
 	// ConfirmSince is the bot's clock (Unix seconds) when the primary first
-	// reported this store's confirm() mined, or when the witness first read
-	// confirm() at its head (0: neither); the witness alerts count from it
-	// (R2-SALE-06).
+	// reported this store's confirm() mined (again after a reorg, see
+	// ConfirmSeen), or when the witness first read confirm() at its head (0:
+	// neither); the witness alerts count from it (R2-SALE-06).
 	ConfirmSince int64
-	// CheckFailSince is the bot's clock (Unix seconds) when the witness,
-	// its status reads working, first refused or failed the confirm()
-	// simulation in the current run of failures (0: none, or the last one
-	// passed); the per-purchase witness alert counts from it (R2-SALE-06,
-	// F4 residual).
+	// ConfirmSeen: the witness read this store's last confirm() at its head.
+	// A confirm() sent again after that (a reorg dropped it on both RPCs)
+	// restarts ConfirmSince (R2-SALE-06 N4); one the witness never saw does
+	// not.
+	ConfirmSeen bool
+	// CheckFailSince is the bot's clock (Unix seconds) when confirm()'s
+	// pre-send check first failed in the current run of failures - the
+	// witness, its status reads working, refused or failed the simulation, or
+	// the primary failed its read (0: none, or the last check passed); the
+	// per-purchase check alert counts from it (R2-SALE-06, F4 residual, N7).
 	CheckFailSince int64
 	Note           string
 }
