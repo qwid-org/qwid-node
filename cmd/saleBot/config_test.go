@@ -70,6 +70,9 @@ func TestConfigDefaults(t *testing.T) {
 	if c.DeliveryFee != 100_000_000 {
 		t.Errorf("delivery-fee %d, want 1 QWD", c.DeliveryFee)
 	}
+	if c.GasPrice != 10 {
+		t.Errorf("gas-price %d, want 10", c.GasPrice)
+	}
 	if c.BlockRange != 2000 {
 		t.Errorf("block-range %d, want 2000", c.BlockRange)
 	}
@@ -123,6 +126,13 @@ func TestConfigRejectsBadValues(t *testing.T) {
 		{"-confirmations", "-1"},
 		{"-accept-margin", "-1h"},
 		{"-delivery-fee", "-1"},
+		{"-gas-price", "0"},
+		{"-gas-price", "100001"},
+		{"-gas-price", "1.5"},
+		// The reserve must cover a delivery's fee at the price (3,000,000,000
+		// at 100,000, 30,000 gas).
+		{"-gas-price", "100000"},
+		{"-gas-price", "100000", "-delivery-fee", "2999999999"},
 		{"-poll", "0s"},
 		{"-poll", "-5s"},
 		{"-wallet", "256"},
@@ -136,6 +146,13 @@ func TestConfigRejectsBadValues(t *testing.T) {
 		if _, err := parseConfig(args, noEnv); err == nil {
 			t.Errorf("%v accepted", c)
 		}
+	}
+}
+
+func TestConfigGasPriceWithReserve(t *testing.T) {
+	c, err := parseConfig(append(minimalArgs(t), "-gas-price", "100000", "-delivery-fee", "3000000000"), noEnv)
+	if err != nil || c.GasPrice != 100000 {
+		t.Fatalf("gas price %d, err %v", c.GasPrice, err)
 	}
 }
 

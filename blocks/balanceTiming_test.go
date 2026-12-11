@@ -166,7 +166,7 @@ func TestEscrowChargesFeeAtInclusionAndAmountAtSettlement(t *testing.T) {
 	// freeze a shape that should probably become a `continue`. What must hold
 	// either way is that no money moved.
 	maturity := int64(100) + delay
-	_ = ProcessTransactionsEscrow(maturity-1, nil)
+	_ = ProcessTransactionsEscrow(maturity-1, 0, nil)
 	if got := balanceOf(t, recipient); got != 0 {
 		t.Fatalf("recipient = %d at height %d, want 0 — settled one block early",
 			got, maturity-1)
@@ -177,7 +177,7 @@ func TestEscrowChargesFeeAtInclusionAndAmountAtSettlement(t *testing.T) {
 	}
 
 	// --- at maturity --------------------------------------------------------
-	if err := ProcessTransactionsEscrow(maturity, nil); err != nil {
+	if err := ProcessTransactionsEscrow(maturity, 0, nil); err != nil {
 		t.Fatalf("ProcessTransactionsEscrow at maturity: %v", err)
 	}
 	if got := balanceOf(t, sender); got != start-fee-amount {

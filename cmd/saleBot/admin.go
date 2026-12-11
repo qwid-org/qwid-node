@@ -31,12 +31,16 @@ import (
 //	                                      the hot account's first N sent transactions
 //	                                      are verified by hand (more than the node
 //	                                      lists were sent while the bot was down)
+//	saleBot ack-breaker -store FILE      acknowledge the circuit breaker's trips (a
+//	                                      purchase unconfirmed at day 22), after
+//	                                      settling each by hand (runbook): the bot
+//	                                      accepts and delivers again
 func isAdminCommand(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
 	switch args[0] {
-	case "release", "park-restored", "ack-hot-tx", "hot-checked":
+	case "release", "park-restored", "ack-hot-tx", "hot-checked", "ack-breaker":
 		return true
 	}
 	return false
@@ -113,6 +117,17 @@ func runAdmin(args []string, out io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(out, "hot-account history verified up to %d sent transactions\n", *count)
+	case "ack-breaker":
+		trips := st.BreakerTrips()
+		ids, err := st.AckBreaker()
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			fmt.Fprintln(out, "the circuit breaker is not tripped")
+			break
+		}
+		fmt.Fprintf(out, "circuit breaker acknowledged for purchase(s) %v (%s): the bot accepts and delivers again; only the causes named are acknowledged\n", ids, store.FormatTrips(trips))
 	}
 	return nil
 }

@@ -20,6 +20,15 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
+// QwidSale's windows, seconds after a purchase: accept from
+// WITHDRAWAL_PERIOD, deliver and settle before REFUND_TIMEOUT, confirm until
+// REFUND_TIMEOUT + PROOF_GRACE. CheckCampaign requires these exact values.
+const (
+	WithdrawalPeriodSeconds = 14 * 86400
+	RefundTimeoutSeconds    = 15 * 86400
+	ProofGraceSeconds       = 7 * 86400
+)
+
 // Purchase statuses, as QwidSale.Status.
 const (
 	StatusNone      uint8 = 0
@@ -99,8 +108,13 @@ func CheckCampaign(ctx context.Context, backend Backend, sale *QwidSale, addr et
 	if err != nil {
 		return err
 	}
-	if withdrawal.Cmp(big.NewInt(14*86400)) != 0 || cutoff.Cmp(big.NewInt(15*86400)) != 0 {
-		return errors.New("unsupported withdrawal or delivery window")
+	grace, err := sale.PROOFGRACE(opts)
+	if err != nil {
+		return err
+	}
+	if withdrawal.Cmp(new(big.Int).SetUint64(WithdrawalPeriodSeconds)) != 0 || cutoff.Cmp(new(big.Int).SetUint64(RefundTimeoutSeconds)) != 0 ||
+		grace.Cmp(new(big.Int).SetUint64(ProofGraceSeconds)) != 0 {
+		return errors.New("unsupported withdrawal, delivery or proof window")
 	}
 	bridge, err := sale.DeliveryBridge(opts)
 	if err != nil {

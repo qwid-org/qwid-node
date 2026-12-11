@@ -16,6 +16,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/cmd/saleBot/qwid"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/wallet"
 )
 
@@ -40,6 +41,7 @@ type config struct {
 	AcceptMargin               time.Duration
 	Confirmations              int64
 	DeliveryFee                int64 // base units reserved per outstanding delivery
+	GasPrice                   int64 // least gas price a delivery is signed at
 	StartBlock                 uint64
 	BlockRange                 uint64
 }
@@ -55,6 +57,7 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 		c         config
 		contract  string
 		walletNum int
+		gasPrice  string
 	)
 	fs := flag.NewFlagSet("saleBot", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -70,6 +73,7 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	fs.DurationVar(&c.AcceptMargin, "accept-margin", 4*time.Hour, "accept only while the buyer's refund is at least this far away")
 	fs.Int64Var(&c.Confirmations, "confirmations", 6, "QWID blocks after a delivery settled before confirm()")
 	fs.Int64Var(&c.DeliveryFee, "delivery-fee", 100_000_000, "base units reserved per outstanding delivery for its fees")
+	fs.StringVar(&gasPrice, "gas-price", "", "least gas price a delivery is signed at, 1..100000 (default 10)")
 	fs.Uint64Var(&c.StartBlock, "start-block", 0, "first Ethereum block scanned: the contract's deployment block (required)")
 	fs.Uint64Var(&c.BlockRange, "block-range", 2000, "most Ethereum blocks per log query")
 
@@ -131,6 +135,19 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	if c.DeliveryFee < 0 {
 		return config{}, fmt.Errorf("-delivery-fee must not be negative, got %d", c.DeliveryFee)
 	}
+	var err error
+	if c.GasPrice, err = keyactions.GasPrice(gasPrice); err != nil {
+		return config{}, fmt.Errorf("-gas-price: %v", err)
+	}
+	// The balance check reserves -delivery-fee per delivery: it must cover a
+	// delivery's fee at this price.
+	fee, err := qwid.DeliveryFeeAt(c.GasPrice)
+	if err != nil {
+		return config{}, fmt.Errorf("-gas-price %d: %v", c.GasPrice, err)
+	}
+	if c.DeliveryFee < fee {
+		return config{}, fmt.Errorf("-delivery-fee %d is below a delivery's fee at -gas-price %d (%d base units)", c.DeliveryFee, c.GasPrice, fee)
+	}
 	if c.BlockRange == 0 {
 		return config{}, errors.New("-block-range must be positive")
 	}
@@ -145,13 +162,13 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 func checkKeyFileMode(path string) error {
 	fi, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("-confirmer-key: %w", err)
+		return fmt.Errorf("key file: %w", err)
 	}
 	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("-confirmer-key %s is not a regular file", path)
+		return fmt.Errorf("key file %s is not a regular file", path)
 	}
 	if fi.Mode().Perm()&0o177 != 0 {
-		return fmt.Errorf("-confirmer-key %s has mode %04o; it must be 0600 (chmod 600)", path, fi.Mode().Perm())
+		return fmt.Errorf("key file %s has mode %04o; it must be 0600 (chmod 600)", path, fi.Mode().Perm())
 	}
 	return nil
 }
@@ -169,7 +186,7 @@ func loadConfirmerKey(path string) (*ecdsa.PrivateKey, error) {
 	h := strings.TrimPrefix(string(bytes.TrimSpace(raw)), "0x")
 	k, err := crypto.HexToECDSA(h)
 	if err != nil {
-		return nil, fmt.Errorf("confirmer key %s: %w", path, err)
+		return nil, fmt.Errorf("key file %s: %w", path, err)
 	}
 	return k, nil
 }

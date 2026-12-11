@@ -185,5 +185,9 @@ jobs:
         with:
           version: v1.9.0
       - run: |
-          forge install --root "$PWD" --no-git OpenZeppelin/openzeppelin-contracts@v5.1.0 smartcontractkit/chainlink-brownie-contracts@c6c912f05acd9196a8fab05e50fbe4500d015af4
+          # Both libraries pinned by commit (OpenZeppelin 69c8def = v5.1.0); check-libs.sh compares their bytes
+          # with libs.sha256 and fails the job on any difference (R2-LEDGER-03).
+          forge install --root "$PWD" --no-git OpenZeppelin/openzeppelin-contracts@69c8def5f222ff96f2b5beff05dfba996368aa79 smartcontractkit/chainlink-brownie-contracts@c6c912f05acd9196a8fab05e50fbe4500d015af4
+          bash check-libs_test.sh
+          bash check-libs.sh
           forge test --root "$PWD"

@@ -402,7 +402,7 @@ func TestEpochOnApplyMatchesCheck(t *testing.T) {
 		if _, checkErr := judgeBlock(t, h, f.fixtureBindTx(t, payer, f.secret, f.newKey.addr, 1)); checkErr != nil {
 			t.Fatal(checkErr)
 		}
-		if err := ProcessTransactionsEscrow(h, nil); err != nil {
+		if err := ProcessTransactionsEscrow(h, 0, nil); err != nil {
 			t.Fatal(err)
 		}
 		acc := account.GetAccount(f.owner.addr.ByteValue, 0)

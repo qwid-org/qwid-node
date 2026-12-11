@@ -3,10 +3,12 @@ pragma solidity ^0.8.24;
 
 import {Script, console} from "forge-std/Script.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {AggregatorV3Interface} from "@chainlink/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {QwidValidityVerifier} from "../src/QwidValidityVerifier.sol";
 import {QwidLightClient} from "../src/QwidLightClient.sol";
 import {QwidDeliveryBridge} from "../src/QwidDeliveryBridge.sol";
+import {QwidAttestedBridge} from "../src/QwidAttestedBridge.sol";
 import {IQwidDeliveryBridge} from "../src/IQwidDeliveryBridge.sol";
 import {MockDeliveryBridge} from "../test/mocks/MockDeliveryBridge.sol";
 import {QwidSale} from "../src/QwidSale.sol";
@@ -89,6 +91,64 @@ contract Deploy is Script {
         require(
             QwidDeliveryBridge(address(sale.deliveryBridge())).saleContract() == address(sale), "wrong sale in bridge"
         );
+        console.log("QwidSale deployed at", address(sale));
+    }
+}
+
+/// Attested mode (plan 08, owner decision Q1 (b)): deploys QwidAttestedBridge at the sale's predicted address,
+/// then QwidSale bound to it. Reads Deploy's sale variables (OWNER, CONFIRMER, TREASURY, USDC, ETH_USD_FEED,
+/// USDC_USD_FEED, PRICE_USD, CAMPAIGN_START, CAMPAIGN_END, VOUCHER_SIGNER, BUYER_CAP_USD) and DEPLOYER,
+/// ATTESTER_0..ATTESTER_2, QWID_CHAIN_TAG, QWID_HOT_ACCOUNT. Refuses until the owner approves the exact set.
+contract DeployAttested is Script {
+    // keccak256(abi.encode(block.chainid, [ATTESTER_0, ATTESTER_1, ATTESTER_2], QWID_CHAIN_TAG, QWID_HOT_ACCOUNT)),
+    // set only after the owner approved the three attesters (the seller holds at most one key) and buyers were told.
+    bytes32 internal constant APPROVED_ATTESTED_COMMITMENT = bytes32(0);
+
+    /// The approved commitment. Tests override it to reach past the gate; a deployment runs this contract.
+    function approvedCommitment() public view virtual returns (bytes32) {
+        return APPROVED_ATTESTED_COMMITMENT;
+    }
+
+    function run() external returns (QwidSale sale) {
+        address[3] memory att = [vm.envAddress("ATTESTER_0"), vm.envAddress("ATTESTER_1"), vm.envAddress("ATTESTER_2")];
+        require(att[0] != address(0) && att[1] != address(0) && att[2] != address(0), "zero attester");
+        require(att[0] != att[1] && att[0] != att[2] && att[1] != att[2], "duplicate attester");
+        // OWNER, CONFIRMER, TREASURY, DEPLOYER, VOUCHER_SIGNER: the seller's keys. An attester key is none of them,
+        // so the seller holds at most its one attester key (review rev-attested-a L-1).
+        address[5] memory roles = [vm.envAddress("OWNER"), vm.envAddress("CONFIRMER"), vm.envAddress("TREASURY"),
+            vm.envAddress("DEPLOYER"), vm.envAddress("VOUCHER_SIGNER")];
+        for (uint256 i = 0; i < 3; i++) {
+            for (uint256 j = 0; j < 5; j++) {
+                require(att[i] != roles[j], "an attester holds a seller role");
+            }
+        }
+        bytes32 tag = vm.envBytes32("QWID_CHAIN_TAG");
+        bytes20 hot = bytes20(vm.envAddress("QWID_HOT_ACCOUNT"));
+        bytes32 approved = approvedCommitment();
+        require(approved != 0, "attested deployment awaits the owner's approval");
+        require(
+            keccak256(abi.encode(block.chainid, att, tag, hot)) == approved,
+            "attesters, network or hot account differ from the approved set"
+        );
+        require(roles[4] != address(0), "campaign signer required");
+        address predicted = vm.computeCreateAddress(roles[3], uint256(vm.getNonce(roles[3])) + 1);
+        vm.startBroadcast(roles[3]);
+        QwidAttestedBridge bridge = new QwidAttestedBridge(att, tag, hot, predicted);
+        sale = new QwidSale(
+            roles[0],
+            roles[1],
+            roles[2],
+            IERC20(vm.envAddress("USDC")),
+            AggregatorV3Interface(vm.envAddress("ETH_USD_FEED")),
+            AggregatorV3Interface(vm.envAddress("USDC_USD_FEED")),
+            vm.envUint("PRICE_USD"),
+            SafeCast.toUint64(vm.envUint("CAMPAIGN_START")),
+            SafeCast.toUint64(vm.envUint("CAMPAIGN_END")),
+            bridge, roles[4], vm.envUint("BUYER_CAP_USD")
+        );
+        vm.stopBroadcast();
+        require(address(sale) == predicted && bridge.saleContract() == address(sale), "wrong sale in bridge");
+        console.log("QwidAttestedBridge deployed at", address(bridge));
         console.log("QwidSale deployed at", address(sale));
     }
 }

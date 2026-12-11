@@ -42,7 +42,7 @@ func TestEscrowAbsentSenderSettlesLikeZeroBalance(t *testing.T) {
 			if !transactionsPool.AddEscrowTransaction(tx) {
 				t.Fatal("could not queue transfer")
 			}
-			if err := ProcessTransactionsEscrow(120, nil); err != nil {
+			if err := ProcessTransactionsEscrow(120, 0, nil); err != nil {
 				t.Fatal(err)
 			}
 			if transactionsPool.PoolTxEscrow.TransactionExists(tx.Hash.GetBytes()) || account.GetBalance(tx.TxData.Recipient.ByteValue) != 0 {

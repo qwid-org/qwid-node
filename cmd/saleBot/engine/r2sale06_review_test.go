@@ -93,7 +93,7 @@ func rev3SettledN(t *testing.T, n int) *harness {
 func TestRev3F1LyingAndSwallowingPrimary(t *testing.T) {
 	h, rc, created := revSettled(t)
 	rc.lieStatus, rc.fakeReceipt = true, true
-	deadline := created + int64(RefundTimeout/time.Second)
+	deadline := created + int64(ConfirmDeadline/time.Second)
 	start := h.chain.now
 	h.step()
 	first := append([]string(nil), h.al.msgs...)
@@ -160,16 +160,16 @@ func TestRev3D1RestartEveryMinute(t *testing.T) {
 // pass that stops at the encryption refresh (node down) still raises it.
 func TestRev3D2DeadlineAlertNodeDown(t *testing.T) {
 	h, _, created := revSettled(t)
-	deadline := created + int64(RefundTimeout/time.Second)
+	deadline := created + int64(ConfirmDeadline/time.Second)
 	h.q.refreshErr = errors.New("node down")
-	h.chain.now = deadline - int64(confirmAlertMargin/time.Second) - 60 // scans at most once a minute (R4)
+	h.chain.now = deadline - int64(graceAlertMargin/time.Second) - 60 // scans at most once a minute (R4)
 	err1 := h.e.Step()
 	before := len(h.al.msgs)
 	h.chain.now += 60
 	err2 := h.e.Step()
 	t.Logf("step errors %v / %v; alerts before the margin %d, at it %q", err1, err2, before, h.al.msgs)
-	if before != 0 || h.al.count("the buyer can refund in 60 minutes") != 1 {
-		t.Errorf("want the deadline alert exactly confirmAlertMargin before the deadline with the node down")
+	if before != 0 || h.al.count("the buyer can refund in 1440 minutes") != 1 {
+		t.Errorf("want the deadline alert exactly graceAlertMargin before the deadline with the node down")
 	}
 }
 
@@ -348,19 +348,21 @@ func TestRev3CheckFailAlertKeepsDisagreement(t *testing.T) {
 
 // N2: confirm()s stuck unmined (a gas spike: WaitMined runs to the
 // primary's 5-minute timeout) make one pass over 13 settled purchases last 65
-// minutes; the deadline is checked before each record too, so the "hour
-// before" alert still comes before the refund deadline.
+// minutes; the deadline is checked before each record too, so the alert due
+// graceAlertMargin before the refund deadline comes in that pass, not after
+// it.
 func TestRev3DeadlineAlertLateOnSlowPass(t *testing.T) {
 	const n = 13
 	h := rev3SettledN(t, n)
 	created := h.rec(1).CreatedAt
-	deadline := created + int64(RefundTimeout/time.Second)
+	deadline := created + int64(ConfirmDeadline/time.Second)
 	stuck := &rev3Chain{revChain: &revChain{fakeChain: h.chain}, confirm: func(uint64) error {
 		h.chain.now += 300
 		return errors.New("confirm 0xabc: context deadline exceeded")
 	}}
 	rev3Restart(t, h, stuck)
-	h.chain.now = deadline - 61*60
+	deadline -= int64(graceAlertMargin / time.Second) // the alert is due here
+	h.chain.now = deadline - 60
 	alertAt := int64(0)
 	for pass := 0; pass < 3; pass++ {
 		start := h.chain.now
@@ -372,7 +374,7 @@ func TestRev3DeadlineAlertLateOnSlowPass(t *testing.T) {
 	}
 	t.Logf("deadline alerts %d, first raised at deadline%+d s; alerts %q", h.al.count("the buyer can refund in"), alertAt-deadline, h.al.msgs)
 	if alertAt >= deadline || h.al.count("the buyer can refund in") != n || h.al.count("refund in 0 minutes") != 0 {
-		t.Errorf("LATE: the deadline alert for %d purchases came %d s after the refund deadline (the first pass started 61 min before it)", n, alertAt-deadline)
+		t.Errorf("LATE: the deadline alert for %d purchases came %d s after it was due (the first pass, 65 minutes long, started 1 min before)", n, alertAt-deadline)
 	}
 }
 
@@ -453,7 +455,7 @@ func TestRev3DeadlineAlertMissesSignedRecord(t *testing.T) {
 			_ = h.e.Step()
 		}
 		t.Logf("%s: state %s at the deadline, alerts %q", mode, h.rec(1).State, h.al.msgs)
-		if h.rec(1).State != store.StateSigned || h.al.count("signed but not settled on QWID; the buyer can refund in") != 1 {
+		if h.rec(1).State != store.StateSigned || h.al.count("signed but not settled on QWID; it can be confirmed only if it settles within") != 1 {
 			t.Errorf("%s: NO ALERT before the refund deadline for a broadcast delivery still in escrow", mode)
 		}
 	}
@@ -577,7 +579,7 @@ func TestRev3SlowSignedPassAlertsDeadlineInTime(t *testing.T) {
 		}
 	}
 	t.Logf("first raised in the pass starting at deadline%+d s; alerts %q", alertAt-deadline, h.al.msgs)
-	if h.rec(1).State != store.StateSigned || alertAt >= deadline || h.al.count("signed but not settled on QWID") != n || h.al.count("refund in 0 minutes") != 0 {
+	if h.rec(1).State != store.StateSigned || alertAt >= deadline || h.al.count("signed but not settled on QWID") != n || h.al.count("within 0 minutes") != 0 {
 		t.Errorf("LATE: the signed-delivery deadline alert came after the refund deadline")
 	}
 }

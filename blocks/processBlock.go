@@ -1309,7 +1309,7 @@ func processBlockTransfers(block Block, lastBlock Block, s AttestationSettlement
 	// Last, after every failable step above: settle matured escrows. If this is
 	// reached the block commits, so a settlement can no longer be stranded by a
 	// later rollback (QWID-2026-37).
-	if err := ProcessTransactionsEscrow(block.GetHeader().Height, tree); err != nil {
+	if err := ProcessTransactionsEscrow(block.GetHeader().Height, block.GetBlockTimeStamp(), tree); err != nil {
 		logger.GetLogger().Println("ProcessTransactionsEscrow: ", err)
 	}
 

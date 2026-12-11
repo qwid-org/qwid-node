@@ -582,6 +582,8 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleBHAT(byt, reply)
 	case "VOID":
 		handleVOID(byt, reply)
+	case "CRED":
+		handleCRED(byt, reply)
 	case "VALS":
 		handleVALS(byt, reply)
 	default:
@@ -713,6 +715,36 @@ func handleVOID(line []byte, reply *[]byte) {
 		*reply = []byte(fmt.Sprintf("VOID: the void record has %d bytes", len(record)))
 	default:
 		*reply = append([]byte("CX"), record...)
+	}
+}
+
+// handleCRED answers the node-local escrow record of a held transfer
+// (payload: its 32-byte hash; account.EscrowCredit, R3-WEB-02) as of the last
+// persist point: "CR" and 32 bytes - the height of the block that credited
+// its recipient, that block's time, the height of the block that included it
+// and that block's time, 8 bytes little-endian each - once it is credited;
+// "CR" alone when the node holds no record or only the inclusion; any other
+// reply is a non-answer: a text starting "CRED:", always longer than a record
+// reply, for a payload that is not 32 bytes or a failed read, or safeDispatch's
+// generic "internal error in CRED" after a panic. It reads the persisted backend under no
+// block or state mutex. An attester approves a delivery only from this reply
+// (saleBot attest); no reply is a refusal.
+func handleCRED(line []byte, reply *[]byte) {
+	if len(line) != common.HashLength {
+		*reply = []byte("CRED: needs a 32-byte transaction hash")
+		return
+	}
+	c, found, err := blocks.PersistedEscrowCredit([32]byte(line))
+	switch {
+	case err != nil:
+		*reply = []byte(fmt.Sprintf("CRED: cannot read the escrow record: %v", err))
+	case !found || !c.IsSettled():
+		*reply = []byte("CR")
+	default:
+		r := append([]byte("CR"), common.GetByteInt64(c.Settled)...)
+		r = append(r, common.GetByteInt64(c.SettledTime)...)
+		r = append(r, common.GetByteInt64(c.Included)...)
+		*reply = append(r, common.GetByteInt64(c.IncludedTime)...)
 	}
 }
 

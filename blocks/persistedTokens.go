@@ -2,8 +2,10 @@ package blocks
 
 import (
 	"errors"
+	"fmt"
 	"sync/atomic"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 )
@@ -35,4 +37,25 @@ func PersistedTokenPage(after *[20]byte, limit int) ([]stateDB.AddrToken, error)
 		return nil, errNoStateBackend
 	}
 	return stateDB.PersistedTokensAfter(r.b, after, limit)
+}
+
+// PersistedEscrowCredit reads the node-local escrow record of a transaction
+// (account.EscrowCredit, type 0x41) as of the last persist point, taking
+// neither mutex (RPC CRED, R3-WEB-02). A record that does not decode is an
+// error, never "absent".
+func PersistedEscrowCredit(hash [32]byte) (account.EscrowCredit, bool, error) {
+	r := persistedBackend.Load()
+	if r == nil {
+		return account.EscrowCredit{}, false, errNoStateBackend
+	}
+	key := append(append(common.NativeValueDBPrefix[:], account.TypeEscrowCredit), hash[:]...)
+	v, found, err := r.b.GetOptional(key)
+	if err != nil || !found {
+		return account.EscrowCredit{}, false, err
+	}
+	c, err := account.DecodeEscrowCredit(v)
+	if err != nil {
+		return account.EscrowCredit{}, false, fmt.Errorf("escrow record %x: %w", hash[:8], err)
+	}
+	return c, true, nil
 }

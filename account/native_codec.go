@@ -42,6 +42,7 @@ const (
 	TypeSchemeBreaks byte = 0x08 // key empty
 
 	TypeHistoryCounters        byte = 0x40 // key addr(20)
+	TypeEscrowCredit           byte = 0x41 // key tx hash(32), escrow_credit.go
 	TypePolicyDueIndex         byte = 0x80 // key pendingHeight(u64be) + addr(20)
 	TypeBindExpiryIndex        byte = 0x81 // key bindHeight(u64be) + bind key(32)
 	TypeYoungLockIndex         byte = 0x82 // key initBlock(u64be) + id(1) + staker(20)

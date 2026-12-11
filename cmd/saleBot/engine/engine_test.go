@@ -140,6 +140,19 @@ type fakeQwid struct {
 	voidErr  error
 	voidLeft map[[32]byte]int64
 	onVoid   func()
+
+	// credit: a delivery's settled credit as CRED answers it; none by
+	// default. creditErr fails every CRED read.
+	credit    map[[32]byte]qwid.Credit
+	creditErr error
+}
+
+func (q *fakeQwid) Credit(h [32]byte) (qwid.Credit, bool, error) {
+	if q.creditErr != nil {
+		return qwid.Credit{}, false, q.creditErr
+	}
+	c, ok := q.credit[h]
+	return c, ok, nil
 }
 
 func (q *fakeQwid) VoidHeight(h [32]byte) (int64, bool, error) {
@@ -545,8 +558,8 @@ func TestTokenLookupErrorRefusesDelivery(t *testing.T) {
 func TestDoesNotAcceptNearTimeout(t *testing.T) {
 	h := newHarness(t)
 	day := int64(RefundTimeout / time.Second)
-	margin := int64(4 * 3600)
-	// Exactly at the margin: too late.
+	margin := int64(4*3600) + int64(acceptFinality/time.Second)
+	// Exactly at the margin plus Ethereum finality: too late.
 	h.chain.add(eth.Purchase{ID: 1, Qwid: buyerQwid, QwdAmount: 1e8, CreatedAt: h.chain.now - (day - margin)})
 	// One second earlier: still fine.
 	h.chain.add(eth.Purchase{ID: 2, Qwid: buyerQwid, QwdAmount: 1e8, CreatedAt: h.chain.now - (day - margin) + 1})

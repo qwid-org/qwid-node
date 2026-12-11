@@ -232,7 +232,7 @@ func voidHeldCommitmentRegistrations(height int64) int {
 	n := 0
 	for _, e := range transactionsPool.PoolTxEscrow.PeekEntries(transactionsPool.PoolTxEscrow.NumberOfTransactions()) {
 		if e.Transaction.IsCommitmentRegistration() {
-			transactionsPool.RemoveEscrowTransaction(e.Transaction.Hash.GetBytes())
+			leaveEscrow(e.Transaction.Hash.GetBytes())
 			n++
 		}
 	}

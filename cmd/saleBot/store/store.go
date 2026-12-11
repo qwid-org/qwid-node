@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -127,6 +128,40 @@ type fileFormat struct {
 	// that never ran with one.
 	ChainTag string `json:",omitempty"`
 	Campaign string `json:",omitempty"`
+	// Breaker is the circuit breaker's first format (purchase id ->
+	// acknowledged, no cause). Open moves it into Trips under CauseUnrecorded;
+	// nothing writes it.
+	Breaker map[uint64]bool `json:",omitempty"`
+	// Trips holds the circuit breaker's trips (R3-WEB-02): purchase id ->
+	// cause -> acknowledged (saleBot ack-breaker). Any unacknowledged trip
+	// stops accept() and new deliveries. An acknowledgement covers only the
+	// causes it saw: another cause of the same purchase trips again (bot
+	// review R3-A).
+	Trips map[uint64]map[string]bool `json:",omitempty"`
+}
+
+// The causes of a circuit-breaker trip.
+const (
+	CauseUnconfirmed = "unconfirmed at day 22"
+	CauseLateSettle  = "settled late"
+	CauseRefunded    = "refunded after settlement"
+	CauseUnrecorded  = "cause not recorded"
+)
+
+// Trip is one purchase's unacknowledged trip and its causes, sorted.
+type Trip struct {
+	ID     uint64
+	Causes []string
+}
+
+// FormatTrips names each purchase and its causes: "1: settled late; 3:
+// unconfirmed at day 22".
+func FormatTrips(trips []Trip) string {
+	parts := make([]string, len(trips))
+	for i, t := range trips {
+		parts[i] = fmt.Sprintf("%d: %s", t.ID, strings.Join(t.Causes, ", "))
+	}
+	return strings.Join(parts, "; ")
 }
 
 // HotSentState: every transaction the hot account sent on QWID below index
@@ -170,7 +205,100 @@ func Open(path string) (*Store, error) {
 	if s.data.Records == nil {
 		s.data.Records = map[uint64]Record{}
 	}
+	for id, acked := range s.data.Breaker {
+		if s.data.Trips == nil {
+			s.data.Trips = map[uint64]map[string]bool{}
+		}
+		if s.data.Trips[id] == nil {
+			s.data.Trips[id] = map[string]bool{}
+		}
+		s.data.Trips[id][CauseUnrecorded] = acked
+	}
+	s.data.Breaker = nil
 	return s, nil
+}
+
+// TripBreaker records that purchase id tripped the circuit breaker for cause
+// and reports whether it had not before: a purchase trips it once per cause,
+// so an acknowledged trip comes back only for another cause.
+func (s *Store) TripBreaker(id uint64, cause string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data.Trips[id][cause]; ok {
+		return false, nil
+	}
+	if s.data.Trips == nil {
+		s.data.Trips = map[uint64]map[string]bool{}
+	}
+	if s.data.Trips[id] == nil {
+		s.data.Trips[id] = map[string]bool{}
+	}
+	s.data.Trips[id][cause] = false
+	if err := s.flush(); err != nil {
+		delete(s.data.Trips[id], cause) // an empty cause map is no trip
+		return false, err
+	}
+	return true, nil
+}
+
+// BreakerTripped returns the purchases with an unacknowledged trip, in id
+// order; none means the breaker is closed.
+func (s *Store) BreakerTripped() []uint64 {
+	var ids []uint64
+	for _, t := range s.BreakerTrips() {
+		ids = append(ids, t.ID)
+	}
+	return ids
+}
+
+// BreakerTrips returns the unacknowledged trips, in id order.
+func (s *Store) BreakerTrips() []Trip {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tripped()
+}
+
+func (s *Store) tripped() []Trip {
+	var trips []Trip
+	for id, causes := range s.data.Trips {
+		t := Trip{ID: id}
+		for cause, acked := range causes {
+			if !acked {
+				t.Causes = append(t.Causes, cause)
+			}
+		}
+		if len(t.Causes) > 0 {
+			sort.Strings(t.Causes)
+			trips = append(trips, t)
+		}
+	}
+	sort.Slice(trips, func(i, j int) bool { return trips[i].ID < trips[j].ID })
+	return trips
+}
+
+// AckBreaker acknowledges every unacknowledged trip (saleBot ack-breaker) and
+// returns the purchases it acknowledged.
+func (s *Store) AckBreaker() ([]uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	trips := s.tripped()
+	set := func(acked bool) {
+		for _, t := range trips {
+			for _, cause := range t.Causes {
+				s.data.Trips[t.ID][cause] = acked
+			}
+		}
+	}
+	set(true)
+	if err := s.flush(); err != nil {
+		set(false)
+		return nil, err
+	}
+	var ids []uint64
+	for _, t := range trips {
+		ids = append(ids, t.ID)
+	}
+	return ids, nil
 }
 
 // PinChainTag binds the store to the QWID network whose ChainTag its node

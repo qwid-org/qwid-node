@@ -30,11 +30,34 @@ var ErrEscrowAlreadyMatured = errors.New("escrow transaction has already matured
 // for readers, not consensus state, and refusing the block over it would be a
 // far worse outcome than a transaction displayed with the wrong label.
 func markVoided(hash []byte, height int64, reason byte) {
-	if err := database.MainDB.Put(append(common.VoidedTxDBPrefix[:], hash...),
+	if err := putVoidMarker(append(common.VoidedTxDBPrefix[:], hash...),
 		common.VoidedRecord(height, reason)); err != nil {
 		logger.GetLogger().Printf("WARNING: transaction %x was voided but the marker could not be stored: %v",
 			hash[:8], err)
 	}
+}
+
+// putVoidMarker writes a CX marker; a test stands in for a failing write.
+var putVoidMarker = func(key, value []byte) error { return database.MainDB.Put(key, value) }
+
+// leaveEscrow removes an escrow entry that will not credit its recipient,
+// and its node-local escrow record (account.EscrowCredit, R3-WEB-02).
+func leaveEscrow(hash []byte) {
+	transactionsPool.RemoveEscrowTransaction(hash)
+	account.SetEscrowCredit([32]byte(hash), account.EscrowCredit{})
+}
+
+// creditEscrow records that block height, stamped blockTime, credited the
+// recipient of the escrow transfer hash (R3-WEB-02). It completes the record
+// its inclusion wrote and never guesses: without one nothing is written.
+func creditEscrow(hash []byte, height, blockTime int64) {
+	c, ok := account.GetEscrowCredit([32]byte(hash))
+	if !ok || c.IsSettled() || height <= c.Included || blockTime < 0 {
+		logger.GetLogger().Printf("WARNING: escrow transfer %x credited at %d without its inclusion record: no credit record", hash[:8], height)
+		return
+	}
+	c.Settled, c.SettledTime = height, blockTime
+	account.SetEscrowCredit([32]byte(hash), c)
 }
 
 func validateEscrowCancellation(tx transactionsDefinition.Transaction, height int64) (transactionsDefinition.Transaction, error) {
@@ -1234,7 +1257,7 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 		if err := AddBalance(address.ByteValue, -fee); err != nil {
 			return err
 		}
-		transactionsPool.RemoveEscrowTransaction(targetHash.GetBytes())
+		leaveEscrow(targetHash.GetBytes())
 		transactionsPool.PoolTxEscrow.BanTransactionByHash(targetHash.GetBytes())
 		// Record that the target was annulled. Removing it from the escrow pool
 		// makes it indistinguishable from a settled transfer afterwards, so
@@ -1349,6 +1372,11 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 			tx.Height = height
 			if !transactionsPool.AddEscrowTransaction(tx) {
 				return fmt.Errorf("%w: escrow transfer %x", errPendingPoolFull, tx.Hash.GetBytes()[:8])
+			}
+			// Its inclusion, from the block being applied: what a credit
+			// record will carry (creditEscrow), never read back by height.
+			if height > 0 && blockTime > 0 {
+				account.SetEscrowCredit([32]byte(tx.Hash), account.EscrowCredit{Included: height, IncludedTime: blockTime})
 			}
 
 		} else if senderAcc.MultiSignNumber > 0 && bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), ZerosHash) {
@@ -1621,7 +1649,7 @@ func ProcessTransactionsMultiSign(tx transactionsDefinition.Transaction, height 
 	return nil
 }
 
-func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) error {
+func ProcessTransactionsEscrow(height, blockTime int64, tree *transactionsPool.MerkleTree) error {
 	// INVARIANT (EVM Phase 3a / DB-C2): matured txs settled here move value
 	// natively and UNCONDITIONALLY. This is correct only because these pooled
 	// txs are never re-added to a block's TransactionsHashes and therefore never
@@ -1690,7 +1718,7 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 			} else if senderAcc.MultiSignNumber > 0 && bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), ZerosHash) {
 				movedToMultisig++
 				if transactionsPool.AddMultiSignTransaction(tx) {
-					transactionsPool.RemoveEscrowTransaction(tx.Hash.GetBytes())
+					leaveEscrow(tx.Hash.GetBytes())
 				}
 			} else if tx.IsCommitmentRegistration() {
 				// The escrow delay is over: the commitment change now takes
@@ -1701,7 +1729,7 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 					failed++
 					continue
 				}
-				transactionsPool.RemoveEscrowTransaction(tx.Hash.GetBytes())
+				leaveEscrow(tx.Hash.GetBytes())
 				settled++
 			} else {
 				if bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), ZerosHash) == false {
@@ -1709,10 +1737,14 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 				}
 				err = AddBalance(address.ByteValue, -amount)
 				if err != nil {
-					// this can happen very rare. Only when escrow is multisign account
+					// The sender no longer holds the amount: nothing moves.
 					// AUD5-STATE-04: it leaves the pool, as before, and the
-					// batch goes on.
-					transactionsPool.RemoveEscrowTransaction(tx.Hash.GetBytes())
+					// batch goes on. It is voided like an expiry, so DETS and
+					// VOID report it voided at this block, never settled
+					// (review sale02-followup N4); a rewind clears the marker
+					// with the pool entry it restores.
+					leaveEscrow(tx.Hash.GetBytes())
+					markVoided(tx.Hash.GetBytes(), height, common.VoidedExpired)
 					if transactionsPool.PoolTxMultiSign.HasTransaction(tx.Hash.GetBytes()) {
 						transactionsPool.RemoveMultiSignTransaction(tx.Hash.GetBytes())
 					}
@@ -1731,6 +1763,7 @@ func ProcessTransactionsEscrow(height int64, tree *transactionsPool.MerkleTree) 
 					continue
 				}
 				transactionsPool.RemoveEscrowTransaction(tx.Hash.GetBytes())
+				creditEscrow(tx.Hash.GetBytes(), height, blockTime)
 				settled++
 				settledAmount += amount
 			}

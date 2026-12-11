@@ -242,7 +242,7 @@ contract QwidSaleGateTest is Test {
 
     function test_confirmedKeepsBoughtUsd() public {
         uint256 id = _buyEth(1 ether, "");
-        bridge.record(address(sale),id,bytes32(uint256(1)),qwid,30000e8,uint64(block.timestamp+14 days));
+        bridge.record(address(sale),id,bytes32(uint256(1)),qwid,30000e8,uint64(block.timestamp+14 days),uint64(block.timestamp+15 days));
         vm.warp(block.timestamp+14 days);
         vm.startPrank(confirmer);
         sale.accept(id);
