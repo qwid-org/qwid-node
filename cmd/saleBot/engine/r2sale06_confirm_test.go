@@ -391,12 +391,14 @@ func TestUnconfirmedAlertBeforeDeadline(t *testing.T) {
 	h, rc, created := revSettled(t)
 	rc.confirmErrs = 1 << 30
 	deadline := created + int64(RefundTimeout/time.Second)
-	h.chain.now = deadline - int64(confirmAlertMargin/time.Second) - 1
+	// A pass a minute before the margin, then one at it (AlertDeadlines
+	// scans at most once a minute of the bot's clock, R2-SALE-06 R4).
+	h.chain.now = deadline - int64(confirmAlertMargin/time.Second) - 60
 	_ = h.e.Step()
 	if n := h.al.count("the buyer can refund in"); n != 0 {
 		t.Fatalf("alerted early: %q", h.al.msgs)
 	}
-	h.chain.now++
+	h.chain.now += 60
 	_ = h.e.Step()
 	_ = h.e.Step()
 	if n := h.al.count("the buyer can refund in 60 minutes"); n != 1 {

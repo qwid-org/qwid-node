@@ -162,10 +162,10 @@ func TestRev3D2DeadlineAlertNodeDown(t *testing.T) {
 	h, _, created := revSettled(t)
 	deadline := created + int64(RefundTimeout/time.Second)
 	h.q.refreshErr = errors.New("node down")
-	h.chain.now = deadline - int64(confirmAlertMargin/time.Second) - 1
+	h.chain.now = deadline - int64(confirmAlertMargin/time.Second) - 60 // scans at most once a minute (R4)
 	err1 := h.e.Step()
 	before := len(h.al.msgs)
-	h.chain.now++
+	h.chain.now += 60
 	err2 := h.e.Step()
 	t.Logf("step errors %v / %v; alerts before the margin %d, at it %q", err1, err2, before, h.al.msgs)
 	if before != 0 || h.al.count("the buyer can refund in 60 minutes") != 1 {

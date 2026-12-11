@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/qwid-org/qwid-node/cmd/saleBot/engine"
@@ -165,14 +166,6 @@ func run(cfg config) error {
 		return err
 	}
 	defer witness.Close()
-	witnessSale, err := eth.NewQwidSale(cfg.Contract, witness)
-	if err != nil {
-		return err
-	}
-	witnessChain, err := eth.NewContract(witness, cfg.Contract, nil) // reads only
-	if err != nil {
-		return err
-	}
 	for _, backend := range []*ethclient.Client{client, witness} {
 		contract, err := eth.NewQwidSale(cfg.Contract, backend)
 		if err != nil {
@@ -216,18 +209,6 @@ func run(cfg config) error {
 
 	// A delivery is signed with the wallet, at the QWID height and against
 	// the hot account as they are when it is built.
-	checkOrder := func(rec store.Record, confirm bool) error {
-		checkCtx, done := context.WithTimeout(context.Background(), time.Minute)
-		defer done()
-		intent, err := finalizedIntent(checkCtx, sale, rec)
-		if err != nil {
-			return err
-		}
-		if confirm {
-			return deployment.CheckConfirmation(checkCtx, witness, witnessSale, rec.ID, rec.Qwid, rec.QwdAmount, intent, rec.QwidTxHash, cfg.Contract, onChain)
-		}
-		return deployment.CheckDelivery(checkCtx, witness, witnessSale, rec.ID, rec.Qwid, rec.QwdAmount, intent)
-	}
 	build := func(id uint64, to common.Address, amount int64) ([32]byte, []byte, error) {
 		if err := clientrpc.EnsureChainTag(); err != nil {
 			return [32]byte{}, nil, err
@@ -242,11 +223,49 @@ func run(cfg config) error {
 		}
 		return qwid.BuildDelivery(w, id, to, amount, h, acc)
 	}
-	eng := engine.New(witnessReads(engine.Config{
+	ec, err := engineConfig(cfg, deployment, sale, witness, onChain, hot)
+	if err != nil {
+		return err
+	}
+	eng := engine.New(ec, st, chain, q, build, engine.LogAlerter{})
+
+	log.Printf("saleBot: hot account %s, contract %s (chain %s), confirmer %s, polling every %v",
+		hot.GetHex(), cfg.Contract.Hex(), chainID, crypto.PubkeyToAddress(key.PublicKey).Hex(), cfg.Poll)
+	return loop(eng, cfg.Poll, clientrpc.EnsureChainTag)
+}
+
+// engineConfig is the engine's configuration over the primary's sale
+// binding and the witness: the witness's status reads (witnessReads) and the
+// pre-send checks, which read the delivery intent at the primary's finalized
+// block (finalizedIntent) and simulate at the witness. run() and
+// TestEngineConfigWiring call it, so neither wiring rests on review alone
+// (R2-SALE-06 R3).
+func engineConfig(cfg config, d eth.Deployment, sale *eth.QwidSale, witness eth.Backend, confirmer ethcommon.Address, hot common.Address) (engine.Config, error) {
+	witnessSale, err := eth.NewQwidSale(cfg.Contract, witness)
+	if err != nil {
+		return engine.Config{}, err
+	}
+	witnessChain, err := eth.NewContract(witness, cfg.Contract, nil) // reads only
+	if err != nil {
+		return engine.Config{}, err
+	}
+	checkOrder := func(rec store.Record, confirm bool) error {
+		checkCtx, done := context.WithTimeout(context.Background(), time.Minute)
+		defer done()
+		intent, err := finalizedIntent(checkCtx, sale, rec)
+		if err != nil {
+			return err
+		}
+		if confirm {
+			return d.CheckConfirmation(checkCtx, witness, witnessSale, rec.ID, rec.Qwid, rec.QwdAmount, intent, rec.QwidTxHash, cfg.Contract, confirmer)
+		}
+		return d.CheckDelivery(checkCtx, witness, witnessSale, rec.ID, rec.Qwid, rec.QwdAmount, intent)
+	}
+	return witnessReads(engine.Config{
 		CheckProofClient: func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			return deployment.Live(ctx, witness)
+			return d.Live(ctx, witness)
 		},
 		CheckDelivery:       func(r store.Record) error { return checkOrder(r, false) },
 		CheckConfirmation:   func(r store.Record) error { return checkOrder(r, true) },
@@ -256,11 +275,7 @@ func run(cfg config) error {
 		StartBlock:          cfg.StartBlock,
 		BlockRange:          cfg.BlockRange,
 		DeliveryFee:         cfg.DeliveryFee,
-	}, witnessChain), st, chain, q, build, engine.LogAlerter{})
-
-	log.Printf("saleBot: hot account %s, contract %s (chain %s), confirmer %s, polling every %v",
-		hot.GetHex(), cfg.Contract.Hex(), chainID, crypto.PubkeyToAddress(key.PublicKey).Hex(), cfg.Poll)
-	return loop(eng, cfg.Poll, clientrpc.EnsureChainTag)
+	}, witnessChain), nil
 }
 
 // finalizedIntent reads rec's delivery intent at the primary's finalized
@@ -280,7 +295,7 @@ func finalizedIntent(ctx context.Context, sale *eth.QwidSale, rec store.Record) 
 // witnessReads gives the engine the witness's purchase status at its
 // finalized block and at its head (R2-SALE-06), each read bounded to a minute
 // as the other witness reads: a stalled witness must not hold up deliveries.
-// main and TestWitnessReadsWiring call it.
+// engineConfig and TestWitnessReadsWiring call it.
 func witnessReads(c engine.Config, w *eth.Contract) engine.Config {
 	w.Timeout = time.Minute
 	c.WitnessFinalizedStatus = w.FinalizedStatus

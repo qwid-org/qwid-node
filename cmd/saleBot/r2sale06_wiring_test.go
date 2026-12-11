@@ -16,6 +16,7 @@ import (
 	"github.com/qwid-org/qwid-node/cmd/saleBot/engine"
 	"github.com/qwid-org/qwid-node/cmd/saleBot/eth"
 	"github.com/qwid-org/qwid-node/cmd/saleBot/store"
+	"github.com/qwid-org/qwid-node/common"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 )
 
@@ -159,5 +160,40 @@ func TestSkippedPassAlertsDeadlines(t *testing.T) {
 	})
 	if !errors.Is(err, clientrpc.ErrNodeOnAnotherNetwork) || len(alerts) != 1 || !strings.Contains(alerts[0], "the buyer can refund in 30 minutes") {
 		t.Fatalf("loop %v, alerts %q", err, alerts)
+	}
+}
+
+// R2-SALE-06 R3: run() builds the engine's configuration through
+// engineConfig, which wires the witness's status reads to the witness and
+// reads the delivery intent at the primary's finalized block, a failure there
+// being the primary's (engine.ErrPrimaryCheck).
+func TestEngineConfigWiring(t *testing.T) {
+	primary := &saleBackend{intentErr: errors.New("context deadline exceeded")}
+	witness := &saleBackend{finalized: 7, headStatus: eth.StatusConfirmed, finalizedStatus: eth.StatusAccepted}
+	sale, err := eth.NewQwidSale(saleAt, primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := engineConfig(config{Contract: saleAt}, eth.Deployment{}, sale, witness, [20]byte{0xc0}, common.Address{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.WitnessHeadStatus == nil || c.WitnessFinalizedStatus == nil {
+		t.Fatal("witness status reads not wired")
+	}
+	if head, err := c.WitnessHeadStatus(1); err != nil || head != eth.StatusConfirmed {
+		t.Errorf("head status %d %v", head, err)
+	}
+	if fin, err := c.WitnessFinalizedStatus(1); err != nil || fin != eth.StatusAccepted || witness.finalizedHeaders != 1 {
+		t.Errorf("finalized status %d %v (witness finalized header reads %d)", fin, err, witness.finalizedHeaders)
+	}
+	for name, check := range map[string]func(store.Record) error{"CheckConfirmation": c.CheckConfirmation, "CheckDelivery": c.CheckDelivery} {
+		primary.intentBlock = nil
+		if err := check(store.Record{ID: 1}); !errors.Is(err, engine.ErrPrimaryCheck) {
+			t.Errorf("%s with the primary's intent read failing: %v", name, err)
+		}
+		if primary.intentBlock == nil || primary.intentBlock.Int64() != int64(rpc.FinalizedBlockNumber) || witness.intentBlock != nil {
+			t.Errorf("%s: intent read at the primary's block %v, at the witness's %v", name, primary.intentBlock, witness.intentBlock)
+		}
 	}
 }

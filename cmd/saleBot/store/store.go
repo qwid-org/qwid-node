@@ -108,7 +108,11 @@ type Record struct {
 	// the primary failed its read (0: none, or the last check passed); the
 	// per-purchase check alert counts from it (R2-SALE-06, F4 residual, N7).
 	CheckFailSince int64
-	Note           string
+	// HeldSettled: why a delivery the node last read settled on QWID stays
+	// signed (the VOID check or a refund only the primary reads; empty:
+	// not held so); the deadline alert says not to cancel it (R2-SALE-06).
+	HeldSettled string `json:",omitempty"`
+	Note        string
 }
 
 type fileFormat struct {
@@ -241,12 +245,22 @@ func (s *Store) Get(id uint64) (Record, bool) {
 
 // ByState returns copies of the records in state st, ordered by ID.
 func (s *Store) ByState(st State) []Record {
+	return s.byState(st, clone)
+}
+
+// ByStateWithoutTx is ByState with QwidTxBytes left nil: for a scan that
+// does not read them, without copying them (R2-SALE-06 R4).
+func (s *Store) ByStateWithoutTx(st State) []Record {
+	return s.byState(st, func(r Record) Record { r.QwidTxBytes = nil; return r })
+}
+
+func (s *Store) byState(st State, cp func(Record) Record) []Record {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []Record
 	for _, r := range s.data.Records {
 		if r.State == st {
-			out = append(out, clone(r))
+			out = append(out, cp(r))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

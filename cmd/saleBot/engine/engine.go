@@ -164,6 +164,9 @@ type Engine struct {
 	// stamp reads a stored delivery's stamped QWID height (qwid.StampHeight;
 	// replaced in tests).
 	stamp func(txBytes []byte) (int64, error)
+	// deadlinesAt is the bot's clock at AlertDeadlines' last run (memory
+	// only: a restart runs it at once).
+	deadlinesAt time.Time
 }
 
 func New(cfg Config, st *store.Store, chain eth.Chain, q qwid.Client, build BuildFunc, al Alerter) *Engine {
@@ -314,6 +317,7 @@ func (e *Engine) seen() error {
 	owed := e.outstanding()
 	var errs []error
 	for _, r := range recs {
+		e.AlertDeadlines() // a slow pass must not hold the deadline alert back (R1)
 		if r.QwdAmount <= 0 {
 			e.alertOnce(fmt.Sprintf("amount:%d", r.ID), fmt.Sprintf("purchase %d not accepted: %s; left for the buyer to refund", r.ID, r.Note))
 			continue
@@ -426,6 +430,7 @@ func (e *Engine) acceptSent() error {
 	}
 	var errs []error
 	for _, r := range recs {
+		e.AlertDeadlines() // a slow pass must not hold the deadline alert back (R1)
 		st, err := e.chain.Status(r.ID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
@@ -477,6 +482,7 @@ func (e *Engine) acceptSent() error {
 func (e *Engine) foreign() error {
 	var errs []error
 	for _, r := range e.st.ByState(store.StateForeign) {
+		e.AlertDeadlines() // a slow status read must not hold the deadline alert back (R1)
 		st, err := e.chain.Status(r.ID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
@@ -506,6 +512,7 @@ func (e *Engine) accepted() error {
 	}
 	var errs []error
 	for _, r := range recs {
+		e.AlertDeadlines() // a slow pass must not hold the deadline alert back (R1)
 		st, err := e.chain.Status(r.ID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
@@ -603,6 +610,15 @@ func (e *Engine) signed() error {
 			errs = append(errs, fmt.Errorf("purchase %d location: %w", r.ID, err))
 			continue
 		}
+		// HeldSettled is set again below while the delivery reads settled
+		// and stays signed; any other put of r clears it.
+		wasHeld := r.HeldSettled
+		r.HeldSettled = ""
+		if wasHeld != "" && loc != qwid.LocSettled {
+			if err := e.put(r); err != nil {
+				return err
+			}
+		}
 		h := hex.EncodeToString(r.QwidTxHash[:])
 		if loc != qwid.LocVoided && r.VoidedHeight != 0 {
 			// A rewind undid the void (R2-SALE-02). VoidedHeight stays: its
@@ -684,6 +700,9 @@ func (e *Engine) signed() error {
 					if err != nil {
 						errs = append(errs, err)
 					}
+					if err := e.holdSettled(r, wasHeld, heldRefund); err != nil {
+						return err
+					}
 					continue
 				}
 				r.State, r.Note = store.StateHalted, "delivery settled but the purchase was refunded on Ethereum"
@@ -695,6 +714,9 @@ func (e *Engine) signed() error {
 			}
 			if err := e.noVoidRecord(r, "moving it to settled"); err != nil {
 				errs = append(errs, err)
+				if err := e.holdSettled(r, wasHeld, heldVoid); err != nil {
+					return err
+				}
 				continue
 			}
 			// height was read above, for the escrow-delay check.
@@ -764,6 +786,24 @@ func (e *Engine) signed() error {
 	return errors.Join(errs...)
 }
 
+// Why a delivery that reads settled on QWID stays signed (Record.HeldSettled),
+// each naming the runbook row of the alert that raised the hold.
+const (
+	heldRefund = `the primary Ethereum RPC reads the purchase refunded and the witness's finalized block does not (or cannot be read) - runbook row of "the primary Ethereum RPC reads it refunded"`
+	heldVoid   = `the node gives no clean "no void record" answer - runbook row of "reads settled but the node gives no clean"`
+)
+
+// holdSettled stores why r, read settled on QWID, stays signed, when it
+// changed since the last pass (was): the deadline alert says so after a
+// restart too (R2-SALE-06 R2).
+func (e *Engine) holdSettled(r store.Record, was, why string) error {
+	if was == why {
+		return nil
+	}
+	r.HeldSettled = why
+	return e.put(r)
+}
+
 // AlertDeadlines alerts once per purchase whose delivery is signed or
 // settled but not stored as confirmed confirmAlertMargin before the buyer can
 // refund it, on the bot's own clock and reading neither chain: whatever keeps
@@ -771,17 +811,28 @@ func (e *Engine) signed() error {
 // settled delivery a refusing or silent witness, a confirmer without ETH, a
 // proof not relayed; for a signed one a delivery still pending or in escrow
 // (the QWID node down, the chain stalled), which an escrow cancellation can
-// still stop (N5). Step runs it first and before each signed or settled
-// record (a slow pass, N2); the main loop also on a pass it skips.
+// still stop (N5) - unless it last read settled on QWID and is held in Signed
+// (Record.HeldSettled): then the alert says not to cancel (R2). Step runs it first and
+// before each record of every phase but ingest (a slow pass, N2, R1); the
+// main loop also on a pass it skips. It scans the store at most once a
+// minute of the bot's clock (R4: per record it made a pass quadratic), so
+// the alert comes within a minute of its hour.
 func (e *Engine) AlertDeadlines() {
-	clock := e.cfg.Clock().Unix()
+	now := e.cfg.Clock()
+	if d := now.Sub(e.deadlinesAt); !e.deadlinesAt.IsZero() && d >= 0 && d < time.Minute {
+		return
+	}
+	e.deadlinesAt = now
+	clock := now.Unix()
 	for _, st := range []store.State{store.StateSigned, store.StateSettled} {
-		for _, r := range e.st.ByState(st) {
+		for _, r := range e.st.ByStateWithoutTx(st) {
 			deadline := r.CreatedAt + int64(RefundTimeout/time.Second)
 			if clock < deadline-int64(confirmAlertMargin/time.Second) {
 				continue
 			}
-			if st == store.StateSigned {
+			if st == store.StateSigned && r.HeldSettled != "" {
+				e.alertOnce(fmt.Sprintf("unsettled-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x settled on QWID but held as signed: %s; the buyer can refund in %d minutes - do not cancel or refund on this alert", r.ID, r.QwidTxHash, r.HeldSettled, max(0, deadline-clock)/60))
+			} else if st == store.StateSigned {
 				e.alertOnce(fmt.Sprintf("unsettled-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x signed but not settled on QWID; the buyer can refund in %d minutes - if it cannot settle and be confirmed by then, cancel the escrow transfer (runbook)", r.ID, r.QwidTxHash, max(0, deadline-clock)/60))
 			} else {
 				e.alertOnce(fmt.Sprintf("unconfirmed:%d", r.ID), fmt.Sprintf("purchase %d: delivered and settled but not stored as confirmed; the buyer can refund in %d minutes (runbook)", r.ID, max(0, deadline-clock)/60))
