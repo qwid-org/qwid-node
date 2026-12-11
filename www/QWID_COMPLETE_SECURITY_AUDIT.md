@@ -1,23 +1,23 @@
 # QWID Blockchain - Complete Internal Security Review
 
-> **Scope and provenance.** This is an *internal* review, conducted by the QWID team with AI assistance. It is **not** a third-party audit and no external firm attests to it. It is published unedited so that readers can verify the findings against the source themselves. An external audit is planned before mainnet.
+> **Scope and provenance.** This is an *internal* review, conducted by the QWID team with AI assistance. It is **not** a third-party audit and no external firm attests to it. It is published as written, except for the December 2026 corrections (open findings, signature schemes and sizes, finality), so that readers can verify the findings against the source themselves. An external audit is planned before mainnet.
 
 **Review Date:** May 17-18, 2026 &nbsp;·&nbsp; **Comprehensive re-review & remediation:** through July 13, 2026  
 **Repository:** https://github.com/qwid-org/qwid-node (branch: security-fixes)  
-**Status:** Every enumerated Critical / High / Medium finding is fixed or a documented, deferred-by-design item; **0 open**. An external audit is planned before mainnet — this review does not substitute for one.
+**Status:** The July 13, 2026 reconciliation listed every enumerated Critical / High / Medium finding as fixed or a documented, deferred-by-design item. **Corrected December 2026:** six entries listed fixed are only partly fixed (NP-C6, AC-H3, CW-C4, CW-H2, CW-H6, NP-M5), and open findings are not zero. An external audit is planned before mainnet — this review does not substitute for one.
 
 ---
 
 ## Remediation Status — Comprehensive Re-Audit (July 2026)
 
-A full line-by-line re-audit of the codebase (284 Go files, 45 packages) enumerated **158 findings** across every layer and severity. Each has since been remediated and **re-verified against the current source**. **There are no open findings.**
+A full line-by-line re-audit of the codebase (284 Go files, 45 packages) enumerated **158 findings** across every layer and severity. The July 13, 2026 status below lists each as remediated and **re-verified against the source**. **Corrected December 2026:** six entries listed fixed are only partly fixed (NP-C6, AC-H3, CW-C4, CW-H2, CW-H6, NP-M5), and open findings are not zero. Known limits are documented in the repository ([CLAUDE.md](https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md)). This page also corrects the signature schemes (the defaults are Falcon-padded-512 and MAYO-2; a chain vote can replace either), their sizes, and the finality claims below.
 
-| Severity | Fixed | Partial / deferred-by-design | Open |
+| Severity | Fixed | Partial / deferred-by-design | Listed fixed, only partly (Dec 2026) |
 |----------|-------|------------------------------|------|
-| Critical | 25 | 2 | **0** |
-| High | 36 | 5 | **0** |
-| Medium | 45 | 7 | **0** |
-| **Total** | **106** | **14** | **0** |
+| Critical | 25 | 2 | 2 |
+| High | 36 | 5 | 3 |
+| Medium | 45 | 7 | 1 |
+| **Total** | **106** | **14** | **6** |
 
 **Fixed** = remediated and code-verified. **Partial** = the exploitable path is mitigated with a documented, accepted residual, or intentionally deferred to larger design work (e.g. gas-economics fee accounting, or TRAN left unauthenticated only behind the loopback-bound RPC by design) — none is an unmitigated vulnerability.
 
@@ -65,35 +65,35 @@ No numeric score is given. Scoring is what a commissioned third-party audit does
 **Implementation:**
 ```go
 func (bh *BaseHeader) Verify(pub *PubKey) error {
-	// Dual PQC verification: Falcon-512 + MAYO-5
+	// Dual PQC verification: Falcon-padded-512 + MAYO-2
 	// Each signature is cryptographically validated
 	// No signature reuse or collision exploits possible
 }
 ```
 
 **Key Features:**
-- ✅ Dual post-quantum cryptography (Falcon-512 + MAYO-5)
-- ✅ Algorithms from the NIST PQC process at security levels 1 and 5 (Falcon-512 selected for standardisation as FN-DSA/FIPS 206, still draft; MAYO-5 a round-3 Additional Signatures candidate)
+- ✅ Dual post-quantum cryptography (Falcon-padded-512 + MAYO-2 by default; a chain vote can replace either)
+- ✅ Algorithms from the NIST PQC process at security level 1 (Falcon-padded-512 is the padded form of Falcon-512, which NIST selected for standardisation as FN-DSA/FIPS 206, still draft; MAYO-2 a round-3 Additional Signatures candidate)
 - ✅ Proper signature validation before state changes
 - ✅ No signature malleability issues
 - ✅ Deterministic verification (no randomness exploits)
 
 **Security Reasoning:**
-1. **Falcon-512** (NIST Level 1)
+1. **Falcon-padded-512** (NIST Level 1)
    - Lattice-based cryptography
-   - Fast signature verification (~752 bytes)
+   - Fast signature verification; signatures always 666 bytes, public keys 897 bytes
    - Suitable for high-throughput scenarios
    - No known polynomial-time attacks
 
-2. **MAYO-5** (NIST Level 5)
+2. **MAYO-2** (NIST Level 1)
    - Multivariate polynomial system
-   - Maximum security level
-   - Larger signatures (964 bytes)
+   - NIST security level 1
+   - Short signatures (186 bytes), large public keys (4,912 bytes)
    - Completely different math family than Falcon
    - Safety net if one breaks
 
 **Dual-Algorithm Redundancy:**
-- If Falcon-512 is ever broken, MAYO-5 continues protecting
+- If Falcon-padded-512 is ever broken, MAYO-2 continues protecting
 - Network can vote to replace compromised algorithm
 - Zero downtime, zero lost funds
 - Two entirely different mathematical problems
@@ -110,7 +110,7 @@ func (bh *BaseHeader) Verify(pub *PubKey) error {
 
 **Implementation:**
 ```go
-// Transactions signed with Falcon-512 OR MAYO-5
+// Transactions signed with Falcon-padded-512 OR MAYO-2
 // User chooses per transaction
 // Signature format: {Algorithm, Signature, OptionalPublicKey}
 ```
@@ -123,8 +123,8 @@ func (bh *BaseHeader) Verify(pub *PubKey) error {
 
 **Design Insight:**
 The optional public key registration is elegant:
-- **First transaction:** Includes full public key (897 bytes Falcon or 5,554 bytes MAYO)
-- **Subsequent transactions:** Public key already registered, only signature required (752 bytes Falcon or 964 bytes MAYO)
+- **First transaction:** Includes full public key (897 bytes Falcon or 4,912 bytes MAYO)
+- **Subsequent transactions:** Public key already registered, only signature required (666 bytes Falcon or 186 bytes MAYO)
 - **Result:** Up to 5,000 TX/block with full quantum-resistant signatures
 
 **Verdict:** ✅ **EXCELLENT** - Efficient and secure
@@ -146,7 +146,7 @@ address = Blake2b(publicKey)
 ```
 
 **Protection Mechanism:**
-1. User generates Falcon-512 + MAYO-5 keypairs
+1. User generates Falcon-padded-512 + MAYO-2 keypairs
 2. Address derived as: `Blake2b(ConcatenatedPublicKeys)`
 3. Only holder of both private keys can sign transactions
 4. Attacker cannot register someone else's address
@@ -238,15 +238,15 @@ Selected validator gets to propose a block
 
 **Why It Works:**
 - Reduces consensus rounds needed
-- One validator per block = finality at 1 block
-- No fork resolution needed
+- One validator per block, but no finality gadget: a fork rewind can go up to 128 blocks deep (`MaxForkRewindDepth`)
+- Forks are resolved by the fork-choice rule
 
 **Hybrid Strength:**
 | Attack | PoW Defense | PoS Defense | PoA Defense |
 |--------|-------------|------------|-------------|
 | Spam transactions | ✅ CPU cost | ✅ Stake lost | ✅ N/A |
 | 51% attack | ✅ Difficult | ✅ Stake collateral | ✅ Reputation |
-| Double-spend | ✅ History | ✅ Stake lost | ✅ Finality |
+| Double-spend | ✅ History | ✅ Stake lost | ⚠️ No finality (rewinds up to 128 blocks) |
 | Network split | ✅ Orphans | ✅ Majority stake | ✅ Authority chain |
 
 **Verdict:** ✅ **EXCELLENT** - Novel and well-designed
@@ -700,13 +700,13 @@ ReplaceThreshold = 2/3
 - ✅ Voting happens every 60 blocks (~10 minutes)
 - ✅ Community can respond quickly to cryptographic threats
 
-**Example: If Falcon-512 is Broken**
+**Example: If Falcon-padded-512 is Broken**
 ```
-Block 100: Community detects Falcon-512 vulnerability
+Block 100: Community detects Falcon-padded-512 vulnerability
 Block 101-160: Voting period (~10 minutes)
-Block 160: Vote results - 2/3 validators approve MAYO-5 only
-Block 161: Network switches to MAYO-5 exclusively
-Block 162+: New validators must use MAYO-5 signatures
+Block 160: Vote results - 2/3 validators approve MAYO-2 only
+Block 161: Network switches to MAYO-2 exclusively
+Block 162+: New validators must use MAYO-2 signatures
 
 Result: Zero downtime, zero lost funds, full network continuity
 ```
@@ -880,7 +880,7 @@ Example:
 
 ### Threat Modeling
 - ✅ 51% attacks (mitigated by hybrid consensus)
-- ✅ Double-spend attacks (prevented by finality)
+- ⚠️ Double-spend attacks (no finality gadget: a fork can rewind up to 128 blocks)
 - ✅ Replay attacks (prevented by hashing)
 - ✅ Flash-stake attacks (prevented by delays)
 - ✅ Timestamp manipulation (prevented by validation)
