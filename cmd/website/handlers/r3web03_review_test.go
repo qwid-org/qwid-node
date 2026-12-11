@@ -207,12 +207,21 @@ func TestVoucherRoutesNeedEstablishedAccount(t *testing.T) {
 	env := newSaleTestEnv(t)
 	env.approve()
 	Users.users[env.user].EmailVerified = false
-	for _, path := range []string{"/api/sale/challenge", "/api/sale/checkout", "/api/sale/voucher"} {
+	refused := func(path string) {
+		t.Helper()
 		rec := saleRequest(t, path, "POST", map[string]string{"buyer": saleTestBuyer, "qwid": saleTestQwid, "maxUsd": saleTestBudget}, env.cookie)
-		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Confirm your email address first") {
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Confirm your email address before buying QWD") {
 			t.Fatalf("%s for an unconfirmed sign-up: %d %s", path, rec.Code, rec.Body.String())
 		}
 	}
+	for _, path := range []string{"/api/sale/challenge", "/api/sale/checkout", "/api/sale/voucher"} {
+		refused(path)
+	}
+	t.Run("gate off", func(t *testing.T) {
+		t.Setenv("SALE_VOUCHER_KEY_FILE", "")
+		refused("/api/sale/challenge")
+		refused("/api/sale/checkout")
+	})
 	if e := Users.GetEntry(env.user); e.SaleVoucherUsd != "" {
 		t.Fatalf("charged: %q", e.SaleVoucherUsd)
 	}

@@ -159,7 +159,7 @@
         if (!cfg || storageKey(cfg) !== storageKey(data)) clearRecipient();
         cfg = data;
         $('sale-gate').textContent = cfg.gateOn
-            ? 'This sale requires KYC approval of your account. Each KYC voucher is charged to your purchase budget (the amount plus 2%) even if you do not complete the purchase; a retry within the hour reuses it.'
+            ? 'This sale requires KYC approval of your account. Each KYC voucher is charged to your purchase budget (the amount plus 2%) even if you do not complete the purchase; a retry from this page (same wallet and recipient, an amount the voucher covers) reuses it while it has more than 5 minutes left; a reload or a second tab asks for a new voucher, which is charged again.'
             : '';
         return cfg;
     }

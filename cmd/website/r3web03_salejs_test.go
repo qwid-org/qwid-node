@@ -32,4 +32,7 @@ func TestSaleReusesKeptVoucher(t *testing.T) {
 	if !strings.Contains(src, "even if you do not complete the purchase") {
 		t.Error("the page does not say an unused voucher stays charged")
 	}
+	if !strings.Contains(src, "reuses it while it has more than 5 minutes left; a reload or a second tab asks for a new voucher, which is charged again") || strings.Contains(src, "a retry within the hour") {
+		t.Error("the page does not say when a voucher is reused (the runbook's rule)")
+	}
 }

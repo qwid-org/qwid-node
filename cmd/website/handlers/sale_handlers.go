@@ -41,6 +41,9 @@ const (
 	saleMaxUsdDigits = 32
 )
 
+// saleUnconfirmed refuses the sale routes to an account that is not established.
+const saleUnconfirmed = "Confirm your email address before buying QWD."
+
 var (
 	voucherTypeHash = crypto.Keccak256([]byte("Voucher(address buyer,bytes20 qwid,uint256 maxUsd,uint64 expiry,uint256 nonce)"))
 	domainTypeHash  = crypto.Keccak256([]byte("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"))
@@ -49,12 +52,13 @@ var (
 )
 
 // SaleRoutes are the sale endpoints with their middleware, for main to mount.
-// The challenge and voucher routes open only for an established account
-// (accountEstablished, as the node views): a KYC approval never applies to an
-// unconfirmed sign-up, whose name a release can hand to someone else.
+// The challenge, checkout and voucher routes open only for an established
+// account (accountEstablished, as the node views), with the KYC gate on or
+// off: a KYC approval never applies to an unconfirmed sign-up, whose name a
+// release can hand to someone else.
 func SaleRoutes() map[string]http.HandlerFunc {
 	gated := func(h http.HandlerFunc) http.HandlerFunc {
-		return CorsMiddleware(AuthMiddleware(EstablishedAccount(FinancialRateLimit(h))))
+		return CorsMiddleware(AuthMiddleware(establishedOr(saleUnconfirmed, FinancialRateLimit(h))))
 	}
 	return map[string]http.HandlerFunc{
 		"/api/sale/challenge": gated(issueSaleChallenge),
