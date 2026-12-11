@@ -346,9 +346,10 @@ func OnMessage(addr [4]byte, m []byte) {
 						}
 						// H5: only a body this node asked for is stored.
 						var listing []transactionsPool.FallbackPayer
+						var payers []int // the run's: charged to one of them (NETWORK-02)
 						expected, rearm := false, func() {}
 						if !inD0 {
-							expected, listing, rearm = takeExpectedBody(h)
+							expected, listing, payers, rearm = takeExpectedBody(h)
 						}
 						fromSlot := len(listing) > 0
 						if !expected && !provisional {
@@ -390,9 +391,16 @@ func OnMessage(addr [4]byte, m []byte) {
 							// A verified body: stored, and a provisional one it
 							// replaces ends its provisional state, atomically
 							// with block application's drop.
-							if fromSlot {
-								stored, full, storeErr := transactionsPool.PoolsTx.StoreFallbackBody(t, listing, transactionsPool.ProvisionalOrigin{}, true, 0, expectedBodiesNow())
-								err = storeErr
+							if expected {
+								// Charged to a listing account, verified or not
+								// (R4-NETWORK-01, NETWORK-02): none with room - not
+								// stored, the expectation back.
+								var stored, full bool
+								if fromSlot {
+									stored, full, err = transactionsPool.PoolsTx.StoreFallbackBody(t, listing, transactionsPool.ProvisionalOrigin{}, true, 0, expectedBodiesNow())
+								} else {
+									stored, full, err = transactionsPool.PoolsTx.StoreRunBody(t, payers, transactionsPool.ProvisionalOrigin{}, true, expectedBodiesNow())
+								}
 								if full {
 									rearm()
 									return
@@ -412,9 +420,6 @@ func OnMessage(addr [4]byte, m []byte) {
 								resMutex.Unlock()
 								return
 							}
-							if expected && !fromSlot {
-								transactionsPool.PoolsTx.KeepSolicitedBody(h, expectedBodiesNow())
-							}
 							resMutex.Lock()
 							if provisional {
 								provisionalReplaced++
@@ -426,13 +431,13 @@ func OnMessage(addr [4]byte, m []byte) {
 							return
 						}
 						// Not verified. Bad by itself - its hash and shape say so
-						// whatever our state (intrinsicBodyFailure, at most
-						// maxIntrinsicChecksPerFrame checks per frame; a signature
-						// too short to name its slot needs none) - it is not
+						// whatever our state (bodyShapeFailure for every body,
+						// NETWORK-02; the rest of intrinsicBodyFailure at most
+						// maxIntrinsicChecksPerFrame times per frame) - it is not
 						// stored and the frame's sender is charged once (ruling
 						// R7). A signature this node could not judge is no one's
 						// fault: an honest relay cannot judge it either.
-						intrinsic := len(sigBytes) < 2
+						intrinsic := bodyShapeFailure(t)
 						if !intrinsic {
 							resMutex.Lock()
 							judge := intrinsicChecks < maxIntrinsicChecksPerFrame
@@ -459,7 +464,7 @@ func OnMessage(addr [4]byte, m []byte) {
 							charge = true
 							droppedCount++
 							if firstDropReason == "" {
-								firstDropReason = fmt.Sprintf("tx %x is bad by itself (signature shape or key possession proof)", h[:8])
+								firstDropReason = fmt.Sprintf("tx %x is bad by itself (signature shape, declared gas, initcode size or key possession proof)", h[:8])
 							}
 							resMutex.Unlock()
 							return
@@ -483,8 +488,10 @@ func OnMessage(addr [4]byte, m []byte) {
 						// (AUD5-FINAL, review Important 1): the hash was taken
 						// from the expected set above (H5), filled only from the
 						// lists of authentic headers (S2-05), which is the bound
-						// NP-C6 needed. A full provisional set stores nothing and
-						// puts the expectation back (ruling R6); the run and the
+						// NP-C6 needed. A full provisional set, or no listing
+						// account with room for its bytes (R4-NETWORK-01,
+						// NETWORK-02), stores nothing and puts the expectation
+						// back (ruling R6); the run and the
 						// fallback slots have separate shares, the run's
 						// reserved (fix round 1). The frame's source is
 						// recorded as the supplier (ruling R17).
@@ -498,7 +505,7 @@ func OnMessage(addr [4]byte, m []byte) {
 						if fromSlot {
 							stored, full, err = transactionsPool.PoolsTx.StoreFallbackBody(t, listing, origin, false, maxProvisionalSlotBodies(), expectedBodiesNow())
 						} else {
-							stored, full, err = transactionsPool.PoolsTx.StoreProvisionalBody(t, origin, maxProvisionalSlotBodies())
+							stored, full, err = transactionsPool.PoolsTx.StoreRunBody(t, payers, origin, false, expectedBodiesNow())
 						}
 						if errors.Is(err, transactionsPool.ErrRepeatedBadSupplier) {
 							rearm()
@@ -529,9 +536,6 @@ func OnMessage(addr [4]byte, m []byte) {
 							}
 							resMutex.Unlock()
 							return
-						}
-						if expected && !fromSlot {
-							transactionsPool.PoolsTx.KeepSolicitedBody(h, expectedBodiesNow())
 						}
 						resMutex.Lock()
 						storedProvisional++

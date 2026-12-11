@@ -362,8 +362,10 @@ func rearmMissingTx(hashes [][]byte) {
 // with none at all addr itself - the request is never lost. It returns the
 // hashes it asked for, which the caller leaves out of its own request to
 // addr. server is addr with its owner as the sync handler captured it; the
-// peer picked here is captured (tcpip.RefOf) when it is picked.
-func reRequestProvisional(server tcpip.PeerRef, sigErr *blocks.TxSignatureError, height int64) [][]byte {
+// peer picked here is captured (tcpip.RefOf) when it is picked. payer is the
+// failed block's producing account, which the bodies are charged to
+// (NETWORK-02).
+func reRequestProvisional(server tcpip.PeerRef, sigErr *blocks.TxSignatureError, payer int, height int64) [][]byte {
 	if sigErr == nil {
 		return nil
 	}
@@ -388,7 +390,7 @@ func reRequestProvisional(server tcpip.PeerRef, sigErr *blocks.TxSignatureError,
 		peer = tcpip.RefOf(other)
 	}
 	rearmMissingTx(hashes)
-	transactionServices.ExpectTxBodies(hashes)
+	transactionServices.ListRunBodies(payer, hashes)
 	logger.GetLogger().Printf("%d transaction body(ies) of a failed block were provisional and failed their signature - dropped without a ban, asking %s again, first: %x",
 		len(hashes), tcpip.PeerLabel(peer.Key), hashes[0][:8])
 	requestMissingTxs(peer, hashes, height)

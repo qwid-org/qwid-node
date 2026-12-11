@@ -43,6 +43,7 @@ func keylessBodies(t *testing.T, first, n, opt int) ([]transactionsDefinition.Tr
 		tx := keylessTxN(t, i)
 		if opt > 0 {
 			tx.TxData.OptData = bytes.Repeat([]byte{0xB1}, opt)
+			tx.GasUsage = tx.MinGasUsage()
 			if err := tx.CalcHashAndSet(); err != nil {
 				t.Fatal(err)
 			}

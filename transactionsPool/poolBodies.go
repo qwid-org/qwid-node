@@ -392,9 +392,32 @@ func FallbackPayerBytes() int {
 
 func fallbackTotalBytes() int { return account.MaxActiveStakingNodes * FallbackPayerBytes() }
 
+// The verified run's bx bodies are charged the same way (NETWORK-02), to
+// the delegated account whose verified run header lists them, on a tally of
+// their own: at most RunPayerBytes() each - one sync batch of maximal blocks,
+// since a lone validator produces every block of a batch - and
+// MaxActiveStakingNodes times that in all. A hash holds one charge, of one
+// kind: a body is never charged twice.
+//
+// RunPayerBytes is (NumberOfHashesInBucket+1) x FallbackPayerBytes() =
+// 21 x 35,405,000 = 743,505,000 at the default schemes. A variable for tests.
+var RunPayerBytes = func() int { return int(common.NumberOfHashesInBucket+1) * FallbackPayerBytes() }
+
+func runTotalBytes() int { return account.MaxActiveStakingNodes * RunPayerBytes() }
+
 type fallbackCharge struct {
 	payer int
 	bytes int
+	run   bool // charged to the verified run's tally
+}
+
+// tallyLocked is the per-payer tally and total of a charge kind with their
+// bounds.
+func (tp *TransactionPool) tallyLocked(run bool) (byPayer map[int]int, total *int, payerCap, totalCap int) {
+	if run {
+		return tp.runByPayer, &tp.runTotal, RunPayerBytes(), runTotalBytes()
+	}
+	return tp.fallbackByPayer, &tp.fallbackTotal, FallbackPayerBytes(), fallbackTotalBytes()
 }
 
 // FallbackPayer is a standing fallback slot listing a body: the delegated
@@ -409,30 +432,32 @@ func (tp *TransactionPool) releaseFallbackLocked(h [common.HashLength]byte) {
 	if !ok {
 		return
 	}
-	tp.fallbackTotal -= c.bytes
-	tp.fallbackByPayer[c.payer] -= c.bytes
-	if tp.fallbackByPayer[c.payer] == 0 {
-		delete(tp.fallbackByPayer, c.payer)
+	byPayer, total, _, _ := tp.tallyLocked(c.run)
+	*total -= c.bytes
+	byPayer[c.payer] -= c.bytes
+	if byPayer[c.payer] == 0 {
+		delete(byPayer, c.payer)
 	}
 	delete(tp.fallbackCharges, h)
 }
 
 // setFallbackSizeLocked adjusts the reservation for a body, including a
 // verified replacement whose signature has a different encoded length; a
-// charged body keeps its payer. force charges past the bounds (a verified
-// copy, which is never refused).
-func (tp *TransactionPool) setFallbackSizeLocked(h [common.HashLength]byte, payer int, size int, force bool) bool {
+// charged body keeps its payer and its kind (run: the verified run's tally).
+// force charges past the bounds (a verified copy, which is never refused).
+func (tp *TransactionPool) setFallbackSizeLocked(h [common.HashLength]byte, payer int, size int, force, run bool) bool {
 	old, charged := tp.fallbackCharges[h]
 	if charged {
-		payer = old.payer
+		payer, run = old.payer, old.run
 	}
+	byPayer, total, payerCap, totalCap := tp.tallyLocked(run)
 	delta := size - old.bytes
-	if !force && (tp.fallbackTotal+delta > fallbackTotalBytes() || tp.fallbackByPayer[payer]+delta > FallbackPayerBytes()) {
+	if !force && (*total+delta > totalCap || byPayer[payer]+delta > payerCap) {
 		return false
 	}
-	tp.fallbackCharges[h] = fallbackCharge{payer, size}
-	tp.fallbackTotal += delta
-	tp.fallbackByPayer[payer] += delta
+	tp.fallbackCharges[h] = fallbackCharge{payer, size, run}
+	*total += delta
+	byPayer[payer] += delta
 	return true
 }
 
@@ -441,22 +466,45 @@ func (tp *TransactionPool) setFallbackSizeLocked(h [common.HashLength]byte, paye
 // has room; full when none has. A failed or duplicate write returns its
 // reservation.
 func (tp *TransactionPool) StoreFallbackBody(t transactionsDefinition.Transaction, listing []FallbackPayer, origin ProvisionalOrigin, verified bool, slotLimit int, now time.Time) (bool, bool, error) {
+	return tp.storeChargedBody(t, listing, false, origin, verified, slotLimit, now)
+}
+
+// StoreRunBody is StoreFallbackBody for a body the verified run expects
+// (NETWORK-02): charged on the run's tally to the first of payers - the
+// delegated accounts whose run headers list it, ascending - with room, and
+// recorded as solicited (KeepSolicitedBody). Verified or provisional alike.
+func (tp *TransactionPool) StoreRunBody(t transactionsDefinition.Transaction, payers []int, origin ProvisionalOrigin, verified bool, now time.Time) (bool, bool, error) {
+	listing := make([]FallbackPayer, len(payers))
+	for i, p := range payers {
+		listing[i].Payer = p
+	}
+	return tp.storeChargedBody(t, listing, true, origin, verified, 0, now)
+}
+
+func (tp *TransactionPool) storeChargedBody(t transactionsDefinition.Transaction, listing []FallbackPayer, run bool, origin ProvisionalOrigin, verified bool, slotLimit int, now time.Time) (bool, bool, error) {
 	h := [common.HashLength]byte(t.Hash)
 	mu := bodyStripe(h[:])
 	mu.Lock()
 	defer mu.Unlock()
 	for _, prefix := range [][2]byte{common.TransactionDBPrefix, common.TransactionPoolHashesDBPrefix} {
 		exists, err := database.MainDB.IsKey(append(prefix[:], h[:]...))
-		if err != nil || exists {
+		if err != nil {
 			return false, false, err
+		}
+		// A verified copy replaces a provisional D0 body (on its charge).
+		if exists && !(verified && prefix == common.TransactionPoolHashesDBPrefix && tp.IsProvisional(h[:])) {
+			return false, false, nil
 		}
 	}
 	size := len(t.GetBytes())
 	var source [4]byte
 	charged := false
 	tp.rwmutex.Lock()
+	// A verified copy of a body already charged (one block application
+	// dropped for its signature) replaces it on that charge, past the bound.
+	_, already := tp.fallbackCharges[h]
 	for _, l := range listing {
-		if charged = tp.setFallbackSizeLocked(h, l.Payer, size, false); charged {
+		if charged = tp.setFallbackSizeLocked(h, l.Payer, size, verified && already, run); charged {
 			source = l.Slot
 			break
 		}
@@ -479,8 +527,19 @@ func (tp *TransactionPool) StoreFallbackBody(t transactionsDefinition.Transactio
 		tp.rwmutex.Unlock()
 		return false, full, err
 	}
-	tp.KeepSlotSolicitedBody(h[:], now, source)
+	if run {
+		tp.KeepSolicitedBody(h[:], now)
+	} else {
+		tp.KeepSlotSolicitedBody(h[:], now, source)
+	}
 	return true, false, nil
+}
+
+// RunCharged is what the run's bodies charge payer (tests and logs).
+func (tp *TransactionPool) RunCharged(payer int) int {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return tp.runByPayer[payer]
 }
 
 // KeepSolicitedBody records a body this node stored because a block it is
@@ -629,6 +688,8 @@ func (tp *TransactionPool) ForgetSolicitedBodies(hashes []common.Hash) {
 // fallback traffic can never refuse a run body. The fallback slots' share is
 // the caller's slotLimit (transactionServices: maxFallbackClocks() x
 // MaxTransactionsPerBlock). A body that finds its share full is not stored.
+// Both shares are bounded in bytes too, per listing account, verified bodies
+// included (StoreFallbackBody, StoreRunBody; R4-NETWORK-01, NETWORK-02).
 // A slot's body the run takes over (KeepSolicitedBody, RenewSolicitedBodies
 // byRun) moves to the run share when it has room, otherwise stays where it
 // is: a move never refuses or drops anything. A mark leaves with the body's
@@ -951,7 +1012,7 @@ func (tp *TransactionPool) StoreVerifiedBody(t transactionsDefinition.Transactio
 	tp.rwmutex.Lock()
 	charge, charged := tp.fallbackCharges[h]
 	if charged {
-		tp.setFallbackSizeLocked(h, charge.payer, max(charge.bytes, len(t.GetBytes())), true)
+		tp.setFallbackSizeLocked(h, charge.payer, max(charge.bytes, len(t.GetBytes())), true, charge.run)
 	}
 	tp.rwmutex.Unlock()
 	err := tp.storeVerifiedBodyLocked(t)
@@ -962,7 +1023,7 @@ func (tp *TransactionPool) StoreVerifiedBody(t transactionsDefinition.Transactio
 		}
 		tp.rwmutex.Lock()
 		if _, ok := tp.fallbackCharges[h]; ok {
-			tp.setFallbackSizeLocked(h, charge.payer, size, true)
+			tp.setFallbackSizeLocked(h, charge.payer, size, true, charge.run)
 		}
 		tp.rwmutex.Unlock()
 	}
