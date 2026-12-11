@@ -50,12 +50,16 @@ DeployLocal runs on chain ID 31337 and takes QWID_CHAIN_TAG and QWID_HOT_ACCOUNT
 
 ## Setup
 
-Dependencies are not committed (`lib/` is git-ignored). Install them once:
+Dependencies are not committed (`lib/` is git-ignored). Both are pinned by commit: OpenZeppelin
+`69c8def5f222ff96f2b5beff05dfba996368aa79` (the v5.1.0 tag) and chainlink-brownie-contracts
+`c6c912f05acd9196a8fab05e50fbe4500d015af4`. Install them once and check their bytes against `libs.sha256`
+(CI does both; `check-libs.sh` prints the computed hash of a library that differs and fails):
 
 ```bash
 export PATH=$HOME/.foundry/bin:$PATH
 cd ethereum/sale
-forge install --root "$PWD" --no-git OpenZeppelin/openzeppelin-contracts@v5.1.0 smartcontractkit/chainlink-brownie-contracts@c6c912f05acd9196a8fab05e50fbe4500d015af4
+forge install --root "$PWD" --no-git OpenZeppelin/openzeppelin-contracts@69c8def5f222ff96f2b5beff05dfba996368aa79 smartcontractkit/chainlink-brownie-contracts@c6c912f05acd9196a8fab05e50fbe4500d015af4
+bash check-libs.sh
 ```
 
 The project resolves `forge-std` from the pinned Chainlink dependency through

@@ -1,0 +1,4 @@
+# Reviewed library bytes (R2-LEDGER-03), checked by check-libs.sh after `forge install`:
+# <tree hash> <library under lib/> <subtrees the sale uses>
+c6a9acf3c1e24beed8884c3f2c95bb63ea917a2a6403048ac4cd496df493d566 openzeppelin-contracts contracts
+444cef6ffd4fa95b505d60c02030e4f0da1be1af78d4689f01262409d7feb1b2 chainlink-brownie-contracts contracts/src/v0.8/shared contracts/src/v0.8/vendor/forge-std
