@@ -588,6 +588,14 @@ func (e *Engine) signed() error {
 			continue
 		}
 		h := hex.EncodeToString(r.QwidTxHash[:])
+		if loc != qwid.LocVoided && r.VoidedHeight != 0 {
+			// A rewind undid the void (R2-SALE-02).
+			r.VoidedHeight = 0
+			if err := e.put(r); err != nil {
+				return err
+			}
+			e.al.Alert(fmt.Sprintf("purchase %d: delivery %s is %s again after reading voided; carrying on", r.ID, h, loc))
+		}
 		if loc == qwid.LocPending || loc == qwid.LocUnknown || loc == qwid.LocSettled {
 			stamped, err := e.stamp(r.QwidTxBytes)
 			if err != nil {
@@ -660,11 +668,28 @@ func (e *Engine) signed() error {
 				return err
 			}
 		case qwid.LocVoided:
+			if !haveHeight {
+				if height, err = e.q.Height(); err != nil {
+					errs = append(errs, fmt.Errorf("height: %w", err))
+					continue
+				}
+				haveHeight = true
+			}
+			if r.VoidedHeight == 0 {
+				r.VoidedHeight = height
+				if err := e.put(r); err != nil {
+					return err
+				}
+				e.al.Alert(fmt.Sprintf("purchase %d: delivery %s reads voided at QWID height %d; a rewind can still undo it, halting at height %d if it stays voided - do not refund yet", r.ID, h, height, height+common.MaxForkRewindDepth+1))
+			}
+			if !qwid.VoidFinal(r.VoidedHeight, height) {
+				continue
+			}
 			r.State, r.Note = store.StateHalted, "delivery voided (cancelled or expired)"
 			if err := e.put(r); err != nil {
 				return err
 			}
-			e.al.Alert(fmt.Sprintf("purchase %d: delivery %s was voided; halted, needs a human (no new delivery is signed)", r.ID, h))
+			e.al.Alert(fmt.Sprintf("purchase %d: delivery %s was voided (first read at QWID height %d, now %d); halted, needs a human (no new delivery is signed)", r.ID, h, r.VoidedHeight, height))
 		default:
 			e.alertOnce(fmt.Sprintf("loc:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s in unexpected state %s; waiting", r.ID, h, loc))
 		}

@@ -250,7 +250,9 @@ and fires again after every restart for a condition that still holds.
 | `purchase N accepted but its recipient is now refused` | The recipient became a DEX token after acceptance; no delivery was built | Owner refund (case "no delivery signed") |
 | `purchase N was refunded on Ethereum while its delivery ... is ...` | Owner refund of a purchase whose delivery is pending or in escrow; the bot stops re-broadcasting it | Should not happen if the refund procedure below was followed (it refunds only after a cancel or an expiry). Cancel the delivery now if it is in escrow; if it is not on chain it expires by itself |
 | `purchase N: delivery ... expired unincluded ...; halted, safe to ownerRefund` | The delivery can never be included; record `halted` | Refund: case "signed but never included" below |
-| `purchase N: delivery ... was voided; halted` | The delivery was cancelled or expired | Expected after a cancel below; otherwise investigate, then owner refund |
+| `purchase N: delivery ... reads voided at QWID height H` | The delivery was cancelled or expired, and a rewind can still undo that | Expected after a cancel below. Do not refund yet: the bot halts it 129 blocks later if it stays voided |
+| `purchase N: delivery ... is ... again after reading voided` | A rewind undid the void; the delivery is back | Nothing; the bot carries on with the purchase |
+| `purchase N: delivery ... was voided (first read at ...); halted` | The void is final (129 blocks old) | Expected after a cancel below; otherwise investigate, then owner refund |
 | `purchase N: the primary Ethereum RPC reads confirm() mined, the witness reads status S` | The two endpoints disagree on a confirmed purchase. The record stays `settled` and is not stored as confirmed | Check the purchase on a block explorer. If it is not Confirmed there, the primary endpoint is faulty or dishonest: replace it |
 | `purchase N: delivery ... settled but the purchase was refunded` | QWD reached a buyer who was also refunded | Recover off-band; find how the refund happened |
 | `purchase N: delivery ... in unexpected state` / `was settled, now ...` / `delivered but contract status` | A state the bot cannot resolve; it waits and never re-signs | Investigate by hand |
@@ -351,8 +353,13 @@ UI "Details" or the explorer; RPC `DETS`).
   "escrow cancellation transaction required", and then builds, signs and sends
   the escrow cancellation transaction (a transaction from the hot account to
   itself whose OptData names the delivery). Wait until the cancellation is in
-  a block and the delivery reads voided, then `ownerRefund(id)`. After the
-  restart the bot marks the record `halted` and alerts. The cancellation is
+  a block at height c, the node's height is at least c + 129 (about 22
+  minutes) and the delivery still reads voided, then `ownerRefund(id)`. A
+  fork or start-up rewind removes up to 128 blocks: until then it can undo
+  the cancellation and the delivery can still settle, so a refund before
+  that can pay the buyer twice. After the restart the bot waits the same
+  129 blocks from the height it first reads the delivery voided, then
+  marks the record `halted` and alerts. The cancellation is
   itself a hot-account transaction the store does not know: before the
   restart run `go run ./cmd/saleBot ack-hot-tx -store <store> -hash
   <cancellation hash> -note "cancel of purchase N"` (add `-confirm` if it

@@ -79,7 +79,11 @@ type Record struct {
 	AcceptIntent       [32]byte
 	ReleasedByOperator bool
 	SettledHeight      int64
-	Note               string
+	// VoidedHeight is the QWID height at which the delivery was first read
+	// voided (0: not voided). A rewind can undo the void until it is final
+	// (qwid.VoidFinal); any other reading clears it (R2-SALE-02).
+	VoidedHeight int64
+	Note         string
 }
 
 type fileFormat struct {

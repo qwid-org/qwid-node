@@ -574,6 +574,13 @@ func TestCancelledDeliveryHalts(t *testing.T) {
 	h.q.height = 1000
 	h.step()
 	n := len(h.q.broadcasts)
+	// A rewind can still undo the void: no halt until it is final (R2-SALE-02).
+	h.q.height = 1000 + common.MaxForkRewindDepth
+	h.step()
+	if got := h.rec(1); got.State != store.StateSigned || got.VoidedHeight != 1000 {
+		t.Fatalf("before the void is final: state %v, voided at %d", got.State, got.VoidedHeight)
+	}
+	h.q.height++
 	h.step()
 	h.step()
 	if got := h.rec(1); got.State != store.StateHalted {
@@ -582,7 +589,35 @@ func TestCancelledDeliveryHalts(t *testing.T) {
 	if len(h.chain.confirmed) != 0 || h.b.calls != 1 || len(h.q.broadcasts) != n {
 		t.Fatal("a cancelled delivery was confirmed, re-signed or re-broadcast")
 	}
-	if h.al.count("purchase 1") != 1 {
+	if h.al.count("purchase 1") != 2 || h.al.count("halted") != 1 {
+		t.Fatalf("alerts: %q", h.al.msgs)
+	}
+}
+
+// R2-SALE-02: a void that a rewind undoes is not final. The delivery is
+// back, settles, and the purchase is confirmed; nothing is halted.
+func TestVoidedThenSettledConfirms(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 1e8)
+	h.step()
+	h.step()
+	r := h.rec(1)
+	h.q.loc[r.QwidTxHash] = qwid.LocVoided
+	h.q.height = 50 + qwid.EscrowDelayBlocks
+	h.step()
+	h.q.height += 50
+	h.step()
+	h.q.loc[r.QwidTxHash] = qwid.LocSettled // the cancellation's block was rewound
+	h.step()
+	if got := h.rec(1); got.State != store.StateSettled || got.VoidedHeight != 0 {
+		t.Fatalf("after the rewind: state %v, voided at %d", got.State, got.VoidedHeight)
+	}
+	h.q.height += 6
+	h.step()
+	if got := h.rec(1); got.State != store.StateConfirmed || len(h.chain.confirmed) != 1 {
+		t.Fatalf("state %v, confirms %d", got.State, len(h.chain.confirmed))
+	}
+	if h.al.count("halted") != 0 {
 		t.Fatalf("alerts: %q", h.al.msgs)
 	}
 }
@@ -741,6 +776,11 @@ func TestRefundedWhileDown(t *testing.T) {
 		t.Fatalf("alerts: %q", h.al.msgs)
 	}
 	h.q.loc[h.rec(3).QwidTxHash] = qwid.LocVoided
+	h.step()
+	if h.rec(3).State != store.StateSigned {
+		t.Fatalf("purchase 3 halted before its void was final: %+v", h.rec(3))
+	}
+	h.q.height += common.MaxForkRewindDepth + 1 // R2-SALE-02
 	h.step()
 	if h.rec(3).State != store.StateHalted || h.b.calls != 1 || len(h.chain.confirmed) != 0 {
 		t.Fatalf("purchase 3: %+v builds=%d", h.rec(3), h.b.calls)

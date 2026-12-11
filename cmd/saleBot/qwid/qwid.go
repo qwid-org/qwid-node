@@ -69,6 +69,15 @@ func SettledNotBefore(loc Location, stamped, height int64) Location {
 	return loc
 }
 
+// VoidFinal reports whether a delivery first read voided at QWID height
+// firstSeen can no longer be restored by a rewind at height: a fork rewind
+// or a start-up rewind removes at most common.MaxForkRewindDepth blocks below
+// the tip, so the block that voided it, at or below firstSeen, stays once the
+// tip is more than that above firstSeen (R2-SALE-02).
+func VoidFinal(firstSeen, height int64) bool {
+	return height > firstSeen+common.MaxForkRewindDepth
+}
+
 // ParseDETSLocation reads the node's DETS reply for a 32-byte hash:
 // "TX" + 1 byte length + location + transaction bytes, or a bare "TX" when the
 // node has no such transaction (rpc/server/server.go handleDETS, txLocation).

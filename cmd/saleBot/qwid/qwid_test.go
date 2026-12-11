@@ -689,3 +689,13 @@ func TestRPCClientSentHistory(t *testing.T) {
 		t.Fatal("timeout read as an empty history")
 	}
 }
+
+func TestVoidFinalBoundary(t *testing.T) {
+	const seen = 1000
+	if VoidFinal(seen, seen+common.MaxForkRewindDepth) {
+		t.Fatal("a void a rewind can still undo counted as final")
+	}
+	if !VoidFinal(seen, seen+common.MaxForkRewindDepth+1) {
+		t.Fatal("a void past the rewind depth not final")
+	}
+}
