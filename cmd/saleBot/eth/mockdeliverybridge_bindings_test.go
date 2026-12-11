@@ -4,9 +4,11 @@
 package eth
 
 import (
+	"context"
 	"errors"
 	"math/big"
 	"strings"
+	"time"
 
 	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -27,12 +29,14 @@ var (
 	_ = types.BloomLookup
 	_ = event.NewSubscription
 	_ = abi.ConvertType
+	_ = time.Tick
+	_ = context.Background
 )
 
 // MockDeliveryBridgeMetaData contains all meta data concerning the MockDeliveryBridge contract.
 var MockDeliveryBridgeMetaData = &bind.MetaData{
-	ABI: "[{\"type\":\"function\",\"name\":\"configure\",\"inputs\":[{\"name\":\"sale\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"tag\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"},{\"name\":\"account\",\"type\":\"bytes20\",\"internalType\":\"bytes20\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"deliveryAccount\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"bytes20\",\"internalType\":\"bytes20\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"isSettled\",\"inputs\":[{\"name\":\"sale\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"id\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"txHash\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"},{\"name\":\"recipient\",\"type\":\"bytes20\",\"internalType\":\"bytes20\"},{\"name\":\"amount\",\"type\":\"uint64\",\"internalType\":\"uint64\"},{\"name\":\"earliestDelivery\",\"type\":\"uint64\",\"internalType\":\"uint64\"}],\"outputs\":[{\"name\":\"\",\"type\":\"bool\",\"internalType\":\"bool\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"qwidChainTag\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"record\",\"inputs\":[{\"name\":\"sale\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"id\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"txHash\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"},{\"name\":\"recipient\",\"type\":\"bytes20\",\"internalType\":\"bytes20\"},{\"name\":\"amount\",\"type\":\"uint64\",\"internalType\":\"uint64\"},{\"name\":\"earliestDelivery\",\"type\":\"uint64\",\"internalType\":\"uint64\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"saleContract\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"address\"}],\"stateMutability\":\"view\"}]",
-	Bin: "0x608060405234801561000f575f80fd5b5061035d8061001d5f395ff3fe608060405234801561000f575f80fd5b5060043610610060575f3560e01c80630a91fe8a14610064578063213fdf251461008c578063311a3858146100d2578063daf6ca30146100f8578063e07782f514610122578063e4699f4414610139575b5f80fd5b610077610072366004610242565b61014c565b60405190151581526020015b60405180910390f35b6100d061009a3660046102a4565b5f80546001600160a01b039094166001600160a01b03199485161790556001919091556002805460609290921c91909216179055565b005b6002546100df9060601b81565b6040516001600160601b03199091168152602001610083565b5f5461010a906001600160a01b031681565b6040516001600160a01b039091168152602001610083565b61012b60015481565b604051908152602001610083565b6100d0610147366004610242565b61019e565b5f60035f88888888888860405160200161016b969594939291906102dd565b60408051808303601f190181529181528151602092830120835290820192909252015f205460ff16979650505050505050565b600160035f8888888888886040516020016101be969594939291906102dd565b60408051808303601f190181529181528151602092830120835290820192909252015f20805460ff1916911515919091179055505050505050565b80356001600160a01b038116811461020f575f80fd5b919050565b80356001600160601b03198116811461020f575f80fd5b803567ffffffffffffffff8116811461020f575f80fd5b5f805f805f8060c08789031215610257575f80fd5b610260876101f9565b9550602087013594506040870135935061027c60608801610214565b925061028a6080880161022b565b915061029860a0880161022b565b90509295509295509295565b5f805f606084860312156102b6575f80fd5b6102bf846101f9565b9250602084013591506102d460408501610214565b90509250925092565b6001600160a01b03969096168652602086019490945260408501929092526001600160601b031916606084015267ffffffffffffffff90811660808401521660a082015260c0019056fea2646970667358221220c51f11cbc9af04bd2502c5e684154e8099260be850b7635de1d908f3ab27deb464736f6c63430008180033",
+	ABI: "[{\"type\":\"function\",\"name\":\"configure\",\"inputs\":[{\"name\":\"sale\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"tag\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"},{\"name\":\"account\",\"type\":\"bytes20\",\"internalType\":\"bytes20\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"deliveryAccount\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"bytes20\",\"internalType\":\"bytes20\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"isSettled\",\"inputs\":[{\"name\":\"sale\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"id\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"txHash\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"},{\"name\":\"recipient\",\"type\":\"bytes20\",\"internalType\":\"bytes20\"},{\"name\":\"amount\",\"type\":\"uint64\",\"internalType\":\"uint64\"},{\"name\":\"earliestDelivery\",\"type\":\"uint64\",\"internalType\":\"uint64\"},{\"name\":\"settleDeadline\",\"type\":\"uint64\",\"internalType\":\"uint64\"}],\"outputs\":[{\"name\":\"\",\"type\":\"bool\",\"internalType\":\"bool\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"qwidChainTag\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"record\",\"inputs\":[{\"name\":\"sale\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"id\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"txHash\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"},{\"name\":\"recipient\",\"type\":\"bytes20\",\"internalType\":\"bytes20\"},{\"name\":\"amount\",\"type\":\"uint64\",\"internalType\":\"uint64\"},{\"name\":\"earliestDelivery\",\"type\":\"uint64\",\"internalType\":\"uint64\"},{\"name\":\"settleDeadline\",\"type\":\"uint64\",\"internalType\":\"uint64\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"saleContract\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"address\"}],\"stateMutability\":\"view\"}]",
+	Bin: "0x608060405234801561000f575f80fd5b5061037f8061001d5f395ff3fe608060405234801561000f575f80fd5b5060043610610060575f3560e01c8063213fdf2514610064578063311a3858146100aa578063c4590f8d146100d5578063daf6ca30146100f8578063ddf7ee1414610122578063e07782f514610135575b5f80fd5b6100a8610072366004610231565b5f80546001600160a01b039094166001600160a01b03199485161790556001919091556002805460609290921c91909216179055565b005b6002546100b79060601b81565b6040516001600160601b031990911681526020015b60405180910390f35b6100e86100e3366004610281565b61014c565b60405190151581526020016100cc565b5f5461010a906001600160a01b031681565b6040516001600160a01b0390911681526020016100cc565b6100a8610130366004610281565b6101a1565b61013e60015481565b6040519081526020016100cc565b5f60035f8989898989898960405160200161016d97969594939291906102f4565b60408051808303601f190181529181528151602092830120835290820192909252015f205460ff1698975050505050505050565b600160035f898989898989896040516020016101c397969594939291906102f4565b60408051808303601f190181529181528151602092830120835290820192909252015f20805460ff191691151591909117905550505050505050565b80356001600160a01b0381168114610215575f80fd5b919050565b80356001600160601b031981168114610215575f80fd5b5f805f60608486031215610243575f80fd5b61024c846101ff565b9250602084013591506102616040850161021a565b90509250925092565b803567ffffffffffffffff81168114610215575f80fd5b5f805f805f805f60e0888a031215610297575f80fd5b6102a0886101ff565b965060208801359550604088013594506102bc6060890161021a565b93506102ca6080890161026a565b92506102d860a0890161026a565b91506102e660c0890161026a565b905092959891949750929550565b6001600160a01b03979097168752602087019590955260408601939093526001600160601b031991909116606085015267ffffffffffffffff908116608085015290811660a08401521660c082015260e0019056fea264697066735822122045e8afcc14cbb1f5600cee13eef612f8b618fef6ca015abe5816431d3624045464736f6c63430008180033",
 }
 
 // MockDeliveryBridgeABI is the input ABI used to generate the binding from.
@@ -233,12 +237,12 @@ func (_MockDeliveryBridge *MockDeliveryBridgeCallerSession) DeliveryAccount() ([
 	return _MockDeliveryBridge.Contract.DeliveryAccount(&_MockDeliveryBridge.CallOpts)
 }
 
-// IsSettled is a free data retrieval call binding the contract method 0x0a91fe8a.
+// IsSettled is a free data retrieval call binding the contract method 0xc4590f8d.
 //
-// Solidity: function isSettled(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery) view returns(bool)
-func (_MockDeliveryBridge *MockDeliveryBridgeCaller) IsSettled(opts *bind.CallOpts, sale common.Address, id *big.Int, txHash [32]byte, recipient [20]byte, amount uint64, earliestDelivery uint64) (bool, error) {
+// Solidity: function isSettled(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery, uint64 settleDeadline) view returns(bool)
+func (_MockDeliveryBridge *MockDeliveryBridgeCaller) IsSettled(opts *bind.CallOpts, sale common.Address, id *big.Int, txHash [32]byte, recipient [20]byte, amount uint64, earliestDelivery uint64, settleDeadline uint64) (bool, error) {
 	var out []interface{}
-	err := _MockDeliveryBridge.contract.Call(opts, &out, "isSettled", sale, id, txHash, recipient, amount, earliestDelivery)
+	err := _MockDeliveryBridge.contract.Call(opts, &out, "isSettled", sale, id, txHash, recipient, amount, earliestDelivery, settleDeadline)
 
 	if err != nil {
 		return *new(bool), err
@@ -250,18 +254,18 @@ func (_MockDeliveryBridge *MockDeliveryBridgeCaller) IsSettled(opts *bind.CallOp
 
 }
 
-// IsSettled is a free data retrieval call binding the contract method 0x0a91fe8a.
+// IsSettled is a free data retrieval call binding the contract method 0xc4590f8d.
 //
-// Solidity: function isSettled(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery) view returns(bool)
-func (_MockDeliveryBridge *MockDeliveryBridgeSession) IsSettled(sale common.Address, id *big.Int, txHash [32]byte, recipient [20]byte, amount uint64, earliestDelivery uint64) (bool, error) {
-	return _MockDeliveryBridge.Contract.IsSettled(&_MockDeliveryBridge.CallOpts, sale, id, txHash, recipient, amount, earliestDelivery)
+// Solidity: function isSettled(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery, uint64 settleDeadline) view returns(bool)
+func (_MockDeliveryBridge *MockDeliveryBridgeSession) IsSettled(sale common.Address, id *big.Int, txHash [32]byte, recipient [20]byte, amount uint64, earliestDelivery uint64, settleDeadline uint64) (bool, error) {
+	return _MockDeliveryBridge.Contract.IsSettled(&_MockDeliveryBridge.CallOpts, sale, id, txHash, recipient, amount, earliestDelivery, settleDeadline)
 }
 
-// IsSettled is a free data retrieval call binding the contract method 0x0a91fe8a.
+// IsSettled is a free data retrieval call binding the contract method 0xc4590f8d.
 //
-// Solidity: function isSettled(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery) view returns(bool)
-func (_MockDeliveryBridge *MockDeliveryBridgeCallerSession) IsSettled(sale common.Address, id *big.Int, txHash [32]byte, recipient [20]byte, amount uint64, earliestDelivery uint64) (bool, error) {
-	return _MockDeliveryBridge.Contract.IsSettled(&_MockDeliveryBridge.CallOpts, sale, id, txHash, recipient, amount, earliestDelivery)
+// Solidity: function isSettled(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery, uint64 settleDeadline) view returns(bool)
+func (_MockDeliveryBridge *MockDeliveryBridgeCallerSession) IsSettled(sale common.Address, id *big.Int, txHash [32]byte, recipient [20]byte, amount uint64, earliestDelivery uint64, settleDeadline uint64) (bool, error) {
+	return _MockDeliveryBridge.Contract.IsSettled(&_MockDeliveryBridge.CallOpts, sale, id, txHash, recipient, amount, earliestDelivery, settleDeadline)
 }
 
 // QwidChainTag is a free data retrieval call binding the contract method 0xe07782f5.
@@ -347,23 +351,23 @@ func (_MockDeliveryBridge *MockDeliveryBridgeTransactorSession) Configure(sale c
 	return _MockDeliveryBridge.Contract.Configure(&_MockDeliveryBridge.TransactOpts, sale, tag, account)
 }
 
-// Record is a paid mutator transaction binding the contract method 0xe4699f44.
+// Record is a paid mutator transaction binding the contract method 0xddf7ee14.
 //
-// Solidity: function record(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery) returns()
-func (_MockDeliveryBridge *MockDeliveryBridgeTransactor) Record(opts *bind.TransactOpts, sale common.Address, id *big.Int, txHash [32]byte, recipient [20]byte, amount uint64, earliestDelivery uint64) (*types.Transaction, error) {
-	return _MockDeliveryBridge.contract.Transact(opts, "record", sale, id, txHash, recipient, amount, earliestDelivery)
+// Solidity: function record(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery, uint64 settleDeadline) returns()
+func (_MockDeliveryBridge *MockDeliveryBridgeTransactor) Record(opts *bind.TransactOpts, sale common.Address, id *big.Int, txHash [32]byte, recipient [20]byte, amount uint64, earliestDelivery uint64, settleDeadline uint64) (*types.Transaction, error) {
+	return _MockDeliveryBridge.contract.Transact(opts, "record", sale, id, txHash, recipient, amount, earliestDelivery, settleDeadline)
 }
 
-// Record is a paid mutator transaction binding the contract method 0xe4699f44.
+// Record is a paid mutator transaction binding the contract method 0xddf7ee14.
 //
-// Solidity: function record(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery) returns()
-func (_MockDeliveryBridge *MockDeliveryBridgeSession) Record(sale common.Address, id *big.Int, txHash [32]byte, recipient [20]byte, amount uint64, earliestDelivery uint64) (*types.Transaction, error) {
-	return _MockDeliveryBridge.Contract.Record(&_MockDeliveryBridge.TransactOpts, sale, id, txHash, recipient, amount, earliestDelivery)
+// Solidity: function record(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery, uint64 settleDeadline) returns()
+func (_MockDeliveryBridge *MockDeliveryBridgeSession) Record(sale common.Address, id *big.Int, txHash [32]byte, recipient [20]byte, amount uint64, earliestDelivery uint64, settleDeadline uint64) (*types.Transaction, error) {
+	return _MockDeliveryBridge.Contract.Record(&_MockDeliveryBridge.TransactOpts, sale, id, txHash, recipient, amount, earliestDelivery, settleDeadline)
 }
 
-// Record is a paid mutator transaction binding the contract method 0xe4699f44.
+// Record is a paid mutator transaction binding the contract method 0xddf7ee14.
 //
-// Solidity: function record(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery) returns()
-func (_MockDeliveryBridge *MockDeliveryBridgeTransactorSession) Record(sale common.Address, id *big.Int, txHash [32]byte, recipient [20]byte, amount uint64, earliestDelivery uint64) (*types.Transaction, error) {
-	return _MockDeliveryBridge.Contract.Record(&_MockDeliveryBridge.TransactOpts, sale, id, txHash, recipient, amount, earliestDelivery)
+// Solidity: function record(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery, uint64 settleDeadline) returns()
+func (_MockDeliveryBridge *MockDeliveryBridgeTransactorSession) Record(sale common.Address, id *big.Int, txHash [32]byte, recipient [20]byte, amount uint64, earliestDelivery uint64, settleDeadline uint64) (*types.Transaction, error) {
+	return _MockDeliveryBridge.Contract.Record(&_MockDeliveryBridge.TransactOpts, sale, id, txHash, recipient, amount, earliestDelivery, settleDeadline)
 }

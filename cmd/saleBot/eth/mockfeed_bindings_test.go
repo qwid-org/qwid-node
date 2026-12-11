@@ -4,9 +4,11 @@
 package eth
 
 import (
+	"context"
 	"errors"
 	"math/big"
 	"strings"
+	"time"
 
 	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -27,12 +29,14 @@ var (
 	_ = types.BloomLookup
 	_ = event.NewSubscription
 	_ = abi.ConvertType
+	_ = time.Tick
+	_ = context.Background
 )
 
 // MockFeedMetaData contains all meta data concerning the MockFeed contract.
 var MockFeedMetaData = &bind.MetaData{
 	ABI: "[{\"type\":\"constructor\",\"inputs\":[{\"name\":\"answer_\",\"type\":\"int256\",\"internalType\":\"int256\"}],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"answer\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"int256\",\"internalType\":\"int256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"decimals\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"uint8\",\"internalType\":\"uint8\"}],\"stateMutability\":\"pure\"},{\"type\":\"function\",\"name\":\"latestRoundData\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"uint80\",\"internalType\":\"uint80\"},{\"name\":\"\",\"type\":\"int256\",\"internalType\":\"int256\"},{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"\",\"type\":\"uint80\",\"internalType\":\"uint80\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"set\",\"inputs\":[{\"name\":\"answer_\",\"type\":\"int256\",\"internalType\":\"int256\"},{\"name\":\"updatedAt_\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"updatedAt\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"}]",
-	Bin: "0x608060405234801561000f575f80fd5b5060405161017638038061017683398101604081905261002e91610039565b5f5542600155610050565b5f60208284031215610049575f80fd5b5051919050565b6101198061005d5f395ff3fe6080604052348015600e575f80fd5b5060043610604e575f3560e01c8063313ce5671460525780637519ab5014606657806385bb7d6914607b578063a22c5540146082578063feaf968c146099575b5f80fd5b604051600881526020015b60405180910390f35b606e60015481565b604051908152602001605d565b606e5f5481565b6097608d36600460c4565b5f91909155600155565b005b5f546001805460408051838152602081019490945283018190526060830152608082015260a001605d565b5f806040838503121560d4575f80fd5b5050803592602090910135915056fea264697066735822122078b92c9725685acb3dbb863bae31fa8c421b423a66dd9fa80f100027697ab9ee64736f6c63430008180033",
+	Bin: "0x608060405234801561000f575f80fd5b5060405161017638038061017683398101604081905261002e91610039565b5f5542600155610050565b5f60208284031215610049575f80fd5b5051919050565b6101198061005d5f395ff3fe6080604052348015600e575f80fd5b5060043610604e575f3560e01c8063313ce5671460525780637519ab5014606657806385bb7d6914607b578063a22c5540146082578063feaf968c146099575b5f80fd5b604051600881526020015b60405180910390f35b606e60015481565b604051908152602001605d565b606e5f5481565b6097608d36600460c4565b5f91909155600155565b005b5f546001805460408051838152602081019490945283018190526060830152608082015260a001605d565b5f806040838503121560d4575f80fd5b5050803592602090910135915056fea264697066735822122098043ba812996aa1a8fc67fba33c3f2a849cdbd7ae87f64f2c4874b005cac4ce64736f6c63430008180033",
 }
 
 // MockFeedABI is the input ABI used to generate the binding from.

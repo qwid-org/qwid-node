@@ -152,7 +152,7 @@ func TestContractAgainstSimulatedChain(t *testing.T) {
 	if err := c.Confirm(1, [32]byte{0xde, 0xad}); err == nil {
 		t.Fatal("unproven delivery paid")
 	}
-	wait(bridge.Record(ownerAuth, saleAddr, big.NewInt(1), [32]byte{0xde, 0xad}, p.Qwid, p.QwdAmount, uint64(p.CreatedAt)+14*86400))
+	wait(bridge.Record(ownerAuth, saleAddr, big.NewInt(1), [32]byte{0xde, 0xad}, p.Qwid, p.QwdAmount, uint64(p.CreatedAt)+14*86400, uint64(p.CreatedAt)+15*86400))
 	if err := c.Confirm(1, [32]byte{0xde, 0xad}); err != nil {
 		t.Fatal(err)
 	}
