@@ -233,7 +233,7 @@ func TestHiWithOurGenesisRecordsHeightClaim(t *testing.T) {
 		}
 
 		connectingPeersMutex.Lock()
-		dialed := connectingPeers[dialKey]
+		dialed := dialPending(dialKey)
 		connectingPeersMutex.Unlock()
 		if !dialed {
 			t.Fatal("a peer on our own genesis did not have its PP-advertised address dialled")
@@ -316,7 +316,7 @@ func TestHiFromForeignGenesisRejectsPeerEntirely(t *testing.T) {
 		// this call (see freshPPAddr), so this can only be true here because
 		// the PP block itself was never reached.
 		connectingPeersMutex.Lock()
-		dialed := connectingPeers[dialKey]
+		dialed := dialPending(dialKey)
 		connectingPeersMutex.Unlock()
 		if dialed {
 			t.Fatal("a peer on a different genesis had a PP-advertised address dialled")

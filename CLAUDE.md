@@ -1131,7 +1131,11 @@ NODE_IP=<your_external_ip>
 WHITELIST_IP=<optional_ip>   # IP to EXEMPT from banning/rate-limiting (never banned)
 ALLOW_PRIVATE_PEERS=true     # Optional, default OFF (NP-H12). Peer addresses learned from other peers' `hi` messages are dialled only
                              # when global unicast (not loopback, private, CGNAT 100.64/10, link-local, multicast, reserved,
-                             # documentation) and while at most 3*MaxPeersConnected discovery dials are in flight. Set true for
+                             # documentation) and while at most 3*MaxPeersConnected discovery dials are in flight, of which the
+                             # `hi` messages of one advertiser (its transport IP) start at most 3*MaxPeersSharedInHi (9, one `hi`'s
+                             # worth; LEDGER-09); a dial keeps its slot until its connection ends. Every outbound TCP connect (these,
+                             # CLI peers, re-dials, the self-nonce link) gives up after handshakeTimeout (10 s; it used to wait out
+                             # the kernel's SYN retries, ~2 min per attempt, three attempts). Set true for
                              # LAN/devnet setups (e.g. the Docker 3-node harness). WHITELIST_IP addresses and the CLI peer
                              # arguments are always dialled; NODE_IP / NODE_IP_SELF_NONCE are operator dials, never scoped.
 BLACKLIST_IP=<optional_ips>  # Comma-separated IPs to PERMANENTLY ban (no inbound/outbound/discovery connections; overrides whitelist)

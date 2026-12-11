@@ -37,20 +37,20 @@ func pendingFor(a [4]byte) int {
 func TestDialBudgetBlocksNPlusOneAndFreesSlot(t *testing.T) {
 	connectingPeersMutex.Lock()
 	saved := connectingPeers
-	connectingPeers = map[[6]byte]bool{}
+	connectingPeers = map[[6]byte][4]byte{}
 	budget := maxPendingDials()
 	for i := 0; i < budget-1; i++ {
-		connectingPeers[[6]byte{'X', 'X', 9, 9, byte(i >> 8), byte(i)}] = true
+		connectingPeers[[6]byte{'X', 'X', 9, 9, byte(i >> 8), byte(i)}] = [4]byte{9, 9, byte(i >> 8), byte(i)}
 	}
-	if !reserveDialSlot() {
+	if !reserveDialSlot([4]byte{203, 0, 113, 70}) {
 		t.Fatal("slot below the budget refused")
 	}
-	connectingPeers[[6]byte{'X', 'X', 9, 9, 255, 255}] = true // N-th dial
-	if reserveDialSlot() {
+	connectingPeers[[6]byte{'X', 'X', 9, 9, 255, 255}] = [4]byte{9, 9, 255, 255} // N-th dial
+	if reserveDialSlot([4]byte{203, 0, 113, 70}) {
 		t.Fatal("dial over the budget admitted")
 	}
 	delete(connectingPeers, [6]byte{'X', 'X', 9, 9, 255, 255}) // a dial ended
-	if !reserveDialSlot() {
+	if !reserveDialSlot([4]byte{203, 0, 113, 70}) {
 		t.Fatal("slot not freed after a dial ended")
 	}
 	connectingPeersMutex.Unlock()
@@ -65,7 +65,7 @@ func TestHiSkipsDialsAtBudgetAndNonPublic(t *testing.T) {
 	withGenesisHash(t, bytes.Repeat([]byte{0x11}, 32))
 	connectingPeersMutex.Lock()
 	saved := connectingPeers
-	connectingPeers = map[[6]byte]bool{}
+	connectingPeers = map[[6]byte][4]byte{}
 	connectingPeersMutex.Unlock()
 	t.Cleanup(func() { connectingPeersMutex.Lock(); connectingPeers = saved; connectingPeersMutex.Unlock() })
 	tcpip.AllowPrivatePeers = false
@@ -86,7 +86,7 @@ func TestHiSkipsDialsAtBudgetAndNonPublic(t *testing.T) {
 	// At the budget a public address is skipped, not queued.
 	connectingPeersMutex.Lock()
 	for i := 0; i < maxPendingDials(); i++ {
-		connectingPeers[[6]byte{'X', 'X', 9, 9, byte(i >> 8), byte(i)}] = true
+		connectingPeers[[6]byte{'X', 'X', 9, 9, byte(i >> 8), byte(i)}] = [4]byte{9, 9, byte(i >> 8), byte(i)}
 	}
 	connectingPeersMutex.Unlock()
 	pub := [4]byte{8, 8, 4, 4}
@@ -99,5 +99,58 @@ func TestHiSkipsDialsAtBudgetAndNonPublic(t *testing.T) {
 	connectingPeersMutex.Unlock()
 	if n != maxPendingDials() {
 		t.Fatalf("pending dials %d, want exactly the budget %d", n, maxPendingDials())
+	}
+}
+
+// NP-H12 / LEDGER-09: the 'hi' messages of one advertiser hold at most what
+// one 'hi' can start of the discovery budget (MaxPeersSharedInHi addresses on the
+// three topics), whatever new addresses each of them lists; another
+// advertiser's 'hi' still starts its dials.
+func TestHiDialsPerAdvertiserCapped(t *testing.T) {
+	withTempDB(t)
+	blocks.InitStateDB()
+	storeTestChain(t, 2)
+	withMyIP(t, [4]byte{10, 0, 0, 7})
+	withGenesisHash(t, bytes.Repeat([]byte{0x11}, 32))
+	connectingPeersMutex.Lock()
+	saved := connectingPeers
+	connectingPeers = map[[6]byte][4]byte{}
+	connectingPeersMutex.Unlock()
+	t.Cleanup(func() { connectingPeersMutex.Lock(); connectingPeers = saved; connectingPeersMutex.Unlock() })
+	tcpip.AllowPrivatePeers = true // reserved, unroutable addresses on purpose
+	t.Cleanup(func() { tcpip.AllowPrivatePeers = false })
+
+	advertised := func(prefix byte) int {
+		connectingPeersMutex.Lock()
+		defer connectingPeersMutex.Unlock()
+		n := 0
+		for k := range connectingPeers {
+			if k[2] == 240 && k[3] == prefix {
+				n++
+			}
+		}
+		return n
+	}
+	hi := func(from [4]byte, prefix byte, first int) {
+		var pp [][]byte
+		for i := 0; i < common.MaxPeersSharedInHi; i++ {
+			pp = append(pp, []byte{240, prefix, 0, byte(first + i)})
+		}
+		withClaims(t, map[[4]byte]peerHeightClaim{}, func() { OnMessage(from, hiWithPeers(pp)) })
+	}
+	a, b := [4]byte{203, 0, 113, 71}, [4]byte{203, 0, 113, 72}
+	share := 3 * common.MaxPeersSharedInHi
+	if share >= maxPendingDials() {
+		t.Fatalf("test setup: one advertiser's share %d is not below the budget %d", share, maxPendingDials())
+	}
+	for i := 0; i < 4; i++ { // new addresses in every 'hi'
+		hi(a, 211, i*common.MaxPeersSharedInHi)
+	}
+	if n := advertised(211); n > share {
+		t.Fatalf("one advertiser's 'hi' messages started %d discovery dials, want at most %d", n, share)
+	}
+	hi(b, 212, 0)
+	if n := advertised(212); n == 0 {
+		t.Fatal("a second advertiser's 'hi' started no dial while the first held its share")
 	}
 }
