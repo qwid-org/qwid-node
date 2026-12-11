@@ -3,7 +3,7 @@ package serverrpc
 // Adopted from the review of the R2-SALE-02 follow-up (fc320da5): the first
 // pins what a node without VOID answers (the runbook quotes it, N5); the
 // second keeps F5(b)'s read fault, which the bot meets with its VOID gate
-// (the server's DETS is unchanged by decision).
+// and DETS with its retryable "try again" text.
 
 import (
 	"bytes"
@@ -41,25 +41,32 @@ func TestRevSale02FUOldNodeVOIDReply(t *testing.T) {
 	}
 }
 
-// F5(b): under a read fault of the void record DETS still reads "no void"
-// (it may answer confirmed_db), but VOID answers a fault text, never "CX":
-// the bot moves nothing to settled and confirms nothing without VOID's clean
-// "CX" (R2-SALE-02 follow-up N1).
+// F5(b): under a read fault of the void record VOID answers a fault text,
+// never "CX": the bot moves nothing to settled and confirms nothing without
+// VOID's clean "CX" (R2-SALE-02 follow-up N1). DETS answers its retryable
+// "try again" text, never a location: a transfer the chain voided must not
+// read as confirmed_db, nor as an unknown "TX" (R2-SALE-01).
 func TestRevSale02FUVoidReadFaultIsNoAnswer(t *testing.T) {
 	viewTestTip(t, 5)
 	h := bytes.Repeat([]byte{0xd1}, common.HashLength)
+	// On our chain (IX) and voided (CX): a cancelled escrow transfer.
+	if err := database.MainDB.Put(append(common.IncludedTxDBPrefix[:], h...), common.GetByteInt64(4)); err != nil {
+		t.Fatal(err)
+	}
 	if err := database.MainDB.Put(append(common.VoidedTxDBPrefix[:], h...), common.VoidedRecord(4, common.VoidedCancelled)); err != nil {
 		t.Fatal(err)
 	}
-	if got := voidedState(h); got != "cancelled" {
-		t.Fatalf("setup: %q", got)
+	if loc, reply := detsLocation(h); loc != "cancelled" {
+		t.Fatalf("setup: DETS %s", short(reply))
 	}
 	stop := database.FailReadsForTest(common.VoidedTxDBPrefix)
-	state := voidedState(h)
+	_, dets := detsLocation(h)
 	void := rpcUnsigned(t, "VOID", h)
 	stop()
-	t.Logf("under the fault DETS answers %q, VOID %q", txLocation(true, false, false, false, false, state), void)
 	if bytes.HasPrefix(void, []byte("CX")) || !bytes.HasPrefix(void, []byte("VOID:")) {
 		t.Fatalf("VOID under a read fault: %q", void)
+	}
+	if string(dets) != "the node could not read its transaction index - try again" {
+		t.Fatalf("DETS under a read fault of the void record: %s, want the retryable text", short(dets))
 	}
 }
