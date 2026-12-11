@@ -118,14 +118,14 @@
 <h2 class="section-title">Built to Outlast Quantum Computers</h2>
 <p class="section-sub">Post-quantum cryptography requires large public keys — Falcon-padded-512 public keys are 897 bytes and MAYO-2 public keys are 4,912 bytes. A naive implementation into a network like Ethereum would reduce block validation rates by 14×, making the chain impractical.</p>
 <ul class="arch-points">
-<li>QWID solves this elegantly: <strong style="color:#27231f">public keys are included optionally inside transactions</strong> — only on a user's first interaction with the network. All subsequent transactions reference the already-registered key.</li>
+<li>QWID solves this elegantly: <strong style="color:#27231f">a public key travels only in a key registration</strong> — an account opens with one, which holds one key and names its spare key's address. All other transactions reference the already-registered key.</li>
 <li>Two <strong style="color:#98472f">independent</strong> post-quantum schemes, each from a different mathematical family:
             <span style="display:block;margin-top:.5rem;display:flex;flex-direction:column;gap:.3rem">
 <span><strong style="color:#27231f">Falcon-padded-512</strong> — lattice · NIST security level 1 · sig 666 B</span>
 <span><strong style="color:#80522e">MAYO-2</strong> — multivariate · NIST security level 1 · sig 186 B</span>
 </span>
 </li>
-<li>The second scheme is a <strong style="color:#89551b">safety net</strong>: if one scheme is ever found to be broken, the network continues operating on the other while the community votes to replace the compromised one with a new, vetted algorithm — zero downtime, zero lost funds.</li>
+<li>The second scheme is a <strong style="color:#89551b">safety net</strong>: if one scheme is ever found to be broken, the network continues operating on the other while the community votes to replace the compromised one with a new, vetted algorithm.</li>
 <li>Falcon-padded-512 is the primary signing scheme; MAYO-2 stands by as an independent spare that takes over by on-chain vote if the primary is ever paused.</li>
 <li>The result: up to 5,000 transactions per 10-second block with quantum-resistant signatures, secured by Proof-of-Synergy consensus.</li>
 </ul>
@@ -173,9 +173,9 @@
 </div>
 </div>
 <div class="arch-enc-legend">
-<div class="enc-item"><span class="enc-dot enc-dot--cyan"></span><span>Falcon‑padded‑512 — NIST L1 · faster · sig 666 B</span></div>
+<div class="enc-item"><span class="enc-dot enc-dot--cyan"></span><span>Falcon‑padded‑512 — NIST L1 · sig 666 B</span></div>
 <div class="enc-item"><span class="enc-dot enc-dot--blue"></span><span>MAYO‑2 — multivariate · NIST L1 · sig 186 B</span></div>
-<div class="enc-item"><span class="enc-dot enc-dot--dim"></span><span>+ pubkey — included only on first TX (registration)</span></div>
+<div class="enc-item"><span class="enc-dot enc-dot--dim"></span><span>+ pubkey — included only in a key registration (account opening)</span></div>
 <div class="enc-item enc-item--full"><span class="enc-sig">✓ Automatic signing scheme selection</span></div>
 </div>
 </div>
@@ -212,7 +212,7 @@
 <line x1="18" x2="14" y1="18" y2="13.5"></line>
 </svg>
 <h3>Proof-of-Synergy Consensus</h3>
-<p>A novel consensus mechanism combining PoW DDoS protection, Delegated PoS yields, and PoA scalability — producing a new block every 10 seconds.</p>
+<p>A lottery among staked delegated accounts: each eligible account draws one ticket per second, delegators share the block rewards, and the difficulty steers the mean block time to 10 seconds.</p>
 </div>
 <!-- 3 Smart Contracts -->
 <div class="feature-card">
@@ -235,7 +235,7 @@
 <polyline points="15.5 1 18.5 1 18.5 4"></polyline>
 </svg>
 <h3>Scalable Architecture</h3>
-<p>Public keys are embedded optionally in transactions — only on first use. Subsequent transactions carry no key overhead, enabling up to 5,000 TX per 10-second block with quantum-resistant signatures.</p>
+<p>A public key travels only in a key registration — an account opens with one. Other transactions carry no key overhead, enabling up to 5,000 TX per 10-second block with quantum-resistant signatures.</p>
 </div>
 <!-- 5 DEX -->
 <div class="feature-card">
@@ -269,7 +269,7 @@
 <line x1="7" x2="12" y1="16" y2="16"></line>
 </svg>
 <h3>Governance Voting</h3>
-<p>On-chain cryptographic governance runs every 60 blocks (~10 minutes). The community can pause compromised cryptographic schemes or upgrade to new PQC standards without halting the network.</p>
+<p>Validators vote on signature schemes in the nonces they sign, and every block counts the votes it carries: a third of the eligible stake pauses the primary scheme, two thirds replace either scheme with a new PQC standard — without halting the network.</p>
 </div>
 <!-- 8 Deflationary -->
 <div class="feature-card">
@@ -603,7 +603,7 @@
             How does QWID handle large post-quantum public keys?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">Post-quantum cryptography requires large public keys — Falcon-padded-512 is 897 bytes and MAYO-2 is 4,912 bytes. A naive implementation would reduce block validation rates by 14×. QWID solves this by embedding public keys optionally inside transactions: a user includes both pubkeys only on their first transaction. All subsequent transactions are standard-sized, carrying only the signatures. The keys are stored on-chain from that first registration and reused from then on.</div>
+<div class="faq-a">Post-quantum cryptography requires large public keys — Falcon-padded-512 is 897 bytes and MAYO-2 is 4,912 bytes. A naive implementation would reduce block validation rates by 14×. QWID solves this by carrying a public key only in a key registration: an account opens with one registration that holds one key and names its spare key's address, so the spare stays unpublished until it is needed. All other transactions are standard-sized, carrying only the signature. The key is stored on-chain from that registration and reused from then on.</div>
 </div>
 <div class="faq-item">
 <button class="faq-q">
@@ -660,7 +660,7 @@
             What encryption standard does QWID use?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">QWID supports two post-quantum signature schemes drawn from <strong>different mathematical families</strong>, so that a break in one does not compromise the other.<br/><br/><strong>Falcon-padded-512</strong> — lattice-based (NTRU). NIST security level 1, comparable to 128-bit AES; public key 897 B, signature 666 B, always that length (the padded form of Falcon-512). Falcon was selected by NIST for standardisation as FN-DSA (FIPS 206), which is still in draft.<br/><br/><strong>MAYO-2</strong> — multivariate (Oil-and-Vinegar). NIST security level 1, comparable to 128-bit AES; public key 4,912 B, signature 186 B. A round-3 candidate in the NIST Additional Signatures process, which NIST opened in 2022 precisely to reduce reliance on lattice assumptions — two of its three selected signature schemes are lattice-based.<br/><br/>Neither scheme is a finalised standard yet, and parameter sets in the multivariate family are under active cryptanalysis. That is the argument for running two families rather than one: each transaction is signed under a scheme the user picks, and QWID’s on-chain governance can pause or replace either scheme without a hard fork.</div>
+<div class="faq-a">QWID supports two post-quantum signature schemes drawn from <strong>different mathematical families</strong>, so that a break in one does not compromise the other.<br/><br/><strong>Falcon-padded-512</strong> — lattice-based (NTRU). NIST security level 1, comparable to 128-bit AES; public key 897 B, signature 666 B, always that length (the padded form of Falcon-512). Falcon was selected by NIST for standardisation as FN-DSA (FIPS 206), which is still in draft.<br/><br/><strong>MAYO-2</strong> — multivariate (Oil-and-Vinegar). NIST security level 1, comparable to 128-bit AES; public key 4,912 B, signature 186 B. A round-3 candidate in the NIST Additional Signatures process, which NIST opened in 2022 precisely to reduce reliance on lattice assumptions — two of its three selected signature schemes are lattice-based.<br/><br/>Neither scheme is a finalised standard yet, and parameter sets in the multivariate family are under active cryptanalysis. That is the argument for running two families rather than one: an account is bound to a key of each family, and QWID’s on-chain governance can pause or replace either scheme without a hard fork.</div>
 </div>
 </div>
 <!-- RIGHT COLUMN -->
@@ -693,7 +693,7 @@
             What is the Proof-of-Synergy consensus model?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">A consensus mechanism defining how distributed nodes reach agreement about which transactions appear on the chain. QWID combines elements of Proof-of-Work (DDoS protection), Delegated Proof-of-Stake (staking/DeFi yields), and Proof-of-Authority (limited nodes for scalability) for environmental friendliness, DDoS resistance, and decentralization.</div>
+<div class="faq-a">A consensus mechanism defining how distributed nodes reach agreement about which transactions appear on the chain. QWID's Proof-of-Synergy is a lottery among staked delegated accounts: each delegated account among the top 128 by stake that holds the node minimum draws one ticket per second, delegators share the block rewards, and a difficulty controller steers the mean block time to 10 seconds. No mining work is involved.</div>
 </div>
 <div class="faq-item">
 <button class="faq-q">
@@ -757,7 +757,7 @@
             What is Decentralized Cryptographic Governance?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">QWID integrates an on-chain voting mechanism allowing the community to pause a compromised cryptographic scheme or upgrade it to a newly vetted post-quantum alternative — all without stopping the network. Because QWID supports two <em>independent</em> schemes, if one is ever found to be broken the network continues operating on the other while the community votes to replace the compromised one. The second scheme is a live safety net: zero downtime, zero lost funds, and no need for an emergency hard fork. This future-proofs the blockchain against vulnerabilities that may be discovered in Falcon-padded-512 or MAYO-2 after mainnet launch.</div>
+<div class="faq-a">QWID integrates an on-chain voting mechanism allowing the community to pause a compromised cryptographic scheme or upgrade it to a newly vetted post-quantum alternative — all without stopping the network. Because QWID supports two <em>independent</em> schemes, if one is ever found to be broken the network continues operating on the other while the community votes to replace the compromised one. The second scheme is a live safety net: no emergency hard fork is needed. This future-proofs the blockchain against vulnerabilities that may be discovered in Falcon-padded-512 or MAYO-2 after mainnet launch.</div>
 </div>
 </div>
 </div>

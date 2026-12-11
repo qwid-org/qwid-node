@@ -261,7 +261,7 @@ a:hover{text-decoration:underline}
 <main class="page-body">
 <div class="md-content" id="content">
 <h2>Remediation Status — Comprehensive Re-Audit (July 2026)</h2>
-<p>A full line-by-line re-audit of the codebase (284 Go files, 45 packages) enumerated <strong>158 findings</strong> across every layer and severity. The July 13, 2026 status below lists each as remediated and <strong>re-verified against the source</strong>. <strong>Corrected December 2026:</strong> six entries listed fixed are only partly fixed (NP-C6, AC-H3, CW-C4, CW-H2, CW-H6, NP-M5), and open findings are not zero. Known limits are documented in the repository (<a href="https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md" rel="noopener" target="_blank">CLAUDE.md</a>). This page also corrects the signature schemes (the defaults are Falcon-padded-512 and MAYO-2; a chain vote can replace either), their sizes, and the finality claims below.</p>
+<p>A full line-by-line re-audit of the codebase (284 Go files, 45 packages) enumerated <strong>158 findings</strong> across every layer and severity. The July 13, 2026 status below lists each as remediated and <strong>re-verified against the source</strong>. <strong>Corrected December 2026:</strong> six entries listed fixed are only partly fixed (NP-C6, AC-H3, CW-C4, CW-H2, CW-H6, NP-M5), and open findings are not zero. Known limits are documented in the repository (<a href="https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md" rel="noopener" target="_blank">CLAUDE.md</a>). This page also corrects the signature schemes (the defaults are Falcon-padded-512 and MAYO-2; a chain vote can replace either), their sizes, how keys are registered, the consensus description (no proof-of-work or proof-of-authority part), scheme voting, the gas limits, and the finality claims below.</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -396,7 +396,7 @@ a:hover{text-decoration:underline}
 <ul>
 <li>If Falcon-padded-512 is ever broken, MAYO-2 continues protecting</li>
 <li>Network can vote to replace compromised algorithm</li>
-<li>Zero downtime, zero lost funds</li>
+<li>Validators hold keys of both schemes, so they keep signing when the primary is paused</li>
 <li>Two entirely different mathematical problems</li>
 </ul>
 <p><strong>Verdict:</strong> ✅ <strong>EXCELLENT</strong> - Best-in-class PQC implementation</p>
@@ -406,20 +406,20 @@ a:hover{text-decoration:underline}
 <p><strong>Location:</strong> <code>transactionsDefinition/baseTransaction.go</code></p>
 <p><strong>Implementation:</strong></p>
 <pre><code class="language-go">// Transactions signed with Falcon-padded-512 OR MAYO-2
-// User chooses per transaction
-// Signature format: {Algorithm, Signature, OptionalPublicKey}
+// Wallets sign with the primary; the spare signs while the primary is paused
+// Signature format: {slot flag, signature}; a public key travels only in a key registration
 </code></pre>
 <p><strong>Features:</strong></p>
 <ul>
-<li>✅ Per-transaction algorithm selection</li>
-<li>✅ Optional public key embedding (only on first use)</li>
+<li>✅ The signature's flag byte names its slot (primary or secondary)</li>
+<li>✅ A public key travels only in a key registration</li>
 <li>✅ Hash-based unique transaction identification</li>
 <li>✅ Proper signature verification before pool inclusion</li>
 </ul>
 <p><strong>Design Insight:</strong><br>The optional public key registration is elegant:</p>
 <ul>
-<li><strong>First transaction:</strong> Includes full public key (897 bytes Falcon or 4,912 bytes MAYO)</li>
-<li><strong>Subsequent transactions:</strong> Public key already registered, only signature required (666 bytes Falcon or 186 bytes MAYO)</li>
+<li><strong>Key registration (account opening):</strong> Includes one full public key (897 bytes Falcon or 4,912 bytes MAYO) and names the spare key's address</li>
+<li><strong>Other transactions:</strong> Public key already registered, only signature required (666 bytes Falcon or 186 bytes MAYO)</li>
 <li><strong>Result:</strong> Up to 5,000 TX/block with full quantum-resistant signatures</li>
 </ul>
 <p><strong>Verdict:</strong> ✅ <strong>EXCELLENT</strong> - Efficient and secure</p>
@@ -479,17 +479,16 @@ address = Blake2b(publicKey)
 <p><strong>Status:</strong> ✅ <strong>NO VULNERABILITIES FOUND</strong></p>
 <p><strong>Location:</strong> <code>blocks/proofOfSynergy.go</code></p>
 <p><strong>Three-Part Consensus:</strong></p>
-<h4>Part 1: Proof-of-Work (DDoS Protection)</h4>
-<pre><code>Nonce + Block Hash must satisfy: difficulty requirement
-- Prevents infinite transaction spam
-- ~2 seconds work required per block
-- Adjusts every 128 blocks
+<h4>Part 1: Lottery among staked delegated accounts (block production)</h4>
+<pre><code>Ticket = hash of the block nonce (block second, delegated account, parent's RandMix, height)
+- Must win against the block's difficulty (attestations add a bonus)
+- One ticket per eligible delegated account per second
+- The difficulty steers the mean block time to 10 seconds
 </code></pre>
 <p><strong>Why It Works:</strong></p>
 <ul>
-<li>Attacker must burn CPU for each spam block</li>
-<li>Economic cost &gt; benefit of attack</li>
-<li>Can&#39;t DoS the network without massive resources</li>
+<li>Nothing the producer chooses enters the ticket, so extra computing buys nothing</li>
+<li>Only eligible delegated accounts (top 128 by stake, node minimum matured for 36 blocks) can produce</li>
 </ul>
 <h4>Part 2: Delegated Proof-of-Stake (Validator Selection)</h4>
 <pre><code>Staked validators (min 1M QWD) selected to propose blocks
@@ -504,11 +503,10 @@ address = Blake2b(publicKey)
 <li><strong>WAIT: QWID has NO SLASHING</strong> (intentional design)</li>
 <li>Still works because reputation + future rewards incentivize honesty</li>
 </ul>
-<h4>Part 3: Proof-of-Authority (Scalability)</h4>
-<pre><code>Selected validator gets to propose a block
-- Authority = right to produce one block per round
-- Rotates among staked validators
-- Enables 10-second block time
+<h4>Part 3: One producer per block (fork choice)</h4>
+<pre><code>The account with the earliest winning second produces the block
+- Two blocks at one height on one parent: earlier second, then smaller ticket, then smaller hash
+- Enables a 10-second mean block time
 </code></pre>
 <p><strong>Why It Works:</strong></p>
 <ul>
@@ -516,41 +514,7 @@ address = Blake2b(publicKey)
 <li>One validator per block, but no finality gadget: a fork rewind can go up to 128 blocks deep (<code>MaxForkRewindDepth</code>)</li>
 <li>Forks are resolved by the fork-choice rule</li>
 </ul>
-<p><strong>Hybrid Strength:</strong></p>
-<div class="table-scroll"><table>
-<thead>
-<tr>
-<th>Attack</th>
-<th>PoW Defense</th>
-<th>PoS Defense</th>
-<th>PoA Defense</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>Spam transactions</td>
-<td>✅ CPU cost</td>
-<td>✅ Stake lost</td>
-<td>✅ N/A</td>
-</tr>
-<tr>
-<td>51% attack</td>
-<td>✅ Difficult</td>
-<td>✅ Stake collateral</td>
-<td>✅ Reputation</td>
-</tr>
-<tr>
-<td>Double-spend</td>
-<td>✅ History</td>
-<td>✅ Stake lost</td>
-<td>⚠️ No finality (rewinds up to 128 blocks)</td>
-</tr>
-<tr>
-<td>Network split</td>
-<td>✅ Orphans</td>
-<td>✅ Majority stake</td>
-<td>✅ Authority chain</td>
-</tr>
-</tbody></table></div>
+<p><strong>Hybrid Strength:</strong> <em>Corrected December 2026: this table rated proof-of-work, proof-of-stake and proof-of-authority defences. QWID has no proof-of-work or proof-of-authority part, so the table is withdrawn. The fork choice's known limits (no finality, no equivocation penalty, one ticket per delegated account and second) are documented in the repository (<a href="https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md" rel="noopener" target="_blank">CLAUDE.md</a>).</em></p>
 <p><strong>Verdict:</strong> ✅ <strong>EXCELLENT</strong> - Novel and well-designed</p>
 <hr>
 <h3>2.2 Difficulty Adjustment ✅ INTENTIONAL DESIGN (NOT A VULNERABILITY)</h3>
@@ -577,7 +541,7 @@ address = Blake2b(publicKey)
 <p><strong>Answer:</strong> No, because:</p>
 <ul>
 <li>33% tolerance band smooths small fluctuations</li>
-<li>Miners can&#39;t game it (nonces are random)</li>
+<li>Block producers can&#39;t game it (nonces are random)</li>
 <li>±33% variance is acceptable (not 100% variance)</li>
 <li>Network naturally reaches equilibrium</li>
 </ul>
@@ -941,10 +905,10 @@ If any transaction changes:
 <p><strong>Status:</strong> ✅ <strong>NO VULNERABILITIES FOUND</strong></p>
 <p><strong>Location:</strong> <code>voting/votingEncryptionSchemes.go</code></p>
 <p><strong>Voting Thresholds:</strong></p>
-<pre><code class="language-go">// Pause compromised algorithm: 1/3 of validators
+<pre><code class="language-go">// Pause compromised algorithm: 1/3 of the eligible stake
 PauseThreshold = 1/3
 
-// Replace with new algorithm: 2/3 of validators
+// Replace with new algorithm: 2/3 of the eligible stake
 ReplaceThreshold = 2/3
 </code></pre>
 <p><strong>Security Properties:</strong></p>
@@ -952,17 +916,17 @@ ReplaceThreshold = 2/3
 <li>✅ Requires supermajority (2/3) for critical changes</li>
 <li>✅ Requires 1/3 only to pause (fast emergency response)</li>
 <li>✅ No single validator can change consensus rules</li>
-<li>✅ Voting happens every 60 blocks (~10 minutes)</li>
+<li>✅ Votes travel in the nonces validators sign and are counted in every block</li>
 <li>✅ Community can respond quickly to cryptographic threats</li>
 </ul>
 <p><strong>Example: If Falcon-padded-512 is Broken</strong></p>
 <pre><code>Block 100: Community detects Falcon-padded-512 vulnerability
-Block 101-160: Voting period (~10 minutes)
-Block 160: Vote results - 2/3 validators approve MAYO-2 only
-Block 161: Network switches to MAYO-2 exclusively
-Block 162+: New validators must use MAYO-2 signatures
+Block 101+: Validators put a pause vote in the nonces they sign
+Block N: The first block whose nonces carry 1/3 of the eligible stake pauses Falcon-padded-512
+Block N+1: Network switches to MAYO-2 exclusively
+Block N+1+: New validators must use MAYO-2 signatures
 
-Result: Zero downtime, zero lost funds, full network continuity
+Result: validators hold keys of both schemes and keep producing blocks
 </code></pre>
 <p><strong>Verdict:</strong> ✅ <strong>EXCELLENT</strong> - Governance is secure and responsive</p>
 <hr>
@@ -985,7 +949,8 @@ Result: Zero downtime, zero lost funds, full network continuity
 <h3>10.1 EVM Gas Limits ✅ VERIFIED SECURE</h3>
 <p><strong>Status:</strong> ✅ <strong>NO VULNERABILITIES FOUND</strong></p>
 <p><strong>Configuration:</strong></p>
-<pre><code class="language-go">MaxGasPerBlock = 13700000  // 13.7M gas per block
+<pre><code class="language-go">MaxGasUsage = 13700000           // 13.7M gas per transaction
+MaxGasUsagePerBlock = 150000000  // 150M gas per block
 </code></pre>
 <p><strong>Security:</strong></p>
 <ul>
@@ -1021,7 +986,7 @@ Example:
 </ul>
 <p><strong>Security from Economics:</strong></p>
 <ul>
-<li>Miners have long-term incentive (rewards don&#39;t disappear)</li>
+<li>Block producers have long-term incentive (rewards don&#39;t disappear)</li>
 <li>No era changes that could destabilize network</li>
 <li>Predictable supply helps market confidence</li>
 </ul>
@@ -1109,7 +1074,7 @@ Example:
 </tr>
 <tr>
 <td>EVM execution</td>
-<td>(13.7M gas/block)</td>
+<td>(13.7M gas/transaction, 150M gas/block)</td>
 <td>✅ Excellent</td>
 </tr>
 <tr>
@@ -1184,7 +1149,7 @@ Example:
 <tr>
 <td><strong>Consensus</strong></td>
 <td>✅</td>
-<td>Hybrid PoW/PoS/PoA with proper incentives</td>
+<td>Proof-of-Synergy: a lottery among staked delegated accounts</td>
 </tr>
 <tr>
 <td><strong>Validation</strong></td>
@@ -1233,7 +1198,7 @@ Example:
 </ul>
 <h3>Threat Modeling</h3>
 <ul>
-<li>✅ 51% attacks (mitigated by hybrid consensus)</li>
+<li>✅ 51% attacks (producers need matured stake in an eligible delegated account)</li>
 <li>⚠️ Double-spend attacks (no finality gadget: a fork can rewind up to 128 blocks)</li>
 <li>✅ Replay attacks (prevented by hashing)</li>
 <li>✅ Flash-stake attacks (prevented by delays)</li>
@@ -1335,7 +1300,7 @@ Example:
 <p><strong>Key Strengths:</strong></p>
 <ol>
 <li>⭐ Post-quantum cryptography implementation is best-in-class</li>
-<li>⭐ Proof-of-Synergy hybrid consensus is novel and sound</li>
+<li>⭐ Proof-of-Synergy consensus is novel and sound</li>
 <li>⭐ State management has zero race conditions</li>
 <li>⭐ Timestamp validation is comprehensive</li>
 <li>⭐ Staking delays prevent flash-stake attacks</li>
