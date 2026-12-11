@@ -87,6 +87,7 @@ func NewServer(addr string) *http.Server {
 	mux.HandleFunc("/api/wallet/change-password", corsMiddleware(auth(handlers.ChangePassword)))
 	mux.HandleFunc("/api/wallet/mnemonic", corsMiddleware(auth(handlers.GetMnemonic)))
 	mux.HandleFunc("/api/account", corsMiddleware(auth(handlers.GetAccount)))
+	mux.HandleFunc("/api/sale/sign-recipient-once", corsMiddleware(handlers.SignSaleRecipientOnce))
 	mux.HandleFunc("/api/sale/sign-recipient", corsMiddleware(auth(handlers.SignSaleRecipient)))
 	mux.HandleFunc("/api/send", corsMiddleware(auth(handlers.SendTransaction)))
 	mux.HandleFunc("/api/registration-recipient", corsMiddleware(auth(handlers.RegistrationRecipient)))

@@ -43,12 +43,18 @@
         el('sign').disabled = true;
         try {
             if (challenge.expires * 1000 <= Date.now()) throw new Error('Request expired. Start again in Buy QWD.');
-            if (!el('unlock').hidden) {
-                try { await post('/api/wallet/load',{walletNumber:Number(el('number').value),password:el('password').value}); }
-                finally { el('password').value = ''; }
-                el('unlock').hidden = true;
+            let proof;
+            if (el('unlock').hidden) {
+                proof = await post('/api/sale/sign-recipient', challenge);
+            } else {
+                try {
+                    proof = await post('/api/sale/sign-recipient-once', {
+                        walletNumber: Number(el('number').value),
+                        password: el('password').value,
+                        challenge
+                    });
+                } finally { el('password').value = ''; }
             }
-            const proof = await post('/api/sale/sign-recipient',challenge);
             parent.postMessage({type:'qwid-sale-signed',nonce:challenge.nonce,proof},site);
             el('status').textContent = 'Signed. Return to Buy QWD.';
             el('review').hidden = true;

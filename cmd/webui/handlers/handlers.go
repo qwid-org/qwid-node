@@ -230,44 +230,36 @@ func GetWalletInfo(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, resp)
 }
 
-func LoadWallet(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
-		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
+type walletCredentials struct {
+	WalletNumber int    `json:"walletNumber"`
+	Password     string `json:"password"`
+}
 
-	var req struct {
-		WalletNumber int    `json:"walletNumber"`
-		Password     string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, "Invalid request body", http.StatusBadRequest)
-		return
-	}
-
+// The caller either publishes this wallet as a session or wipes it after use.
+func unlockLocalWallet(w http.ResponseWriter, r *http.Request, req walletCredentials) *wallet.Wallet {
 	if req.WalletNumber < 0 || req.WalletNumber > 255 {
 		jsonError(w, "Wallet number should be between 0 and 255", http.StatusBadRequest)
-		return
+		return nil
 	}
 
 	if refuseIfAnotherSession(w, r) {
-		return
+		return nil
 	}
 	// Throttle load attempts to defeat a localhost password brute-force
 	// (QWID-2026-28); past the cap attempts are delayed, not refused (S8-03).
 	if !loadWalletGate(r.Context(), time.Now()) {
 		jsonError(w, "Wallet-load attempt cancelled", http.StatusTooManyRequests)
-		return
+		return nil
 	}
 
 	sigName, sigName2, err := SetCurrentEncryptions()
 	if err != nil {
 		if r := oqs.KnownAnswerRefusal(); r != nil {
 			jsonError(w, r.Error(), http.StatusServiceUnavailable)
-			return
+			return nil
 		}
 		jsonError(w, "Error retrieving encryption", http.StatusInternalServerError)
-		return
+		return nil
 	}
 
 	loadedWallet, err := wallet.LoadJSON(uint8(req.WalletNumber), req.Password, sigName, sigName2)
@@ -279,14 +271,33 @@ func LoadWallet(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, fmt.Sprintf("Failed to load wallet: %v. Run `go run ./cmd/resetWallet complete %d` "+
 				"(it derives the missing key from the recovery phrase, or generates one after a typed confirmation), then load it again.",
 				err, req.WalletNumber), http.StatusConflict)
-			return
+			return nil
 		}
 		jsonError(w, fmt.Sprintf("Failed to load wallet: %v", err), http.StatusBadRequest)
-		return
+		return nil
 	}
 
 	loadWalletThrottleReset() // correct password: clear the brute-force counter
 	TestAndSetEncryption()
+	return loadedWallet
+}
+
+func LoadWallet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req walletCredentials
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	loadedWallet := unlockLocalWallet(w, r, req)
+	if loadedWallet == nil {
+		return
+	}
 	// Publish the wallet with its session and wipe the one it replaces, after
 	// any request using that one finishes (AUD-H4, WH-M9).
 	if !publishWallet(w, r, loadedWallet) { // WH-C3: authenticate this browser session

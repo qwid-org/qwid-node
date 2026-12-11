@@ -12,6 +12,15 @@ import (
 // SignSaleRecipient is called by the local approval page using its unlocked
 // wallet session. The public website receives only the resulting public proof.
 func SignSaleRecipient(w http.ResponseWriter, r *http.Request) {
+	signSaleRecipient(w, r, false)
+}
+
+// SignSaleRecipientOnce opens a wallet only for this request.
+func SignSaleRecipientOnce(w http.ResponseWriter, r *http.Request) {
+	signSaleRecipient(w, r, true)
+}
+
+func signSaleRecipient(w http.ResponseWriter, r *http.Request, once bool) {
 	if r.Method != http.MethodPost {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -20,8 +29,19 @@ func SignSaleRecipient(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Approve in the local QWID wallet", http.StatusForbidden)
 		return
 	}
-	var c salerecipient.Challenge
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&c); err != nil {
+	var req struct {
+		walletCredentials
+		Challenge salerecipient.Challenge `json:"challenge"`
+	}
+	c := &req.Challenge
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+	var err error
+	if once {
+		err = decoder.Decode(&req)
+	} else {
+		err = decoder.Decode(c)
+	}
+	if err != nil {
 		jsonError(w, "Invalid sale challenge", 400)
 		return
 	}
@@ -38,7 +58,13 @@ func SignSaleRecipient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wl := currentWallet()
-	if !walletReady(wl) {
+	if once {
+		wl = unlockLocalWallet(w, r, req.walletCredentials)
+		if wl == nil {
+			return
+		}
+		defer wl.Wipe()
+	} else if !walletReady(wl) {
 		jsonError(w, "Unlock your local QWID wallet", 401)
 		return
 	}
