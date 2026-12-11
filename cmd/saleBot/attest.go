@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -111,13 +112,13 @@ func runAttest(args []string, out io.Writer) error {
 	id := fs.Uint64("id", 0, "purchase id")
 	txHex := fs.String("tx", "", "the delivery's QWID transaction hash, 64 hex digits")
 	node := fs.String("node", "127.0.0.1", "this attester's QWID node (its wallet RPC)")
-	dryRun := fs.Bool("dry-run", false, "run every check, print the crediting block and the tip to compare with a second node, send nothing")
+	dryRun := fs.Bool("dry-run", false, "run every check, print the crediting block and the tip to compare with a second node; loads no key, sends nothing")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	b, err := hex.DecodeString(strings.TrimPrefix(*txHex, "0x"))
-	if err != nil || len(b) != 32 || *id == 0 || *ethRPC == "" || !ethcommon.IsHexAddress(*contract) {
-		return errors.New("required: -eth-rpc, -deployment, -contract, -attester-key, -id and -tx (32 bytes in hex)")
+	if err != nil || len(b) != 32 || *id == 0 || *ethRPC == "" || !ethcommon.IsHexAddress(*contract) || (*keyFile == "" && !*dryRun) {
+		return errors.New("required: -eth-rpc, -deployment, -contract, -id, -tx (32 bytes in hex) and, unless -dry-run, -attester-key")
 	}
 	hash := [32]byte(b)
 	spec, err := os.ReadFile(*manifest)
@@ -128,11 +129,6 @@ func runAttest(args []string, out io.Writer) error {
 	if err := json.Unmarshal(spec, &d); err != nil {
 		return err
 	}
-	key, err := loadConfirmerKey(*keyFile)
-	if err != nil {
-		return err
-	}
-	me := crypto.PubkeyToAddress(key.PublicKey)
 	client, err := ethclient.Dial(*ethRPC)
 	if err != nil {
 		return fmt.Errorf("Ethereum RPC: %w", err)
@@ -141,7 +137,13 @@ func runAttest(args []string, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	saleAddr := ethcommon.HexToAddress(*contract)
-	o, err := d.AttestedOrder(ctx, client, saleAddr, me, *id) // runs d.Check
+	// The order is the same whichever attester reads it: the key is loaded
+	// only after the dry-run return, to send.
+	reader := ethcommon.Address{}
+	if len(d.Attesters) > 0 {
+		reader = d.Attesters[0]
+	}
+	o, err := d.AttestedOrder(ctx, client, saleAddr, reader, *id) // runs d.Check
 	if err != nil {
 		return err
 	}
@@ -175,6 +177,14 @@ func runAttest(args []string, out io.Writer) error {
 		return nil
 	}
 
+	key, err := loadConfirmerKey(*keyFile)
+	if err != nil {
+		return err
+	}
+	me := crypto.PubkeyToAddress(key.PublicKey)
+	if !slices.Contains(d.Attesters, me) {
+		return fmt.Errorf("key %s is not one of the deployment's attesters", me)
+	}
 	chainID, err := client.ChainID(ctx)
 	if err != nil {
 		return err
