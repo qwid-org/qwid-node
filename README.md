@@ -200,6 +200,7 @@ Edit ~/.qwid/.env
 Optional node settings (leave unset for the secure defaults):
 
     RPC_BIND_ADDRESS= host the internal wallet<->node RPC binds to. Defaults to 127.0.0.1 (loopback only). Only set this if you deliberately run the wallet/UI on a different host than the node, and understand it exposes unauthenticated RPC operations (e.g. TRAN) to that network.
+    RPC_ALLOWED_IPS= comma-separated non-loopback addresses the RPC serves (e.g. the wallet/UI host). Loopback is always served; any other source is closed at accept. A non-loopback RPC_BIND_ADDRESS without this list serves only local connections (the node logs a WARNING), so set both to reach the node from another host, and firewall the port to that host.
     NODE_IP_SELF_NONCE= IP the node uses to connect to itself on the self-nonce topic (port 17023). Unset does NOT mean loopback: it falls back to NODE_IP, which works only behind a router with hairpin NAT. Set 127.0.0.1 on any host that cannot reach its own public address (CGNAT, mobile internet), or the node never receives its own nonces and blocks.
 
 
@@ -308,7 +309,7 @@ Ports TCP needed to be opened:
 
 Internal port — bound to loopback (127.0.0.1) by default and must NOT be exposed to the public network:
 
-    19009 - wallet <-> node RPC. Loopback-only unless you override RPC_BIND_ADDRESS (see above). Keep it firewalled.
+    19009 - wallet <-> node RPC. Loopback-only unless you override RPC_BIND_ADDRESS, and then served only to loopback and the addresses RPC_ALLOWED_IPS lists (see above). Keep it firewalled.
 
 To create account and manage wallet:
 
