@@ -282,7 +282,13 @@ same rule as on chain, `account.LockScheduleRefusal`):
   (about 5 years at 10 s a block); there are no permanent locks. The refusal
   names the minimum rate (`account.MinLockRelease`);
 - a lock never names the DEX pool account (`common.GetDexAccountAddress`) as
-  its staker.
+  its staker;
+- a staking position (staker and delegated account) holds at most 8 locks
+  (`common.MaxActiveLocks`, protocol 3F-3; 64 before), counted over
+  `staked_balances` and `transactions` together; the ninth is refused and
+  named. Every genesis lock is the staker's own, so the chain's bound of 7
+  locks paid by other addresses (`common.MaxForeignLocks`) does not arise at
+  load.
 
 Example: a lock of 10,000,000,000,000,000 base units (100,000,000 QWD) needs
 at least ceil(10^16 / 15,768,000) = **634,195,840 base units (6.3419584 QWD)
@@ -443,7 +449,7 @@ The network owner regenerates the genesis for protocol `3F-3` and signs it once.
 
 ### Reguły nowego genesis 3F-2
 
-Pozycja stakingowa to para adres właściciela i numer konta delegowanego. Na wysokości bloku może mieć 64 aktywne blokady, w tym 63 opłacone przez inne adresy. Blokada zwalnia miejsce na pierwszej wysokości, na której jej pozostała kwota wynosi zero. Limit obejmuje wcześniejsze transakcje tego samego bloku. Wypłata odblokowanej części zachowuje dotychczasowe zasady. Indeks 0x85 przechowuje najbliższe pełne uwolnienie każdej pozycji. Koniec bloku usuwa wygasłe wpisy z maksymalnie 64 pozycji w kolejności indeksu. Nowa blokada usuwa wygasłe wpisy swojej pozycji od razu.
+Pozycja stakingowa to para adres właściciela i numer konta delegowanego. Na wysokości bloku może mieć 8 aktywnych blokad, w tym 7 opłaconych przez inne adresy (protokół 3F-3; wcześniej 64 i 63). Wczytanie genesis liczy blokady każdej pozycji w `staked_balances` i `transactions` razem i odrzuca dziewiątą. Blokada zwalnia miejsce na pierwszej wysokości, na której jej pozostała kwota wynosi zero. Limit obejmuje wcześniejsze transakcje tego samego bloku. Wypłata odblokowanej części zachowuje dotychczasowe zasady. Indeks 0x85 przechowuje najbliższe pełne uwolnienie każdej pozycji. Koniec bloku usuwa wygasłe wpisy z maksymalnie 64 pozycji w kolejności indeksu. Nowa blokada usuwa wygasłe wpisy swojej pozycji od razu.
 
 Przed pauzą lub zastąpieniem schematu właściciel powinien przygotować i doprowadzić do dojrzałości zobowiązanie odzyskiwania. Poniższe decyzje dotyczą uprawnień wynikających z protokołu.
 

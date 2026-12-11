@@ -65,7 +65,10 @@ var (
 	ThirdPartyLockNote = "A lock into another address's stake records you as its sender. While locked it does not " +
 		"count toward that address's operatorship. If the signature scheme that signs it, or one vouching for its signing " +
 		"key, is marked as broken within " + BlocksText(common.RecoveryCommitMaturityBlocks) + " of the lock, the part " +
-		"still locked returns to you."
+		"still locked returns to you. " +
+		fmt.Sprintf("At most %d locks from other addresses per position (staker and delegated account), and at "+
+			"most %d locks in all, your own included; fully released locks do not count.",
+			common.MaxForeignLocks, common.MaxActiveLocks)
 	// PolicyMaturityNote explains when an escrow or multisig policy takes
 	// force.
 	PolicyMaturityNote = "A new escrow or multisig policy takes force " +

@@ -230,7 +230,16 @@ In the case you are the first who run blockchain and generate genesis block you 
   permanent locks. A lock records who paid it. A lock made less than a week
   before a break of the signature scheme that signed it is undone: a lock paid
   by someone else returns its unreleased part to the payer (a genuine vesting
-  grant too), an own lock is simply unlocked.
+  grant too), an own lock is simply unlocked. A staking position (staker and
+  delegated account) holds at most 8 unreleased locks, at most 7 of them paid
+  by other addresses (`common.MaxActiveLocks`, `common.MaxForeignLocks`);
+  fully released locks do not count. An eighth grantor uses another delegated
+  account or waits until a lock releases. Holding a position's 7 foreign
+  slots for the longest time, 15,768,000 blocks (about five years), costs an
+  outsider 7 x max(`min_staking_user`, 15,768,000 base units) (7 x 1,000 QWD
+  on the shipped configs) plus fees, paid into the owner's stake: the part
+  not locked is the owner's at once, and the locked part is released into
+  the owner's stake over time.
 - **One own staking operation per delegated account per block:** a second
   stake, unstake or own lock of the same sender on the same delegated account
   waits for the next block (a lock paid into someone else's stake is not
@@ -505,8 +514,11 @@ scheme's signature length; any other encoding is invalid. Producers require a kn
 
 ## Oracles in smart contracts
 
-Every QWID block seals two consensus oracle values: the price, a median of
-staked-node submissions verified by oracle proofs, and RAND, the block's RANDAO
+Every QWID block seals two consensus oracle values: the price, which a majority
+of the eligible validator stake must support among the staked-node
+submissions verified by oracle proofs (more than half of that stake reports it
+or lower and more than half reports it or higher; a block without such a
+majority carries its parent's price), and RAND, the block's RANDAO
 value built from the producers' committed-then-revealed seeds
 (`docs/oracle-randomness-limitation.md`). Smart contracts read them through two
 precompiled contracts:
@@ -519,9 +531,13 @@ precompiled contracts:
 For now every node submits a fixed QWD/USD price of 0.1 USD per QWD (`oracles.FixedQWDUSDPrice` = 10000000 in 8-decimal fixed point), so the oracle reads 0.1 until a market feed replaces it.
 
 Calling convention: input is ignored; the return value is one 32-byte word
-holding the value sealed in the block that contains YOUR transaction
-(deterministic on every node). A value of 0 means the oracle is not
-established yet (e.g. the first blocks after genesis). Each read costs a
+(deterministic on every node). The price oracle returns the price established
+by the PARENT of the block that contains YOUR transaction (that block's own
+price takes effect for the next one); the RAND oracle returns the value sealed
+in the block that contains your transaction. A value of 0 means the oracle is not
+established yet (e.g. the first blocks after genesis). A carried price looks
+the same as a fresh one: the precompile returns only the value, so a contract
+cannot tell how many blocks ago it was established. Each read costs a
 fixed 100 gas.
 
 Solidity example:

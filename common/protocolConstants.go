@@ -28,8 +28,11 @@ const ProtocolVersion = "3F-3"
 // EVMRules names the EVM rules in force; bumped by hand with any change under
 // params/ or core/evm (stage 3E: EIP-3860 initcode limit, EIP-6780
 // SELFDESTRUCT, the 3E MODEXP pricing of section 13 in place of EIP-2565, and
-// ECRECOVER failing, section 14).
-const EVMRules = "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails"
+// ECRECOVER failing, section 14; EVM-12: the four bn256 fixes of go-ethereum
+// v1.17.11 - twistPoint.Neg, gfP12.MulScalar (cloudflare and google) and the
+// arm64 multiplication's registers - with equal precompile results; this tree
+// keeps cloudflare on amd64/arm64, where geth now uses gnark).
+const EVMRules = "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails+bn256-geth-1.17.11"
 
 // ProtocolConstantsKind is the domain of the protocol-constants digest.
 const ProtocolConstantsKind = "QWID-protocol-v1"

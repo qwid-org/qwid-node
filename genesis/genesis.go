@@ -453,9 +453,18 @@ func validateGenesisStakePositions(g Genesis) error {
 // lock breaks the schedule rule (stage 2C: every lock releases in full
 // within common.MaxLockBlocks), naming the entry and the minimum release
 // rate. 0/0 - no lock - is valid. A lock never names the DEX pool account
-// as its staker (Task 11 fix round 1).
+// as its staker (Task 11 fix round 1). A staking position - staker and
+// delegated id, over staked_balances and transactions alike - holds at most
+// common.MaxActiveLocks genesis locks (R4-STATE-01): every genesis lock is
+// the staker's own and unreleased at height 0, so the block that would add
+// one more is refused at creation (account.LockCounts.CanAdd).
 func validateGenesisLocks(g Genesis) error {
-	check := func(entry, acc string, locked, release int64) error {
+	type position struct {
+		addr [common.AddressLength]byte
+		id   int16
+	}
+	locks := map[position]account.LockCounts{}
+	check := func(entry, acc string, id int16, locked, release int64) error {
 		if locked != 0 && isDexAccountHex(acc) {
 			return fmt.Errorf("%s (account %s): a genesis lock cannot name the DEX account as its staker", entry, acc)
 		}
@@ -464,15 +473,31 @@ func validateGenesisLocks(g Genesis) error {
 				"(minimum release rate %d per block, ~5 years at most): %w", entry, acc, locked, release,
 				account.MinLockRelease(locked), err)
 		}
+		if locked == 0 {
+			return nil
+		}
+		addr, err := hex.DecodeString(acc)
+		if err != nil {
+			return fmt.Errorf("%s: invalid account: %w", entry, err)
+		}
+		key := position{id: id}
+		copy(key.addr[:], addr) // as SetGenesisStake and genesisRecipient read it
+		c := locks[key]
+		if !c.CanAdd(false) {
+			return fmt.Errorf("%s (account %s): more than %d genesis locks in delegated account %d",
+				entry, acc, common.MaxActiveLocks, id)
+		}
+		c.Total++
+		locks[key] = c
 		return nil
 	}
 	for i, s := range g.StakedBalances {
-		if err := check(fmt.Sprintf("staked_balances[%d]", i), s.Account, s.LockedAmount, s.ReleasedPerBlock); err != nil {
+		if err := check(fmt.Sprintf("staked_balances[%d]", i), s.Account, s.DelegatedAccount, s.LockedAmount, s.ReleasedPerBlock); err != nil {
 			return err
 		}
 	}
 	for i, tx := range g.Transactions {
-		if err := check(fmt.Sprintf("transactions[%d]", i), tx.Account, tx.LockedAmount, tx.ReleasedPerBlock); err != nil {
+		if err := check(fmt.Sprintf("transactions[%d]", i), tx.Account, tx.DelegatedAccount, tx.LockedAmount, tx.ReleasedPerBlock); err != nil {
 			return err
 		}
 	}
