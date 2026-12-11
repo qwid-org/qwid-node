@@ -233,8 +233,13 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// held since (no persist point can have moved the store), and is not
 	// walked again (M4).
 	// H2: keep the blocks about to be removed (or extend a kept record down
-	// to the new target) before anything is deleted.
-	keepSuffixBeforeRewind(height, adopt)
+	// to the new target) before anything is deleted. A fork rewind whose
+	// record cannot be stored is refused here, with nothing touched yet: the
+	// caller stays on its chain, marks nothing abandoned and charges nobody.
+	if err := keepSuffixBeforeRewind(height, adopt); err != nil {
+		logger.GetLogger().Println("LOCAL STORAGE FAULT: the fork rewind to", height, "is refused:", err)
+		return resetRefused
+	}
 
 	// From here on the state is touched: a failure is fatal (R1), the
 	// checks above having said every load will succeed.

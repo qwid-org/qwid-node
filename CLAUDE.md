@@ -252,7 +252,13 @@ if the branch stops advancing - our height along it (block `ForkHeight` =
 `ForkBlock`) does not grow for `ForkAdoptionWindow` (5 min; the sync loop's
 `settleKeptSuffix`) - before it passes the old height. The window counts from
 the last progress and is re-armed when the node starts; a later fork rewind
-re-targets the record (keeping the old tip's height to pass). A branch given up
+re-targets the record (keeping the old tip's height to pass). A fork rewind
+whose record cannot be stored - written, extended or re-targeted, or the
+block hash and tip it needs read - is refused before anything is touched
+(FORKCHOICE-01, `keepSuffixBeforeRewind`): the node stays on its chain, an
+existing record stays as it was, the branch is not marked abandoned and
+nobody is charged; a rewind that adopts nothing (start-up, a failed block)
+drops the record instead and goes on. A branch given up
 on that never delivered a block is refused for an hour (`IsAbandonedFork`);
 one that was advancing is not. After a fork rewind the node holds its own production (stage 3A,
 DEVNET-02, `services.ProductionHeld`, memory only): `ProducerMayTry` and the nonce service's
