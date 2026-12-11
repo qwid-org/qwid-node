@@ -200,3 +200,81 @@ func TestRev4PerRecordDeadlineCost(t *testing.T) {
 		t.Fatalf("one scan a minute later allocated %d KB (no scan, or the transaction bytes copied)", alloc>>10)
 	}
 }
+
+// R1, the other phases: a stuck status read for each of 13 purchases parked
+// in AcceptSent, Accepted or Foreign does not hold back the settled
+// purchase's deadline alert either.
+func TestRev4AcceptPhasesAlertDeadlineInTime(t *testing.T) {
+	for _, state := range []store.State{store.StateAcceptSent, store.StateAccepted, store.StateForeign} {
+		t.Run(string(state), func(t *testing.T) {
+			h := rev3SettledN(t, 1)
+			deadline := h.rec(1).CreatedAt + int64(RefundTimeout/time.Second)
+			passAt := deadline - 61*60
+			for i := uint64(2); i <= 14; i++ {
+				r := store.Record{ID: i, QwdAmount: 1e8, CreatedAt: passAt - int64(WithdrawalPeriod/time.Second) - 60, State: store.StateSeen}
+				if err := h.st.Put(r); err != nil {
+					t.Fatal(err)
+				}
+				path := map[store.State][]store.State{store.StateAcceptSent: {store.StateAcceptSent}, store.StateAccepted: {store.StateAcceptSent, store.StateAccepted}, store.StateForeign: {store.StateForeign}}[state]
+				for _, s := range path {
+					r.State = s
+					if err := h.st.Put(r); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			stuck := func(uint64) error {
+				h.chain.now += 300
+				return errors.New("waiting for the transaction to be mined: context deadline exceeded")
+			}
+			slow := &rev3Chain{revChain: &revChain{fakeChain: h.chain}, confirm: stuck, status: func(id uint64) (uint8, error) {
+				if id == 1 {
+					return h.chain.Status(id)
+				}
+				return 0, stuck(id)
+			}}
+			rev3Restart(t, h, slow)
+			h.chain.now = passAt
+			alertAt := int64(0)
+			for pass := 0; pass < 3; pass++ {
+				start := h.chain.now
+				_ = h.e.Step()
+				if alertAt == 0 && h.al.count("the buyer can refund in") > 0 {
+					alertAt = start
+				}
+			}
+			if h.rec(1).State != store.StateSettled || h.al.count("the buyer can refund in") != 1 {
+				t.Fatalf("want the settled purchase alerted once: %s, %q", h.rec(1).State, h.al.msgs)
+			}
+			if alertAt >= deadline || h.al.count("refund in 0 minutes") != 0 {
+				t.Fatalf("deadline alert in the pass starting at deadline%+d s: %q", alertAt-deadline, h.al.msgs)
+			}
+		})
+	}
+}
+
+// R2: a delivery alerted while in escrow that settles in the last hour and
+// is then held (the VOID check) gets the held alert at the next scan.
+func TestRev4HoldFoundAfterDeadlineAlert(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 500*1e8)
+	h.step()
+	h.step()
+	h.q.loc[h.rec(1).QwidTxHash] = qwid.LocInEscrow
+	deadline := h.rec(1).CreatedAt + int64(RefundTimeout/time.Second)
+	h.chain.now = deadline - 1800
+	_ = h.e.Step()
+	if h.al.count("cancel the escrow transfer") != 1 {
+		t.Fatalf("want the in-escrow deadline alert: %q", h.al.msgs)
+	}
+	h.q.loc[h.rec(1).QwidTxHash] = qwid.LocSettled
+	h.q.height = 50 + qwid.EscrowDelayBlocks
+	h.q.voidErr = errors.New("Invalid operation")
+	for i := 0; i < 2; i++ {
+		h.chain.now += 60
+		_ = h.e.Step()
+	}
+	if h.rec(1).State != store.StateSigned || h.al.count("settled on QWID but held as signed") != 1 {
+		t.Fatalf("state %s; alerts %q", h.rec(1).State, h.al.msgs)
+	}
+}

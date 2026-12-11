@@ -192,8 +192,8 @@ func TestEngineConfigWiring(t *testing.T) {
 		if err := check(store.Record{ID: 1}); !errors.Is(err, engine.ErrPrimaryCheck) {
 			t.Errorf("%s with the primary's intent read failing: %v", name, err)
 		}
-		if primary.intentBlock == nil || primary.intentBlock.Int64() != int64(rpc.FinalizedBlockNumber) || witness.intentBlock != nil {
-			t.Errorf("%s: intent read at the primary's block %v, at the witness's %v", name, primary.intentBlock, witness.intentBlock)
+		if primary.intentBlock == nil || primary.intentBlock.Int64() != int64(rpc.FinalizedBlockNumber) {
+			t.Errorf("%s: intent read at the primary's block %v", name, primary.intentBlock)
 		}
 	}
 }

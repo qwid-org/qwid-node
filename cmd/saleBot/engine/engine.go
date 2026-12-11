@@ -831,7 +831,9 @@ func (e *Engine) AlertDeadlines() {
 				continue
 			}
 			if st == store.StateSigned && r.HeldSettled != "" {
-				e.alertOnce(fmt.Sprintf("unsettled-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x settled on QWID but held as signed: %s; the buyer can refund in %d minutes - do not cancel or refund on this alert", r.ID, r.QwidTxHash, r.HeldSettled, max(0, deadline-clock)/60))
+				// Its own key: a hold found after the other text went out
+				// (a restart or a settlement in the last hour) corrects it.
+				e.alertOnce(fmt.Sprintf("held-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x settled on QWID but held as signed: %s; the buyer can refund in %d minutes - do not cancel or refund on this alert", r.ID, r.QwidTxHash, r.HeldSettled, max(0, deadline-clock)/60))
 			} else if st == store.StateSigned {
 				e.alertOnce(fmt.Sprintf("unsettled-deadline:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x signed but not settled on QWID; the buyer can refund in %d minutes - if it cannot settle and be confirmed by then, cancel the escrow transfer (runbook)", r.ID, r.QwidTxHash, max(0, deadline-clock)/60))
 			} else {
