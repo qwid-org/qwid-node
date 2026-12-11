@@ -157,6 +157,10 @@ func run(cfg config) error {
 	if err != nil {
 		return err
 	}
+	witnessChain, err := eth.NewContract(witness, cfg.Contract, nil) // reads only
+	if err != nil {
+		return err
+	}
 	for _, backend := range []*ethclient.Client{client, witness} {
 		contract, err := eth.NewQwidSale(cfg.Contract, backend)
 		if err != nil {
@@ -235,14 +239,15 @@ func run(cfg config) error {
 			defer cancel()
 			return deployment.Live(ctx, witness)
 		},
-		CheckDelivery:       func(r store.Record) error { return checkOrder(r, false) },
-		CheckConfirmation:   func(r store.Record) error { return checkOrder(r, true) },
-		HotAddress:          hot,
-		AcceptMargin:        cfg.AcceptMargin,
-		SettleConfirmations: cfg.Confirmations,
-		StartBlock:          cfg.StartBlock,
-		BlockRange:          cfg.BlockRange,
-		DeliveryFee:         cfg.DeliveryFee,
+		CheckDelivery:          func(r store.Record) error { return checkOrder(r, false) },
+		CheckConfirmation:      func(r store.Record) error { return checkOrder(r, true) },
+		WitnessFinalizedStatus: witnessChain.FinalizedStatus,
+		HotAddress:             hot,
+		AcceptMargin:           cfg.AcceptMargin,
+		SettleConfirmations:    cfg.Confirmations,
+		StartBlock:             cfg.StartBlock,
+		BlockRange:             cfg.BlockRange,
+		DeliveryFee:            cfg.DeliveryFee,
 	}, st, chain, q, build, engine.LogAlerter{})
 
 	log.Printf("saleBot: hot account %s, contract %s (chain %s), confirmer %s, polling every %v",

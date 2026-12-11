@@ -72,6 +72,10 @@ type Config struct {
 	CheckProofClient  func() error
 	CheckDelivery     func(store.Record) error
 	CheckConfirmation func(store.Record) error
+	// WitnessFinalizedStatus reads a purchase's status at the independent
+	// RPC's finalized block. When set, a purchase is stored Confirmed only
+	// once it reads Confirmed there (R2-SALE-06), never on the primary's word.
+	WitnessFinalizedStatus func(id uint64) (uint8, error)
 
 	// HotAddress is the QWID sale account deliveries are sent from.
 	HotAddress common.Address
@@ -695,10 +699,12 @@ func (e *Engine) settled() error {
 			e.al.Alert(fmt.Sprintf("purchase %d: %s; QWID transaction %x", r.ID, r.Note, r.QwidTxHash))
 			continue
 		case eth.StatusConfirmed:
-			// confirm() was mined, then the bot stopped before storing it.
-			r.State = store.StateConfirmed
-			if err := e.put(r); err != nil {
-				return err
+			// confirm() was mined (in an earlier pass, or before a stop).
+			if err := e.storeConfirmed(r); err != nil {
+				if IsFatal(err) {
+					return err
+				}
+				errs = append(errs, err)
 			}
 			continue
 		default:
@@ -744,12 +750,36 @@ func (e *Engine) settled() error {
 			errs = append(errs, fmt.Errorf("purchase %d confirm: %w", r.ID, err))
 			continue
 		}
-		r.State = store.StateConfirmed
-		if err := e.put(r); err != nil {
-			return err
+		if err := e.storeConfirmed(r); err != nil {
+			if IsFatal(err) {
+				return err
+			}
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// storeConfirmed stores r as Confirmed (terminal) once confirm() is mined. With
+// a witness it waits until the witness reads Confirmed at its finalized block
+// (R2-SALE-06): the primary's status or receipt alone may be made up, and a
+// record stored Confirmed is never confirmed again while the buyer refunds the
+// purchase at day 15. Until then r stays settled; a later pass asks again.
+func (e *Engine) storeConfirmed(r store.Record) error {
+	if e.cfg.WitnessFinalizedStatus != nil {
+		st, err := e.cfg.WitnessFinalizedStatus(r.ID)
+		if err != nil {
+			return fmt.Errorf("purchase %d confirmation witness: %w", r.ID, err)
+		}
+		if st != eth.StatusConfirmed {
+			if st != eth.StatusAccepted { // Accepted: not final yet, about 15 minutes
+				e.alertOnce(fmt.Sprintf("witness:%d", r.ID), fmt.Sprintf("purchase %d: the primary Ethereum RPC reads confirm() mined, the witness reads status %d at its finalized block; not stored as confirmed", r.ID, st))
+			}
+			return nil
+		}
+	}
+	r.State = store.StateConfirmed
+	return e.put(r)
 }
 
 // mayDeliver: new purchases may be accepted and deliveries built this pass.
