@@ -204,17 +204,33 @@ var registeredKeys = func(a common.Address) (wallet.RegisteredKeys, error) {
 	return wallet.ParsePUBA(reply)
 }
 
+// DeliveryFeeAt is the fee of a delivery signed at gasPrice from the hot
+// account (escrow delay EscrowDelayBlocks): the price times the gas, raised to
+// cover the hold as BuildDelivery raises it. The bot's -delivery-fee reserve
+// must cover it.
+func DeliveryFeeAt(gasPrice int64) (int64, error) {
+	tx := transactionsDefinition.Transaction{GasPrice: gasPrice}
+	tx.GasUsage = tx.GasUsageEstimate()
+	if err := transactionsDefinition.ApplyHoldFee(&tx, common.HoldFee(EscrowDelayBlocks)); err != nil {
+		return 0, err
+	}
+	return tx.CalcFee()
+}
+
 // BuildDelivery builds and signs the plain transfer of amount base units from
 // w's main address to `to`: no OptData (OptData to a non-delegated recipient
 // runs the EVM), no key, no lock; signed with the live scheme; the escrow hold
 // fee included. senderAccount is the sale account's bare account encoding (the
 // DETS "AC" reply without its prefix); it must be that account, so the hold fee
 // can never be skipped silently. The returned hash identifies txBytes.
+// gasPrice (the bot's -gas-price, keyactions.GasPrice) is the least price it
+// signs at; the hold fee may raise it (ApplyHoldFee: about 41 for the hot
+// account's 720-block hold).
 //
 // The dedicated campaign account uses the purchase ID as its signed nonce.
 // Signing can yield distinct transactions: the caller must store the
 // result before broadcasting and never call this twice for one purchase.
-func BuildDelivery(w *wallet.Wallet, id uint64, to common.Address, amount int64, height int64, senderAccount []byte) (hash [32]byte, txBytes []byte, err error) {
+func BuildDelivery(w *wallet.Wallet, id uint64, to common.Address, amount int64, height int64, senderAccount []byte, gasPrice int64) (hash [32]byte, txBytes []byte, err error) {
 	if id == 0 || id > 1<<63-1 {
 		return hash, nil, errors.New("purchase id does not fit a QWID nonce")
 	}
@@ -223,6 +239,9 @@ func BuildDelivery(w *wallet.Wallet, id uint64, to common.Address, amount int64,
 	}
 	if amount <= 0 {
 		return hash, nil, fmt.Errorf("amount must be positive, got %d", amount)
+	}
+	if gasPrice < 1 || gasPrice > common.MaxGasPrice {
+		return hash, nil, fmt.Errorf("gas price %d outside 1..%d", gasPrice, common.MaxGasPrice)
 	}
 	sender := w.MainAddress
 	if r := RecipientRefusal(to, sender, false); r != "" {
@@ -254,7 +273,7 @@ func BuildDelivery(w *wallet.Wallet, id uint64, to common.Address, amount int64,
 			Nonce:       int64(id),
 		},
 		Height:   height,
-		GasPrice: 1,
+		GasPrice: gasPrice,
 	}
 	tx.GasUsage = tx.GasUsageEstimate()
 	if err := transactionsDefinition.ApplyHoldFee(&tx, transactionsDefinition.RequiredHoldFee(tx, acc)); err != nil {

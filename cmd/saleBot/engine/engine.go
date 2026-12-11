@@ -390,8 +390,8 @@ func (e *Engine) seen() error {
 		if now < r.CreatedAt+int64(WithdrawalPeriod/time.Second) {
 			continue
 		}
-		if now >= e.acceptDeadline(r) {
-			e.alertOnce(fmt.Sprintf("late:%d", r.ID), fmt.Sprintf("purchase %d not accepted: within %s of the refund timeout; left for the buyer to refund", r.ID, e.cfg.AcceptMargin))
+		if now >= e.lastAccept(r) {
+			e.alertOnce(fmt.Sprintf("late:%d", r.ID), fmt.Sprintf("purchase %d not accepted: within %s of the refund timeout; left for the buyer to refund", r.ID, e.cfg.AcceptMargin+acceptFinality))
 			continue
 		}
 		need := r.QwdAmount + e.cfg.DeliveryFee
@@ -430,10 +430,25 @@ func (e *Engine) accept(id uint64, intent [32]byte) error {
 	return e.chain.Accept(id, intent)
 }
 
-// acceptDeadline is the last moment (exclusive, Ethereum time) accept() may
-// be sent for r: AcceptMargin before the buyer may refund.
+// acceptDeadline is the last moment (exclusive, Ethereum time) a delivery
+// may be built for r: AcceptMargin before the buyer may refund a Pending
+// purchase.
 func (e *Engine) acceptDeadline(r store.Record) int64 {
 	return r.CreatedAt + int64((RefundTimeout-e.cfg.AcceptMargin)/time.Second)
+}
+
+// acceptFinality: accept() is sent only until acceptFinality before
+// acceptDeadline. accepted() builds a delivery once accept() is final AND
+// before acceptDeadline; an accept() final after it is never delivered, and
+// the Accepted purchase refunds only from day 22 (bot review finding 4).
+// Ethereum finality takes about 13-15 minutes (two epochs); 20 minutes
+// covers it and the accept()'s own inclusion with a margin.
+const acceptFinality = 20 * time.Minute
+
+// lastAccept is the last moment (exclusive, Ethereum time) accept() may be
+// sent for r.
+func (e *Engine) lastAccept(r store.Record) int64 {
+	return e.acceptDeadline(r) - int64(acceptFinality/time.Second)
 }
 
 // acceptSent resolves purchases whose accept() was sent (the intent stored)
@@ -477,8 +492,8 @@ func (e *Engine) acceptSent() error {
 			if now < r.CreatedAt+int64(WithdrawalPeriod/time.Second) {
 				continue
 			}
-			if now >= e.acceptDeadline(r) {
-				e.alertOnce(fmt.Sprintf("late:%d", r.ID), fmt.Sprintf("purchase %d: accept() sent but not mined, and now within %s of the refund timeout; not resending, left for the buyer to refund", r.ID, e.cfg.AcceptMargin))
+			if now >= e.lastAccept(r) {
+				e.alertOnce(fmt.Sprintf("late:%d", r.ID), fmt.Sprintf("purchase %d: accept() sent but not mined, and now within %s of the refund timeout; not resending, left for the buyer to refund", r.ID, e.cfg.AcceptMargin+acceptFinality))
 				continue
 			}
 			if err := e.accept(r.ID, r.AcceptIntent); err != nil {
@@ -576,6 +591,9 @@ func (e *Engine) accepted() error {
 			continue
 		}
 		if now >= e.acceptDeadline(r) {
+			// Accepted and never to be delivered: only the owner can refund
+			// it before day 22 (an accept() final too late, a bot down).
+			e.alertOnce(fmt.Sprintf("undelivered:%d", r.ID), fmt.Sprintf("purchase %d: accepted on Ethereum but past its delivery deadline (%s before day 15) with no delivery built; the bot never delivers it, and the buyer can refund it only from creation + %d days - stop the bot and ownerRefund it now (runbook, \"Manual refund of an Accepted purchase\", case \"No delivery signed\")", r.ID, e.cfg.AcceptMargin, ConfirmDeadline/(24*time.Hour)))
 			continue
 		}
 		to := qwidAddress(r.Qwid)

@@ -6,7 +6,7 @@
 //
 //	go run ./cmd/saleBot -eth-rpc URL -contract 0x... -confirmer-key FILE \
 //	    -store FILE -start-block N [-node IP] [-wallet N] [-poll 15s] \
-//	    [-accept-margin 4h] [-confirmations 6] [-delivery-fee 100000000]
+//	    [-accept-margin 4h] [-confirmations 6] [-delivery-fee 100000000] [-gas-price 10]
 //
 // The QWID wallet password is read from the terminal without echo.
 //
@@ -74,7 +74,7 @@ func main() {
 	cfg, err := parseConfig(os.Args[1:], os.Getenv)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "saleBot:", err)
-		fmt.Fprintln(os.Stderr, "usage: saleBot -eth-rpc URL -contract 0x... -confirmer-key FILE -store FILE -start-block N [-node IP] [-wallet N] [-poll D] [-accept-margin D] [-confirmations N] [-delivery-fee N] [-block-range N]")
+		fmt.Fprintln(os.Stderr, "usage: saleBot -eth-rpc URL -contract 0x... -confirmer-key FILE -store FILE -start-block N [-node IP] [-wallet N] [-poll D] [-accept-margin D] [-confirmations N] [-delivery-fee N] [-gas-price N] [-block-range N]")
 		os.Exit(2)
 	}
 	if err := run(cfg); err != nil {
@@ -95,11 +95,9 @@ func run(cfg config) error {
 	if err := json.Unmarshal(spec, &deployment); err != nil {
 		return err
 	}
-	budget, err := deployment.Budget()
-	if err != nil {
+	if _, err := deployment.Budget(); err != nil {
 		return err
 	}
-	cfg.AcceptMargin = max(cfg.AcceptMargin, budget)
 	key, err := loadConfirmerKey(cfg.ConfirmerKey)
 	if err != nil {
 		return err
@@ -230,7 +228,7 @@ func run(cfg config) error {
 		if err != nil {
 			return [32]byte{}, nil, err
 		}
-		return qwid.BuildDelivery(w, id, to, amount, h, acc)
+		return qwid.BuildDelivery(w, id, to, amount, h, acc, cfg.GasPrice)
 	}
 	ec, err := engineConfig(cfg, deployment, sale, witness, onChain, hot)
 	if err != nil {
@@ -248,8 +246,14 @@ func run(cfg config) error {
 // pre-send checks, which read the delivery intent at the primary's finalized
 // block (finalizedIntent) and simulate at the witness. run() and
 // TestEngineConfigWiring call it, so neither wiring rests on review alone
-// (R2-SALE-06 R3).
+// (R2-SALE-06 R3). The accept margin is at least the deployment's delivery
+// budget: below it the bot would accept purchases CheckDelivery then
+// refuses to deliver (TestEngineConfigAcceptMarginFloor).
 func engineConfig(cfg config, d eth.Deployment, sale *eth.QwidSale, witness eth.Backend, confirmer ethcommon.Address, hot common.Address) (engine.Config, error) {
+	budget, err := d.Budget()
+	if err != nil {
+		return engine.Config{}, err
+	}
 	witnessSale, err := eth.NewQwidSale(cfg.Contract, witness)
 	if err != nil {
 		return engine.Config{}, err
@@ -280,7 +284,7 @@ func engineConfig(cfg config, d eth.Deployment, sale *eth.QwidSale, witness eth.
 		CheckConfirmation:   func(r store.Record) error { return checkOrder(r, true) },
 		Attested:            d.Mode == eth.ModeAttested,
 		HotAddress:          hot,
-		AcceptMargin:        cfg.AcceptMargin,
+		AcceptMargin:        max(cfg.AcceptMargin, budget),
 		SettleConfirmations: cfg.Confirmations,
 		StartBlock:          cfg.StartBlock,
 		BlockRange:          cfg.BlockRange,

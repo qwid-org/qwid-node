@@ -301,3 +301,25 @@ func TestAttestedSimulationAlert(t *testing.T) {
 		}
 	}
 }
+
+// Bot review finding 4: a resent accept() stops at the same cutoff as the
+// first one, acceptFinality before the delivery deadline.
+func TestAcceptNotResentInFinalityMargin(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		h := newHarness(t)
+		h.purchase(1, 1e8)
+		created := h.chain.purchases[0].CreatedAt
+		h.chain.acceptErr = errors.New("rpc down")
+		_ = h.e.Step()
+		h.chain.acceptErr = nil
+		h.chain.now = created + int64((RefundTimeout-4*time.Hour-acceptFinality)/time.Second) - 1
+		if late {
+			h.chain.now++
+		}
+		h.step()
+		resent := len(h.chain.accepted) == 1 && h.rec(1).State == store.StateAccepted
+		if resent == late || late != (h.al.count("not resending") == 1) {
+			t.Errorf("at the cutoff%+d s: resent %v, alerts %q", map[bool]int{false: -1, true: 0}[late], resent, h.al.msgs)
+		}
+	}
+}

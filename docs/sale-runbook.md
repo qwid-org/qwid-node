@@ -49,8 +49,9 @@ cast send "$SALE" 'refund(uint256)' "$ID" --rpc-url "$ETH_RPC" --account buyer
    If the QWID address is one it must never pay (zero/precompile, delegated
    accounts, the DEX account, recovery addresses, DEX tokens, the hot account
    itself) it calls `reject` (buyer refunded). Otherwise it waits until day 14 and calls `accept` if
-   the purchase is at least `-accept-margin` (default 4 h) away from its day-15
-   refund timeout, the hot balance covers it plus every outstanding
+   the purchase is at least `-accept-margin` (default 4 h) plus 20 minutes
+   away from its day-15 refund timeout (the 20 minutes let `accept` become
+   final before the delivery deadline, `-accept-margin` before day 15), the hot balance covers it plus every outstanding
    delivery plus `-delivery-fee` (default 1 QWD) each, and the hot account
    can sign (it has a registered key of the signature scheme in force; see
    "After a primary-scheme pause"). If not, it leaves the purchase `Pending`
@@ -149,7 +150,11 @@ go run ./cmd/saleBot \
 ```
 
 Optional: `-poll 15s`, `-accept-margin 4h`, `-confirmations 6`,
-`-delivery-fee 100000000` (base units), `-block-range 2000`. Every flag can
+`-delivery-fee 100000000` (base units), `-gas-price 10` (the least gas price
+a delivery is signed at; the escrow hold fee raises it to 41, so only a
+higher value changes anything - raise it when deliveries wait in a full pool;
+the bot refuses to start when `-delivery-fee` does not cover a delivery's fee
+at it, 30,000 gas times the price), `-block-range 2000`. Every flag can
 also be given in the environment as `SALEBOT_<NAME>` (for example
 `SALEBOT_ETH_RPC`, useful to keep a provider key out of the process list); a
 flag on the command line wins.
@@ -283,7 +288,8 @@ again.
 | Alert | Meaning | Response |
 | --- | --- | --- |
 | `purchase N waiting: hot balance ...` | Not enough QWD in the hot account | Top up (below) before the purchase gets within `-accept-margin` of its refund timeout |
-| `purchase N not accepted: within ... of the refund timeout` | Too late to accept safely | Nothing; the buyer refunds from day 15 |
+| `purchase N not accepted: within ... of the refund timeout` | Too late to accept safely: `accept` is sent only until `-accept-margin` plus 20 minutes before day 15, so that it is final (about 15 minutes) before the delivery deadline | Nothing; the buyer refunds from day 15 |
+| `purchase N: accepted on Ethereum but past its delivery deadline (... before day 15) with no delivery built` | The purchase is Accepted, no delivery was signed, and the delivery deadline (`-accept-margin` before day 15) has passed: an `accept` final too late (slow finality) or a bot that was down. The bot never delivers it, and the buyer can refund it only from day 22. Raised once per purchase | "Manual refund of an Accepted purchase", case "No delivery signed": stop the bot, `ownerRefund(id)` from the Safe |
 | `purchase N not accepted: qwdAmount ... does not fit int64` | Amount outside int64 | Nothing; the buyer refunds from day 15 |
 | `purchase N: contract status S for an unaccepted purchase` / `stored accepted but contract status S` / `accept sent but contract status S` | Someone else changed the purchase (a manual confirm or refund) | Check it matches a manual procedure below |
 | `purchase N: Accepted on chain without our intent - possible lost/restored store` / `purchase N parked (...)` | The contract says `Accepted` but this store never sent the `accept`; record `foreign`, never delivered by the bot | "Restoring the store", step 3: verify on QWID, then release or refund |

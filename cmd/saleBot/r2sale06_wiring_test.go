@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum"
+	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/qwid-org/qwid-node/cmd/saleBot/engine"
@@ -167,6 +168,30 @@ func TestSkippedPassAlertsDeadlines(t *testing.T) {
 // engineConfig, which wires the witness's status reads to the witness and
 // reads the delivery intent at the primary's finalized block, a failure there
 // being the primary's (engine.ErrPrimaryCheck).
+// attestedDeployment is a deployment Budget accepts, with a 20,000 s budget.
+var attestedDeployment = eth.Deployment{Mode: eth.ModeAttested, Attesters: []ethcommon.Address{{1}, {2}, {3}}, DeliveryAccount: ethcommon.Address{4}, ChainTag: ethcommon.Hash{5}, DeliveryBudgetSeconds: 20000}
+
+// G9 (bot review): the accept margin is at least the delivery budget, and
+// the engine knows an attested campaign.
+func TestEngineConfigAcceptMarginFloor(t *testing.T) {
+	sale, err := eth.NewQwidSale(saleAt, &saleBackend{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for margin, want := range map[time.Duration]time.Duration{time.Hour: 20000 * time.Second, 8 * time.Hour: 8 * time.Hour} {
+		c, err := engineConfig(config{Contract: saleAt, AcceptMargin: margin}, attestedDeployment, sale, &saleBackend{}, [20]byte{0xc0}, common.Address{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.AcceptMargin != want || !c.Attested {
+			t.Errorf("-accept-margin %v: engine margin %v (want %v), attested %v", margin, c.AcceptMargin, want, c.Attested)
+		}
+	}
+	if _, err := engineConfig(config{Contract: saleAt}, eth.Deployment{}, sale, &saleBackend{}, [20]byte{0xc0}, common.Address{}); err == nil {
+		t.Error("a deployment without a valid budget accepted")
+	}
+}
+
 func TestEngineConfigWiring(t *testing.T) {
 	primary := &saleBackend{intentErr: errors.New("context deadline exceeded")}
 	witness := &saleBackend{finalized: 7, headStatus: eth.StatusConfirmed, finalizedStatus: eth.StatusAccepted}
@@ -174,7 +199,7 @@ func TestEngineConfigWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := engineConfig(config{Contract: saleAt}, eth.Deployment{}, sale, witness, [20]byte{0xc0}, common.Address{})
+	c, err := engineConfig(config{Contract: saleAt}, attestedDeployment, sale, witness, [20]byte{0xc0}, common.Address{})
 	if err != nil {
 		t.Fatal(err)
 	}
