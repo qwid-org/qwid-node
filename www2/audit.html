@@ -85,7 +85,7 @@ a:hover{text-decoration:underline}
 .score-badge{
   font-family:'Bricolage Grotesque',sans-serif;
   font-weight:700;font-size:1.6rem;
-  color:var(--cyan);text-shadow:0 0 20px rgba(152,75,49,.5);
+  color:var(--cyan);
 }
 .status-badge{
   font-family:'Bricolage Grotesque',sans-serif;
@@ -107,13 +107,13 @@ a:hover{text-decoration:underline}
 
 /* Layout */
 .page-body{
-  max-width:860px;margin:0 auto;padding:2.5rem 2rem 5rem;
+  max-width:860px;margin:0 auto;padding:2.5rem 2rem 5rem;overflow-wrap:anywhere;
 }
 
 /* Markdown rendered content */
 .md-content h1{
   font-family:'Bricolage Grotesque',sans-serif;font-weight:800;
-  font-size:2rem;color:#27231f;margin:2.5rem 0 1rem;
+  font-size:2rem;line-height:1.2;letter-spacing:-.025em;color:var(--ink);margin:2.5rem 0 1rem;
   padding-bottom:.6rem;border-bottom:1px solid var(--card-border);
 }
 .md-content h1:first-child{margin-top:0}
@@ -121,15 +121,11 @@ a:hover{text-decoration:underline}
   font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
   font-size:1.35rem;color:var(--cyan);letter-spacing:.04em;
   margin:2rem 0 .75rem;
-  display:flex;align-items:center;gap:.5rem;
-}
-.md-content h2::before{
-  content:'';display:inline-block;width:3px;height:1.2em;
-  background:var(--cyan);border-radius:2px;flex-shrink:0;
+  border-inline-start:3px solid var(--cyan);padding-inline-start:.65rem;line-height:1.35;
 }
 .md-content h3{
   font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
-  font-size:1.05rem;color:#e8f4ff;letter-spacing:.03em;
+  font-size:1.14rem;color:var(--ink);line-height:1.4;letter-spacing:0;
   margin:1.5rem 0 .5rem;
 }
 .md-content h4{
@@ -138,17 +134,17 @@ a:hover{text-decoration:underline}
   margin:1.2rem 0 .4rem;color:var(--muted);
 }
 .md-content p{
-  margin-bottom:.9rem;font-size:.95rem;color:var(--text);
+  margin-bottom:.9rem;font-size:1rem;color:var(--text);
 }
-.md-content strong{color:#e8f4ff}
+.md-content strong{color:var(--ink)}
 .md-content em{color:var(--gold);font-style:normal}
-.md-content a{color:var(--cyan)}
+.md-content a{color:var(--cyan);text-decoration:underline;text-underline-offset:.15em}
 
 /* Tables */
 .md-content table{
   width:100%;border-collapse:collapse;margin:1.25rem 0;
   font-size:.875rem;
-  display:block;overflow-x:auto;-webkit-overflow-scrolling:touch;
+  overflow-wrap:normal;
 }
 .md-content thead tr{background:rgba(152,75,49,.06)}
 .md-content th{
@@ -156,10 +152,10 @@ a:hover{text-decoration:underline}
   border-bottom:1px solid rgba(152,75,49,.2);
   font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
   font-size:.75rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
-  white-space:nowrap;
+  overflow-wrap:anywhere;
 }
 .md-content td{
-  padding:.55rem .9rem;border-bottom:1px solid rgba(152,75,49,.05);
+  padding:.55rem .9rem;border-bottom:1px solid var(--line);
   color:var(--text);vertical-align:top;
 }
 .md-content tr:hover td{background:rgba(152,75,49,.03)}
@@ -173,7 +169,7 @@ a:hover{text-decoration:underline}
 }
 .md-content pre code{
   font-family:'JetBrains Mono',monospace;font-size:.82rem;
-  color:#c8e0ff;background:none;padding:0;border:none;border-radius:0;
+  color:var(--text);background:none;padding:0;border:none;border-radius:0;
 }
 .md-content code{
   font-family:'JetBrains Mono',monospace;font-size:.85rem;
@@ -184,9 +180,9 @@ a:hover{text-decoration:underline}
 /* Lists */
 .md-content ul,.md-content ol{
   padding-left:1.5rem;margin:.5rem 0 .9rem;
-  display:flex;flex-direction:column;gap:.3rem;
+
 }
-.md-content li{font-size:.93rem;color:var(--text)}
+.md-content li{margin:.3rem 0;font-size:1rem;color:var(--text)}
 .md-content ul li::marker{color:var(--cyan)}
 
 /* Blockquotes / HR */
@@ -217,7 +213,12 @@ a:hover{text-decoration:underline}
 }
 
 @media(max-width:600px){
-  .audit-banner{flex-direction:column;align-items:flex-start}
+  .site-header{padding-inline:1rem}
+  .audit-banner{flex-direction:column;align-items:flex-start;padding:1.25rem 1rem}
+  .audit-stats{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
+  .audit-stat{text-align:left}
+  .md-content th,.md-content td{padding:.45rem .55rem}
+  .table-scroll{overflow-x:auto;max-width:100%}
   .page-body{padding:1.5rem 1rem 4rem}
   .md-content h1{font-size:1.5rem}
   .md-content h2{font-size:1.15rem}
@@ -261,7 +262,7 @@ a:hover{text-decoration:underline}
 <div class="md-content" id="content">
 <h2>Remediation Status — Comprehensive Re-Audit (July 2026)</h2>
 <p>A full line-by-line re-audit of the codebase (284 Go files, 45 packages) enumerated <strong>158 findings</strong> across every layer and severity. Each has since been remediated and <strong>re-verified against the current source</strong>. <strong>There are no open findings.</strong></p>
-<table>
+<div class="table-scroll"><table>
 <thead>
 <tr>
 <th>Severity</th>
@@ -294,7 +295,7 @@ a:hover{text-decoration:underline}
 <td><strong>14</strong></td>
 <td><strong>0</strong></td>
 </tr>
-</tbody></table>
+</tbody></table></div>
 <p><strong>Fixed</strong> = remediated and code-verified. <strong>Partial</strong> = the exploitable path is mitigated with a documented, accepted residual, or intentionally deferred to larger design work (e.g. gas-economics fee accounting, or TRAN left unauthenticated only behind the loopback-bound RPC by design) — none is an unmitigated vulnerability.</p>
 <p>Representative remediation across the layers:</p>
 <ul>
@@ -309,7 +310,7 @@ a:hover{text-decoration:underline}
 <h2>Executive Summary</h2>
 <p>This review covered every major security domain of the QWID codebase: 284 Go files across 45 packages, line by line.</p>
 <p>No numeric score is given. Scoring is what a commissioned third-party audit does; an internal review awarding itself 10/10 would be borrowing a form it has not earned. What follows is the coverage and the counts, which are checkable against the repository.</p>
-<table>
+<div class="table-scroll"><table>
 <thead>
 <tr>
 <th>Domain</th>
@@ -347,7 +348,7 @@ a:hover{text-decoration:underline}
 <td>✅</td>
 <td>Atomic close under lock; write-locked deletes; LOCK-file integrity</td>
 </tr>
-</tbody></table>
+</tbody></table></div>
 <h3>Findings enumerated: <strong>158</strong></h3>
 <h3>Open: <strong>0</strong></h3>
 <h3>Deferred by design (documented, mitigated): <strong>14</strong></h3>
@@ -516,7 +517,7 @@ address = Blake2b(publicKey)
 <li>No fork resolution needed</li>
 </ul>
 <p><strong>Hybrid Strength:</strong></p>
-<table>
+<div class="table-scroll"><table>
 <thead>
 <tr>
 <th>Attack</th>
@@ -549,7 +550,7 @@ address = Blake2b(publicKey)
 <td>✅ Majority stake</td>
 <td>✅ Authority chain</td>
 </tr>
-</tbody></table>
+</tbody></table></div>
 <p><strong>Verdict:</strong> ✅ <strong>EXCELLENT</strong> - Novel and well-designed</p>
 <hr>
 <h3>2.2 Difficulty Adjustment ✅ INTENTIONAL DESIGN (NOT A VULNERABILITY)</h3>
@@ -773,7 +774,7 @@ if sa.LastStakeHeight &gt; 0 &amp;&amp; height &lt; hmax {
 // 3. Ensure real users&#39; transactions survive
 </code></pre>
 <p><strong>Protection Mechanism:</strong></p>
-<table>
+<div class="table-scroll"><table>
 <thead>
 <tr>
 <th>Scenario</th>
@@ -796,7 +797,7 @@ if sa.LastStakeHeight &gt; 0 &amp;&amp; height &lt; hmax {
 <td>Accept any new</td>
 <td>Evict lowest-fee first</td>
 </tr>
-</tbody></table>
+</tbody></table></div>
 <p><strong>Economics of Attack:</strong></p>
 <pre><code>Attack cost: 49,000 TX × (small_fee) = $49 (hypothetical)
 Result: Might delay some legit TX by 1 block
@@ -869,7 +870,7 @@ BlockTimeInterval = 10                  // Target: 10s blocks
 </li>
 </ol>
 <p><strong>Attack Examples Now Prevented:</strong></p>
-<table>
+<div class="table-scroll"><table>
 <thead>
 <tr>
 <th>Attack</th>
@@ -902,7 +903,7 @@ BlockTimeInterval = 10                  // Target: 10s blocks
 <td>✅ Allowed</td>
 <td>❌ Rejected</td>
 </tr>
-</tbody></table>
+</tbody></table></div>
 <p><strong>Verdict:</strong> ✅ <strong>FIXED AND VERIFIED</strong> - Timestamp validation is now robust</p>
 <hr>
 <h2>7. Merkle Tree &amp; Block Structure</h2>
@@ -1028,7 +1029,7 @@ Example:
 <hr>
 <h2>Summary of All Findings</h2>
 <h3>✅ Verified Secure (No Issues)</h3>
-<table>
+<div class="table-scroll"><table>
 <thead>
 <tr>
 <th>Component</th>
@@ -1116,9 +1117,9 @@ Example:
 <td><code>common/const.go</code></td>
 <td>✅ Excellent</td>
 </tr>
-</tbody></table>
+</tbody></table></div>
 <h3>🟡 Recommended Minor Improvement (Optional)</h3>
-<table>
+<div class="table-scroll"><table>
 <thead>
 <tr>
 <th>Item</th>
@@ -1131,7 +1132,7 @@ Example:
 <td>Optional</td>
 <td>Add explicit check for <code>sa.LastStakeHeight &gt; 0</code> in staking delay validation (line clarity improvement)</td>
 </tr>
-</tbody></table>
+</tbody></table></div>
 <hr>
 <h2>Commits Referenced</h2>
 <ol>
@@ -1167,7 +1168,7 @@ Example:
 </ul>
 <hr>
 <h2>Security Best Practices Verified</h2>
-<table>
+<div class="table-scroll"><table>
 <thead>
 <tr>
 <th>Practice</th>
@@ -1220,7 +1221,7 @@ Example:
 <td>✅</td>
 <td>Fixed supply, continuous deflation</td>
 </tr>
-</tbody></table>
+</tbody></table></div>
 <hr>
 <h2>Audit Methodology</h2>
 <h3>Code Review</h3>
@@ -1275,7 +1276,7 @@ Example:
 </ol>
 <hr>
 <h2>Mainnet Readiness Checklist</h2>
-<table>
+<div class="table-scroll"><table>
 <thead>
 <tr>
 <th>Item</th>
@@ -1326,7 +1327,7 @@ Example:
 <td>✅ All critical issues resolved</td>
 <td><strong>PASS</strong></td>
 </tr>
-</tbody></table>
+</tbody></table></div>
 <hr>
 <h2>Final Verdict</h2>
 <h3>Internal review complete — external audit outstanding</h3>
