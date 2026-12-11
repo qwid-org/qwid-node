@@ -3,9 +3,12 @@
 # A library's hash is the sha256 of `sha256sum` lines over every file of its listed subtrees, sorted by path.
 set -euo pipefail
 cd "$(dirname "$0")"
+sha="sha256sum"
+command -v sha256sum >/dev/null || sha="shasum -a 256" # macOS; same output format
 tree_hash() {
     local lib=$1; shift
-    (cd "lib/$lib" && find "$@" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+    # shellcheck disable=SC2086 # $sha is a command with arguments
+    (cd "lib/$lib" && find "$@" -type f -print0 | LC_ALL=C sort -z | xargs -0 $sha | $sha | cut -d' ' -f1)
 }
 status=0
 while read -r want lib subtrees; do
