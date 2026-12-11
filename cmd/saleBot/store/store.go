@@ -79,9 +79,11 @@ type Record struct {
 	AcceptIntent       [32]byte
 	ReleasedByOperator bool
 	SettledHeight      int64
-	// VoidedHeight is the QWID height at which the delivery was first read
-	// voided (0: not voided). A rewind can undo the void until it is final
-	// (qwid.VoidFinal); any other reading clears it (R2-SALE-02).
+	// VoidedHeight is the height of the QWID block that voided the delivery,
+	// as the node last reported it (RPC VOID; 0: never read voided). A rewind
+	// can undo the void until it is final (qwid.VoidFinal); the field stays
+	// when it does, so a settlement that follows is confirmed only as deep as
+	// the void would have to be (R2-SALE-02).
 	VoidedHeight int64
 	// ConfirmSince is the bot's clock (Unix seconds) when the primary first
 	// reported this store's confirm() mined, or when the witness first read

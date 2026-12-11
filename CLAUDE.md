@@ -635,7 +635,15 @@ can still hold every slot. RPC `BHAT` (no wallet, in `ConnectionsWithoutVerifica
 gap G2, the saleBot's final-node cross-check): payload the height as 8 bytes
 little-endian (`common.GetByteInt64`), reply the 32-byte hash of the block this
 node stores at that height, or a text - always longer than 32 bytes - when none
-is stored, the read fails or the payload is not 8 bytes. RPC `MINE` starts
+is stored, the read fails or the payload is not 8 bytes. RPC `VOID` (no wallet,
+in `ConnectionsWithoutVerification`; R2-SALE-02, the saleBot's void depth and
+`saleBot void-status`): payload a 32-byte transaction hash, reply `CX` alone when
+the node holds no void record for it, `CX` and the 9-byte `common.VoidedRecord`
+(the height of the block that cancelled or expired it, 8 bytes little-endian,
+then the reason) when it does, or a text starting `VOID:` - always longer than
+a record reply - for a payload that is not 32 bytes or a failed read, which the
+bot takes as no answer; it reads the `CX` record alone, under no block or state
+mutex. Node and saleBot upgrade together. RPC `MINE` starts
 nothing (HOSTSUPPLY-03: `cmd/mining` starts the nonce service at start-up, and a
 second start bound the nonce ports again and panicked the node): it dials the
 nonce peer it is given (4 bytes, not all zero) and answers `mining runs from

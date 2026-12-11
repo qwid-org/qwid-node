@@ -11,7 +11,8 @@
 // The QWID wallet password is read from the terminal without echo.
 //
 // Offline store commands (admin.go): saleBot release, park-restored,
-// ack-hot-tx and hot-checked, each with -store FILE.
+// ack-hot-tx and hot-checked, each with -store FILE. saleBot void-status
+// -hash H [-node IP] (voidstatus.go) reads a delivery's void from the node.
 package main
 
 import (
@@ -45,6 +46,17 @@ func main() {
 	if isAdminCommand(os.Args[1:]) {
 		if err := runAdmin(os.Args[1:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "saleBot:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "void-status" {
+		connect := func(node string) voidReader {
+			go clientrpc.ConnectRPC(node)
+			return qwid.NewRPCClient(nil)
+		}
+		if err := runVoidStatus(os.Args[2:], os.Stdout, connect); err != nil {
+			fmt.Fprintln(os.Stderr, "saleBot void-status:", err)
 			os.Exit(1)
 		}
 		return

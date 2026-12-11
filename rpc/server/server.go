@@ -580,6 +580,8 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleHELO(byt, reply)
 	case "BHAT":
 		handleBHAT(byt, reply)
+	case "VOID":
+		handleVOID(byt, reply)
 	case "VALS":
 		handleVALS(byt, reply)
 	default:
@@ -683,6 +685,34 @@ func handleBHAT(line []byte, reply *[]byte) {
 		*reply = []byte(fmt.Sprintf("BHAT: the block hash stored at height %d has %d bytes", h, len(hash)))
 	default:
 		*reply = append([]byte(nil), hash...)
+	}
+}
+
+// handleVOID answers the void record of a transaction (payload: its 32-byte
+// hash): "CX" followed by the 9 bytes common.VoidedRecord stored - the height
+// of the block that voided it, 8 bytes little-endian, then the reason - or
+// "CX" alone when none is stored, or a text starting "VOID:" for a malformed
+// request or a failed read. The saleBot counts a cancellation's depth from
+// that block (R2-SALE-02).
+func handleVOID(line []byte, reply *[]byte) {
+	if len(line) != common.HashLength {
+		*reply = []byte("VOID: needs a 32-byte transaction hash")
+		return
+	}
+	if database.MainDB == nil {
+		*reply = []byte("VOID: the node has no block database open")
+		return
+	}
+	record, found, err := database.MainDB.GetOptional(append(common.VoidedTxDBPrefix[:], line...))
+	switch {
+	case err != nil:
+		*reply = []byte(fmt.Sprintf("VOID: cannot read the void record: %v", err))
+	case !found:
+		*reply = []byte("CX")
+	case len(record) != 9:
+		*reply = []byte(fmt.Sprintf("VOID: the void record has %d bytes", len(record)))
+	default:
+		*reply = append([]byte("CX"), record...)
 	}
 }
 

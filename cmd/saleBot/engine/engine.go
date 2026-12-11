@@ -604,12 +604,9 @@ func (e *Engine) signed() error {
 		}
 		h := hex.EncodeToString(r.QwidTxHash[:])
 		if loc != qwid.LocVoided && r.VoidedHeight != 0 {
-			// A rewind undid the void (R2-SALE-02).
-			r.VoidedHeight = 0
-			if err := e.put(r); err != nil {
-				return err
-			}
-			e.al.Alert(fmt.Sprintf("purchase %d: delivery %s is %s again after reading voided; carrying on", r.ID, h, loc))
+			// A rewind undid the void (R2-SALE-02). VoidedHeight stays: its
+			// settlement is confirmed only as deep as the void had to be.
+			e.alertOnce(fmt.Sprintf("unvoided:%d:%d", r.ID, r.VoidedHeight), fmt.Sprintf("purchase %d: delivery %s is %s again after reading voided in QWID block %d; carrying on - it settles unless cancelled again before it matures", r.ID, h, loc, r.VoidedHeight))
 		}
 		if loc == qwid.LocPending || loc == qwid.LocUnknown || loc == qwid.LocSettled {
 			stamped, err := e.stamp(r.QwidTxBytes)
@@ -678,11 +675,32 @@ func (e *Engine) signed() error {
 				continue
 			}
 			// height was read above, for the escrow-delay check.
+			if r.VoidedHeight != 0 {
+				// The pass's height can lie below the fork that undid the
+				// void: count from the tip as it is after this DETS read
+				// (R2-SALE-02 review F5).
+				if height, err = e.q.Height(); err != nil {
+					errs = append(errs, fmt.Errorf("height: %w", err))
+					continue
+				}
+			}
 			r.State, r.SettledHeight = store.StateSettled, height
 			if err := e.put(r); err != nil {
 				return err
 			}
 		case qwid.LocVoided:
+			// The depth counts from the block that voided it, as the node
+			// holds it now: a void undone and redone higher up while the bot
+			// was not looking starts again (R2-SALE-02 review F2, F3).
+			c, voided, err := e.q.VoidHeight(r.QwidTxHash)
+			if err == nil && !voided {
+				err = errors.New("DETS reads it voided, VOID finds no void record")
+			}
+			if err != nil {
+				e.alertOnce(fmt.Sprintf("void-block:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s reads voided but the node does not say in which block (%v); not halting - upgrade the node if it does not know VOID", r.ID, h, err))
+				errs = append(errs, fmt.Errorf("purchase %d void block: %w", r.ID, err))
+				continue
+			}
 			if !haveHeight {
 				if height, err = e.q.Height(); err != nil {
 					errs = append(errs, fmt.Errorf("height: %w", err))
@@ -690,21 +708,21 @@ func (e *Engine) signed() error {
 				}
 				haveHeight = true
 			}
-			if r.VoidedHeight == 0 {
-				r.VoidedHeight = height
+			if r.VoidedHeight != c {
+				r.VoidedHeight = c
 				if err := e.put(r); err != nil {
 					return err
 				}
-				e.al.Alert(fmt.Sprintf("purchase %d: delivery %s reads voided at QWID height %d; a rewind can still undo it, halting at height %d if it stays voided - do not refund yet", r.ID, h, height, height+common.MaxForkRewindDepth+1))
 			}
-			if !qwid.VoidFinal(r.VoidedHeight, height) {
+			if !qwid.VoidFinal(c, height) {
+				e.alertOnce(fmt.Sprintf("voided:%d:%d", r.ID, c), fmt.Sprintf("purchase %d: delivery %s reads voided in QWID block %d (tip %d); a rewind can still undo it, halting at height %d if it stays voided - do not refund yet (saleBot void-status)", r.ID, h, c, height, c+common.MaxForkRewindDepth+1))
 				continue
 			}
 			r.State, r.Note = store.StateHalted, "delivery voided (cancelled or expired)"
 			if err := e.put(r); err != nil {
 				return err
 			}
-			e.al.Alert(fmt.Sprintf("purchase %d: delivery %s was voided (first read at QWID height %d, now %d); halted, needs a human (no new delivery is signed)", r.ID, h, r.VoidedHeight, height))
+			e.al.Alert(fmt.Sprintf("purchase %d: delivery %s was voided in QWID block %d (tip %d); halted, needs a human (no new delivery is signed)", r.ID, h, c, height))
 		default:
 			e.alertOnce(fmt.Sprintf("loc:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s in unexpected state %s; waiting", r.ID, h, loc))
 		}
@@ -773,7 +791,14 @@ func (e *Engine) settled() error {
 			e.alertOnce(fmt.Sprintf("status:%d", r.ID), fmt.Sprintf("purchase %d: delivered but contract status %d; cannot confirm", r.ID, st))
 			continue
 		}
-		if height < r.SettledHeight+e.cfg.SettleConfirmations {
+		depth := e.cfg.SettleConfirmations
+		if r.VoidedHeight != 0 {
+			// It read voided before: a rewind back to the cancellation's
+			// branch voids it again, so it is confirmed only as deep as a
+			// void would be final (R2-SALE-02 review F5).
+			depth = max(depth, common.MaxForkRewindDepth+1)
+		}
+		if height < r.SettledHeight+depth {
 			continue
 		}
 		loc, err := e.q.Location(r.QwidTxHash)

@@ -69,13 +69,31 @@ func SettledNotBefore(loc Location, stamped, height int64) Location {
 	return loc
 }
 
-// VoidFinal reports whether a delivery first read voided at QWID height
-// firstSeen can no longer be restored by a rewind at height: a fork rewind
-// or a start-up rewind removes at most common.MaxForkRewindDepth blocks below
-// the tip, so the block that voided it, at or below firstSeen, stays once the
-// tip is more than that above firstSeen (R2-SALE-02).
-func VoidFinal(firstSeen, height int64) bool {
-	return height > firstSeen+common.MaxForkRewindDepth
+// VoidFinal reports whether the block at voidBlock that voided a delivery
+// (VoidHeight) is out of reach of a rewind at height: one fork rewind or one
+// start-up rewind to a consistent tip removes at most
+// common.MaxForkRewindDepth blocks below the tip (R2-SALE-02). It is no bound
+// on chained fork rewinds or on start-up's fallback below that depth, and it
+// trusts this one node's chain (docs/sale-runbook.md).
+func VoidFinal(voidBlock, height int64) bool {
+	return height > voidBlock+common.MaxForkRewindDepth
+}
+
+// ParseVOID reads the node's VOID reply (rpc/server handleVOID): "CX" alone
+// when no void record is stored, "CX" and the 9-byte record (the voiding
+// block's height, 8 bytes little-endian, then the reason) when one is.
+// Anything else - "Invalid operation" from an older node, a "VOID:" text, a
+// timeout - is an error, never "not voided".
+func ParseVOID(reply []byte) (height int64, voided bool, err error) {
+	switch {
+	case string(reply) == "CX":
+		return 0, false, nil
+	case len(reply) == 11 && string(reply[:2]) == "CX":
+		if h := common.GetInt64FromByte(reply[2:10]); h > 0 {
+			return h, true, nil
+		}
+	}
+	return 0, false, fmt.Errorf("unexpected VOID reply %.60q (a node older than this bot does not answer VOID)", reply)
 }
 
 // ParseDETSLocation reads the node's DETS reply for a 32-byte hash:
@@ -324,6 +342,10 @@ type Client interface {
 	// at most 50.
 	SentHistory(a common.Address) (count int64, recent [][32]byte, err error)
 	Location(hash [32]byte) (Location, error)
+	// VoidHeight returns the height of the block that voided hash, as the
+	// node holds it now (RPC VOID), and false when it holds no void record.
+	// An error - an older node, a read fault - is no answer.
+	VoidHeight(hash [32]byte) (height int64, voided bool, err error)
 	Broadcast(txBytes []byte) error
 	PendingFrom(common.Address) ([]PendingTx, error)
 	// IsToken says whether a is a registered DEX token (RPC LTKN ‖ a). An
@@ -469,6 +491,14 @@ func (c *RPCClient) Location(hash [32]byte) (Location, error) {
 		return LocUnknown, fmt.Errorf("DETS: %w", err)
 	}
 	return ParseDETSLocation(reply)
+}
+
+func (c *RPCClient) VoidHeight(hash [32]byte) (int64, bool, error) {
+	reply, err := c.request(append([]byte("VOID"), hash[:]...))
+	if err != nil {
+		return 0, false, fmt.Errorf("VOID: %w", err)
+	}
+	return ParseVOID(reply)
 }
 
 // Broadcast submits signed transaction bytes (from BuildDelivery) unchanged.
