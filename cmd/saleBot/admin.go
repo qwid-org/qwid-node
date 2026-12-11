@@ -118,6 +118,7 @@ func runAdmin(args []string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "hot-account history verified up to %d sent transactions\n", *count)
 	case "ack-breaker":
+		trips := st.BreakerTrips()
 		ids, err := st.AckBreaker()
 		if err != nil {
 			return err
@@ -126,7 +127,7 @@ func runAdmin(args []string, out io.Writer) error {
 			fmt.Fprintln(out, "the circuit breaker is not tripped")
 			break
 		}
-		fmt.Fprintf(out, "circuit breaker acknowledged for purchase(s) %v: the bot accepts and delivers again\n", ids)
+		fmt.Fprintf(out, "circuit breaker acknowledged for purchase(s) %v (%s): the bot accepts and delivers again; only the causes named are acknowledged\n", ids, store.FormatTrips(trips))
 	}
 	return nil
 }

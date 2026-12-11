@@ -187,12 +187,12 @@ func TestAdminAckBreaker(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []uint64{4, 2} {
-		if _, err := st.TripBreaker(id); err != nil {
+		if _, err := st.TripBreaker(id, store.CauseUnconfirmed); err != nil {
 			t.Fatal(err)
 		}
 	}
 	out.Reset()
-	if err := runAdmin([]string{"ack-breaker", "-store", p}, &out); err != nil || !strings.Contains(out.String(), "purchase(s) [2 4]") {
+	if err := runAdmin([]string{"ack-breaker", "-store", p}, &out); err != nil || !strings.Contains(out.String(), "purchase(s) [2 4] (2: unconfirmed at day 22; 4: unconfirmed at day 22)") {
 		t.Fatalf("ack-breaker: %v %q", err, out.String())
 	}
 	if st, err = store.Open(p); err != nil || len(st.BreakerTripped()) != 0 {

@@ -368,7 +368,7 @@ func TestUndeliveredAlertWithGateClosed(t *testing.T) {
 		t.Fatalf("%+v", h.rec(1))
 	}
 	delete(h.chain.finStatus, 1)
-	if _, err := h.st.TripBreaker(99); err != nil {
+	if _, err := h.st.TripBreaker(99, store.CauseUnconfirmed); err != nil {
 		t.Fatal(err)
 	}
 	created := h.rec(1).CreatedAt
@@ -381,5 +381,114 @@ func TestUndeliveredAlertWithGateClosed(t *testing.T) {
 	_ = h.e.Step()
 	if h.al.count("purchase 1: accepted on Ethereum but past its delivery deadline") != 1 || h.b.calls != 0 {
 		t.Errorf("gate closed: builds %d, alerts %q", h.b.calls, h.al.msgs)
+	}
+}
+
+// Bot review R3-A: a delivery read settled for the first time is judged by
+// the node's credit record (CRED), as the attesters judge it: credited before
+// the settlement deadline is in time whatever the bot's clock, at or after it
+// is late whatever the clock; only without a credit (none, or no answer) does
+// the clock decide.
+func TestLateSettleCreditDecides(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		credit  *int64 // SettledTime relative to the deadline; nil: no credit
+		credErr bool
+		clock   int64  // relative to the deadline
+		want    string // "" no trip
+	}{
+		{"credited a second before, read late", ptr(-1), false, 600, ""},
+		{"credited at the deadline", ptr(0), false, 600, "credited on QWID at"},
+		{"credited after, read by a slow clock before", ptr(60), false, -600, "credited on QWID at"},
+		{"no credit, read late", nil, false, 600, "the node holds no credit for it (CRED): unless its credit is earlier"},
+		{"no credit, read at the deadline second", nil, false, 0, "the node holds no credit for it (CRED)"},
+		{"CRED fails, read late", nil, true, 600, "the node did not answer for its credit (CRED: timeout): unless its credit is earlier"},
+		{"no credit, read before", nil, false, -600, ""},
+		{"CRED fails, read before", nil, true, -1, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			r := settleOne(t, h, 1)
+			deadline := r.CreatedAt + int64(RefundTimeout/time.Second)
+			if c.credit != nil {
+				h.q.credit = map[[32]byte]qwid.Credit{r.QwidTxHash: {Settled: 777, SettledTime: deadline + *c.credit}}
+			}
+			if c.credErr {
+				h.q.creditErr = errors.New("CRED: timeout")
+			}
+			h.q.loc[r.QwidTxHash] = qwid.LocSettled
+			h.q.height = 50 + qwid.EscrowDelayBlocks
+			h.chain.now = deadline + c.clock
+			_ = h.e.Step()
+			if h.rec(1).State != store.StateSettled {
+				t.Fatalf("state %s", h.rec(1).State)
+			}
+			tripped := h.st.BreakerTrips()
+			if c.want == "" {
+				if len(tripped) != 0 || h.al.count("a loss") != 0 {
+					t.Fatalf("tripped %v, alerts %q", tripped, h.al.msgs)
+				}
+				return
+			}
+			want := []store.Trip{{ID: 1, Causes: []string{store.CauseLateSettle}}}
+			if !slices.Equal(h.st.BreakerTripped(), []uint64{1}) || tripped[0].Causes[0] != store.CauseLateSettle || len(tripped[0].Causes) != 1 {
+				t.Fatalf("tripped %v, want %v", tripped, want)
+			}
+			if h.al.count(c.want) != 1 || h.al.count("the bridge will not recognize it and the buyer can refund on day 22 and keep the QWD - a loss; circuit breaker tripped") != 1 {
+				t.Fatalf("want %q: %q", c.want, h.al.msgs)
+			}
+			if c.credit != nil && h.al.count(fmt.Sprintf("at %s (block 777), after the settlement deadline", time.Unix(deadline+*c.credit, 0).UTC().Format(time.RFC3339))) != 1 {
+				t.Fatalf("credit time not named: %q", h.al.msgs)
+			}
+			_ = h.e.Step() // the breaker alert comes at the start of a pass
+			if h.al.count("circuit breaker tripped by purchase(s) [1] (1: settled late)") != 1 {
+				t.Fatalf("breaker alert does not name the cause: %q", h.al.msgs)
+			}
+		})
+	}
+}
+
+func ptr(v int64) *int64 { return &v }
+
+// Bot review R3-A: acknowledging a late-settle trip early (to resume sales)
+// does not disarm the purchase's day 22: still unconfirmed then, it trips
+// again for that cause, and once that is acknowledged it stays acknowledged.
+func TestLateSettleAckKeepsDay22(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.CheckConfirmation = func(store.Record) error { return errStatic("execution reverted: DeliveryUnproven") }
+	h.reopen()
+	r := settleOne(t, h, 1)
+	h.q.loc[r.QwidTxHash] = qwid.LocSettled
+	h.q.height = 50 + qwid.EscrowDelayBlocks
+	h.chain.now = r.CreatedAt + int64(RefundTimeout/time.Second) + 600 // no credit: the clock decides
+	_ = h.e.Step()
+	if trips := h.st.BreakerTrips(); len(trips) != 1 || !slices.Equal(trips[0].Causes, []string{store.CauseLateSettle}) {
+		t.Fatalf("late settlement: trips %v", trips)
+	}
+	if ids, err := h.st.AckBreaker(); err != nil || !slices.Equal(ids, []uint64{1}) {
+		t.Fatalf("AckBreaker = %v %v", ids, err)
+	}
+	h.reopen()
+	_ = h.e.Step()
+	if ids := h.st.BreakerTripped(); len(ids) != 0 {
+		t.Fatalf("acknowledged late settlement tripped again before day 22: %v", ids)
+	}
+	h.chain.now = r.CreatedAt + int64(ConfirmDeadline/time.Second) + 60
+	_ = h.e.Step()
+	if trips := h.st.BreakerTrips(); len(trips) != 1 || !slices.Equal(trips[0].Causes, []string{store.CauseUnconfirmed}) {
+		t.Fatalf("unconfirmed at day 22 after the early ack: trips %v, want 1 (unconfirmed at day 22)", trips)
+	}
+	if h.al.count("circuit breaker tripped by purchase(s) [1] (1: unconfirmed at day 22)") != 1 {
+		t.Fatalf("day-22 breaker alert: %q", h.al.msgs)
+	}
+	if _, err := h.st.AckBreaker(); err != nil {
+		t.Fatal(err)
+	}
+	h.reopen()
+	_ = h.e.Step()
+	h.chain.now += 3600
+	_ = h.e.Step()
+	if ids := h.st.BreakerTripped(); len(ids) != 0 {
+		t.Fatalf("acknowledged day-22 trip came back: %v", ids)
 	}
 }

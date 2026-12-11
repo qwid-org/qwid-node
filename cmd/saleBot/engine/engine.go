@@ -349,9 +349,13 @@ func (e *Engine) seen() error {
 		switch st {
 		case eth.StatusPending:
 		case eth.StatusRefunded:
-			r.State, r.Note = store.StateRejected, "refunded on Ethereum before acceptance"
-			if err := e.put(r); err != nil {
-				return err
+			// Rejected only once the witness's finalized block reads it
+			// refunded too, and alerted (bot review R3-B, as R2-C).
+			if err := e.rejectRefunded(r, "refunded on Ethereum before acceptance"); err != nil {
+				if IsFatal(err) {
+					return err
+				}
+				errs = append(errs, err)
 			}
 			continue
 		case eth.StatusAccepted:
@@ -758,16 +762,10 @@ func (e *Engine) signed() error {
 				errs = append(errs, fmt.Errorf("purchase %d re-broadcast %s: %w", r.ID, h, err))
 			}
 		case qwid.LocSettled:
-			if wasHeld == "" && e.cfg.Clock().Unix() >= r.CreatedAt+int64(RefundTimeout/time.Second) {
-				// First read settled at or after the settlement deadline
-				// (bot review R2-A): the bridge recognizes no credit from
-				// then on, so unless it settled earlier while the bot was
-				// not looking, the buyer refunds from day 22 and keeps
-				// the QWD. Trip now, not at day 22.
-				if err := e.trip(r.ID); err != nil {
+			if wasHeld == "" {
+				if err := e.lateSettled(r, h); err != nil {
 					return err
 				}
-				e.alertOnce(fmt.Sprintf("late-settled:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s first read settled on QWID after the settlement deadline (creation + %d days): unless its credit is earlier (saleBot attest -dry-run shows it), the bridge will not recognize it and the buyer can refund on day %d and keep the QWD - a loss; circuit breaker tripped (runbook)", r.ID, h, RefundTimeout/(24*time.Hour), ConfirmDeadline/(24*time.Hour)))
 			}
 			if st == eth.StatusRefunded {
 				if final, err := e.refundFinal(r.ID); err != nil || !final {
@@ -783,7 +781,7 @@ func (e *Engine) signed() error {
 				if err := e.put(r); err != nil {
 					return err
 				}
-				if err := e.trip(r.ID); err != nil { // the QWD delivered, the payment refunded (R2-D)
+				if err := e.trip(r.ID, store.CauseRefunded); err != nil { // the QWD delivered, the payment refunded (R2-D)
 					return err
 				}
 				e.al.Alert(fmt.Sprintf("purchase %d: delivery %s settled but the purchase was refunded on Ethereum; halted", r.ID, h))
@@ -962,23 +960,62 @@ func (e *Engine) breaker() error {
 			if clock < r.CreatedAt+int64(ConfirmDeadline/time.Second) {
 				continue
 			}
-			if err := e.trip(r.ID); err != nil {
+			if err := e.trip(r.ID, store.CauseUnconfirmed); err != nil {
 				return err
 			}
 		}
 	}
-	if ids := e.st.BreakerTripped(); len(ids) > 0 {
-		e.alertOnce(fmt.Sprintf("breaker:%v", ids), fmt.Sprintf("circuit breaker tripped by purchase(s) %v: the QWD possibly delivered for a purchase that will not be confirmed (still unconfirmed at creation + %d days, settled after the settlement deadline, or refunded after its delivery settled); not accepting purchases, not building deliveries until an operator runs saleBot ack-breaker (runbook)", ids, ConfirmDeadline/(24*time.Hour)))
+	if trips := e.st.BreakerTrips(); len(trips) > 0 {
+		var ids []uint64
+		for _, t := range trips {
+			ids = append(ids, t.ID)
+		}
+		causes := store.FormatTrips(trips)
+		e.alertOnce("breaker:"+causes, fmt.Sprintf("circuit breaker tripped by purchase(s) %v (%s): the QWD possibly delivered for a purchase that will not be confirmed; not accepting purchases, not building deliveries until an operator runs saleBot ack-breaker (runbook)", ids, causes))
 	}
 	return nil
 }
 
-// trip trips the circuit breaker for purchase id (store.TripBreaker: once;
-// an acknowledged purchase never again). A failed write is fatal.
-func (e *Engine) trip(id uint64) error {
-	if _, err := e.st.TripBreaker(id); err != nil {
+// trip trips the circuit breaker for purchase id and cause
+// (store.TripBreaker: once per cause; an acknowledged cause never again). A
+// failed write is fatal.
+func (e *Engine) trip(id uint64, cause string) error {
+	if _, err := e.st.TripBreaker(id, cause); err != nil {
 		return fmt.Errorf("%w: purchase %d: circuit breaker: %v", errStore, id, err)
 	}
+	return nil
+}
+
+// lateSettled judges a delivery read settled for the first time (bot review
+// R2-A, R3-A). The node's own credit record decides, by the attesters' rule
+// (attestRefusal): credited before createdAt + RefundTimeout, the bridge
+// recognizes it - nothing trips, and a "signed but not settled" alert gets its
+// correction; credited at or after it, the buyer can refund from day 22 and
+// keep the QWD. Only when CRED answers no credit, no answer or a fault does
+// the bot's clock stand in for the credit time, conservatively: at or after
+// the deadline it trips too. A failed trip write is fatal.
+func (e *Engine) lateSettled(r store.Record, h string) error {
+	deadline := r.CreatedAt + int64(RefundTimeout/time.Second)
+	var what string
+	c, ok, err := e.q.Credit(r.QwidTxHash)
+	switch {
+	case err == nil && ok && c.SettledTime < deadline:
+		return nil
+	case err == nil && ok:
+		what = fmt.Sprintf("credited on QWID at %s (block %d), after the settlement deadline (creation + %d days):", time.Unix(c.SettledTime, 0).UTC().Format(time.RFC3339), c.Settled, RefundTimeout/(24*time.Hour))
+	case e.cfg.Clock().Unix() < deadline:
+		return nil
+	default:
+		node := "holds no credit for it (CRED)"
+		if err != nil {
+			node = fmt.Sprintf("did not answer for its credit (%v)", err)
+		}
+		what = fmt.Sprintf("first read settled on QWID after the settlement deadline (creation + %d days) and the node %s: unless its credit is earlier,", RefundTimeout/(24*time.Hour), node)
+	}
+	if err := e.trip(r.ID, store.CauseLateSettle); err != nil {
+		return err
+	}
+	e.alertOnce(fmt.Sprintf("late-settled:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s %s the bridge will not recognize it and the buyer can refund on day %d and keep the QWD - a loss; circuit breaker tripped (runbook)", r.ID, h, what, ConfirmDeadline/(24*time.Hour)))
 	return nil
 }
 
@@ -1075,7 +1112,7 @@ func (e *Engine) settled() error {
 			if err := e.put(r); err != nil {
 				return err
 			}
-			if err := e.trip(r.ID); err != nil { // the QWD delivered, the payment refunded (R2-D)
+			if err := e.trip(r.ID, store.CauseRefunded); err != nil { // the QWD delivered, the payment refunded (R2-D)
 				return err
 			}
 			e.al.Alert(fmt.Sprintf("purchase %d: %s; QWID transaction %x", r.ID, r.Note, r.QwidTxHash))

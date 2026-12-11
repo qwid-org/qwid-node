@@ -381,6 +381,10 @@ type Client interface {
 	// node holds it now (RPC VOID), and false when it holds no void record.
 	// An error - an older node, a read fault - is no answer.
 	VoidHeight(hash [32]byte) (height int64, voided bool, err error)
+	// Credit reads the node's settled escrow credit for hash (RPC CRED) and
+	// false when it holds none. An error - an older node, a read fault - is
+	// no answer.
+	Credit(hash [32]byte) (Credit, bool, error)
 	Broadcast(txBytes []byte) error
 	PendingFrom(common.Address) ([]PendingTx, error)
 	// IsToken says whether a is a registered DEX token (RPC LTKN ‖ a). An

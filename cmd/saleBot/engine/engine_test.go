@@ -140,6 +140,19 @@ type fakeQwid struct {
 	voidErr  error
 	voidLeft map[[32]byte]int64
 	onVoid   func()
+
+	// credit: a delivery's settled credit as CRED answers it; none by
+	// default. creditErr fails every CRED read.
+	credit    map[[32]byte]qwid.Credit
+	creditErr error
+}
+
+func (q *fakeQwid) Credit(h [32]byte) (qwid.Credit, bool, error) {
+	if q.creditErr != nil {
+		return qwid.Credit{}, false, q.creditErr
+	}
+	c, ok := q.credit[h]
+	return c, ok, nil
 }
 
 func (q *fakeQwid) VoidHeight(h [32]byte) (int64, bool, error) {
