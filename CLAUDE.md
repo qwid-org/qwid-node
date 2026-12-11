@@ -54,10 +54,12 @@ go run ./cmd/genesisTool tag -genesis genesis.json     # "chain tag:" and this b
 # QWD sale: delivery bot (docs/sale-runbook.md) and the Ethereum contract (ethereum/sale/README.md)
 # -eth-witness-rpc: an independent second Ethereum RPC (the bot refuses to start without it or with the same URL);
 # -deployment: the approved campaign JSON (eth.Deployment: pinned runtime code hashes and addresses, the Ethereum
-# genesis hash, DeliveryBudgetSeconds in 1..86399; cmd/saleBot/eth/deployment.go)
+# genesis hash, DeliveryBudgetSeconds from eth.BudgetFloorSeconds (9,915; plus ProvingAndRelaySeconds in light-client mode) to 86399; cmd/saleBot/eth/deployment.go)
 go run ./cmd/saleBot -eth-rpc <url> -eth-witness-rpc <independent-url> -deployment <approved-manifest.json> -contract 0x<QwidSale> -confirmer-key <file> -store <file> -start-block <n>
 # attested mode: an attester's approval of one delivery, checked on the attester's OWN node (docs/sale-runbook.md, "Attester procedure")
 go run ./cmd/saleBot attest -eth-rpc <url> -deployment <attested-manifest.json> -contract 0x<QwidSale> -attester-key <file> -id <n> -tx <hash> [-node <ip>]
+# circuit breaker: a delivered purchase still unconfirmed at day 22 stops accept and new deliveries until acknowledged, bot stopped (docs/sale-runbook.md, "Circuit breaker")
+go run ./cmd/saleBot ack-breaker -store <file>
 (cd ethereum/sale && forge build && forge test)
 
 # Offline checks of a node's database (read-only; scanChain/checkSupply tolerate a running node)
