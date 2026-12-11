@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-QWID-Node is a quantum-resistant blockchain node built with Go 1.26.11. It features post-quantum cryptography (by default Falcon-padded-512 and MAYO-2; a chain vote can replace either), proof-of-synergy consensus, EVM smart contracts, staking, DEX, and voting systems.
+QWID-Node is a quantum-resistant blockchain node built with Go 1.26.12. It features post-quantum cryptography (by default Falcon-padded-512 and MAYO-2; a chain vote can replace either), proof-of-synergy consensus, EVM smart contracts, staking, DEX, and voting systems.
 
 ## Build & Run Commands
 
