@@ -176,7 +176,7 @@
 <div class="enc-item"><span class="enc-dot enc-dot--cyan"></span><span>Falcon‑512 — NIST L1 · faster · sig &lt;752 B</span></div>
 <div class="enc-item"><span class="enc-dot enc-dot--blue"></span><span>MAYO‑2 — multivariate · NIST L1 · sig 186 B</span></div>
 <div class="enc-item"><span class="enc-dot enc-dot--dim"></span><span>+ pubkey — included only on first TX (registration)</span></div>
-<div class="enc-item enc-item--full"><span class="enc-sig">✓ User chooses the scheme per transaction</span></div>
+<div class="enc-item enc-item--full"><span class="enc-sig">✓ Automatic signing scheme selection</span></div>
 </div>
 </div>
 </div>
@@ -196,7 +196,7 @@
 <polyline points="9 12 11 14 15 10"></polyline>
 </svg>
 <h3>Cutting-Edge PQC Security</h3>
-<p>Two post-quantum schemes from <strong>different mathematical families</strong>: <strong>Falcon-512</strong> (lattice-based, NIST security level 1, sig &lt;752 B) and <strong>MAYO-2</strong> (multivariate, NIST security level 1, sig 186 B). Users choose which scheme signs each transaction — and a break in one family leaves the other standing.</p>
+<p>Two post-quantum schemes from <strong>different mathematical families</strong>: <strong>Falcon-512</strong> (lattice-based, NIST security level 1, sig &lt;752 B) and <strong>MAYO-2</strong> (multivariate, NIST security level 1, sig 186 B). Wallets use the primary scheme to sign transactions and switch to the backup scheme if the network pauses the primary.</p>
 </div>
 <!-- 2 Consensus -->
 <div class="feature-card">
@@ -223,7 +223,7 @@
 <polyline points="15 13 17 15 15 17"></polyline>
 </svg>
 <h3>EVM Smart Contracts</h3>
-<p>Full Ethereum EVM compatibility with 13.7M gas per block. Existing Solidity contracts can migrate to QWID’s quantum-resistant environment with no code changes.</p>
+<p>QWID supports the Ethereum Virtual Machine (EVM) with a block gas limit of 150 million and a per-transaction limit of 13.7 million. Existing Solidity contracts can migrate to QWID’s quantum-resistant environment with no code changes.</p>
 </div>
 <!-- 4 Scalability -->
 <div class="feature-card">
@@ -282,6 +282,34 @@
 </svg>
 <h3>Deflationary &amp; Scarce</h3>
 <p>Fixed maximum supply of 2,300,000,000 QWD. Block rewards decrease continuously as coins are mined — no fixed halving schedule, just natural perpetual deflation baked into the protocol.</p>
+</div>
+<div class="feature-card">
+<svg aria-hidden="true" class="feature-icon" fill="none" stroke="var(--cyan)" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" viewBox="0 0 24 24">
+<path d="M4 5h12v14H4z M7 9h6 M7 12h3"></path><circle cx="17" cy="16" r="5"></circle><path d="m14.8 16 1.5 1.5 3-3"></path>
+</svg>
+<h3>Block Attestation</h3>
+<p>Operators of eligible delegated accounts can participate without producing blocks by signing an attestation tied to the latest block. When a producer includes a qualifying attestation, the attesting account earns a share of the reward based on its matured stake.</p>
+</div>
+<div class="feature-card">
+<svg aria-hidden="true" class="feature-icon" fill="none" stroke="var(--cyan)" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" viewBox="0 0 24 24">
+<rect x="4" y="10" width="16" height="11" rx="2"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3 M8 16h8"></path><circle cx="12" cy="16" r="1.5"></circle>
+</svg>
+<h3>Stake Locking</h3>
+<p>A staking deposit can include a lock with a set release rate. Each block unlocks another portion of the QWD. The released amount stays staked until the owner withdraws it.</p>
+</div>
+<div class="feature-card">
+<svg aria-hidden="true" class="feature-icon" fill="none" stroke="var(--cyan)" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" viewBox="0 0 24 24">
+<path d="M6 3h12 M6 21h12 M8 3v3c0 3 2 4 4 6-2 2-4 3-4 6v3 M16 3v3c0 3-2 4-4 6 2 2 4 3 4 6v3 M9 18h6"></path>
+</svg>
+<h3>Escrow Accounts</h3>
+<p>Set a delay in blocks for outgoing payments. During that window, the account owner can review a pending payment and cancel it before the funds move.</p>
+</div>
+<div class="feature-card">
+<svg aria-hidden="true" class="feature-icon" fill="none" stroke="var(--cyan)" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" viewBox="0 0 24 24">
+<circle cx="5" cy="6" r="2"></circle><circle cx="12" cy="4" r="2"></circle><circle cx="19" cy="6" r="2"></circle><path d="M5 8v3l7 3 7-3V8 M12 6v8"></path><rect x="8" y="14" width="8" height="7" rx="1.5"></rect><path d="m10 17 1.5 1.5 2.5-3"></path>
+</svg>
+<h3>Multisig Accounts</h3>
+<p>Choose the signers and how many approvals a payment needs. For example, a shared treasury can require two of three designated signers to approve an outgoing transaction.</p>
 </div>
 </div>
 </div>
@@ -544,7 +572,7 @@
 <div aria-label="Development roadmap" class="timeline reveal seen">
 <article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 0</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>Research &amp; foundations</h3><p>Survey of the NIST post-quantum signature candidates. Selection of Falcon-512 (lattice) and MAYO-2 (multivariate) as two schemes from independent mathematical families. Architecture design for optional in-transaction pubkey registration to address PQC key-size constraints.</p><a class="source-link" href="https://github.com/qwid-org/qwid-node/blob/main/common/types.go" rel="noopener" style="text-decoration:none" target="_blank">Source ↗</a></div></article>
 <article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 1</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>Core protocol</h3><p>Implementation of the single-chain architecture with optional in-transaction pubkey registration. Proof-of-Synergy consensus engine. RocksDB-based state management with prefixed key schema. P2P networking layer with custom TCP/IP stack.</p><a class="source-link" href="https://github.com/qwid-org/qwid-node/tree/main/blocks" rel="noopener" style="text-decoration:none" target="_blank">Source ↗</a></div></article>
-<article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 2</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>EVM &amp; smart contracts</h3><p>Integration of the Ethereum Virtual Machine. EVM compatibility layer enabling Solidity contract deployment. Gas metering at 13.7M gas per block. Contract state persistence via RocksDB state trie.</p><a class="source-link" href="https://github.com/qwid-org/qwid-node/tree/main/core/evm" rel="noopener" style="text-decoration:none" target="_blank">Source ↗</a></div></article>
+<article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 2</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>EVM &amp; smart contracts</h3><p>Integration of the Ethereum Virtual Machine. EVM compatibility layer enabling Solidity contract deployment. Block gas limit of 150 million. Contract state persistence via RocksDB state trie.</p><a class="source-link" href="https://github.com/qwid-org/qwid-node/tree/main/core/evm" rel="noopener" style="text-decoration:none" target="_blank">Source ↗</a></div></article>
 <article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 3</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>DeFi primitives</h3><p>Protocol-level DEX with constant-product AMM. PRICE Oracle providing decentralized USD price rates. RAND Oracle for verifiable on-chain randomness. Staking system with 256 delegated accounts and 128 active validators.</p><a class="source-link" href="https://explorer.qwid.org" rel="noopener" style="text-decoration:none" target="_blank">Live ↗</a></div></article>
 <article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 4</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>Security &amp; governance</h3><p>On-chain governance voting system enabling cryptographic scheme upgrades without network downtime. Escrow account mechanism for delayed transactions. Multi-signature account support at the protocol level. No-slashing Proof-of-Synergy finalization.</p><a class="source-link" href="https://github.com/qwid-org/qwid-node/tree/main/voting" rel="noopener" style="text-decoration:none" target="_blank">Source ↗</a></div></article>
 <article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 5</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>Tooling &amp; developer experience</h3><p>Web UI wallet, Qt desktop wallet, and open-source blockchain explorer. JSON-RPC interface for wallet-node communication. Public repository released at github.com/qwid-org/qwid-node. WhitePaper v1.0 published.</p><a class="source-link" href="https://github.com/qwid-org/qwid-node/tree/main/cmd" rel="noopener" style="text-decoration:none" target="_blank">Source ↗</a></div></article>
