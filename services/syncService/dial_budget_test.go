@@ -153,4 +153,18 @@ func TestHiDialsPerAdvertiserCapped(t *testing.T) {
 	if n := advertised(212); n == 0 {
 		t.Fatal("a second advertiser's 'hi' started no dial while the first held its share")
 	}
+
+	// The share is the transport IP's: node ids behind one address (each its
+	// own peer handle) share it, as they share the address.
+	connectingPeersMutex.Lock()
+	connectingPeers = map[[6]byte][4]byte{}
+	connectingPeersMutex.Unlock()
+	sameIP := [4]byte{198, 51, 100, 21}
+	for i, h := range [][4]byte{{240, 254, 0x7e, 0x02}, {240, 254, 0x7e, 0x03}} {
+		t.Cleanup(tcpip.AssignHandleForTest(h, staleNodeID(byte(3+i)), sameIP))
+		hi(h, 213, i*common.MaxPeersSharedInHi)
+	}
+	if n := advertised(213); n > share {
+		t.Fatalf("two node ids behind one address started %d discovery dials, want at most %d", n, share)
+	}
 }
