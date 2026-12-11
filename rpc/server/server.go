@@ -166,14 +166,15 @@ func rpcAllowedIPs() map[string]bool {
 func acceptRPC(conn net.Conn, allowed map[string]bool) {
 	remoteIP := extractRemoteIP(conn.RemoteAddr().String())
 	if ip := net.ParseIP(remoteIP); ip == nil || !(ip.IsLoopback() || allowed[ip.String()]) {
-		logger.GetLogger().Printf("RPC connection from %s refused: not loopback and not in RPC_ALLOWED_IPS", conn.RemoteAddr())
+		// HOSTSUPPLY-14: a remote source can cause one line per connection.
+		logger.Limited().Printf("RPC connection from %s refused: not loopback and not in RPC_ALLOWED_IPS", conn.RemoteAddr())
 		conn.Close()
 		return
 	}
 	// NP-H6, HOSTSUPPLY-04: bound concurrent RPC connections.
 	cc := newLimitedCodec(&idleDeadlineConn{Conn: conn, idle: rpcReadIdleTimeout})
 	if !admitRPCConn(cc, time.Now()) {
-		logger.GetLogger().Printf("RPC connection cap (%d) reached; rejecting %s", common.MaxConcurrentRPCConnections, conn.RemoteAddr())
+		logger.Limited().Printf("RPC connection cap (%d) reached; rejecting %s", common.MaxConcurrentRPCConnections, conn.RemoteAddr())
 		conn.Close()
 		return
 	}
@@ -592,7 +593,8 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 }
 
 func handleWALL(line []byte, reply *[]byte) {
-	logger.GetLogger().Println(string(line))
+	// HOSTSUPPLY-14: the size and digest of the request, never its bytes.
+	logger.GetLogger().Printf("WALL request bytes=%d sha256=%x", len(line), sha256.Sum256(line))
 	w := wallet.GetActiveWallet()
 	// NP-C5: return a redacted public projection — never the KdfSalt, the
 	// EncryptedSecretKey, the Iv, or HomePath (the offline-attack material).
