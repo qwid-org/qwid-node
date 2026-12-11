@@ -266,6 +266,34 @@ func TestAttestedDeploymentCheck(t *testing.T) {
 		}
 	}
 
+	// An attester holding one of the sale's roles is refused (review
+	// rev-attested-a L-1): each role moved to an attester, then back.
+	a1 := c.attesters[1].From
+	for _, role := range []struct {
+		name     string
+		set      func(*bind.TransactOpts, ec.Address) (*types.Transaction, error)
+		original ec.Address
+	}{{"confirmer", c.sale.SetConfirmer, c.owner.From}, {"treasury", c.sale.SetTreasury, ec.HexToAddress("0xAe")},
+		{"voucher signer", c.sale.SetVoucherSigner, ec.HexToAddress("0x5160")}} {
+		tx, err := role.set(c.owner, a1)
+		c.mined(t, tx, err)
+		if err := c.d.Check(ctx, c.client, c.sale, c.saleAddr); err == nil || !strings.Contains(err.Error(), "the sale's "+role.name) {
+			t.Errorf("attester as %s: %v", role.name, err)
+		}
+		tx, err = role.set(c.owner, role.original)
+		c.mined(t, tx, err)
+	}
+	tx, err := c.sale.TransferOwnership(c.owner, a1)
+	c.mined(t, tx, err)
+	if err := c.d.Check(ctx, c.client, c.sale, c.saleAddr); err == nil || !strings.Contains(err.Error(), "the sale's pending owner") {
+		t.Errorf("attester as pending owner: %v", err)
+	}
+	tx, err = c.sale.AcceptOwnership(c.attesters[1])
+	c.mined(t, tx, err)
+	if err := c.d.Check(ctx, c.client, c.sale, c.saleAddr); err == nil || !strings.Contains(err.Error(), "the sale's owner") {
+		t.Errorf("attester as owner: %v", err)
+	}
+
 	// Without vouchers the campaign is refused.
 	open := newAttestedCampaign(t, ec.Address{})
 	if err := open.d.Check(ctx, open.client, open.sale, open.saleAddr); err == nil {

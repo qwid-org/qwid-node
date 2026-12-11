@@ -146,7 +146,7 @@ func (d Deployment) Check(ctx context.Context, b Backend, sale *QwidSale, addr e
 		return fmt.Errorf("unapproved bridge")
 	}
 	if d.Mode == ModeAttested {
-		return nil
+		return d.attestersHoldNoRole(opts, sale)
 	}
 	for _, link := range []struct {
 		parent, child ec.Address
@@ -202,6 +202,29 @@ func (d Deployment) attestedPins(ctx context.Context, b Backend) error {
 		}
 		if !bytes.Equal(word, ec.LeftPadBytes(want.Bytes(), 32)) {
 			return fmt.Errorf("unexpected %s", method)
+		}
+	}
+	return nil
+}
+
+// attestersHoldNoRole refuses an attester that is one of the sale's roles -
+// owner, pending owner, confirmer, treasury, voucher signer - so the seller
+// holds at most its one attester key (review rev-attested-a L-1). The deployer
+// is not recorded on chain: Deploy.s.sol refuses it there.
+func (d Deployment) attestersHoldNoRole(opts *bind.CallOpts, sale *QwidSale) error {
+	for _, role := range []struct {
+		name string
+		read func(*bind.CallOpts) (ec.Address, error)
+	}{{"owner", sale.Owner}, {"pending owner", sale.PendingOwner}, {"confirmer", sale.Confirmer},
+		{"treasury", sale.Treasury}, {"voucher signer", sale.VoucherSigner}} {
+		holder, err := role.read(opts)
+		if err != nil {
+			return fmt.Errorf("reading the sale's %s: %w", role.name, err)
+		}
+		for i, a := range d.Attesters {
+			if a == holder {
+				return fmt.Errorf("attester%d %s is the sale's %s: the seller holds at most one attester key", i, a, role.name)
+			}
 		}
 	}
 	return nil

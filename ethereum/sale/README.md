@@ -111,8 +111,11 @@ go run github.com/ethereum/go-ethereum/cmd/abigen --abi $T/MockDeliveryBridge.ab
 address. It does not set limits or `remainingQwd`: the sale stays closed until the owner (a Safe)
 configures it. `DeployAttested` deploys `QwidAttestedBridge` at the sale's predicted address and then `QwidSale` bound to it
 (`DEPLOYER`, `ATTESTER_0`..`ATTESTER_2`, `QWID_CHAIN_TAG`, `QWID_HOT_ACCOUNT` and the sale variables); it refuses zero or
-duplicate attesters, and refuses to run at all until the owner sets `APPROVED_ATTESTED_COMMITMENT` for the exact
-attesters, network and hot account. `DeployLocal` also deploys `MockFeed` (ETH/USD 2000) and `MockUSDC` for a local anvil chain.
+duplicate attesters and an attester that is `OWNER`, `CONFIRMER`, `TREASURY`, `DEPLOYER` or `VOUCHER_SIGNER` (the
+seller's keys: the seller holds at most its one attester key), and refuses to run at all until the owner sets
+`APPROVED_ATTESTED_COMMITMENT` for the exact attesters, network and hot account. The bot's `Deployment.Check` refuses
+an attester that is the sale's owner, pending owner, confirmer, treasury or voucher signer at start. A hot account
+serves exactly one deployment: `usedQwidTx` refuses a reused transaction within one sale only. `DeployLocal` also deploys `MockFeed` (ETH/USD 2000) and `MockUSDC` for a local anvil chain.
 
 Sepolia (run by the user; nothing in this repository has been run against Sepolia or any public RPC).
 Verify both addresses below against the official Chainlink and Circle documentation before use:
