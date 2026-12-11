@@ -541,11 +541,13 @@ For the funded deployment set `VOUCHER_SIGNER`, `BRIDGE_CODEHASH`, `CLIENT_CODEH
 
 The website signs vouchers only within `SALE_USER_BUDGET_USD`, a budget per KYC-approved website account in USD base units (8 decimals: `200000000000` is 2,000 USD).
 - While `SALE_VOUCHER_KEY_FILE` is set and the budget is unset, zero or malformed, no voucher is signed (503).
-- Each voucher's `maxUsd` is charged to the account's `sale_voucher_usd` in `users.json` and saved before the voucher is returned. The page asks for the quoted price plus 2%. A request above what is left is refused, with the amount left.
-- The website never gives budget back. A voucher that expired or was never used, and a cancelled or refunded purchase, all stay charged.
+- Each voucher's `maxUsd` is charged to the account's `sale_voucher_usd` in `users.json` and saved before the voucher is returned. The page asks for the quoted price plus 2%. A request above what is left is refused, with the amount left. The charge checks the account's `kyc_approved` again.
+- The website never gives budget back. A voucher that expired or was never used, and a cancelled or refunded purchase, all stay charged. The page says so, and a retry from the same page (same wallet and recipient, an amount the voucher covers) uses its last voucher again while it has more than 5 minutes left.
 - Because of the 2% headroom, about the last 2% of a budget cannot be spent.
-- To grant more: stop the website, lower or delete the account's `sale_voucher_usd` (or raise `SALE_USER_BUDGET_USD` for every account), then start it again.
+- To grant more: stop the website, lower the account's `sale_voucher_usd` (a whole number of USD base units, quoted or not) or delete it, or raise `SALE_USER_BUDGET_USD` for every account, then start it again. Any other value refuses that account's vouchers as unreadable.
+- Before rolling the website back to a version without the budget, keep a copy of `users.json`: that version drops `sale_voucher_usd` at its first save. After rolling forward again, stop the website and restore each account's `sale_voucher_usd` from the copy.
 - The budget bounds the vouchers of one website account. It does not bound one person with several approved accounts, so approve one account per person.
+- Approve only confirmed accounts. The challenge and voucher routes refuse an account whose email address is not confirmed, with the 403 of the node views ("Confirm your email address first"), so an approval of an unconfirmed sign-up signs nothing. An unconfirmed sign-up can be released and its address registered by someone else.
 
 To cancel before day 14 call `cancelPurchase(id)` from the buying wallet. From day 15 call `refund(id)` for an unconfirmed purchase. The caller pays Ethereum gas. Check `refundDue(id)` after the receipt. A positive value is the original asset still owed to the buyer. From that same wallet call `claimRefund(id, receivingAddress)` directly on Ethereum to collect it. The receiving address must be able to receive the original ETH or USDC. Neither a backend nor a treasury signature is needed.
 

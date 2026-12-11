@@ -62,6 +62,7 @@
     let cfg = null;          // /api/sale/config
     let account = null;      // connected Ethereum address
     let pollTimer = null;
+    let voucherKept = null;  // { key, maxUsd, voucher, expiry }: the last KYC voucher issued
     const withdrawalPeriod = 14n * 86400n;
     const refundTimeout = withdrawalPeriod + 86400n;
 
@@ -77,8 +78,8 @@
         el.appendChild(div);
     }
 
-    function errorText(e, limits) {
-        if (e && (e.code === 'ACTION_REJECTED' || (e.info && e.info.error && e.info.error.code === 4001))) return 'Cancelled in your wallet.';
+    // revertOf decodes the sale contract's custom error from a failed call.
+    function revertOf(e) {
         let revert = e?.revert;
         if (!revert?.name) {
             const rpcData = e?.info?.error?.data;
@@ -89,6 +90,12 @@
                 if (revert) break;
             }
         }
+        return revert;
+    }
+
+    function errorText(e, limits) {
+        if (e && (e.code === 'ACTION_REJECTED' || (e.info && e.info.error && e.info.error.code === 4001))) return 'Cancelled in your wallet.';
+        const revert = revertOf(e);
         if (revert?.name === 'OutsideLimits' && revert.args?.length) {
             const value = revert.args[0];
             const payment = 'The contract valued your payment at $' + ethers.formatUnits(value, 8) + '. ';
@@ -152,7 +159,7 @@
         if (!cfg || storageKey(cfg) !== storageKey(data)) clearRecipient();
         cfg = data;
         $('sale-gate').textContent = cfg.gateOn
-            ? 'This sale requires KYC approval of your account.'
+            ? 'This sale requires KYC approval of your account. Each KYC voucher is charged to your purchase budget (the amount plus 2%) even if you do not complete the purchase; a retry within the hour reuses it.'
             : '';
         return cfg;
     }
@@ -307,7 +314,23 @@
 
     function clearRecipient() {
         $('sale-qwid').value = '';
+        voucherKept = null;
         clearSignature();
+    }
+
+    // A KYC voucher is charged to the account's purchase budget when it is
+    // issued, used or not (R3-WEB-03): a retry after a rejected wallet prompt
+    // or a failed approve uses it again (voucherKept) while it covers the
+    // purchase and has 5 minutes left, instead of asking for (and paying for)
+    // a new one.
+    function voucherKey(c, buyer, qwid) {
+        return storageKey(c) + ':' + buyer.toLowerCase() + ':' + qwid;
+    }
+
+    function keptVoucher(c, buyer, qwid, maxUsd) {
+        const v = voucherKept;
+        return v && v.key === voucherKey(c, buyer, qwid) && v.maxUsd >= maxUsd &&
+            v.expiry - 300 > Date.now() / 1000 ? v.voucher : null;
     }
 
     async function postSale(path, body) {
@@ -352,27 +375,32 @@
             const c = await loadConfig();
             const qwid = recipient();
             const buyer = account;
-            const file = $('sale-proof').files[0];
-            let proof;
-            if (file && file.size <= 1048576) {
-                proof = JSON.parse(await file.text());
-            } else if (signedRecipient && signedRecipient.buyer === buyer && signedRecipient.qwid === qwid &&
-                       signedRecipient.expires * 1000 > Date.now()) {
-                proof = signedRecipient.proof;
-            } else {
-                throw new Error('Sign the delivery address in your local QWID wallet or choose a signed proof file.');
-            }
-            const { PublicKeys, Signatures, Schemes } = proof;
-            if (![PublicKeys, Signatures, Schemes].every(a => Array.isArray(a) && a.length === 2 && a.every(x => typeof x === 'string'))) {
-                throw new Error('Choose qwid-sale-proof.json from the local signer.');
-            }
             limits = await quote();
             const { asset, amount, qwd, sale } = limits;
             const minQwd = qwd * 99n / 100n;
             const maxUsd = await voucherMaxUsd(qwd, sale);
             const signer = await provider().getSigner(buyer);
-            const { voucher } = await postSale('checkout', { buyer, qwid, maxUsd: maxUsd.toString(), proof: { PublicKeys, Signatures, Schemes } });
-            clearSignature();
+            let voucher = keptVoucher(c, buyer, qwid, maxUsd);
+            if (!voucher) {
+                const file = $('sale-proof').files[0];
+                let proof;
+                if (file && file.size <= 1048576) {
+                    proof = JSON.parse(await file.text());
+                } else if (signedRecipient && signedRecipient.buyer === buyer && signedRecipient.qwid === qwid &&
+                           signedRecipient.expires * 1000 > Date.now()) {
+                    proof = signedRecipient.proof;
+                } else {
+                    throw new Error('Sign the delivery address in your local QWID wallet or choose a signed proof file.');
+                }
+                const { PublicKeys, Signatures, Schemes } = proof;
+                if (![PublicKeys, Signatures, Schemes].every(a => Array.isArray(a) && a.length === 2 && a.every(x => typeof x === 'string'))) {
+                    throw new Error('Choose qwid-sale-proof.json from the local signer.');
+                }
+                const res = await postSale('checkout', { buyer, qwid, maxUsd: maxUsd.toString(), proof: { PublicKeys, Signatures, Schemes } });
+                clearSignature();
+                voucher = res.voucher;
+                if (res.expiry) voucherKept = { key: voucherKey(c, buyer, qwid), maxUsd, voucher, expiry: Number(res.expiry) };
+            }
             if (!cfg || storageKey(cfg) !== storageKey(c) || buyer !== account || recipient() !== qwid) throw new Error('Account or recipient changed. Download a new challenge.');
             const saleW = new ethers.Contract(c.contract, SALE_ABI, signer);
             let tx;
@@ -389,6 +417,7 @@
                 setSaleAlert('Confirm the purchase in your wallet...', false);
                 tx = await saleW.buyWithETH(qwid, minQwd, voucher, { value: amount });
             }
+            voucherKept = null; // sent: the purchase uses it, or a revert spent the attempt
             setSaleAlert('Waiting for the Ethereum transaction ' + tx.hash + '...', false);
             const receipt = await tx.wait();
             let id = null;
@@ -404,6 +433,7 @@
             setSaleAlert('Purchase #' + id + ' is pending. You can cancel directly on Ethereum during the next 14 days.', false);
             refreshAll();
         } catch (e) {
+            if (/Voucher/.test(revertOf(e)?.name || '')) voucherKept = null;
             setSaleAlert(errorText(e, limits), true);
         } finally {
             btn.disabled = false;

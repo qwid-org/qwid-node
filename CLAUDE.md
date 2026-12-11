@@ -887,7 +887,7 @@ the handshake signatures are bound to the ChainTag (`QWID-p2p-v2`), so echoing o
 through; `GB` stays as the second check. Nodes of a version before 3B cannot connect to a 3B node at
 all (see "Handshake v2").
 
-Paid QWD campaigns require an EIP-712 voucher, an operator-set cap per Ethereum payer and a verified external QWID recipient. The website verifies signatures from both recipient keys before issuing a one-hour voucher, and charges its `maxUsd` to a per-account budget (`SALE_USER_BUDGET_USD`, `users.json` `sale_voucher_usd`, R3-WEB-03); with the gate on and no budget it signs none. Paid deployment awaits an independently reviewed proof-program and verifier commitment. See `docs/sale-runbook.md`.
+Paid QWD campaigns require an EIP-712 voucher, an operator-set cap per Ethereum payer and a verified external QWID recipient. The website verifies signatures from both recipient keys before issuing a one-hour voucher, and charges its `maxUsd` to a per-account budget (`SALE_USER_BUDGET_USD`, `users.json` `sale_voucher_usd`, R3-WEB-03); with the gate on and no budget it signs none, and the Buy QWD page reuses its unexpired voucher on a retry. Paid deployment awaits an independently reviewed proof-program and verifier commitment. See `docs/sale-runbook.md`.
 
 ### ChainTag (network binding, stage 2A)
 
@@ -1211,7 +1211,7 @@ WELCOME_GAS_PRICE=10                 # cmd/website: gas price of every welcome p
 WEBSITE_PUBLIC_URL=https://<host>    # cmd/website: base URL of the email-confirmation link. Required to send confirmation mails (never taken from the Host header). Without it no welcome QWD is paid.
 MAIL_FROM=support@qwid.org           # cmd/website: sender of confirmation mails; defaults to CONTACT_FROM. Same SES rules. cmd/website also uses SMTP_USER/SMTP_PASS/SMTP_HOST/SMTP_PORT.
 SALE_CONTRACT / SALE_CHAIN_ID / SALE_USDC  # cmd/website "Buy QWD" (SALE-8): QwidSale address, its Ethereum chain id, the USDC token. Any unset -> /api/sale/config answers 503.
-SALE_VOUCHER_KEY_FILE=<path>         # cmd/website: hex secp256k1 key of the contract's voucherSigner; set = KYC gate on (vouchers only for users with "kyc_approved": true in users.json, edited by hand with the website stopped). It authorises purchases only, moves no funds.
+SALE_VOUCHER_KEY_FILE=<path>         # cmd/website: hex secp256k1 key of the contract's voucherSigner; set = KYC gate on (vouchers only for users with "kyc_approved": true in users.json, edited by hand with the website stopped, and a confirmed address: the challenge and voucher routes refuse an account that is not established, as the node views do). It authorises purchases only, moves no funds.
 SALE_USER_BUDGET_USD=<usd8>          # cmd/website: per-account voucher budget, USD base units (8 decimals; 200000000000 = 2,000 USD; R3-WEB-03). Required while SALE_VOUCHER_KEY_FILE is set: unset, 0 or malformed -> no voucher (503). Each voucher's maxUsd is charged to the account's "sale_voucher_usd" in users.json before it is returned and never given back; a request above what is left is refused. Reset by editing users.json with the website stopped (docs/sale-runbook.md).
 ```
 

@@ -61,7 +61,7 @@ func newSaleTestEnv(t *testing.T) *saleTestEnv {
 		t.Fatal(err)
 	}
 	user := "alice@example.com"
-	Users.users[user] = &UserEntry{Address: saleTestQwid, Email: user}
+	Users.users[user] = &UserEntry{Address: saleTestQwid, Email: user, EmailVerified: true}
 
 	token, err := Sessions.Create(user, nil)
 	if err != nil {
@@ -586,7 +586,7 @@ func TestVoucherBudgetSurvivesRestart(t *testing.T) {
 		t.Fatalf("over the budget after the restart: %d %s", rec.Code, rec.Body.String())
 	}
 	for _, bad := range []string{"+5", "-1", "1e9", "x"} {
-		Users.users[env.user].SaleVoucherUsd = bad
+		Users.users[env.user].SaleVoucherUsd = saleSpent(bad)
 		rec := voucherAt(t, env, env.cookie, "/api/sale/voucher", "1")
 		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "unreadable") {
 			t.Fatalf("stored spend %q: %d %s", bad, rec.Code, rec.Body.String())

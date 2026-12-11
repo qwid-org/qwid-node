@@ -49,12 +49,18 @@ var (
 )
 
 // SaleRoutes are the sale endpoints with their middleware, for main to mount.
+// The challenge and voucher routes open only for an established account
+// (accountEstablished, as the node views): a KYC approval never applies to an
+// unconfirmed sign-up, whose name a release can hand to someone else.
 func SaleRoutes() map[string]http.HandlerFunc {
+	gated := func(h http.HandlerFunc) http.HandlerFunc {
+		return CorsMiddleware(AuthMiddleware(EstablishedAccount(FinancialRateLimit(h))))
+	}
 	return map[string]http.HandlerFunc{
-		"/api/sale/challenge": CorsMiddleware(AuthMiddleware(FinancialRateLimit(issueSaleChallenge))),
-		"/api/sale/checkout":  CorsMiddleware(AuthMiddleware(FinancialRateLimit(IssueSaleVoucher))),
+		"/api/sale/challenge": gated(issueSaleChallenge),
+		"/api/sale/checkout":  gated(IssueSaleVoucher),
 		"/api/sale/config":    CorsMiddleware(AuthMiddleware(GetSaleConfig)),
-		"/api/sale/voucher":   CorsMiddleware(AuthMiddleware(FinancialRateLimit(IssueSaleVoucher))),
+		"/api/sale/voucher":   gated(IssueSaleVoucher),
 	}
 }
 
@@ -101,7 +107,7 @@ func loadSaleConfig() (*saleConfig, error) {
 // account's SaleVoucherUsd, the maxUsd of every voucher signed for it. It
 // returns the refusal text, or "" when maxUsd fits what is left. A spend that
 // does not read as a whole number refuses (the field is edited by hand).
-func voucherBudgetRefusal(spent string, maxUsd, budget *big.Int) string {
+func voucherBudgetRefusal(spent saleSpent, maxUsd, budget *big.Int) string {
 	s, ok := saleSpend(spent)
 	if !ok {
 		return "Your QWD sale budget record is unreadable - contact support"
@@ -117,7 +123,7 @@ func voucherBudgetRefusal(spent string, maxUsd, budget *big.Int) string {
 }
 
 // saleSpend reads an account's SaleVoucherUsd: "" is 0, else digits only.
-func saleSpend(s string) (*big.Int, bool) {
+func saleSpend(s saleSpent) (*big.Int, bool) {
 	if s == "" {
 		return new(big.Int), true
 	}
@@ -126,7 +132,23 @@ func saleSpend(s string) (*big.Int, bool) {
 			return nil, false
 		}
 	}
-	return new(big.Int).SetString(s, 10)
+	return new(big.Int).SetString(string(s), 10)
+}
+
+// saleSpent is UserEntry.SaleVoucherUsd. An admin edits it by hand, so it
+// reads from a quoted string or a bare JSON number: a number of digits is
+// that spend, any other value is kept as written and saleSpend refuses it -
+// that account's vouchers stop, never the whole registry (R3-WEB-03 Low-3).
+// null reads as no spend, like an absent key.
+type saleSpent string
+
+func (s *saleSpent) UnmarshalJSON(b []byte) error {
+	var text string
+	if json.Unmarshal(b, &text) != nil {
+		text = string(b)
+	}
+	*s = saleSpent(text)
+	return nil
 }
 
 // saleUsdText shows USD base units (8 decimals) as dollars and cents, the
