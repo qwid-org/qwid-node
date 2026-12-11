@@ -50,5 +50,5 @@
     "max_message_size_bytes": 151126018,
     "attestation_slots": 255,
     "attestation_producer_per_mille": 900,
-    "min_staking_for_attester": 1000000000
+    "min_staking_for_attester": 100000000000
 }
