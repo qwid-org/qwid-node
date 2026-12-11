@@ -323,3 +323,62 @@ func TestAcceptNotResentInFinalityMargin(t *testing.T) {
 		}
 	}
 }
+
+// A delivery alerted as unsettled that then settles gets the correction at
+// once, and still its own deadline alert 24 h before day 22.
+func TestSettledAfterUnsettledAlertKeepsDay22Alert(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 500*1e8)
+	h.step()
+	h.step()
+	h.e.cfg.CheckConfirmation = func(store.Record) error { return errors.New("DeliveryUnproven") }
+	created := h.rec(1).CreatedAt
+	h.q.loc[h.rec(1).QwidTxHash] = qwid.LocInEscrow
+	h.chain.now = created + int64(RefundTimeout/time.Second) - 1800
+	_ = h.e.Step()
+	if h.al.count("signed but not settled on QWID") != 1 {
+		t.Fatalf("want the unsettled alert: %q", h.al.msgs)
+	}
+	h.q.loc[h.rec(1).QwidTxHash] = qwid.LocSettled
+	h.q.height = 50 + qwid.EscrowDelayBlocks
+	for i := 0; i < 2; i++ {
+		h.chain.now += 60
+		_ = h.e.Step()
+	}
+	if h.rec(1).State != store.StateSettled || h.al.count("disregard the earlier") != 1 || h.al.count("the buyer can refund in") != 0 {
+		t.Fatalf("state %s, alerts %q", h.rec(1).State, h.al.msgs)
+	}
+	h.chain.now = created + int64(ConfirmDeadline/time.Second) - int64(graceAlertMargin/time.Second)
+	_ = h.e.Step()
+	if h.al.count("the buyer can refund in 1440 minutes") != 1 {
+		t.Errorf("the day-22 alert was swallowed: %q", h.al.msgs)
+	}
+}
+
+// Bot review finding 4 with the delivery gate closed (breaker tripped): an
+// Accepted purchase past its delivery deadline still gets the ownerRefund
+// alert; one before it waits silently.
+func TestUndeliveredAlertWithGateClosed(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 500*1e8)
+	h.chain.finStatus = map[uint64]uint8{1: eth.StatusPending}
+	h.step()
+	if h.rec(1).State != store.StateAccepted {
+		t.Fatalf("%+v", h.rec(1))
+	}
+	delete(h.chain.finStatus, 1)
+	if _, err := h.st.TripBreaker(99); err != nil {
+		t.Fatal(err)
+	}
+	created := h.rec(1).CreatedAt
+	h.chain.now = created + int64((RefundTimeout-4*time.Hour)/time.Second) - 1
+	_ = h.e.Step()
+	if h.al.count("past its delivery deadline") != 0 || h.b.calls != 0 {
+		t.Fatalf("builds %d, alerts %q", h.b.calls, h.al.msgs)
+	}
+	h.chain.now++
+	_ = h.e.Step()
+	if h.al.count("purchase 1: accepted on Ethereum but past its delivery deadline") != 1 || h.b.calls != 0 {
+		t.Errorf("gate closed: builds %d, alerts %q", h.b.calls, h.al.msgs)
+	}
+}

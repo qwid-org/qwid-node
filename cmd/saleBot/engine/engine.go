@@ -537,16 +537,20 @@ func (e *Engine) foreign() error {
 // accepted signs, stores and broadcasts each accepted purchase's delivery.
 func (e *Engine) accepted() error {
 	recs := e.st.ByState(store.StateAccepted)
-	if len(recs) == 0 || !e.mayDeliver() {
-		return nil // alerted once in Step / hotGuard; wait as Accepted
+	if len(recs) == 0 {
+		return nil
 	}
 	now, err := e.chain.Now()
 	if err != nil {
 		return fmt.Errorf("ethereum time: %w", err)
 	}
+	deliver := e.mayDeliver() // closed: alerted once in Step / hotGuard
 	var errs []error
 	for _, r := range recs {
 		e.AlertDeadlines() // a slow pass must not hold the deadline alert back (R1)
+		if !deliver && now < e.acceptDeadline(r) {
+			continue // wait as Accepted; past the deadline it is alerted below
+		}
 		st, err := e.chain.Status(r.ID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
@@ -873,7 +877,8 @@ func (e *Engine) holdSettled(r store.Record, was, why string) error {
 // a confirmer without ETH, a proof not relayed or attesters not approving; for
 // a signed one a delivery still pending or in escrow (the QWID node down, the
 // chain stalled), which an escrow cancellation can still stop (N5); a held one
-// says not to cancel (R2), at once when the unsettled alert went out. Step runs it first and before each record of every
+// says not to cancel (R2); one alerted as unsettled that then settles gets a
+// correction at once. Step runs it first and before each record of every
 // phase but ingest (a slow pass, N2, R1); the main loop also on a pass it
 // skips. It scans the store at most once a minute of the bot's clock (R4: per
 // record it made a pass quadratic), so the alert comes within a minute of its
@@ -892,10 +897,17 @@ func (e *Engine) AlertDeadlines() {
 			if unsettled {
 				deadline, margin = r.CreatedAt+int64(RefundTimeout/time.Second), confirmAlertMargin
 			}
-			// A delivery alerted as unsettled that then settles (held or not)
-			// gets its next alert at once: it corrects the "cancel it" text.
-			corrects := !unsettled && e.alerted[fmt.Sprintf("unsettled-deadline:%d", r.ID)]
-			if clock < deadline-int64(margin/time.Second) && !corrects {
+			// A delivery alerted as unsettled that then settled (held or
+			// not) gets a correction of the "cancel it" text at once, under
+			// its own key: its deadline alert below still comes at its margin.
+			if !unsettled && e.alerted[fmt.Sprintf("unsettled-deadline:%d", r.ID)] {
+				why := "; it is no longer at risk of the settlement deadline"
+				if r.HeldSettled != "" {
+					why = " but held as signed: " + r.HeldSettled
+				}
+				e.alertOnce(fmt.Sprintf("settled-after-alert:%d", r.ID), fmt.Sprintf("purchase %d: delivery %x settled on QWID%s; disregard the earlier \"signed but not settled\" alert - do not cancel or refund on it (runbook)", r.ID, r.QwidTxHash, why))
+			}
+			if clock < deadline-int64(margin/time.Second) {
 				continue
 			}
 			if st == store.StateSigned && r.HeldSettled != "" {

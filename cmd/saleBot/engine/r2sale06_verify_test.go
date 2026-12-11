@@ -254,8 +254,8 @@ func TestRev4AcceptPhasesAlertDeadlineInTime(t *testing.T) {
 }
 
 // R2: a delivery alerted while in escrow that settles in the last hour
-// before day 15 and is then held (the VOID check) gets the held alert at the
-// next scan, which corrects the "cancel it" text.
+// before day 15 and is then held (the VOID check) gets, at the next scan, a
+// correction of the "cancel it" text that says it is held.
 func TestRev4HoldFoundAfterDeadlineAlert(t *testing.T) {
 	h := newHarness(t)
 	h.purchase(1, 500*1e8)
