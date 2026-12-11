@@ -211,6 +211,12 @@ func TestEscrowCreditThroughBlocks(t *testing.T) {
 	require.Equal(t, settled, got)
 	require.Equal(t, int64(7_000), balanceOf(t, e.recip))
 	rootS := stateRootNow(t, h+2)
+	// DETS shows the TT body: it hashes to its hash although inclusion reset
+	// the pooled copy's height (S4-02), so saleBot attest can tie the body's
+	// sender, nonce, recipient and amount to the hash it approves.
+	body, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], e.hash[:])
+	require.NoError(t, err)
+	require.True(t, body.HashMatchesBody(), "the archived body does not hash to its key")
 
 	// Rewind to I: the credit undone, the inclusion kept.
 	rewindTo(t, h+1, h+2)

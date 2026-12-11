@@ -13,6 +13,8 @@
 // Offline store commands (admin.go): saleBot release, park-restored,
 // ack-hot-tx and hot-checked, each with -store FILE. saleBot void-status
 // -hash H [-node IP] (voidstatus.go) reads a delivery's void from the node.
+// saleBot attest (attest.go) is an attester's approval of one delivery in an
+// attested deployment.
 package main
 
 import (
@@ -47,6 +49,13 @@ func main() {
 	if isAdminCommand(os.Args[1:]) {
 		if err := runAdmin(os.Args[1:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "saleBot:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "attest" {
+		if err := runAttest(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "saleBot attest:", err)
 			os.Exit(1)
 		}
 		return

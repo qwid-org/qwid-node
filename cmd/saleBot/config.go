@@ -145,13 +145,13 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 func checkKeyFileMode(path string) error {
 	fi, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("-confirmer-key: %w", err)
+		return fmt.Errorf("key file: %w", err)
 	}
 	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("-confirmer-key %s is not a regular file", path)
+		return fmt.Errorf("key file %s is not a regular file", path)
 	}
 	if fi.Mode().Perm()&0o177 != 0 {
-		return fmt.Errorf("-confirmer-key %s has mode %04o; it must be 0600 (chmod 600)", path, fi.Mode().Perm())
+		return fmt.Errorf("key file %s has mode %04o; it must be 0600 (chmod 600)", path, fi.Mode().Perm())
 	}
 	return nil
 }
@@ -169,7 +169,7 @@ func loadConfirmerKey(path string) (*ecdsa.PrivateKey, error) {
 	h := strings.TrimPrefix(string(bytes.TrimSpace(raw)), "0x")
 	k, err := crypto.HexToECDSA(h)
 	if err != nil {
-		return nil, fmt.Errorf("confirmer key %s: %w", path, err)
+		return nil, fmt.Errorf("key file %s: %w", path, err)
 	}
 	return k, nil
 }
