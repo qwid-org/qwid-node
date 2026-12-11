@@ -95,7 +95,7 @@ func (bh *BaseHeader) Verify(pub *PubKey) error {
 **Dual-Algorithm Redundancy:**
 - If Falcon-padded-512 is ever broken, MAYO-2 continues protecting
 - Network can vote to replace compromised algorithm
-- Validators hold keys of both schemes, so they keep signing when the primary is paused
+- Validators with a registered spare key keep signing when the primary is paused
 - Two entirely different mathematical problems
 
 **Verdict:** ✅ **EXCELLENT** - Best-in-class PQC implementation
@@ -122,7 +122,7 @@ func (bh *BaseHeader) Verify(pub *PubKey) error {
 - ✅ Proper signature verification before pool inclusion
 
 **Design Insight:**
-The optional public key registration is elegant:
+Key registration keeps transactions small:
 - **Key registration (account opening):** Includes one full public key (897 bytes Falcon or 4,912 bytes MAYO) and names the spare key's address
 - **Other transactions:** Public key already registered, only signature required (666 bytes Falcon or 186 bytes MAYO)
 - **Result:** Up to 5,000 TX/block with full quantum-resistant signatures
@@ -696,11 +696,11 @@ ReplaceThreshold = 2/3
 ```
 Block 100: Community detects Falcon-padded-512 vulnerability
 Block 101+: Validators put a pause vote in the nonces they sign
-Block N: The first block whose nonces carry 1/3 of the eligible stake pauses Falcon-padded-512
+Block N: A block whose embedded nonces carry 1/3 of the eligible stake can pause Falcon-padded-512
 Block N+1: Network switches to MAYO-2 exclusively
 Block N+1+: New validators must use MAYO-2 signatures
 
-Result: validators hold keys of both schemes and keep producing blocks
+Result: validators with a registered spare key keep producing blocks
 ```
 
 **Verdict:** ✅ **EXCELLENT** - Governance is secure and responsive

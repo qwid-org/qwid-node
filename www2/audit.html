@@ -396,7 +396,7 @@ a:hover{text-decoration:underline}
 <ul>
 <li>If Falcon-padded-512 is ever broken, MAYO-2 continues protecting</li>
 <li>Network can vote to replace compromised algorithm</li>
-<li>Validators hold keys of both schemes, so they keep signing when the primary is paused</li>
+<li>Validators with a registered spare key keep signing when the primary is paused</li>
 <li>Two entirely different mathematical problems</li>
 </ul>
 <p><strong>Verdict:</strong> ✅ <strong>EXCELLENT</strong> - Best-in-class PQC implementation</p>
@@ -416,7 +416,7 @@ a:hover{text-decoration:underline}
 <li>✅ Hash-based unique transaction identification</li>
 <li>✅ Proper signature verification before pool inclusion</li>
 </ul>
-<p><strong>Design Insight:</strong><br>The optional public key registration is elegant:</p>
+<p><strong>Design Insight:</strong><br>Key registration keeps transactions small:</p>
 <ul>
 <li><strong>Key registration (account opening):</strong> Includes one full public key (897 bytes Falcon or 4,912 bytes MAYO) and names the spare key's address</li>
 <li><strong>Other transactions:</strong> Public key already registered, only signature required (666 bytes Falcon or 186 bytes MAYO)</li>
@@ -922,11 +922,11 @@ ReplaceThreshold = 2/3
 <p><strong>Example: If Falcon-padded-512 is Broken</strong></p>
 <pre><code>Block 100: Community detects Falcon-padded-512 vulnerability
 Block 101+: Validators put a pause vote in the nonces they sign
-Block N: The first block whose nonces carry 1/3 of the eligible stake pauses Falcon-padded-512
+Block N: A block whose embedded nonces carry 1/3 of the eligible stake can pause Falcon-padded-512
 Block N+1: Network switches to MAYO-2 exclusively
 Block N+1+: New validators must use MAYO-2 signatures
 
-Result: validators hold keys of both schemes and keep producing blocks
+Result: validators with a registered spare key keep producing blocks
 </code></pre>
 <p><strong>Verdict:</strong> ✅ <strong>EXCELLENT</strong> - Governance is secure and responsive</p>
 <hr>
