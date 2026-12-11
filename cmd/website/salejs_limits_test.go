@@ -10,7 +10,8 @@ import (
 // contract refuses for its purchase limits (OutsideLimits) must be refused
 // by the page first. quote() refuses an order surely below minUsd or above
 // maxUsd, and buy() runs quote() before it reuses a kept voucher, asks for a
-// new one or approves USDC - for ETH and USDC orders alike.
+// new one or approves USDC - for ETH and USDC orders alike. Limits the page
+// cannot read block nothing: the contract judges them at the purchase.
 func TestSaleRefusesOrdersOutsideLimitsBeforeCheckout(t *testing.T) {
 	js, err := staticFiles.ReadFile("static/sale.js")
 	if err != nil {
@@ -25,11 +26,12 @@ func TestSaleRefusesOrdersOutsideLimitsBeforeCheckout(t *testing.T) {
 	quote := src[q:]
 	quote = quote[:strings.Index(quote, "\n    }\n")]
 	for _, rule := range []string{
+		"Promise.all([sale.minUsd(), sale.maxUsd(), sale.priceUsd()]).catch(() => null)",
 		"if ((qwd + 1n) * price <= minUsd * 100000000n) throw",
 		"if (qwd * price > maxUsd * 100000000n) throw",
 	} {
 		if !strings.Contains(quote, rule) {
-			t.Errorf("quote() does not refuse an order outside the limits: no %q", rule)
+			t.Errorf("quote() does not judge the purchase limits as it must: no %q", rule)
 		}
 	}
 	buy := src[b:]
