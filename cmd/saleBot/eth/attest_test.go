@@ -5,7 +5,6 @@ import (
 	"math/big"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -59,11 +58,7 @@ func TestAttestedOrderAndApprove(t *testing.T) {
 	if _, err := order(); err == nil || !strings.Contains(err.Error(), "not Accepted") {
 		t.Fatalf("a Pending purchase: %v", err)
 	}
-	head, err := c.client.HeaderByNumber(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	adjustTime(t, c.b, time.Duration(p.CreatedAt+WithdrawalPeriodSeconds-head.Time)*time.Second)
+	c.advanceTo(t, p.CreatedAt+WithdrawalPeriodSeconds)
 	tx, err = c.sale.AcceptWithIntent(c.owner, big.NewInt(1), [32]byte{7})
 	c.mined(t, tx, err)
 	if _, err := order(); err == nil {
