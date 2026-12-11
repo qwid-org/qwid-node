@@ -33,14 +33,22 @@ contract QwidDeliveryBridge is IQwidDeliveryBridge {
         confirmations = depth;
     }
 
-    function statementOf(uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery)
-        public
-        view
-        returns (bytes32)
-    {
+    /// @dev The proven statement. The guest must check, on the credited branch of
+    /// a final anchor, that the settlement block's timestamp is below
+    /// `settleDeadline` and the inclusion block's at or above `earliestDelivery`
+    /// (R4-BRIDGE-01 (j), R3-WEB-02): a proof that skips the deadline lets a late
+    /// settlement collect a payment the buyer could already have refunded.
+    function statementOf(
+        uint256 id,
+        bytes32 txHash,
+        bytes20 recipient,
+        uint64 amount,
+        uint64 earliestDelivery,
+        uint64 settleDeadline
+    ) public view returns (bytes32) {
         return keccak256(
             abi.encode(
-                "QwidSale/settled/v1",
+                "QwidSale/settled/v2",
                 block.chainid,
                 saleContract,
                 qwidChainTag,
@@ -49,7 +57,8 @@ contract QwidDeliveryBridge is IQwidDeliveryBridge {
                 txHash,
                 recipient,
                 amount,
-                earliestDelivery
+                earliestDelivery,
+                settleDeadline
             )
         );
     }
@@ -60,10 +69,11 @@ contract QwidDeliveryBridge is IQwidDeliveryBridge {
         bytes20 recipient,
         uint64 amount,
         uint64 earliestDelivery,
+        uint64 settleDeadline,
         bytes32 anchor,
         bytes calldata proof
     ) external {
-        bytes32 statement = statementOf(id, txHash, recipient, amount, earliestDelivery);
+        bytes32 statement = statementOf(id, txHash, recipient, amount, earliestDelivery, settleDeadline);
         if (
             anchor == 0 || txHash == 0 || !client.confirmedAnchor(anchor, confirmations)
                 || !client.verifySettlement(anchor, statement, proof)
@@ -78,9 +88,10 @@ contract QwidDeliveryBridge is IQwidDeliveryBridge {
         bytes32 txHash,
         bytes20 recipient,
         uint64 amount,
-        uint64 earliestDelivery
+        uint64 earliestDelivery,
+        uint64 settleDeadline
     ) external view returns (bool) {
-        bytes32 anchor = anchorOf[statementOf(id, txHash, recipient, amount, earliestDelivery)];
+        bytes32 anchor = anchorOf[statementOf(id, txHash, recipient, amount, earliestDelivery, settleDeadline)];
         return sale == saleContract && anchor != 0 && client.confirmedAnchor(anchor, confirmations);
     }
 }

@@ -111,7 +111,12 @@ contract QwidSaleCampaignTest is Test {
         sale.accept(id);
         vm.expectRevert(QwidSale.DeliveryUnproven.selector);
         sale.confirm(id, bytes32("unproven"));
-        vm.warp(END - 1 + 15 days);
+        // Accepted: the delivery may have settled by day 15 and be proven during the 7-day grace.
+        vm.warp(END - 1 + 22 days - 1);
+        vm.prank(buyer);
+        vm.expectRevert(QwidSale.TooEarly.selector);
+        sale.refund(id);
+        vm.warp(END - 1 + 22 days);
         sale.pause();
         vm.prank(buyer);
         sale.refund(id);
@@ -126,15 +131,16 @@ contract QwidSaleCampaignTest is Test {
             new QwidDeliveryBridge(client, bytes32("network"), bytes20(uint160(5)), address(sale), 120);
         bytes32 h = bytes32("tx");
         bytes32 a = bytes32("anchor");
-        client.set(bridge.statementOf(1, h, recipient, 100, START), a);
+        client.set(bridge.statementOf(1, h, recipient, 100, START, START + 1 days), a);
         vm.expectRevert(QwidDeliveryBridge.InvalidDelivery.selector);
-        bridge.submit(1, h, recipient, 999, START, a, "fixture");
-        bridge.submit(1, h, recipient, 100, START, a, "fixture");
-        assertTrue(bridge.isSettled(address(sale), 1, h, recipient, 100, START));
-        assertFalse(bridge.isSettled(address(sale), 2, h, recipient, 100, START));
-        assertFalse(bridge.isSettled(address(1), 1, h, recipient, 100, START));
+        bridge.submit(1, h, recipient, 999, START, START + 1 days, a, "fixture");
+        bridge.submit(1, h, recipient, 100, START, START + 1 days, a, "fixture");
+        assertTrue(bridge.isSettled(address(sale), 1, h, recipient, 100, START, START + 1 days));
+        assertFalse(bridge.isSettled(address(sale), 1, h, recipient, 100, START, START + 2 days));
+        assertFalse(bridge.isSettled(address(sale), 2, h, recipient, 100, START, START + 1 days));
+        assertFalse(bridge.isSettled(address(1), 1, h, recipient, 100, START, START + 1 days));
         client.set(bytes32(0), bytes32("replacement anchor"));
-        assertFalse(bridge.isSettled(address(sale), 1, h, recipient, 100, START));
+        assertFalse(bridge.isSettled(address(sale), 1, h, recipient, 100, START, START + 1 days));
     }
 
     function testReceiptThroughRealBridgeReleasesOnlyThisOrder() public {
@@ -165,9 +171,10 @@ contract QwidSaleCampaignTest is Test {
         bytes32 h = bytes32("settled tx");
         bytes32 a = bytes32("verified anchor");
         uint64 earliest = START + 14 days;
-        client.set(bridge.statementOf(id, h, recipient, 2000e8, earliest), a);
+        uint64 deadline = START + 15 days;
+        client.set(bridge.statementOf(id, h, recipient, 2000e8, earliest, deadline), a);
         vm.prank(address(987));
-        bridge.submit(id, h, recipient, 2000e8, earliest, a, "fixture");
+        bridge.submit(id, h, recipient, 2000e8, earliest, deadline, a, "fixture");
         campaign.confirm(id, h);
         assertEq(address(123).balance, 1 ether);
         assertEq(campaign.totalRaisedUsd(), 2000e8);

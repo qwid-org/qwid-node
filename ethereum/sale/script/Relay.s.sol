@@ -27,10 +27,20 @@ contract Relay is Script {
 
     function delivery() external {
         QwidDeliveryBridge bridge = QwidDeliveryBridge(vm.envAddress("QWID_BRIDGE"));
-        (uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliest, bytes32 anchor, bytes memory proof) =
-            abi.decode(vm.envBytes("DELIVERY_RECEIPT"), (uint256, bytes32, bytes20, uint64, uint64, bytes32, bytes));
+        (
+            uint256 id,
+            bytes32 txHash,
+            bytes20 recipient,
+            uint64 amount,
+            uint64 earliest,
+            uint64 deadline,
+            bytes32 anchor,
+            bytes memory proof
+        ) = abi.decode(
+            vm.envBytes("DELIVERY_RECEIPT"), (uint256, bytes32, bytes20, uint64, uint64, uint64, bytes32, bytes)
+        );
         vm.startBroadcast();
-        bridge.submit(id, txHash, recipient, amount, earliest, anchor, proof);
+        bridge.submit(id, txHash, recipient, amount, earliest, deadline, anchor, proof);
         vm.stopBroadcast();
     }
 }

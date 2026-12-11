@@ -17,7 +17,7 @@ contract SepoliaCheckoutBridge is IQwidDeliveryBridge {
         saleContract = sale;
     }
 
-    function isSettled(address, uint256, bytes32, bytes20, uint64, uint64) external pure returns (bool) {
+    function isSettled(address, uint256, bytes32, bytes20, uint64, uint64, uint64) external pure returns (bool) {
         return false;
     }
 }

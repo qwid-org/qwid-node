@@ -74,8 +74,12 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     event Confirmed(uint256 indexed id, bytes32 qwidTxHash);
     event Refunded(uint256 indexed id, address indexed by);
 
-    /// @dev Latest proof-confirmation time measured from purchase creation.
+    /// @dev Settlement deadline measured from purchase creation: a delivery counts only when QWID
+    /// credited it before this second (the bridge's `settleDeadline`). A Pending purchase refunds from here.
     uint256 public constant REFUND_TIMEOUT = WITHDRAWAL_PERIOD + 24 hours;
+    /// @dev Time after the settlement deadline to prove (or attest) a settlement made before it.
+    /// `confirm` works until `REFUND_TIMEOUT + PROOF_GRACE`; an Accepted purchase refunds from there.
+    uint256 public constant PROOF_GRACE = 7 days;
 
     IERC20 public immutable usdc;
     AggregatorV3Interface public immutable ethUsdFeed;
@@ -232,7 +236,8 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         _refund(id, p, recipient);
     }
 
-    /// @notice Accept during the delivery window. An unconfirmed purchase remains refundable at its deadline.
+    /// @notice Accept during the delivery window (day 14 to day 15). An Accepted purchase that is not
+    /// confirmed becomes refundable when the proof grace ends.
     function accept(uint256 id) external onlyConfirmer {
         _accept(id);
     }
@@ -258,10 +263,12 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     function confirm(uint256 id, bytes32 qwidTxHash) external onlyConfirmer nonReentrant {
         Purchase storage p = _purchases[id];
         if (p.status != Status.Accepted) revert BadStatus(p.status);
-        if (block.timestamp >= uint256(p.createdAt) + REFUND_TIMEOUT) revert TooLate();
+        if (block.timestamp >= uint256(p.createdAt) + REFUND_TIMEOUT + PROOF_GRACE) revert TooLate();
         if (usedQwidTx[qwidTxHash]) revert QwidTxReused(qwidTxHash);
         if (qwidTxHash == 0 || !deliveryBridge.isSettled(address(this), id, qwidTxHash, p.qwid, p.qwdAmount,
-                uint64(uint256(p.createdAt) + WITHDRAWAL_PERIOD))) revert DeliveryUnproven();
+                uint64(uint256(p.createdAt) + WITHDRAWAL_PERIOD), uint64(uint256(p.createdAt) + REFUND_TIMEOUT))) {
+            revert DeliveryUnproven();
+        }
         usedQwidTx[qwidTxHash] = true;
         reservedQwd -= p.qwdAmount;
         p.status = Status.Confirmed;
@@ -283,7 +290,9 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         _refund(id, p, p.buyer);
     }
 
-    /// @notice The buyer reclaims any unconfirmed purchase at or after its deadline.
+    /// @notice The buyer reclaims an unconfirmed purchase: a Pending one from REFUND_TIMEOUT, an Accepted
+    /// one from REFUND_TIMEOUT + PROOF_GRACE (its delivery may have settled before the deadline and still
+    /// be proven until then).
     function refund(uint256 id) external nonReentrant {
         _expiredRefund(id, payable(msg.sender));
     }
@@ -296,7 +305,9 @@ contract QwidSale is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         Purchase storage p = _purchases[id];
         if (p.status != Status.Pending && p.status != Status.Accepted) revert BadStatus(p.status);
         if (msg.sender != p.buyer) revert NotBuyer();
-        if (block.timestamp < uint256(p.createdAt) + REFUND_TIMEOUT) revert TooEarly();
+        uint256 due = uint256(p.createdAt) + REFUND_TIMEOUT;
+        if (p.status == Status.Accepted) due += PROOF_GRACE;
+        if (block.timestamp < due) revert TooEarly();
         _refund(id, p, recipient);
     }
 
