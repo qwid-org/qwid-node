@@ -2,8 +2,8 @@
 
 ![CI](https://github.com/qwid-org/qwid-node/actions/workflows/ci.yml/badge.svg)
 
-Builds on Ubuntu 24.04 use Go 1.26.12. The module requires Go 1.26.0 or later.
-With `GOTOOLCHAIN=auto`, Go selects the toolchain pinned in `go.mod` when needed.
+Builds on Ubuntu 24.04 use Go 1.26.12. The module requires Go 1.26.12 or later.
+With `GOTOOLCHAIN=auto` (the default), an older Go downloads Go 1.26.12 and builds with it; with `GOTOOLCHAIN=local` it stops.
 
 Only one network interface should be with external public IP
 
@@ -104,7 +104,7 @@ Compile OQS with `-DBUILD_SHARED_LIBS=ON` and install
     sudo ninja install
     cd ~/
 
-Install Go 1.26.12 if not installed (matches the toolchain pinned in `go.mod`):
+Install Go 1.26.12 if not installed (the minimum `go.mod` requires):
 
     wget https://go.dev/dl/go1.26.12.linux-amd64.tar.gz
     sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.26.12.linux-amd64.tar.gz
@@ -200,6 +200,7 @@ Edit ~/.qwid/.env
 Optional node settings (leave unset for the secure defaults):
 
     RPC_BIND_ADDRESS= host the internal wallet<->node RPC binds to. Defaults to 127.0.0.1 (loopback only). Only set this if you deliberately run the wallet/UI on a different host than the node, and understand it exposes unauthenticated RPC operations (e.g. TRAN) to that network.
+    RPC_ALLOWED_IPS= comma-separated non-loopback addresses the RPC serves (e.g. the wallet/UI host). Loopback is always served; any other source is closed at accept. A non-loopback RPC_BIND_ADDRESS without this list serves only local connections (the node logs a WARNING), so set both to reach the node from another host, and firewall the port to that host.
     NODE_IP_SELF_NONCE= IP the node uses to connect to itself on the self-nonce topic (port 17023). Unset does NOT mean loopback: it falls back to NODE_IP, which works only behind a router with hairpin NAT. Set 127.0.0.1 on any host that cannot reach its own public address (CGNAT, mobile internet), or the node never receives its own nonces and blocks.
 
 
@@ -308,7 +309,7 @@ Ports TCP needed to be opened:
 
 Internal port — bound to loopback (127.0.0.1) by default and must NOT be exposed to the public network:
 
-    19009 - wallet <-> node RPC. Loopback-only unless you override RPC_BIND_ADDRESS (see above). Keep it firewalled.
+    19009 - wallet <-> node RPC. Loopback-only unless you override RPC_BIND_ADDRESS, and then served only to loopback and the addresses RPC_ALLOWED_IPS lists (see above). Keep it firewalled.
 
 To create account and manage wallet:
 
