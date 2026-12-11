@@ -2,8 +2,8 @@
 
 ![CI](https://github.com/qwid-org/qwid-node/actions/workflows/ci.yml/badge.svg)
 
-Builds on Ubuntu 24.04 use Go 1.26.12. The module requires Go 1.26.0 or later.
-With `GOTOOLCHAIN=auto`, Go selects the toolchain pinned in `go.mod` when needed.
+Builds on Ubuntu 24.04 use Go 1.26.12. The module requires Go 1.26.12 or later.
+With `GOTOOLCHAIN=auto` (the default), an older Go downloads Go 1.26.12 and builds with it; with `GOTOOLCHAIN=local` it stops.
 
 Only one network interface should be with external public IP
 
@@ -104,7 +104,7 @@ Compile OQS with `-DBUILD_SHARED_LIBS=ON` and install
     sudo ninja install
     cd ~/
 
-Install Go 1.26.12 if not installed (matches the toolchain pinned in `go.mod`):
+Install Go 1.26.12 if not installed (the minimum `go.mod` requires):
 
     wget https://go.dev/dl/go1.26.12.linux-amd64.tar.gz
     sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.26.12.linux-amd64.tar.gz
