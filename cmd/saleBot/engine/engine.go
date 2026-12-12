@@ -791,11 +791,8 @@ func (e *Engine) signed() error {
 					}
 					continue
 				}
-				r.State, r.Note = store.StateHalted, "delivery settled but the purchase was refunded on Ethereum"
-				if err := e.put(r); err != nil {
-					return err
-				}
-				if err := e.trip(r.ID, store.CauseRefunded); err != nil { // the QWD delivered, the payment refunded (R2-D)
+				r.State, r.Note = store.StateHalted, noteRefundedSigned
+				if err := e.haltAndTrip(r); err != nil { // the QWD delivered, the payment refunded (R2-D)
 					return err
 				}
 				e.al.Alert(fmt.Sprintf("purchase %d: delivery %s settled but the purchase was refunded on Ethereum; halted", r.ID, h))
@@ -968,6 +965,20 @@ func (e *Engine) AlertDeadlines() {
 // before. Store only, so a QWID or Ethereum fault never holds it back; a
 // failed write is fatal.
 func (e *Engine) breaker() error {
+	// A version before RF-3 halted such a purchase and tripped the breaker
+	// in two writes: a stop between them left the record without its trip.
+	for _, r := range e.st.ByStateWithoutTx(store.StateHalted) {
+		if r.Note != noteRefundedSigned && r.Note != noteRefundedSettled {
+			continue
+		}
+		added, err := e.st.TripBreaker(r.ID, store.CauseRefunded)
+		if err != nil {
+			return fmt.Errorf("%w: purchase %d: circuit breaker: %v", errStore, r.ID, err)
+		}
+		if added {
+			e.alertOnce(fmt.Sprintf("refund-trip:%d", r.ID), fmt.Sprintf("purchase %d: halted (%s) but its circuit breaker trip was not stored (a stop between two writes of an earlier version); tripped now (runbook)", r.ID, r.Note))
+		}
+	}
 	clock := e.cfg.Clock().Unix()
 	for _, st := range []store.State{store.StateSigned, store.StateSettled} {
 		for _, r := range e.st.ByStateWithoutTx(st) {
@@ -986,6 +997,25 @@ func (e *Engine) breaker() error {
 		}
 		causes := store.FormatTrips(trips)
 		e.alertOnce("breaker:"+causes, fmt.Sprintf("circuit breaker tripped by purchase(s) %v (%s): the QWD possibly delivered for a purchase that will not be confirmed; not accepting purchases, not building deliveries until an operator runs saleBot ack-breaker (runbook)", ids, causes))
+	}
+	return nil
+}
+
+// The notes of a purchase halted because its refund became final after its
+// delivery settled: read settled for the first time (signed) and stored
+// settled. Such a record always carries a store.CauseRefunded trip.
+const (
+	noteRefundedSigned  = "delivery settled but the purchase was refunded on Ethereum"
+	noteRefundedSettled = "payment refunded after native delivery settled"
+)
+
+// haltAndTrip stores r, halted on a final refund after its delivery settled,
+// and its store.CauseRefunded trip in one write (RF-3): written one after the
+// other, a stop between them left a halted record that no pass trips again,
+// and sales resumed unacknowledged. A failed write is fatal.
+func (e *Engine) haltAndTrip(r store.Record) error {
+	if err := e.st.PutAndTrip(r, store.CauseRefunded); err != nil {
+		return fmt.Errorf("%w: purchase %d: halt and circuit breaker: %v", errStore, r.ID, err)
 	}
 	return nil
 }
@@ -1140,11 +1170,8 @@ func (e *Engine) settled() error {
 				}
 				continue
 			}
-			r.State, r.Note = store.StateHalted, "payment refunded after native delivery settled"
-			if err := e.put(r); err != nil {
-				return err
-			}
-			if err := e.trip(r.ID, store.CauseRefunded); err != nil { // the QWD delivered, the payment refunded (R2-D)
+			r.State, r.Note = store.StateHalted, noteRefundedSettled
+			if err := e.haltAndTrip(r); err != nil { // the QWD delivered, the payment refunded (R2-D)
 				return err
 			}
 			e.al.Alert(fmt.Sprintf("purchase %d: %s; QWID transaction %x", r.ID, r.Note, r.QwidTxHash))

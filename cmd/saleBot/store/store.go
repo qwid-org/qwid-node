@@ -185,6 +185,21 @@ type Store struct {
 	mu   sync.Mutex
 	path string
 	data fileFormat
+	// writesLeft, when set, is how many more durable writes may succeed;
+	// every later one fails (LimitWritesForTest).
+	writesLeft *int
+}
+
+// errWriteLimit is the failure LimitWritesForTest injects.
+var errWriteLimit = errors.New("store write refused (test write limit)")
+
+// LimitWritesForTest lets the next n durable writes of s succeed and fails
+// every later one, as a stop after the n-th write leaves the file (tests
+// only).
+func (s *Store) LimitWritesForTest(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writesLeft = &n
 }
 
 // Open loads the store at path, creating an empty one if the file does not
@@ -239,6 +254,36 @@ func (s *Store) TripBreaker(id uint64, cause string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// PutAndTrip stores r, validated as by Put, and trips the circuit breaker for
+// its purchase and cause (once per cause, as TripBreaker) in one durable
+// write: a stop can never leave the record without its trip. On error the
+// stored state is unchanged.
+func (s *Store) PutAndTrip(r Record, cause string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, exists := s.data.Records[r.ID]
+	if err := check(old, exists, r); err != nil {
+		return err
+	}
+	_, had := s.data.Trips[r.ID][cause]
+	if !had {
+		if s.data.Trips == nil {
+			s.data.Trips = map[uint64]map[string]bool{}
+		}
+		if s.data.Trips[r.ID] == nil {
+			s.data.Trips[r.ID] = map[string]bool{}
+		}
+		s.data.Trips[r.ID][cause] = false
+	}
+	if err := s.write(r); err != nil {
+		if !had {
+			delete(s.data.Trips[r.ID], cause) // an empty cause map is no trip
+		}
+		return err
+	}
+	return nil
 }
 
 // BreakerTripped returns the purchases with an unacknowledged trip, in id
@@ -640,6 +685,12 @@ func (s *Store) write(r Record) error {
 }
 
 func (s *Store) flush() error {
+	if s.writesLeft != nil {
+		if *s.writesLeft <= 0 {
+			return errWriteLimit
+		}
+		*s.writesLeft--
+	}
 	b, err := json.Marshal(s.data)
 	if err != nil {
 		return err
