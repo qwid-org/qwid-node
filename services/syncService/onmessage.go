@@ -1405,14 +1405,17 @@ func OnMessage(addr [4]byte, m []byte) {
 					// would refuse the bodies. Inclusion and the sweep release
 					// the charge, and the next batch asks. The header right
 					// above our tip is not skipped. When the fallback slot
-					// cannot take it either, its run request stays.
+					// cannot take it either, its run request stays; a slot
+					// already standing on it holds its own bodies' charges
+					// and keeps it.
 					short := transactionsPool.PoolsTx.PayerRoomShort(l.payer, true, floor)
 					if !l.head && short {
 						continue
 					}
 					taken := transactionServices.ListRunBodies(l.payer, floor, l.hashes)
 					if l.head && (len(taken) < len(l.hashes) || runRoomShort(floor) || short) &&
-						!transactionsPool.PoolsTx.PayerRoomShort(l.payer, false, false) &&
+						(transactionServices.FallbackSlotHolds(addr, l.block.BlockHash) ||
+							!transactionsPool.PoolsTx.PayerRoomShort(l.payer, false, false)) &&
 						runHeadToSlot(addr, l, h) {
 						transactionServices.ForgetExpectedTxBodies(taken)
 						fallbackHeader, fallbackMissingHashes = l.block.BlockHash, l.hashes
