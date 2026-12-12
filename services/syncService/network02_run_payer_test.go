@@ -68,6 +68,7 @@ func TestRunFloorFollowsTheBatchServer(t *testing.T) {
 func TestRunHeadThroughFallbackSlotWhenRunRoomShort(t *testing.T) {
 	for _, why := range []string{"expectation set full", "run bytes short"} {
 		chain, k, _ := withBodyFetch(t)
+		transactionsPool.PoolsTx.ClearBodyChargesForTest()
 		batch, bodies := bodyBatch(t, k, chain[60], 2, 0xD7)
 		short := why == "run bytes short"
 		if !short {
@@ -201,6 +202,7 @@ func TestRunHeadThroughFallbackWhenProducerRunRoomShort(t *testing.T) {
 	for _, why := range []string{"bytes", "marks"} {
 		t.Run(why, func(t *testing.T) {
 			chain, k, _ := withBodyFetch(t)
+			transactionsPool.PoolsTx.ClearBodyChargesForTest()
 			if why == "bytes" {
 				saturateProducerBytes(t, 1, 0xE1)
 			} else {
@@ -244,6 +246,7 @@ func TestRunHeadThroughFallbackWhenProducerRunRoomShort(t *testing.T) {
 // and the sweep do, lets the next batch ask.
 func TestHeaderAboveTipWaitsForProducerRoom(t *testing.T) {
 	chain, k, _ := withBodyFetch(t)
+	transactionsPool.PoolsTx.ClearBodyChargesForTest()
 	filler := saturateProducerBytes(t, 1, 0xE3)
 	batch, _, later := batchWithLaterMissing(t, k, chain[60], 0xE5, 0xE6)
 	calls := recordBodyRequests(t)
@@ -268,6 +271,7 @@ func TestRunHeadStillRequestedWhenFallbackCannotTakeIt(t *testing.T) {
 	for _, why := range []string{"slot refused", "fallback full"} {
 		t.Run(why, func(t *testing.T) {
 			chain, k, _ := withBodyFetch(t)
+			transactionsPool.PoolsTx.ClearBodyChargesForTest()
 			saturateProducerBytes(t, 1, 0xE7)
 			if why == "slot refused" {
 				restore := transactionServices.SetSyncPeerConnectedForTest(func([4]byte) bool { return false })

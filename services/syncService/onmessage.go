@@ -632,12 +632,15 @@ var runRoomShort = func(floor bool) bool { return transactionsPool.PoolsTx.RunRo
 
 // runHeadToSlot moves the run header right above our tip (l, at h+1) to its
 // server's fallback slot when the run cannot take its bodies - the
-// expectation set took fewer than it misses, or the run's bytes are
-// short: other producers' runs fill them (NETWORK-02). The slot charges
-// them to the fallback tally of the header's producer, one header per
-// source, as for a header outside the run; without it such runs could hold
-// our height for as long as they are served. False when the producer is
-// not eligible on our tip or the slot refuses the header.
+// expectation set took fewer than it misses, the run's bytes are short,
+// or the header's own producer has no room for one more maximal block
+// (its bytes or a provisional mark). The slot charges them to the fallback
+// tally of the header's producer, one header per source, as for a header
+// outside the run; without it such runs could hold our height for as long
+// as they are served. False when the producer is not eligible on our tip
+// or the slot refuses the header. The caller leaves the header on the run
+// when this returns false or the producer's fallback allowance cannot take
+// one maximal block, so the header above our tip is still asked for.
 func runHeadToSlot(addr [4]byte, l runListing, h int64) bool {
 	payer, ok := fallbackProducer(addr, l.block, h)
 	if !ok {
@@ -1395,18 +1398,36 @@ func OnMessage(addr [4]byte, m []byte) {
 		if len(hashesMissingAll) > 0 || len(fallbackMissingHashes) > 0 {
 			if len(hashesMissingAll) > 0 {
 				floor := configuredServer(addr)
+				var ask [][]byte
 				for _, l := range runListings {
+					// A header above our tip whose producer cannot take one
+					// more maximal block on the run is not asked for: storage
+					// would refuse the bodies. Inclusion and the sweep release
+					// the charge, and the next batch asks. The header right
+					// above our tip is not skipped. When the fallback slot
+					// cannot take it either, its run request stays.
+					short := transactionsPool.PoolsTx.PayerRoomShort(l.payer, true, floor)
+					if !l.head && short {
+						continue
+					}
 					taken := transactionServices.ListRunBodies(l.payer, floor, l.hashes)
-					if l.head && (len(taken) < len(l.hashes) || runRoomShort(floor)) && runHeadToSlot(addr, l, h) {
+					if l.head && (len(taken) < len(l.hashes) || runRoomShort(floor) || short) &&
+						!transactionsPool.PoolsTx.PayerRoomShort(l.payer, false, false) &&
+						runHeadToSlot(addr, l, h) {
 						transactionServices.ForgetExpectedTxBodies(taken)
 						fallbackHeader, fallbackMissingHashes = l.block.BlockHash, l.hashes
-						hashesMissingAll = withoutHashes(hashesMissingAll, l.hashes)
+						continue
 					}
+					ask = append(ask, l.hashes...)
 				}
-				if len(hashesMissingAll) > 0 {
-					requestMissingTxs(ref, hashesMissingAll, h)
+				if len(ask) > 0 {
+					requestMissingTxs(ref, ask, h)
 				}
 			}
+			// A fallback header is the one above our tip, so its bodies are
+			// asked for even when the producer's fallback allowance cannot
+			// take a maximal block. That request is its only fetch; the
+			// answer is stored once inclusion or the sweep releases the charge.
 			if len(fallbackMissingHashes) > 0 {
 				requestFallbackTxs(ref, fallbackHeader, fallbackMissingHashes, h)
 			}
