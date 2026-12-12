@@ -155,7 +155,7 @@ func markupRefusals(src string) []string {
 }
 
 func TestPageWritesValuesIntoMarkupOnlyEscaped(t *testing.T) {
-	for _, file := range []string{"index.html", "sale-sign.html", "sale-sign.js"} {
+	for _, file := range []string{"index.html", "wallet.js", "sale-sign.html", "sale-sign.js"} {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
@@ -164,9 +164,9 @@ func TestPageWritesValuesIntoMarkupOnlyEscaped(t *testing.T) {
 			t.Errorf("%s %s", file, r)
 		}
 	}
-	page, _ := os.ReadFile("index.html")
-	if !strings.Contains(string(page), escapeHelper) {
-		t.Error("index.html: escapeHtml no longer escapes & < > \" '")
+	script, _ := os.ReadFile("wallet.js")
+	if !strings.Contains(string(script), escapeHelper) {
+		t.Error("wallet.js: escapeHtml no longer escapes & < > \" '")
 	}
 }
 

@@ -195,14 +195,16 @@ func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // staticSecurityHeaders (LEDGER-11): the page may load only from this UI and
-// be framed by nobody. 'unsafe-inline' stays for the page's inline script,
-// style and on* handlers. Referrer-Policy same-origin, not no-referrer: under
-// no-referrer a browser sends "Origin: null" on the page's own POSTs, which
-// sameOrigin refuses.
+// be framed by nobody. Script runs only from files this UI serves (WEBUI-CSP:
+// wallet.js binds the page's actions, no inline script or on* handler);
+// 'unsafe-inline' stays for style alone - the page and the markup its script
+// builds carry style attributes. Referrer-Policy same-origin, not
+// no-referrer: under no-referrer a browser sends "Origin: null" on the page's
+// own POSTs, which sameOrigin refuses.
 func staticSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
