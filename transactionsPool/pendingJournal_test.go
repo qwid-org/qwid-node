@@ -1,6 +1,9 @@
 package transactionsPool
 
 import (
+	"encoding/binary"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -101,4 +104,125 @@ func TestHeldEscrowSurvivesRestart(t *testing.T) {
 	if _, db := inEscrow(held); !db {
 		t.Fatal("an entry without its signed original was deleted")
 	}
+}
+
+// A rewind target with a long journal at and below it, and a few entries
+// above. The entries above are undone newest first. An entry at the target
+// that does not decode is left in place and does not stop the undo.
+func TestPendingJournalUndoReadsOnlyAboveTarget(t *testing.T) {
+	logger.InitLogger()
+	defer withInMemoryDB(t)()
+	a, b, c, kept := buildEscrowTx(1), buildEscrowTx(2), buildEscrowTx(3), buildEscrowTx(4)
+	t.Cleanup(func() {
+		for _, tx := range []transactionsDefinition.Transaction{a, b, c, kept} {
+			PoolTxEscrow.RemoveTransactionByHash(tx.GetHash().GetBytes())
+		}
+	})
+
+	const target = int64(10)
+	BeginPendingPoolJournal(target)
+	AddEscrowTransaction(kept)
+	EndPendingPoolJournal()
+	BeginPendingPoolJournal(11) // added, then removed: only newest-first brings it back to absent
+	AddEscrowTransaction(a)
+	RemoveEscrowTransaction(a.GetHash().GetBytes())
+	EndPendingPoolJournal()
+	BeginPendingPoolJournal(12)
+	AddEscrowTransaction(b)
+	EndPendingPoolJournal()
+	BeginPendingPoolJournal(13)
+	AddEscrowTransaction(c)
+	EndPendingPoolJournal()
+	// More entries above the target than one read page, so a rewind that
+	// stops after the first page leaves some of them behind.
+	extra := buildEscrowTx(5)
+	extraBody := append([]byte{journalEscrow, journalAdded}, extra.GetBytes()...)
+	const above = 70
+	for seq := uint32(0); seq < above; seq++ {
+		k := binary.BigEndian.AppendUint32(pendingJournalPrefix(14), seq)
+		if err := database.MainDB.Put(k, extraBody); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	garbage := []byte{'E', 'A', 0x01}
+	for h := int64(1); h <= target; h++ {
+		for seq := uint32(0); seq < 40; seq++ {
+			if h == target && seq == 0 {
+				continue // the real entry at the target
+			}
+			k := binary.BigEndian.AppendUint32(pendingJournalPrefix(h), seq)
+			if err := database.MainDB.Put(k, garbage); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	boundary := binary.BigEndian.AppendUint32(pendingJournalPrefix(target), ^uint32(0))
+	if err := database.MainDB.Put(boundary, garbage); err != nil {
+		t.Fatal(err)
+	}
+	short := append(pendingJournalPrefix(target-1), []byte{1, 2, 3}...)
+	if err := database.MainDB.Put(short, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := UndoPendingPoolsAbove(target); err != nil {
+		t.Fatalf("undo above %d: %v", target, err)
+	}
+	if p, d := inEscrow(a); p || d {
+		t.Fatalf("the transfer added and then removed came back (pool=%v db=%v): an older journal entry was applied first", p, d)
+	}
+	if p, d := inEscrow(b); p || d {
+		t.Fatalf("entry from height 12 still pending (pool=%v db=%v)", p, d)
+	}
+	if p, d := inEscrow(c); p || d {
+		t.Fatalf("entry from height 13 still pending (pool=%v db=%v)", p, d)
+	}
+	if p, d := inEscrow(kept); !p || !d {
+		t.Fatalf("the entry at the target is pending in pool=%v db=%v, want both", p, d)
+	}
+	if _, found, err := database.MainDB.GetOptional(boundary); err != nil || !found {
+		t.Fatalf("a journal entry at the target was not left in place (found %v, %v)", found, err)
+	}
+	if _, found, err := database.MainDB.GetOptional(short); err != nil || !found {
+		t.Fatalf("a short journal key below the target was not left in place (found %v, %v)", found, err)
+	}
+	for seq := uint32(0); seq < above; seq++ {
+		k := binary.BigEndian.AppendUint32(pendingJournalPrefix(14), seq)
+		if _, found, err := database.MainDB.GetOptional(k); err != nil || found {
+			t.Fatalf("journal entry at height 14 sequence %d still stored (found %v, %v)", seq, found, err)
+		}
+	}
+}
+
+// An entry above the target that cannot be undone stops the rewind and stays
+// stored, named in the error.
+func TestMalformedPendingJournalEntryAboveTargetStops(t *testing.T) {
+	logger.InitLogger()
+	check := func(t *testing.T, key []byte) {
+		t.Helper()
+		err := UndoPendingPoolsAbove(10)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%x", key)) {
+			t.Fatalf("undo error %v, want the key %x", err, key)
+		}
+		if _, found, gerr := database.MainDB.GetOptional(key); gerr != nil || !found {
+			t.Fatalf("the journal entry is gone (found %v, %v)", found, gerr)
+		}
+	}
+	t.Run("body does not decode", func(t *testing.T) {
+		defer withInMemoryDB(t)()
+		key := binary.BigEndian.AppendUint32(pendingJournalPrefix(20), 0)
+		if err := database.MainDB.Put(key, []byte{'E', 'A', 0x01}); err != nil {
+			t.Fatal(err)
+		}
+		check(t, key)
+	})
+	t.Run("wrong length", func(t *testing.T) {
+		defer withInMemoryDB(t)()
+		key := append(pendingJournalPrefix(21), []byte{9}...)
+		if err := database.MainDB.Put(key, []byte{1}); err != nil {
+			t.Fatal(err)
+		}
+		check(t, key)
+	})
 }
