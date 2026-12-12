@@ -355,7 +355,7 @@ Then open http://localhost:8080 (or your custom port) in a web browser.
 Web UI Features:
 - **Wallet**: Load wallet, change password, create a new wallet — note that a wallet created here has **no** 24-word recovery phrase (the phrase never travels over HTTP); its encrypted file is the only backup. See "Wallet backup & recovery" below.
 - **Account**: View balances, staking details, network stats
-- **Session**: the loaded wallet locks, and is wiped from memory, after 30 minutes without use. The page's own refreshes (account, DEX view, a sent transaction's status, a reveal waiting on the Recovery tab) do not count as use; a bind waiting on the Recovery tab does.
+- **Session**: the loaded wallet locks, and is wiped from memory, after 30 minutes without use. The page's own refreshes (account, DEX view, a sent transaction's status) do not count as use; a bind or reveal waiting on the Recovery tab does, since an idle-out would stop the recovery.
 - **Send**: Send QWD with locked amounts, multi-sig, smart contract data
 - **Staking**: Stake, unstake, withdraw rewards
 - **History**: View sent and received transactions

@@ -7,8 +7,8 @@ import (
 )
 
 // The page's timers mark their reads (header X-QWID-Background, which the
-// session does not count as use); the recovery bind poll is not marked and
-// keeps the session holding the wallet that signs it. No browser runs here:
+// session does not count as use); the recovery bind and reveal polls are not
+// marked and keep the session holding the wallet that signs them. No browser runs here:
 // this pins the page's wiring, the handlers' tests pin the session rule.
 func TestTimersMarkTheirReadsAsBackground(t *testing.T) {
 	b, err := os.ReadFile("index.html")
@@ -22,6 +22,7 @@ func TestTimersMarkTheirReadsAsBackground(t *testing.T) {
 		`dexRefreshTimer = setTimeout(() => updateDexToken(true), 10000);`,
 		`api('/api/details?summary=1&hash=' + encodeURIComponent(hash), 'GET', null, true);`,
 		`api('/api/recovery/bind?poll=1', 'POST', {});`,
+		`api('/api/recovery/reveal?hash=' + encodeURIComponent(res.txHash) + priceQuery, 'POST', {});`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("index.html lacks %s", want)

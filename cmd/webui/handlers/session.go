@@ -167,10 +167,10 @@ func isAuthed(r *http.Request) bool {
 	if subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(sessionToken)) != 1 {
 		return false
 	}
-	// A read the page's timers make is not use, nor is the reveal poll: an open
-	// tab nobody touches must still lock (RF-5). The recovery bind poll is not
-	// marked and keeps the session, which holds the wallet that signs it.
-	if r.Header.Get(backgroundHeader) == "" && (r.URL.Path != "/api/recovery/reveal" || r.URL.Query().Get("hash") == "") {
+	// A read the page's timers make is not use: an open tab nobody touches must
+	// still lock (RF-5). The recovery bind and reveal polls are not marked and
+	// keep the session, which holds the wallet that signs them.
+	if r.Header.Get(backgroundHeader) == "" {
 		sessionLastSeen = time.Now()
 	}
 	return true

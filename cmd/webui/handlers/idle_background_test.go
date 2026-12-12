@@ -85,14 +85,15 @@ func TestBackgroundPollingDoesNotKeepSessionUnlocked(t *testing.T) {
 	}
 }
 
-// A user's request renews the session as before, and so does the Recovery
-// tab's poll of a waiting bind: the session holds the wallet that signs it.
-func TestUserRequestsAndBindPollRenewSession(t *testing.T) {
+// A user's request renews the session as before, and so do the Recovery
+// tab's polls of a waiting bind or reveal: the session holds the wallet that
+// signs them, and an idle-out would stop the recovery.
+func TestUserRequestsAndRecoveryPollsRenewSession(t *testing.T) {
 	resetWalletState(t)
 	testInstallWallet(newTestWallet(t, 1))
 	cookies := sessionCookies()
 	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
-	for _, path := range []string{"/api/account", "/api/recovery/bind?poll=1"} {
+	for _, path := range []string{"/api/account", "/api/recovery/bind?poll=1", "/api/recovery/reveal?hash=ab"} {
 		at := idleFor(sessionIdleTimeout - time.Minute)
 		rec := httptest.NewRecorder()
 		RequireAuth(ok)(rec, authedRequest("POST", path, cookies, false))
