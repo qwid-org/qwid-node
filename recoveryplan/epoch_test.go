@@ -257,3 +257,32 @@ func TestBindLadder(t *testing.T) {
 	l = ladder(n, 1100)
 	poll(n, l, 1000+win+5, false, true, "")
 }
+
+// RF-8: the ladder's price step counts blocks since its first poll, which a
+// late first poll fixes above the window's start; a rewind of the node then
+// made the step negative and Poll panicked (the CLI died, the web UI's poll
+// failed until the height passed it again). The count is clamped at zero:
+// the starting price.
+func TestBindLadderSurvivesARewind(t *testing.T) {
+	var id, c common.Address
+	id.ByteValue[0], c.ByteValue[0] = 0x1D, 0xC0
+	sign := func(price, height int64) ([]byte, error) { return []byte(fmt.Sprintf("bind%d@%d", price, height)), nil }
+	l, err := SignBindLadder(id, c, [32]byte{6}, 100, 1000, 10, common.MaxGasPrice, 1000*70, sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := newEpochNode(id, c)
+	for _, tip := range []int64{109, 104} { // first poll late, then the node rewinds
+		n.tip, n.sent = tip, nil
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("tip %d: Poll panicked: %v", tip, r)
+				}
+			}()
+			if pending, msg, err := l.Poll(n.call); !pending || err != nil || len(n.sent) == 0 || n.sent[len(n.sent)-1] != "bind10@100" {
+				t.Fatalf("tip %d: pending %v, err %v, sent %q (%s); want the starting price sent", tip, pending, err, n.sent, msg)
+			}
+		}()
+	}
+}
