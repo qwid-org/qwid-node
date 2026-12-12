@@ -658,8 +658,9 @@ func (e *Engine) accepted() error {
 // signed follows each stored delivery by its hash.
 func (e *Engine) signed() error {
 	var errs []error
-	// The QWID height, read at most once per pass and only when a delivery
-	// is not on chain.
+	// The QWID height, read once per pass immediately before the first
+	// delivery status, and not at all when the pass reads no status. A height
+	// taken after the status can be from a later chain.
 	var height int64
 	haveHeight := false
 	var matures map[[32]byte]int64 // escrowDeadline's PEND read, once per pass
@@ -669,6 +670,13 @@ func (e *Engine) signed() error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
 			continue
+		}
+		if !haveHeight {
+			if height, err = e.q.Height(); err != nil {
+				errs = append(errs, fmt.Errorf("height: %w", err))
+				continue
+			}
+			haveHeight = true
 		}
 		loc, err := e.q.Location(r.QwidTxHash)
 		if err != nil {
@@ -705,13 +713,6 @@ func (e *Engine) signed() error {
 					loc = qwid.LocInEscrow // cannot show the escrow delay has passed
 				}
 			} else {
-				if !haveHeight {
-					if height, err = e.q.Height(); err != nil {
-						errs = append(errs, fmt.Errorf("height: %w", err))
-						continue
-					}
-					haveHeight = true
-				}
 				if loc == qwid.LocSettled {
 					// Never settled before stamp + the escrow delay (M6).
 					loc = qwid.SettledNotBefore(loc, stamped, height)

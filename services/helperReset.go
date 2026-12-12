@@ -235,7 +235,11 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// record cannot be stored is refused here, with nothing touched yet: the
 	// caller stays on its chain, marks nothing abandoned and charges nobody.
 	if err := keepSuffixBeforeRewind(height, adopt); err != nil {
-		logger.GetLogger().Println("LOCAL STORAGE FAULT: the fork rewind to", height, "is refused:", err)
+		// A fork past the kept record's old tip is already logged there, with
+		// that tip. It is a refused rewind, not a storage fault.
+		if !errors.Is(err, errForkBelowKeptTip) {
+			logger.GetLogger().Println("LOCAL STORAGE FAULT: the fork rewind to", height, "is refused:", err)
+		}
 		return resetRefused
 	}
 
