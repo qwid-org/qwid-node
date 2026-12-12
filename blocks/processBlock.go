@@ -1261,8 +1261,11 @@ func processBlockTransfers(block Block, lastBlock Block, s AttestationSettlement
 	// step means a settlement only happens when the block genuinely commits.
 
 	// Every escrow/multisig pool change below is journalled under this
-	// block's height, so a rewind can revert it (F3-07).
-	transactionsPool.BeginPendingPoolJournal(block.GetHeader().Height)
+	// block's height, so a rewind can revert it (F3-07). Undoing an earlier
+	// apply of this height that cannot be read or written is a local fault.
+	if err := transactionsPool.BeginPendingPoolJournal(block.GetHeader().Height); err != nil {
+		return fmt.Errorf("%w: %w", ErrLocalStorage, err)
+	}
 	defer transactionsPool.EndPendingPoolJournal()
 	// The accounts this block stakes into are marked as its transactions
 	// apply (stage 2C): none from an earlier, failed application.

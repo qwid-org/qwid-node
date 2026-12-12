@@ -309,8 +309,11 @@ func checkMainChain() (int64, error) {
 		} else {
 			// A block cut short by a crash may have changed the escrow and
 			// multisig pools without being stored (F3-07); a rewind does
-			// this itself.
-			transactionsPool.UndoPendingPoolsAbove(good)
+			// this itself. A failed undo stops the start: its entries stay
+			// journalled for the next one (R2-SALE-02).
+			if err := transactionsPool.UndoPendingPoolsAbove(good); err != nil {
+				return good, fmt.Errorf("%w: %v", errEVMStoreUnusable, err)
+			}
 		}
 		if err := undoRegistryAbove(good); err != nil {
 			return good, err

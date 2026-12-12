@@ -284,8 +284,12 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 		return resetFatal
 	}
 	// The escrow and multisig pools come back to the target with the rest of
-	// the state (F3-07).
-	transactionsPool.UndoPendingPoolsAbove(height)
+	// the state (F3-07). A failed undo leaves its journal entries for the
+	// next start, which does them again (R2-SALE-02).
+	if err := transactionsPool.UndoPendingPoolsAbove(height); err != nil {
+		blocks.StateFatal(fmt.Sprintf("FATAL: rewind to %d failed after the native loads: cannot undo the pending-pool changes above it: %v", height, err) + blocks.StateFatalStep)
+		return resetFatal
+	}
 	hm, err := transactionsPool.LastHeightStoredInMerleTrie()
 	if err != nil {
 		logger.GetLogger().Println(err)
