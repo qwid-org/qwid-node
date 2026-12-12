@@ -180,7 +180,9 @@ func TestQWID36_FailedReloadVerificationDoesNotDeleteTheEntry(t *testing.T) {
 
 	PoolTxEscrow = NewTransactionPool(common.MaxTransactionInPool, 1)
 	saved := verifyPersistedEscrow
-	verifyPersistedEscrow = func(*transactionsDefinition.Transaction) (bool, error) { return true, nil }
+	verifyPersistedEscrow = func(tx *transactionsDefinition.Transaction) (int64, bool, error) {
+		return tx.GetHeight(), true, nil
+	}
 	tx := buildEscrowTx(36)
 	hash := tx.GetHash().GetBytes()
 	if !AddEscrowTransaction(tx) {
@@ -191,7 +193,9 @@ func TestQWID36_FailedReloadVerificationDoesNotDeleteTheEntry(t *testing.T) {
 
 	// Simulate the post-scheme-change restart: fresh pool, verification fails.
 	PoolTxEscrow = NewTransactionPool(common.MaxTransactionInPool, 1)
-	verifyPersistedEscrow = func(*transactionsDefinition.Transaction) (bool, error) { return false, nil }
+	verifyPersistedEscrow = func(*transactionsDefinition.Transaction) (int64, bool, error) {
+		return 0, false, nil
+	}
 	_ = LoadEscrowPoolFromDB()
 
 	key := append(append([]byte{}, common.EscrowPoolDBPrefix[:]...), hash...)

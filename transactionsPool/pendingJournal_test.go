@@ -68,7 +68,6 @@ func TestRewindRestoresTheEscrowPool(t *testing.T) {
 func TestHeldEscrowSurvivesRestart(t *testing.T) {
 	logger.InitLogger()
 	defer withInMemoryDB(t)()
-	allowSyntheticEscrowSignatures(t)
 	signed := buildEscrowTx(7)
 	t.Cleanup(func() { PoolTxEscrow.RemoveTransactionByHash(signed.GetHash().GetBytes()) })
 	if err := signed.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
@@ -76,6 +75,7 @@ func TestHeldEscrowSurvivesRestart(t *testing.T) {
 	}
 	held := signed
 	held.Height = 250 // what ProcessTransaction does on inclusion
+	MarkTxIncluded(held.GetHash().GetBytes(), held.Height)
 	AddEscrowTransaction(held)
 	PoolTxEscrow.RemoveTransactionByHash(held.GetHash().GetBytes()) // restart: memory is gone
 
