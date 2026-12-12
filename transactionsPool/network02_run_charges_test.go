@@ -29,7 +29,13 @@ func wantRun(t *testing.T, step string, payer, want int) {
 
 func storeRun(t *testing.T, tx transactionsDefinition.Transaction, payers []int, verified bool) (stored, full bool) {
 	t.Helper()
-	stored, full, err := PoolsTx.StoreRunBody(tx, payers, runOrigin, verified, time.Now())
+	return storeRunFloor(t, tx, payers, false, verified)
+}
+
+// storeRunFloor is storeRun with the floor flag: a configured server's batch.
+func storeRunFloor(t *testing.T, tx transactionsDefinition.Transaction, payers []int, floor, verified bool) (stored, full bool) {
+	t.Helper()
+	stored, full, err := PoolsTx.StoreRunBody(tx, payers, floor, runOrigin, verified, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +115,7 @@ func TestRunBodyChargedOnce(t *testing.T) {
 	// Block application drops it (its charge stays until its record goes);
 	// the copy the run asks for again stays on that one charge.
 	DropProvisionalBody(f.Hash.GetBytes())
-	if stored, _, err := PoolsTx.StoreRunBody(storableCopy(0x85, 4), []int{4}, fromIP(9), false, now); !stored || err != nil {
+	if stored, _, err := PoolsTx.StoreRunBody(storableCopy(0x85, 4), []int{4}, false, fromIP(9), false, now); !stored || err != nil {
 		t.Fatalf("the copy after the drop: stored %v err %v", stored, err)
 	}
 	wantRun(t, "copy of a dropped fallback body", 4, size)
@@ -158,7 +164,7 @@ func TestRunChargeFollowsTheBody(t *testing.T) {
 	}
 	DropProvisionalBody(d.Hash.GetBytes())
 	wantRun(t, "dropped body", 6, size)
-	if stored, _, err := PoolsTx.StoreRunBody(storableCopy(0x87, 4), []int{6}, fromIP(9), false, time.Now()); err != nil || !stored {
+	if stored, _, err := PoolsTx.StoreRunBody(storableCopy(0x87, 4), []int{6}, false, fromIP(9), false, time.Now()); err != nil || !stored {
 		t.Fatalf("the copy asked for after the drop: stored %v err %v", stored, err)
 	}
 	wantRun(t, "copy after the drop", 6, size)
@@ -167,7 +173,7 @@ func TestRunChargeFollowsTheBody(t *testing.T) {
 	DropProvisionalBody(d.Hash.GetBytes())
 	verifiedD := storableCopy(0x87, 5)
 	verifiedD.Signature = longer.Signature
-	if stored, _, err := PoolsTx.StoreRunBody(verifiedD, []int{6}, ProvisionalOrigin{}, true, time.Now()); !stored || err != nil {
+	if stored, _, err := PoolsTx.StoreRunBody(verifiedD, []int{6}, false, ProvisionalOrigin{}, true, time.Now()); !stored || err != nil {
 		t.Fatalf("a verifying copy of a dropped charged body: stored %v err %v", stored, err)
 	}
 	wantRun(t, "verifying copy after the drop", 6, len(verifiedD.GetBytes()))
@@ -222,7 +228,7 @@ func TestRunBudgetHoldsOneBatchOfMaximalBlocks(t *testing.T) {
 	charge := func(i, payer, size int) bool {
 		binary.BigEndian.PutUint32(h[:], uint32(i))
 		h[4] = byte(payer)
-		return PoolsTx.setFallbackSizeLocked(h, payer, size, false, true)
+		return PoolsTx.setFallbackSizeLocked(h, payer, size, false, true, false)
 	}
 	PoolsTx.rwmutex.Lock()
 	defer PoolsTx.rwmutex.Unlock()
@@ -266,19 +272,19 @@ func TestRunBudgetFullOfVariantBodiesUntilSweep(t *testing.T) {
 	t.Cleanup(func() { SweepNow = saved })
 	hashes := make([]common.Hash, 0, len(variants))
 	for _, v := range variants {
-		if stored, _, err := PoolsTx.StoreRunBody(v, []int{6}, runOrigin, false, now); !stored || err != nil {
+		if stored, _, err := PoolsTx.StoreRunBody(v, []int{6}, false, runOrigin, false, now); !stored || err != nil {
 			t.Fatalf("variant body: stored %v err %v", stored, err)
 		}
 		hashes = append(hashes, v.Hash)
 	}
 	refused := func(step string) {
 		t.Helper()
-		if stored, full, err := PoolsTx.StoreRunBody(real, []int{6}, runOrigin, false, now); stored || !full || err != nil {
+		if stored, full, err := PoolsTx.StoreRunBody(real, []int{6}, false, runOrigin, false, now); stored || !full || err != nil {
 			t.Fatalf("%s: the real block's body: stored %v full %v err %v, want refused for account 6's bytes", step, stored, full, err)
 		}
 	}
 	refused("budget full")
-	if stored, _, _ := PoolsTx.StoreRunBody(storableCopy(0x94, 1), []int{7}, runOrigin, false, now); !stored {
+	if stored, _, _ := PoolsTx.StoreRunBody(storableCopy(0x94, 1), []int{7}, false, runOrigin, false, now); !stored {
 		t.Fatal("account 6's full budget refused account 7's body")
 	}
 	// The variant headers are served again: their bodies are renewed, up to
@@ -292,7 +298,7 @@ func TestRunBudgetFullOfVariantBodiesUntilSweep(t *testing.T) {
 	now = t0.Add(common.MaxSolicitedBodyLifetime + time.Second)
 	PoolsTx.SweepReleasedBodies()
 	wantRun(t, "swept", 6, 0)
-	if stored, _, err := PoolsTx.StoreRunBody(real, []int{6}, runOrigin, false, now); !stored || err != nil {
+	if stored, _, err := PoolsTx.StoreRunBody(real, []int{6}, false, runOrigin, false, now); !stored || err != nil {
 		t.Fatalf("after the sweep the real block's body: stored %v err %v", stored, err)
 	}
 }

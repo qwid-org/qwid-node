@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
 // NETWORK-02 (rest): each producing delegated account may hold one batch
@@ -45,5 +46,68 @@ func TestProvisionalRunShareIsPerAccount(t *testing.T) {
 	}
 	if stored, full := storeRun(t, storableCopy(0x94, 1), []int{3}, false); stored || !full {
 		t.Fatalf("account 3's third provisional body past its share: stored %v full %v, want full", stored, full)
+	}
+}
+
+// The floor of the run's bytes: three accounts fill the shared part with one
+// batch each; a fourth account's body is refused, while one batch listed by
+// a configured server's run is still stored, and nothing past it.
+func TestRunBytesFloorForConfiguredServer(t *testing.T) {
+	withBodiesDB(t)
+	withMainPool(t)
+	probe := storableCopy(1, 1)
+	withRunPayerBytes(t, 2*len(probe.GetBytes()))
+	marker := byte(0x40)
+	next := func() transactionsDefinition.Transaction { marker++; return storableCopy(marker, 1) }
+	for id := 1; id <= runSharedBatches; id++ {
+		for i := 0; i < 2; i++ {
+			if stored, full := storeRun(t, next(), []int{id}, true); !stored {
+				t.Fatalf("account %d's body %d within the shared part: stored %v full %v", id, i+1, stored, full)
+			}
+		}
+	}
+	if stored, full := storeRun(t, next(), []int{4}, true); stored || !full {
+		t.Fatalf("a fourth account past the shared part: stored %v full %v, want full", stored, full)
+	}
+	for i := 0; i < 2; i++ {
+		if stored, full := storeRunFloor(t, next(), []int{9}, true, true); !stored {
+			t.Fatalf("a configured server's batch, body %d: stored %v full %v - the floor did not hold", i+1, stored, full)
+		}
+	}
+	if stored, full := storeRunFloor(t, next(), []int{10}, true, true); stored || !full {
+		t.Fatalf("past the floor: stored %v full %v, want full", stored, full)
+	}
+	if got, want := PoolsTx.runTotal, runTotalBytes(); got != want {
+		t.Fatalf("run total %d, want the whole bound %d", got, want)
+	}
+}
+
+// The floor of the run's provisional marks, as of its bytes.
+func TestRunMarksFloorForConfiguredServer(t *testing.T) {
+	withBodiesDB(t)
+	withMainPool(t)
+	withRunShare(t, 2)
+	marker := byte(0x60)
+	next := func() transactionsDefinition.Transaction { marker++; return storableCopy(marker, 1) }
+	for id := 1; id <= runSharedBatches; id++ {
+		for i := 0; i < 2; i++ {
+			if stored, full := storeRun(t, next(), []int{id}, false); !stored {
+				t.Fatalf("account %d's provisional body %d within the shared part: stored %v full %v", id, i+1, stored, full)
+			}
+		}
+	}
+	if stored, full := storeRun(t, next(), []int{4}, false); stored || !full {
+		t.Fatalf("a fourth account past the shared marks: stored %v full %v, want full", stored, full)
+	}
+	for i := 0; i < 2; i++ {
+		if stored, full := storeRunFloor(t, next(), []int{9}, true, false); !stored {
+			t.Fatalf("a configured server's provisional body %d: stored %v full %v - the floor did not hold", i+1, stored, full)
+		}
+	}
+	if stored, full := storeRunFloor(t, next(), []int{10}, true, false); stored || !full {
+		t.Fatalf("past the marks' floor: stored %v full %v, want full", stored, full)
+	}
+	if run, _ := PoolsTx.ProvisionalShares(); run != (runSharedBatches+1)*2 {
+		t.Fatalf("%d run marks, want %d", run, (runSharedBatches+1)*2)
 	}
 }

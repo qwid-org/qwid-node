@@ -347,9 +347,10 @@ func OnMessage(addr [4]byte, m []byte) {
 						// H5: only a body this node asked for is stored.
 						var listing []transactionsPool.FallbackPayer
 						var payers []int // the run's: charged to one of them (NETWORK-02)
+						var floor bool   // a configured server's batch listed it
 						expected, rearm := false, func() {}
 						if !inD0 {
-							expected, listing, payers, rearm = takeExpectedBody(h)
+							expected, listing, payers, floor, rearm = takeExpectedBody(h)
 						}
 						fromSlot := len(listing) > 0
 						if !expected && !provisional {
@@ -399,7 +400,7 @@ func OnMessage(addr [4]byte, m []byte) {
 								if fromSlot {
 									stored, full, err = transactionsPool.PoolsTx.StoreFallbackBody(t, listing, transactionsPool.ProvisionalOrigin{}, true, 0, expectedBodiesNow())
 								} else {
-									stored, full, err = transactionsPool.PoolsTx.StoreRunBody(t, payers, transactionsPool.ProvisionalOrigin{}, true, expectedBodiesNow())
+									stored, full, err = transactionsPool.PoolsTx.StoreRunBody(t, payers, floor, transactionsPool.ProvisionalOrigin{}, true, expectedBodiesNow())
 								}
 								if full {
 									rearm()
@@ -505,7 +506,7 @@ func OnMessage(addr [4]byte, m []byte) {
 						if fromSlot {
 							stored, full, err = transactionsPool.PoolsTx.StoreFallbackBody(t, listing, origin, false, maxProvisionalSlotBodies(), expectedBodiesNow())
 						} else {
-							stored, full, err = transactionsPool.PoolsTx.StoreRunBody(t, payers, origin, false, expectedBodiesNow())
+							stored, full, err = transactionsPool.PoolsTx.StoreRunBody(t, payers, floor, origin, false, expectedBodiesNow())
 						}
 						if errors.Is(err, transactionsPool.ErrRepeatedBadSupplier) {
 							rearm()

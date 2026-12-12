@@ -395,15 +395,33 @@ func fallbackTotalBytes() int { return account.MaxActiveStakingNodes * FallbackP
 // The verified run's bx bodies are charged the same way (NETWORK-02), to
 // the delegated account whose verified run header lists them, on a tally of
 // their own: at most RunPayerBytes() each - one sync batch of maximal blocks,
-// since a lone validator produces every block of a batch - and
-// MaxActiveStakingNodes times that in all. A hash holds one charge, of one
-// kind: a body is never charged twice.
+// since a lone validator produces every block of a batch. A hash holds one
+// charge, of one kind: a body is never charged twice.
 //
 // RunPayerBytes is (NumberOfHashesInBucket+1) x FallbackPayerBytes() =
 // 21 x 35,405,000 = 743,505,000 at the default schemes. A variable for tests.
 var RunPayerBytes = func() int { return int(common.NumberOfHashesInBucket+1) * FallbackPayerBytes() }
 
-func runTotalBytes() int { return account.MaxActiveStakingNodes * RunPayerBytes() }
+// The run's tally holds at most runSharedBatches x RunPayerBytes() in all
+// (it held MaxActiveStakingNodes times that, 95.2 GB, before), plus one
+// batch more - the floor - for bodies a configured server's batch lists
+// (the batch server is tcpip.IsConfiguredSource: WHITELIST_IP, a CLI peer,
+// our own address): runTotalBytes(), 2,974,020,000 at the default schemes.
+// Any 3 eligible producers' runs can fill the shared part; one batch from
+// our tip served by a configured peer still fits beside them. The
+// provisional marks of the run follow the same pattern (ProvisionalRunShare).
+const runSharedBatches = 3
+
+func runTotalBytes() int { return (runSharedBatches + 1) * RunPayerBytes() }
+
+// runTotalCap is the run tally's bound for a charge: the shared part, or
+// with floor (a configured server's batch) the whole.
+func runTotalCap(floor bool) int {
+	if floor {
+		return runTotalBytes()
+	}
+	return runSharedBatches * RunPayerBytes()
+}
 
 type fallbackCharge struct {
 	payer int
@@ -412,10 +430,10 @@ type fallbackCharge struct {
 }
 
 // tallyLocked is the per-payer tally and total of a charge kind with their
-// bounds.
-func (tp *TransactionPool) tallyLocked(run bool) (byPayer map[int]int, total *int, payerCap, totalCap int) {
+// bounds; floor: a configured server's batch lists the body (run only).
+func (tp *TransactionPool) tallyLocked(run, floor bool) (byPayer map[int]int, total *int, payerCap, totalCap int) {
 	if run {
-		return tp.runByPayer, &tp.runTotal, RunPayerBytes(), runTotalBytes()
+		return tp.runByPayer, &tp.runTotal, RunPayerBytes(), runTotalCap(floor)
 	}
 	return tp.fallbackByPayer, &tp.fallbackTotal, FallbackPayerBytes(), fallbackTotalBytes()
 }
@@ -432,7 +450,7 @@ func (tp *TransactionPool) releaseFallbackLocked(h [common.HashLength]byte) {
 	if !ok {
 		return
 	}
-	byPayer, total, _, _ := tp.tallyLocked(c.run)
+	byPayer, total, _, _ := tp.tallyLocked(c.run, false)
 	*total -= c.bytes
 	byPayer[c.payer] -= c.bytes
 	if byPayer[c.payer] == 0 {
@@ -444,13 +462,14 @@ func (tp *TransactionPool) releaseFallbackLocked(h [common.HashLength]byte) {
 // setFallbackSizeLocked adjusts the reservation for a body, including a
 // verified replacement whose signature has a different encoded length; a
 // charged body keeps its payer and its kind (run: the verified run's tally).
-// force charges past the bounds (a verified copy, which is never refused).
-func (tp *TransactionPool) setFallbackSizeLocked(h [common.HashLength]byte, payer int, size int, force, run bool) bool {
+// force charges past the bounds (a verified copy, which is never refused);
+// floor lets a run charge into the floor (runTotalCap).
+func (tp *TransactionPool) setFallbackSizeLocked(h [common.HashLength]byte, payer int, size int, force, run, floor bool) bool {
 	old, charged := tp.fallbackCharges[h]
 	if charged {
 		payer, run = old.payer, old.run
 	}
-	byPayer, total, payerCap, totalCap := tp.tallyLocked(run)
+	byPayer, total, payerCap, totalCap := tp.tallyLocked(run, floor)
 	delta := size - old.bytes
 	if !force && (*total+delta > totalCap || byPayer[payer]+delta > payerCap) {
 		return false
@@ -466,22 +485,24 @@ func (tp *TransactionPool) setFallbackSizeLocked(h [common.HashLength]byte, paye
 // has room; full when none has. A failed or duplicate write returns its
 // reservation.
 func (tp *TransactionPool) StoreFallbackBody(t transactionsDefinition.Transaction, listing []FallbackPayer, origin ProvisionalOrigin, verified bool, slotLimit int, now time.Time) (bool, bool, error) {
-	return tp.storeChargedBody(t, listing, false, origin, verified, slotLimit, now)
+	return tp.storeChargedBody(t, listing, false, false, origin, verified, slotLimit, now)
 }
 
 // StoreRunBody is StoreFallbackBody for a body the verified run expects
 // (NETWORK-02): charged on the run's tally to the first of payers - the
 // delegated accounts whose run headers list it, ascending - with room, and
-// recorded as solicited (KeepSolicitedBody). Verified or provisional alike.
-func (tp *TransactionPool) StoreRunBody(t transactionsDefinition.Transaction, payers []int, origin ProvisionalOrigin, verified bool, now time.Time) (bool, bool, error) {
+// recorded as solicited (KeepSolicitedBody). Verified or provisional alike;
+// a provisional body's mark is that payer's. floor: a configured server's
+// batch listed it, so it may use the floor of the tally and of the marks.
+func (tp *TransactionPool) StoreRunBody(t transactionsDefinition.Transaction, payers []int, floor bool, origin ProvisionalOrigin, verified bool, now time.Time) (bool, bool, error) {
 	listing := make([]FallbackPayer, len(payers))
 	for i, p := range payers {
 		listing[i].Payer = p
 	}
-	return tp.storeChargedBody(t, listing, true, origin, verified, 0, now)
+	return tp.storeChargedBody(t, listing, true, floor, origin, verified, 0, now)
 }
 
-func (tp *TransactionPool) storeChargedBody(t transactionsDefinition.Transaction, listing []FallbackPayer, run bool, origin ProvisionalOrigin, verified bool, slotLimit int, now time.Time) (bool, bool, error) {
+func (tp *TransactionPool) storeChargedBody(t transactionsDefinition.Transaction, listing []FallbackPayer, run, floor bool, origin ProvisionalOrigin, verified bool, slotLimit int, now time.Time) (bool, bool, error) {
 	h := [common.HashLength]byte(t.Hash)
 	mu := bodyStripe(h[:])
 	mu.Lock()
@@ -504,8 +525,11 @@ func (tp *TransactionPool) storeChargedBody(t transactionsDefinition.Transaction
 	// dropped for its signature) replaces it on that charge, past the bound.
 	_, already := tp.fallbackCharges[h]
 	for _, l := range listing {
-		if charged = tp.setFallbackSizeLocked(h, l.Payer, size, verified && already, run); charged {
+		if charged = tp.setFallbackSizeLocked(h, l.Payer, size, verified && already, run, floor); charged {
 			source = l.Slot
+			if run {
+				origin.payer, origin.floor = tp.fallbackCharges[h].payer, floor
+			}
 			break
 		}
 	}
@@ -580,7 +604,7 @@ func (tp *TransactionPool) keepSolicited(hash []byte, now time.Time, slot [4]byt
 	if !fromSlot {
 		// The run (or a live request) takes the body over: its mark, if
 		// provisional, moves to the run share when it has room.
-		tp.takeOverLocked(h)
+		tp.takeOverByChargeLocked(h)
 	}
 	if !ok || !fromSlot {
 		sb.until = minTime(now.Add(common.SolicitedBodyWindow), sb.deadline)
@@ -624,7 +648,7 @@ func (tp *TransactionPool) RenewSolicitedBodies(hashes []common.Hash, now time.T
 		}
 		if byRun {
 			sb.fromSlot = false
-			tp.takeOverLocked(h)
+			tp.takeOverByChargeLocked(h)
 		}
 		tp.solicited[h] = sb
 	}
@@ -684,8 +708,10 @@ func (tp *TransactionPool) ForgetSolicitedBodies(hashes []common.Hash) {
 //
 // Bound, in two shares (fix round 1): a mark records which expectation it was
 // stored against. The verified run's share is ProvisionalRunShare() =
-// common.MaxBatchBodies(), the run's own expectation bound, RESERVED for it:
-// fallback traffic can never refuse a run body. The fallback slots' share is
+// common.MaxBatchBodies() per listing account (the run's own expectation
+// bound), runSharedBatches of them in all plus one for a configured
+// server's batch (NETWORK-02), RESERVED for it: fallback traffic can never
+// refuse a run body. The fallback slots' share is
 // the caller's slotLimit (transactionServices: maxFallbackClocks() x
 // MaxTransactionsPerBlock). A body that finds its share full is not stored.
 // Both shares are bounded in bytes too, per listing account, verified bodies
@@ -723,6 +749,11 @@ type ProvisionalOrigin struct {
 	// from that IP again. The zero address is an unknown source: never
 	// listed, never refused.
 	SourceIP [4]byte
+	// payer is the delegated account a run mark counts against and floor
+	// whether it may use the floor (set by StoreRunBody from its charge;
+	// 0 and false for any other run mark).
+	payer int
+	floor bool
 }
 
 // MaxBadProvisionalSources is how many source IPs a provisional mark
@@ -773,10 +804,25 @@ func (m *provisionalMark) addBadSource(ip [4]byte) {
 	m.badCount++
 }
 
-// ProvisionalRunShare is the verified run's share of the provisional marks:
-// one batch of full blocks, as the run's expectations are bounded. A variable
-// for tests.
+// ProvisionalRunShare is each delegated account's share of the verified
+// run's provisional marks: one batch of full blocks, as the run's
+// expectations are bounded (it was one share for all accounts, which one
+// account's provisional bodies could fill - NETWORK-02). The run's marks
+// hold at most runSharedBatches shares in all, and one share more - the
+// floor - for a configured server's batch, as the run's bytes do. A
+// variable for tests.
 var ProvisionalRunShare = common.MaxBatchBodies
+
+// runMarkRoomLocked reports whether payer may take one more run mark, with
+// floor: a configured server's batch. The caller holds tp.rwmutex.
+func (tp *TransactionPool) runMarkRoomLocked(payer int, floor bool) bool {
+	share := ProvisionalRunShare()
+	total := runSharedBatches * share
+	if floor {
+		total += share
+	}
+	return tp.provisionalRunByPayer[payer] < share && len(tp.provisional)-tp.provisionalSlots < total
+}
 
 // bodyStripes serialise, per hash, the D0 writes and reads that must agree
 // with the hash's provisional mark (see Locking above).
@@ -838,7 +884,7 @@ func (tp *TransactionPool) markLocked(h [common.HashLength]byte, origin Provisio
 		m.SourceIP = origin.SourceIP
 		tp.provisional[h] = m
 		if !origin.FromSlot {
-			tp.takeOverLocked(h)
+			tp.takeOverLocked(h, origin.payer, origin.floor)
 		}
 		return false, true
 	}
@@ -847,8 +893,10 @@ func (tp *TransactionPool) markLocked(h [common.HashLength]byte, origin Provisio
 			return false, false
 		}
 		tp.provisionalSlots++
-	} else if len(tp.provisional)-tp.provisionalSlots >= ProvisionalRunShare() {
+	} else if !tp.runMarkRoomLocked(origin.payer, origin.floor) {
 		return false, false
+	} else {
+		tp.provisionalRunByPayer[origin.payer]++
 	}
 	tp.provisional[h] = provisionalMark{ProvisionalOrigin: origin}
 	return true, true
@@ -863,23 +911,34 @@ func (tp *TransactionPool) unmarkLocked(h [common.HashLength]byte) {
 	delete(tp.provisional, h)
 	if m.FromSlot {
 		tp.provisionalSlots--
+	} else if tp.provisionalRunByPayer[m.payer]--; tp.provisionalRunByPayer[m.payer] <= 0 {
+		delete(tp.provisionalRunByPayer, m.payer)
 	}
 }
 
-// takeOverLocked moves a slot share's mark of h to the run share when the
-// run has room; otherwise it stays where it is. The caller holds tp.rwmutex.
-func (tp *TransactionPool) takeOverLocked(h [common.HashLength]byte) {
+// takeOverLocked moves a slot share's mark of h to the run share of payer
+// when it has room; otherwise it stays where it is. The caller holds
+// tp.rwmutex.
+func (tp *TransactionPool) takeOverLocked(h [common.HashLength]byte, payer int, floor bool) {
 	m, ok := tp.provisional[h]
-	if !ok || !m.FromSlot || len(tp.provisional)-tp.provisionalSlots >= ProvisionalRunShare() {
+	if !ok || !m.FromSlot || !tp.runMarkRoomLocked(payer, floor) {
 		return
 	}
-	m.FromSlot = false
+	m.FromSlot, m.payer, m.floor = false, payer, floor
 	tp.provisional[h] = m
 	tp.provisionalSlots--
+	tp.provisionalRunByPayer[payer]++
+}
+
+// takeOverByChargeLocked is takeOverLocked for a run that names no payer
+// (a renewal by a run header): the mark goes to the account its body's
+// byte charge is on.
+func (tp *TransactionPool) takeOverByChargeLocked(h [common.HashLength]byte) {
+	tp.takeOverLocked(h, tp.fallbackCharges[h].payer, false)
 }
 
 // MarkProvisional marks hash as provisional from origin within its share
-// (slotLimit for the slot share, ProvisionalRunShare() for the run's) without
+// (slotLimit for the slot share, the run's per account) without
 // touching D0. false: the share is full. Only the main pool keeps marks.
 func (tp *TransactionPool) MarkProvisional(hash []byte, origin ProvisionalOrigin, slotLimit int) bool {
 	if tp.typePool != 0 || len(hash) != common.HashLength {
@@ -1012,7 +1071,7 @@ func (tp *TransactionPool) StoreVerifiedBody(t transactionsDefinition.Transactio
 	tp.rwmutex.Lock()
 	charge, charged := tp.fallbackCharges[h]
 	if charged {
-		tp.setFallbackSizeLocked(h, charge.payer, max(charge.bytes, len(t.GetBytes())), true, charge.run)
+		tp.setFallbackSizeLocked(h, charge.payer, max(charge.bytes, len(t.GetBytes())), true, charge.run, false)
 	}
 	tp.rwmutex.Unlock()
 	err := tp.storeVerifiedBodyLocked(t)
@@ -1023,7 +1082,7 @@ func (tp *TransactionPool) StoreVerifiedBody(t transactionsDefinition.Transactio
 		}
 		tp.rwmutex.Lock()
 		if _, ok := tp.fallbackCharges[h]; ok {
-			tp.setFallbackSizeLocked(h, charge.payer, size, true, charge.run)
+			tp.setFallbackSizeLocked(h, charge.payer, size, true, charge.run, false)
 		}
 		tp.rwmutex.Unlock()
 	}

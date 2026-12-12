@@ -1364,8 +1364,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		// peers when the batch sender keeps not answering (missingtx.go).
 		if len(hashesMissingAll) > 0 || len(fallbackMissingHashes) > 0 {
 			if len(hashesMissingAll) > 0 {
+				floor := configuredServer(addr)
 				for _, l := range runListings {
-					transactionServices.ListRunBodies(l.payer, l.hashes)
+					transactionServices.ListRunBodies(l.payer, floor, l.hashes)
 				}
 				requestMissingTxs(ref, hashesMissingAll, h)
 			}
@@ -1654,7 +1655,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				if len(hashesMissing) > 0 {
 					logger.GetLogger().Printf("Detected %d missing transaction(s) during fund transfer, first: %x",
 						len(hashesMissing), hashesMissing[0][:8])
-					transactionServices.ListRunBodies(producerAccount(block), hashesMissing)
+					transactionServices.ListRunBodies(producerAccount(block), configuredServer(addr), hashesMissing)
 					requestMissingTxs(ref, hashesMissing, h)
 				}
 				// Locked variant: common.BlockMutex is held for this whole apply loop.

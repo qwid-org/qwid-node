@@ -28,3 +28,27 @@ func TestRunBodiesChargedToTheHeadersProducer(t *testing.T) {
 		t.Fatalf("%d bytes of listed run bodies were charged to no producer", got)
 	}
 }
+
+// The floor follows the batch's server: a configured server's run lists
+// its bodies with the floor, any other server's without.
+func TestRunFloorFollowsTheBatchServer(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		chain, k, _ := withBodyFetch(t)
+		batch, bodies := bodyBatch(t, k, chain[60], 2, 0xD6)
+		saved := configuredServer
+		configuredServer = func(addr [4]byte) bool { return configured && addr == requestedPeer }
+		recordHeaderRequest(requestedPeer, 60, 70)
+		OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
+		configuredServer = saved
+		for _, b := range bodies {
+			h := b.Hash.GetBytes()
+			if !transactionServices.RunBodyExpected(h) {
+				t.Fatalf("configured %v: a missing body was not expected", configured)
+			}
+			if got := transactionServices.RunBodyFloor(h); got != configured {
+				t.Fatalf("configured server %v: the body's floor is %v", configured, got)
+			}
+		}
+		transactionServices.ClearExpectedTxBodies()
+	}
+}

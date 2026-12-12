@@ -132,3 +132,37 @@ func TestDueMissingTxRegistersExpectedBodies(t *testing.T) {
 		t.Fatal("clearMissingTx left the expectation")
 	}
 }
+
+// The missing-transaction bookkeeping keeps a floor of one batch for the
+// hashes a configured server's batch listed (NETWORK-02).
+func TestMissingTxFloorForConfiguredServer(t *testing.T) {
+	withFreshMissingTx(t)
+	transactionServices.ClearExpectedTxBodies()
+	t.Cleanup(transactionServices.ClearExpectedTxBodies)
+	limit := common.MaxBatchBodies()
+	hashes := func(tag byte, n int) [][]byte {
+		out := make([][]byte, n)
+		for i := range out {
+			b := make([]byte, common.HashLength)
+			b[0], b[1], b[2], b[3] = tag, byte(i>>16), byte(i>>8), byte(i)
+			out[i] = b
+		}
+		return out
+	}
+	now := time.Now()
+	shared := hashes(0xB1, limit)
+	transactionServices.ListRunBodies(1, false, shared)
+	if due, _, _ := dueMissingTxRequests(shared, now); len(due) != limit {
+		t.Fatalf("fixture: %d of %d due", len(due), limit)
+	}
+	other := hashes(0xB2, 1)
+	transactionServices.ListRunBodies(2, false, other)
+	if due, _, _ := dueMissingTxRequests(other, now); len(due) != 0 {
+		t.Fatal("an unconfigured run's hash was due past the shared part")
+	}
+	floor := hashes(0xB9, 10)
+	transactionServices.ListRunBodies(9, true, floor)
+	if due, _, _ := dueMissingTxRequests(floor, now); len(due) != len(floor) {
+		t.Fatalf("a configured server's batch had %d of %d hashes due past a full shared part", len(due), len(floor))
+	}
+}
