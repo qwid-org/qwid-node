@@ -227,3 +227,24 @@ func TestContactRefusedWhileAllSendSlotsAreBusy(t *testing.T) {
 		t.Fatalf("status %d, want 503 while every send slot is busy", rec.Code)
 	}
 }
+
+// WH-H9: the body cap is exact. A body of exactly maxContactBody bytes is
+// decoded (and then refused only because no SMTP is configured); one byte
+// more is refused as an invalid body before anything is read from it. The
+// padding is leading JSON whitespace, so only the size tells the two apart.
+func TestContactBodyCapIsExact(t *testing.T) {
+	t.Setenv("SMTP_USER", "")
+	t.Setenv("SMTP_PASS", "")
+	form := `{"name":"A","email":"a@b.c","message":"hi"}`
+	for _, c := range []struct {
+		size int
+		want int
+	}{{maxContactBody, http.StatusServiceUnavailable}, {maxContactBody + 1, http.StatusBadRequest}} {
+		body := strings.Repeat(" ", c.size-len(form)) + form
+		rec := httptest.NewRecorder()
+		SendContact(rec, httptest.NewRequest(http.MethodPost, "/api/contact", strings.NewReader(body)))
+		if rec.Code != c.want {
+			t.Fatalf("a %d-byte body: status %d %s, want %d", c.size, rec.Code, rec.Body, c.want)
+		}
+	}
+}
