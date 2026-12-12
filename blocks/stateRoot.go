@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"github.com/qwid-org/qwid-node/account"
 	"hash"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"sync"
 	"time"
@@ -117,8 +119,13 @@ func verifyStateRoot(block Block, dumpMismatch func() bool) error {
 // two nodes at one height may stand on different persist points (a live
 // node persists every block, a syncing one per batch), so their change
 // lists differ even when their states agree; the lists are comparable only
-// between dumps with the same E.
+// between dumps with the same E. R2-NETWORK-02: a mismatch dump holds at
+// most maxMismatchDumpBytes of state (then a line saying it was cut, and the
+// roots), the directory keeps the newest keptMismatchDumps of them, and the
+// logger's daily cleanup removes those older than 7 days.
 var (
+	maxMismatchDumpBytes  int64 = 16 << 20
+	keptMismatchDumps           = 4
 	highestDumpedMismatch int64 = -1
 	lastMismatchTime      time.Time
 	dumpedMismatchMu      sync.Mutex
@@ -158,6 +165,12 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	}
 	defer f.Close()
 	bw := bufio.NewWriter(f)
+	var out io.Writer = bw
+	bound := &dumpBound{w: bw, left: maxMismatchDumpBytes}
+	if mismatch {
+		out = bound
+		defer pruneMismatchDumps(dir, name)
+	}
 	// Stage 2D: the EVM section is the evmRoot and the overlay's changed
 	// slot and record keys (against the stored state of E), not every slot.
 	StateMutex.Lock()
@@ -165,22 +178,31 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	nativeRoot, nerr := State.NativeRoot()
 	if err == nil && nerr == nil {
 		totals := account.Totals()
-		fmt.Fprintf(bw, "evmRoot %x\nnativeRoot %x\ntotals balances=%d staked=%d rewards=%d\n", evmRoot.GetBytes(), nativeRoot.GetBytes(), totals.Balances, totals.Staked, totals.Rewards)
+		fmt.Fprintf(out, "evmRoot %x\nnativeRoot %x\ntotals balances=%d staked=%d rewards=%d\n", evmRoot.GetBytes(), nativeRoot.GetBytes(), totals.Balances, totals.Staked, totals.Rewards)
 		changes, changeErr := State.Native().ChangedRecords()
 		err = changeErr
 		for _, c := range changes {
+			if bound.cut {
+				break
+			}
 			if c.Value == nil {
-				fmt.Fprintf(bw, "%02x %x deleted\n", c.Key[0], c.Key[1:])
+				fmt.Fprintf(out, "%02x %x deleted\n", c.Key[0], c.Key[1:])
 			} else {
-				fmt.Fprintf(bw, "%02x %x = %x\n", c.Key[0], c.Key[1:], c.Value)
+				fmt.Fprintf(out, "%02x %x = %x\n", c.Key[0], c.Key[1:], c.Value)
 			}
 		}
-		if err == nil {
-			fmt.Fprintf(bw, "evm changes since the stored height %d:\n", State.Height())
-			err = State.WriteChanges(bw)
+		if err == nil && !bound.cut {
+			fmt.Fprintf(out, "evm changes since the stored height %d:\n", State.Height())
+			err = State.WriteChanges(out)
 		}
 	}
 	StateMutex.Unlock()
+	if bound.cut {
+		if errors.Is(err, errDumpBound) {
+			err = nil
+		}
+		fmt.Fprintf(bw, "\nstate dump cut at %d bytes\n", maxMismatchDumpBytes)
+	}
 	if err != nil || nerr != nil {
 		fmt.Fprintf(bw, "state dump incomplete: %v\n", errors.Join(err, nerr))
 		_ = bw.Flush()
@@ -190,6 +212,57 @@ func dumpStateIfAsked(height int64, mismatch bool) {
 	root := StateRootOf(nativeRoot, evmRoot)
 	fmt.Fprintf(bw, "root %x\n", root.GetBytes())
 	_ = bw.Flush()
+}
+
+// dumpBound passes at most left bytes to w, then refuses with errDumpBound.
+type dumpBound struct {
+	w    io.Writer
+	left int64
+	cut  bool
+}
+
+var errDumpBound = errors.New("state dump size bound reached")
+
+func (d *dumpBound) Write(p []byte) (int, error) {
+	if int64(len(p)) <= d.left {
+		n, err := d.w.Write(p)
+		d.left -= int64(n)
+		return n, err
+	}
+	n, _ := d.w.Write(p[:d.left])
+	d.left, d.cut = 0, true
+	return n, errDumpBound
+}
+
+// pruneMismatchDumps keeps the dump just written and the newest
+// keptMismatchDumps-1 other mismatch dumps in dir, by modification time.
+func pruneMismatchDumps(dir, written string) {
+	files, err := filepath.Glob(filepath.Join(dir, "state-*-mismatch.txt"))
+	if err != nil {
+		return
+	}
+	type dump struct {
+		path string
+		mod  time.Time
+	}
+	var older []dump
+	for _, p := range files {
+		if filepath.Base(p) == written {
+			continue
+		}
+		if fi, err := os.Stat(p); err == nil {
+			older = append(older, dump{p, fi.ModTime()})
+		}
+	}
+	sort.Slice(older, func(i, j int) bool {
+		if !older[i].mod.Equal(older[j].mod) {
+			return older[i].mod.After(older[j].mod)
+		}
+		return older[i].path > older[j].path
+	})
+	for i := keptMismatchDumps - 1; i < len(older); i++ {
+		_ = os.Remove(older[i].path)
+	}
 }
 
 // Stage 3F (design 3.2): the state root is the hash of two sections, the

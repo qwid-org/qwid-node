@@ -189,10 +189,9 @@ func badKeyPossession(t transactionsDefinition.Transaction) bool {
 
 // intrinsicBodyFailure is intrinsicVerifyFailure for a requested sync body
 // (AUD5-3A-7, design section 6: bad by itself means "hash or shape"): only
-// what the body's own bytes decide - its hash does not match it, its
-// signature is too short to name a slot, or it is a key registration whose
-// proof of possession is missing or does not verify, or it deploys initcode
-// beyond EIP-3860's limit (stage 3E). It does not judge the
+// what the body's own bytes decide - its hash does not match it, it fails
+// bodyShapeFailure, or it is a key registration whose proof of possession is
+// missing or does not verify. It does not judge the
 // signature against the sender's keys, as gossip does: a syncing node's
 // registry may lag the block by any number of blocks, so a key settled here
 // (penaltyKeySettleBlocks) says nothing about the block's parent - the
@@ -204,15 +203,26 @@ func badKeyPossession(t transactionsDefinition.Transaction) bool {
 // either. A registry this node cannot read makes nothing intrinsic.
 func intrinsicBodyFailure(t transactionsDefinition.Transaction) (intrinsic bool) {
 	if fault := blocks.GuardLocalFault(func() {
-		sig := t.GetSignature().GetBytes()
-		_, flagOK := common.SignatureFlag(sig)
-		intrinsic = !t.HashMatchesBody() || len(sig) < 2 || !flagOK || badKeyPossession(t) ||
-			transactionsDefinition.InitCodeSizeRefusal(t) != nil
+		intrinsic = !t.HashMatchesBody() || bodyShapeFailure(t) || badKeyPossession(t)
 	}); fault != nil {
 		noteTxLocalFault(fault)
 		return false
 	}
 	return intrinsic
+}
+
+// bodyShapeFailure is the part of intrinsicBodyFailure that needs no
+// signature work and no state, so the bx handler judges it for every body of
+// a frame: a signature too short to name a slot or with another flag,
+// initcode beyond EIP-3860's limit (stage 3E), or declared gas outside
+// [MinGasUsage, MaxGasUsage] (NETWORK-02) - Verify refuses each in every
+// state, so no block can list such a body, and MinGasUsage reads the body's
+// own bytes alone. Without the gas rule such a body was stored provisional.
+func bodyShapeFailure(t transactionsDefinition.Transaction) bool {
+	sig := t.GetSignature().GetBytes()
+	_, flagOK := common.SignatureFlag(sig)
+	return len(sig) < 2 || !flagOK || transactionsDefinition.InitCodeSizeRefusal(t) != nil ||
+		t.GasUsage < t.MinGasUsage() || t.GasUsage > common.MaxGasUsage
 }
 
 // protocolSignatureLength reports whether n is the signature length of a

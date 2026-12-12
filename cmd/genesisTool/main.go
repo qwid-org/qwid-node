@@ -176,6 +176,14 @@ func signFile(in, out string, w *wallet.Wallet) ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, err
 	}
+	// R4-CONSENSUS-05: a config no delegated account can produce block 1
+	// under is refused here; the node would start from it and stall at 0.
+	common.BlockMutex.Lock()
+	err = genesis.ProducerRefusal(g)
+	common.BlockMutex.Unlock()
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("%w; %s is unchanged", err, out)
+	}
 	b, err := json.MarshalIndent(g, "", "    ")
 	if err != nil {
 		return [32]byte{}, err

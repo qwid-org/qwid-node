@@ -60,11 +60,25 @@ var (
 // read or in flight and was never used within rpcEvictUnusedAfter of accept
 // (twice the client's 5 s probe) or has been idle rpcEvictIdleAfter since its
 // last reply (the client's own idleRedialAfter: no client sends on a
-// connection idle that long). Vars so tests need not wait.
+// connection idle that long). Tests shorten rpcEvictUnusedAfter while the
+// shared listener reads it, so it is atomic.
 var (
-	rpcEvictUnusedAfter = 10 * time.Second
+	rpcEvictUnusedAfter = newAtomicDuration(10 * time.Second)
 	rpcEvictIdleAfter   = 5 * time.Minute
 )
+
+// atomicDuration is a timing tests set while the listener's goroutines read
+// it (go test -race).
+type atomicDuration struct{ ns atomic.Int64 }
+
+func newAtomicDuration(d time.Duration) *atomicDuration {
+	a := &atomicDuration{}
+	a.set(d)
+	return a
+}
+
+func (a *atomicDuration) get() time.Duration  { return time.Duration(a.ns.Load()) }
+func (a *atomicDuration) set(d time.Duration) { a.ns.Store(int64(d)) }
 
 // admitRPCConn takes a slot for c. At the cap it evicts the longest-idle
 // evictable connection, handing its slot to c under the table lock;
@@ -102,8 +116,8 @@ func releaseRPCSlot(c *limitedCodec) {
 // rpcReadIdleTimeout (AUD-M8): how long a connection may sit without sending a
 // byte before the server closes it and frees its slot. Idle clients would
 // otherwise hold every global slot forever. Not a first-request deadline: a
-// client may connect long before it first calls. A var so tests need not wait.
-var rpcReadIdleTimeout = 10 * time.Minute
+// client may connect long before it first calls. Atomic: tests shorten it.
+var rpcReadIdleTimeout = newAtomicDuration(10 * time.Minute)
 
 // idleDeadlineConn arms a read deadline before every Read: the request's
 // own deadline while one is being read (until, set by the codec; R4-RPC-02),
@@ -166,14 +180,15 @@ func rpcAllowedIPs() map[string]bool {
 func acceptRPC(conn net.Conn, allowed map[string]bool) {
 	remoteIP := extractRemoteIP(conn.RemoteAddr().String())
 	if ip := net.ParseIP(remoteIP); ip == nil || !(ip.IsLoopback() || allowed[ip.String()]) {
-		logger.GetLogger().Printf("RPC connection from %s refused: not loopback and not in RPC_ALLOWED_IPS", conn.RemoteAddr())
+		// HOSTSUPPLY-14: a remote source can cause one line per connection.
+		logger.Limited().Printf("RPC connection from %s refused: not loopback and not in RPC_ALLOWED_IPS", conn.RemoteAddr())
 		conn.Close()
 		return
 	}
 	// NP-H6, HOSTSUPPLY-04: bound concurrent RPC connections.
-	cc := newLimitedCodec(&idleDeadlineConn{Conn: conn, idle: rpcReadIdleTimeout})
+	cc := newLimitedCodec(&idleDeadlineConn{Conn: conn, idle: rpcReadIdleTimeout.get()})
 	if !admitRPCConn(cc, time.Now()) {
-		logger.GetLogger().Printf("RPC connection cap (%d) reached; rejecting %s", common.MaxConcurrentRPCConnections, conn.RemoteAddr())
+		logger.Limited().Printf("RPC connection cap (%d) reached; rejecting %s", common.MaxConcurrentRPCConnections, conn.RemoteAddr())
 		conn.Close()
 		return
 	}
@@ -592,7 +607,8 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 }
 
 func handleWALL(line []byte, reply *[]byte) {
-	logger.GetLogger().Println(string(line))
+	// HOSTSUPPLY-14: the size and digest of the request, never its bytes.
+	logger.GetLogger().Printf("WALL request bytes=%d sha256=%x", len(line), sha256.Sum256(line))
 	w := wallet.GetActiveWallet()
 	// NP-C5: return a redacted public projection — never the KdfSalt, the
 	// EncryptedSecretKey, the Iv, or HomePath (the offline-attack material).
@@ -841,6 +857,17 @@ func handleGTBL(byt []byte, reply *[]byte) {
 		addr.Init(byt[:common.AddressLength])
 		coin := common.Address{}
 		coin.Init(byt[common.AddressLength : 2*common.AddressLength])
+		// WEB-05: balanceOf runs only on a registered token, read from the
+		// last persist point without a mutex (as LTKN), before the view takes
+		// a slot. Every refusal is longer than 32 bytes: the wallets show
+		// "token balance unavailable".
+		if _, ok, err := blocks.PersistedToken(coin); err != nil {
+			*reply = []byte("GTBL: the node could not read its token registry - try again")
+			return
+		} else if !ok {
+			*reply = []byte("GTBL: " + coin.GetHex() + " is not a registered token")
+			return
+		}
 		inputs := append(append([]byte{}, common.SelectorBalanceOf...), common.LeftPadBytes(addr.GetBytes(), 32)...)
 
 		output, err := blocks.RPCViewAt(coin, inputs, nil)

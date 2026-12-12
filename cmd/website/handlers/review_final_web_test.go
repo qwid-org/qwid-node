@@ -151,6 +151,7 @@ func TestJudgedGuessStaysAFailure(t *testing.T) {
 	Users.users[name] = &UserEntry{PasswordHash: string(hash), CreatedAt: "gen"}
 	Users.users[name+"#1700000000"] = &UserEntry{PasswordHash: string(hash), CreatedAt: "old",
 		ReleasedName: name, ReleasedEmail: name}
+	Users.indexEmailsLocked()
 	Users.mu.Unlock()
 	cookie := deviceCookieIssued(name, uint64(time.Now().Unix()-5))
 	lock, _ := trustedDevice(requestWith(cookie), name)

@@ -541,7 +541,7 @@ async function register() {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({email, password})
         });
-        setAlert('auth-alert', data.message || ('Account created! Address: ' + data.address + '. Please login.'), false);
+        setAlert('auth-alert', data.message, false);
     } catch(e) {
         setAlert('auth-alert', e.message, true);
     }

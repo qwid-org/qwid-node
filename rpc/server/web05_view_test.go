@@ -65,6 +65,15 @@ func TestGTBLAndVIEWAnswerBusyDuringBlockWrite(t *testing.T) {
 	holder.ByteValue[19], token.ByteValue[19] = 0x41, 0x42
 	gtbl := append(holder.GetBytes(), token.GetBytes()...)
 	view, _ := json.Marshal(blocks.PasiveFunction{Address: token, OptData: []byte{1}, Height: 5})
+	blocks.StateMutex.Lock() // GTBL views a registered token only
+	for _, err := range []error{blocks.State.Persist(0, nil, nil), blocks.State.RegisterNewToken(token, "One", "ONE", 2, 1),
+		blocks.State.Persist(1, nil, nil)} {
+		if err != nil {
+			blocks.StateMutex.Unlock()
+			t.Fatal(err)
+		}
+	}
+	blocks.StateMutex.Unlock()
 
 	common.BlockMutex.Lock()
 	locked := true

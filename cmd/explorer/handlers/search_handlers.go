@@ -69,7 +69,11 @@ func Search(w http.ResponseWriter, r *http.Request) {
 			case common.HashLength:
 				// Transaction lookup
 				reply := clientrpc.Call(SignMessage(append([]byte("DETS"), b...)))
-				if !bytes.Equal(reply, []byte("Timeout")) && len(reply) > 2 {
+				if txLookupUnanswered(reply) {
+					jsonError(w, txLookupRetry, http.StatusServiceUnavailable)
+					return
+				}
+				if len(reply) > 2 {
 					if string(reply[:2]) == "TX" && len(reply) > 3 {
 						locLen := int(reply[2])
 						if len(reply) > 3+locLen {

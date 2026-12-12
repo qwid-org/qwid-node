@@ -134,23 +134,40 @@ func unmarshalKeptMeta(b []byte) (keptSuffixMeta, error) {
 	return m, nil
 }
 
-func loadKeptMeta() (keptSuffixMeta, bool) {
-	b, err := database.MainDB.Get(keptMetaKey())
-	if err != nil || len(b) == 0 {
-		return keptSuffixMeta{}, false
+// loadKeptMeta reads the kept-suffix record. A failed read is an error
+// (DEVNET-02), never "no record": a fork rewind that took it for none wrote a
+// new record over the one naming our original chain. A record that does not
+// decode is dropped.
+func loadKeptMeta() (keptSuffixMeta, bool, error) {
+	b, found, err := database.MainDB.GetOptional(keptMetaKey())
+	if err != nil {
+		return keptSuffixMeta{}, false, fmt.Errorf("cannot read the kept-suffix record: %w", err)
+	}
+	if !found || len(b) == 0 {
+		return keptSuffixMeta{}, false, nil
 	}
 	m, err := unmarshalKeptMeta(b)
 	if err != nil {
 		logger.GetLogger().Println(err, "- dropping it")
 		clearKeptSuffix()
-		return keptSuffixMeta{}, false
+		return keptSuffixMeta{}, false, nil
 	}
-	return m, true
+	return m, true, nil
+}
+
+// loadKeptMetaOrLog is loadKeptMeta for the callers that only act on a
+// record they could read: a failed read is logged and acts on nothing.
+func loadKeptMetaOrLog() (keptSuffixMeta, bool) {
+	m, ok, err := loadKeptMeta()
+	if err != nil {
+		logger.GetLogger().Println("LOCAL STORAGE FAULT:", err)
+	}
+	return m, ok
 }
 
 // HasKeptSuffix reports whether a fork rewind's removed blocks are being kept.
 func HasKeptSuffix() bool {
-	_, ok := loadKeptMeta()
+	_, ok := loadKeptMetaOrLog()
 	return ok
 }
 
@@ -200,18 +217,31 @@ func clearKeptSuffix() {
 //
 // A fork rewind whose record cannot be written is refused (the error; H2,
 // FORKCHOICE-01): the old branch would be gone at the next fault or restart.
-// The record stays as it was. A rewind that adopts nothing drops the record
-// and goes on - refusing it could strand the node.
+// The record stays as it was. So is one whose record cannot be read
+// (DEVNET-02): it would write a new record over the one naming our original
+// chain. A rewind that adopts nothing drops the record and goes on - refusing
+// it could strand the node; one that cannot read the record goes on without
+// extending it, for the same reason: it is the reset after a failed block,
+// which stops the node when refused, or start-up's, which would not start.
 func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) error {
 	parentHash, err := blocks.LoadHashOfBlock(target)
 	if err != nil {
 		if adopt != nil {
 			return fmt.Errorf("cannot read block %d's hash: %w", target, err)
 		}
+		logger.GetLogger().Printf("WARNING: cannot read the hash of block %d: %v - rewinding without extending a kept suffix", target, err)
 		return nil
 	}
 	now := time.Now().Unix()
-	if m, ok := loadKeptMeta(); ok {
+	m, ok, err := loadKeptMeta()
+	if err != nil {
+		if adopt != nil {
+			return err
+		}
+		logger.GetLogger().Println("WARNING:", err, "- rewinding to", target, "without extending it")
+		return nil
+	}
+	if ok {
 		from := m.ForkParent
 		if target < from {
 			m.ForkParent, m.ParentHash = target, parentHash
@@ -242,7 +272,7 @@ func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) error {
 	if tip <= target {
 		return nil
 	}
-	m := keptSuffixMeta{
+	m = keptSuffixMeta{
 		ForkParent: target,
 		ParentHash: parentHash,
 		OldTip:     tip,
@@ -278,7 +308,7 @@ func RewindForFork(forkParent int64, adopt ForkAdoption) bool {
 		return false
 	}
 	required := adopt.Required
-	if m, ok := loadKeptMeta(); ok {
+	if m, ok := loadKeptMetaOrLog(); ok {
 		required = m.Required
 	}
 	startProductionHold(required, time.Now())
@@ -330,21 +360,27 @@ func IsAbandonedFork(hash []byte) bool {
 }
 
 // RestoreKeptSuffixIfDue settles the kept suffix: dropped once the node has
-// reached the height the adopted branch had to pass, re-applied once the
-// window has run out without that. Returns true when it re-applied blocks.
-// Takes common.BlockMutex; the caller must not hold it.
+// reached the height the adopted branch had to pass along that branch, or
+// passed our old tip on any, re-applied once the window has run out without
+// that. Returns true when it re-applied blocks. Takes common.BlockMutex; the
+// caller must not hold it.
+//
+// The branch is checked (DEVNET-02): after a rewind to the fork point
+// another block at the adopted branch's height - neither ours nor the
+// adopted one, never compared with ours - used to drop the record at an
+// equal height. A chain longer than our old tip beats it whatever the branch.
 func RestoreKeptSuffixIfDue(now time.Time) bool {
-	if _, ok := loadKeptMeta(); !ok {
+	if _, ok := loadKeptMetaOrLog(); !ok {
 		return false
 	}
 	common.BlockMutex.Lock()
 	defer common.BlockMutex.Unlock()
-	m, ok := loadKeptMeta()
+	m, ok := loadKeptMetaOrLog()
 	if !ok {
 		return false
 	}
 	h := common.GetHeight()
-	if h >= m.Required {
+	if h > m.OldTip || (h >= m.Required && onAdoptedBranch(m)) {
 		logger.GetLogger().Println("the adopted branch reached height", m.Required, "- dropping the kept blocks")
 		clearKeptSuffix()
 		return false
@@ -407,7 +443,7 @@ func restoreKeptSuffixLocked(m keptSuffixMeta, now time.Time) bool {
 		// the target, no restorable snapshot): this node's fault, not the
 		// blocks'. The record is the only local copy of them, so it stays
 		// and the retry waits one window (final re-review, Minor 1).
-		if r, ok := loadKeptMeta(); ok {
+		if r, ok := loadKeptMetaOrLog(); ok {
 			r.ProgressAt, r.LocalFault = now.Unix(), true
 			saveKeptMeta(r)
 		}
@@ -415,7 +451,7 @@ func restoreKeptSuffixLocked(m keptSuffixMeta, now time.Time) bool {
 			m.ForkParent, ForkAdoptionWindow)
 		return false
 	}
-	m, ok := loadKeptMeta()
+	m, ok := loadKeptMetaOrLog()
 	if !ok {
 		return false
 	}
@@ -439,7 +475,7 @@ func restoreKeptSuffixLocked(m keptSuffixMeta, now time.Time) bool {
 		// local copy of them, so it stays, and the retry waits one
 		// ForkAdoptionWindow instead of rewinding and re-applying on every
 		// sync loop (fix round 2, A).
-		if r, ok := loadKeptMeta(); ok {
+		if r, ok := loadKeptMetaOrLog(); ok {
 			r.ProgressAt, r.LocalFault = now.Unix(), true
 			saveKeptMeta(r)
 		}

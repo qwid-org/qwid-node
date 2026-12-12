@@ -2,6 +2,7 @@ package syncServices
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 	"time"
 
@@ -169,6 +170,10 @@ func TestProvisionalRoundTrip(t *testing.T) {
 	if !transactionServices.BodyExpected(h) {
 		t.Fatal("the expectation was not put back")
 	}
+	// NETWORK-02: the body asked for again is charged to the block's producer.
+	if p := transactionServices.RunPayersForTest(h); !slices.Contains(p, producerAccount(r.Above[1])) {
+		t.Fatalf("the re-requested body is listed for accounts %v, not the block's producer %d", p, producerAccount(r.Above[1]))
+	}
 	if *charges != 0 {
 		t.Fatalf("the batch's server was charged %d time(s) for a body it may not have supplied", *charges)
 	}
@@ -210,6 +215,11 @@ func TestNonProvisionalSignatureFailureUnchanged(t *testing.T) {
 	}
 	if transactionsPool.PoolsTx.BanCount(h) == 0 {
 		t.Fatal("a non-provisional bad body was not ban-counted")
+	}
+	// NETWORK-02: the body asked for again after the failed transfer is
+	// charged to the block's producer.
+	if p := transactionServices.RunPayersForTest(h); !slices.Contains(p, producerAccount(r.Above[1])) {
+		t.Fatalf("the body missing after the failed transfer is listed for accounts %v, not the block's producer %d", p, producerAccount(r.Above[1]))
 	}
 	if requestedFrom(*calls, otherPeer, h) {
 		t.Fatal("a non-provisional bad body was asked for again elsewhere")

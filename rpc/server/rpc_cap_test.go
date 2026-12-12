@@ -116,7 +116,7 @@ func TestEvictionSkipsBusyAndRecentConnections(t *testing.T) {
 		case 1: // used, idle less than rpcEvictIdleAfter
 			c.lastReply.Store(now.Add(-rpcEvictIdleAfter + time.Second).UnixNano())
 		case 2: // never used, accepted less than rpcEvictUnusedAfter ago
-			accepted = now.Add(-rpcEvictUnusedAfter + time.Second)
+			accepted = now.Add(-rpcEvictUnusedAfter.get() + time.Second)
 		}
 		rpcTable[c] = accepted
 		es = append(es, entry{c, client})
@@ -142,7 +142,7 @@ func TestEvictionSkipsBusyAndRecentConnections(t *testing.T) {
 	// past rpcEvictIdleAfter - idle longer, so it goes first.
 	unused, idle := es[2], es[1]
 	rpcTableMu.Lock()
-	rpcTable[unused.c] = now.Add(-rpcEvictUnusedAfter)
+	rpcTable[unused.c] = now.Add(-rpcEvictUnusedAfter.get())
 	rpcTableMu.Unlock()
 	idle.c.lastReply.Store(now.Add(-rpcEvictIdleAfter - time.Minute).UnixNano())
 	if !admitRPCConn(newc(), now) || inTable(idle.c) || !inTable(unused.c) || !closed(idle) {

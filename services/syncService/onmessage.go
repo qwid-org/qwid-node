@@ -575,6 +575,15 @@ var judgeBatchBlock = func(addr [4]byte, b, parent blocks.Block) bool {
 	return refusal == nil
 }
 
+// The body scans of the sh batch loop: the full list of what a header to be
+// fetched lacks, and whether a header that is not fetched lacks any
+// (R2-NETWORK-04: a refused header stops at the first missing body).
+// Variables so a test can count them.
+var (
+	missingBodies  = blocks.IsAllTransactions
+	anyBodyMissing = blocks.AnyTransactionMissing
+)
+
 // fallbackProducer gates a fallback slot (R2-NETWORK-04): the h+1 header's
 // producer must be one application admits on our live tip state, its parent
 // state - blocks.ProducerEligibleIn on account.LiveView(h+1), the operator,
@@ -603,8 +612,21 @@ func fallbackProducer(addr [4]byte, b blocks.Block, h int64) (id int, ok bool) {
 		}
 		return 0, false
 	}
-	id, _ = account.IntDelegatedAccountFromAddress(b.GetHeader().DelegatedAccount)
-	return id, true
+	return producerAccount(b), true
+}
+
+// runListing is a run header's missing bodies and the delegated account they
+// are charged to when bx stores them (NETWORK-02).
+type runListing struct {
+	payer  int
+	hashes [][]byte
+}
+
+// producerAccount is the delegated account b was produced for, -1 when its
+// header names none.
+func producerAccount(b blocks.Block) int {
+	id, _ := account.IntDelegatedAccountFromAddress(b.GetHeader().DelegatedAccount)
+	return id
 }
 
 // ineligibleFallbackLog bounds fallbackProducer's refusal line to one per
@@ -1066,6 +1088,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		// check blocks
 		was := false
 		hashesMissingAll := [][]byte{}
+		// The producing account of each run header with missing bodies,
+		// listed for those bodies when they are requested (NETWORK-02).
+		var runListings []runListing
 		lastGoodBlock := indices[0]
 		// timing accumulates per-phase durations for this batch, so a slow sync
 		// names the phase that eats the time instead of leaving it to guesswork.
@@ -1270,21 +1295,22 @@ func OnMessage(addr [4]byte, m []byte) {
 					listedAll = append(listedAll, th.GetBytes())
 				}
 			}
-			hashesMissing := blocks.IsAllTransactions(block)
-			if len(hashesMissing) > 0 {
-				if fallback && !eligible {
-					break // logged by fallbackProducer
-				}
-				if fallback && !slotted {
-					logger.GetLogger().Printf("header %d from %s: no fallback slot (%v) - not fetching its %d missing transaction(s)",
-						index, tcpip.PeerLabel(addr), slotRefusal, len(hashesMissing))
+			// A header whose bodies are not fetched only needs to know
+			// whether one is missing - then the batch stops here - so its
+			// scan stops at the first; a complete one still counts as
+			// complete (fix round 2).
+			if !mayFetch {
+				if anyBodyMissing(block) {
+					if fallback && eligible {
+						logger.GetLogger().Printf("header %d from %s: no fallback slot (%v) - not fetching its missing transactions",
+							index, tcpip.PeerLabel(addr), slotRefusal)
+					} else if !fallback {
+						logger.GetLogger().Printf("header %d from %s is not in the verified run above our tip %d - not fetching its missing transactions",
+							index, tcpip.PeerLabel(addr), h)
+					} // an ineligible producer: logged by fallbackProducer
 					break
 				}
-				if !mayFetch {
-					logger.GetLogger().Printf("header %d from %s is not in the verified run above our tip %d - not fetching its %d missing transaction(s)",
-						index, tcpip.PeerLabel(addr), h, len(hashesMissing))
-					break
-				}
+			} else if hashesMissing := missingBodies(block); len(hashesMissing) > 0 {
 				if fallback {
 					logger.GetLogger().Printf("Block %d (fallback, signature and link only) is missing %d transaction(s), first: %x",
 						index, len(hashesMissing), hashesMissing[0][:8])
@@ -1293,6 +1319,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				}
 				logger.GetLogger().Printf("Block %d is missing %d transaction(s), first: %x",
 					index, len(hashesMissing), hashesMissing[0][:8])
+				runListings = append(runListings, runListing{producerAccount(block), hashesMissing})
 				hashesMissingAll = append(hashesMissingAll, hashesMissing...)
 				continue
 			}
@@ -1337,6 +1364,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		// peers when the batch sender keeps not answering (missingtx.go).
 		if len(hashesMissingAll) > 0 || len(fallbackMissingHashes) > 0 {
 			if len(hashesMissingAll) > 0 {
+				for _, l := range runListings {
+					transactionServices.ListRunBodies(l.payer, l.hashes)
+				}
 				requestMissingTxs(ref, hashesMissingAll, h)
 			}
 			if len(fallbackMissingHashes) > 0 {
@@ -1618,12 +1648,13 @@ func OnMessage(addr [4]byte, m []byte) {
 				var sigErr *blocks.TxSignatureError
 				var reRequested [][]byte
 				if errors.As(fundsErr, &sigErr) {
-					reRequested = reRequestProvisional(ref, sigErr, h)
+					reRequested = reRequestProvisional(ref, sigErr, producerAccount(block), h)
 				}
 				hashesMissing := withoutHashes(blocks.IsAllTransactions(block), reRequested)
 				if len(hashesMissing) > 0 {
 					logger.GetLogger().Printf("Detected %d missing transaction(s) during fund transfer, first: %x",
 						len(hashesMissing), hashesMissing[0][:8])
+					transactionServices.ListRunBodies(producerAccount(block), hashesMissing)
 					requestMissingTxs(ref, hashesMissing, h)
 				}
 				// Locked variant: common.BlockMutex is held for this whole apply loop.

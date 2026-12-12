@@ -36,7 +36,7 @@ func TestKeptSuffixSurvivesARefusedRewind(t *testing.T) {
 	require.False(t, RestoreKeptSuffixIfDue(due), "nothing was re-applied")
 	restore()
 	require.True(t, HasKeptSuffix(), "a refused rewind dropped the kept blocks")
-	m, ok := loadKeptMeta()
+	m, ok := loadKeptMetaOrLog()
 	require.True(t, ok)
 	require.True(t, m.LocalFault)
 	require.Equal(t, due.Unix(), m.ProgressAt)

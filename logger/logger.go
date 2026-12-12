@@ -245,13 +245,19 @@ func cleanupOldLogs(logsDir string) {
 	for {
 		time.Sleep(untilMidnight(time.Now()))
 		rotateLogFile(logsDir)
-		// Get all log files
-		files, err := filepath.Glob(filepath.Join(logsDir, "mining-*.log"))
+		removeOldLogs(logsDir)
+	}
+}
+
+// removeOldLogs removes the log parts and the state mismatch dumps
+// (R2-NETWORK-02, blocks.dumpStateIfAsked) older than 7 days.
+func removeOldLogs(logsDir string) {
+	for _, pattern := range []string{"mining-*.log", "state-*-mismatch.txt"} {
+		files, err := filepath.Glob(filepath.Join(logsDir, pattern))
 		if err != nil {
 			log.Printf("Error getting log files: %v", err)
 			continue
 		}
-		// Remove files older than 7 days
 		for _, file := range files {
 			info, err := os.Stat(file)
 			if err != nil {

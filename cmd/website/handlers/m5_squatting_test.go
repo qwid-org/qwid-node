@@ -224,7 +224,7 @@ func TestM5UnconfirmedHeldAtAnyAge(t *testing.T) {
 	mustRegister(t, "vic@example.com", "squatter-pw1")
 	ageEntry(t, "vic@example.com", 10*verificationTTL)
 	rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "We sent a link") {
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "We sent a mail to") {
 		t.Fatalf("registration of a held address: %d %s", rr.Code, rr.Body.String())
 	}
 	if m := env.lastMail(t); m.to != "vic@example.com" || releaseInLink.FindStringSubmatch(m.body) == nil {
@@ -428,7 +428,7 @@ func TestAliasHolderDoesNotLockOutMailbox(t *testing.T) {
 	ageEntry(t, "vic+x@example.com", 10*verificationTTL)
 	before := len(env.mails)
 	rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "We sent a link to vic@example.com") {
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "We sent a mail to vic@example.com") {
 		t.Fatalf("registration of a held mailbox: %d %s", rr.Code, rr.Body.String())
 	}
 	tok := ""

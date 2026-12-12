@@ -328,9 +328,7 @@ var (
 	TransactionToSendHashesDBPrefix  = [2]byte{'E', '0'}
 	TransactionSyncingHashesDBPrefix = [2]byte{'S', '0'}
 
-	OutputLogsHashesDBPrefix      = [2]byte{'O', '0'}
-	OutputLogDBPrefix             = [2]byte{'Z', '0'}
-	OutputAddressesHashesDBPrefix = [2]byte{'C', '0'}
+	OutputLogDBPrefix = [2]byte{'Z', '0'}
 	// Stage 2D EVM store (core/stateDB/store*.go; design sec. 3); the old
 	// EV snapshots are gone (new genesis, no migration).
 	//   ES address(20)+slot key(32) -> 32-byte value, never zero
