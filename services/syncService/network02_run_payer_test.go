@@ -295,3 +295,40 @@ func TestRunHeadStillRequestedWhenFallbackCannotTakeIt(t *testing.T) {
 		})
 	}
 }
+
+// The header above our tip keeps its fallback slot after part of its bodies
+// arrived there. Those bodies are charged to the producer's fallback
+// allowance, which then reads as full; the next batch must not move the
+// header back to the run, where its producer has no room.
+func TestRunHeadKeepsSlotAfterPartialDelivery(t *testing.T) {
+	chain, k, _ := withBodyFetch(t)
+	transactionsPool.PoolsTx.ClearBodyChargesForTest()
+	saturateProducerBytes(t, 1, 0xEB)
+	batch, bodies := bodyBatch(t, k, chain[60], 2, 0xEC)
+	calls := recordBodyRequests(t)
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
+	if !transactionServices.FallbackSlotHolds(requestedPeer, batch[0].BlockHash) {
+		t.Fatal("fixture: the header above our tip got no fallback slot")
+	}
+	transactionServices.OnMessage(bodyServer, n01Bx(bodies[0]))
+	if !inD0(bodies[0]) {
+		t.Fatal("fixture: the first body was not stored through the slot")
+	}
+	t.Cleanup(func() { transactionsPool.PoolsTx.ForgetSolicitedBodies([]common.Hash{bodies[0].Hash, bodies[1].Hash}) })
+
+	*calls = nil
+	recordHeaderRequest(requestedPeer, 60, 70)
+	OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
+	rest := bodies[1].Hash.GetBytes()
+	if !transactionServices.FallbackSlotHolds(requestedPeer, batch[0].BlockHash) {
+		t.Fatal("after a partial delivery the header above our tip lost its fallback slot")
+	}
+	if transactionServices.RunBodyExpected(rest) || requestsInclude(*calls, rest) {
+		t.Fatal("after a partial delivery the rest of the header's bodies were asked for on the run")
+	}
+	transactionServices.OnMessage(bodyServer, n01Bx(bodies[1]))
+	if !inD0(bodies[1]) {
+		t.Fatal("the rest of the header's bodies was not stored through the slot")
+	}
+}
