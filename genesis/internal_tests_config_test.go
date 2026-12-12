@@ -8,9 +8,10 @@ import (
 
 // fixture3E is the unsigned genesis test fixture of the stage-3E shape
 // (testnet values, the shipped config's keys and allocations, empty
-// signatures). The shipped config/genesis.json is the owner's SIGNED testnet
-// config and is not read by the tests: it keeps the shape before stage 3E
-// until the owner regenerates it (docs/genesis-procedure.md).
+// signatures). The shipped config/genesis.json is the owner's SIGNED config
+// of the same shape, which the owner signs again for each protocol version and
+// each new genesis (docs/genesis-procedure.md); these tests do not read it and
+// no test edits it.
 const fixture3E = "testdata/genesis-3e.json"
 
 // The genesis fixture switches attestations on with parameters the node

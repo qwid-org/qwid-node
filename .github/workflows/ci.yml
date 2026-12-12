@@ -105,10 +105,10 @@ jobs:
         # logger.Fatal if absent, so the wallet/voting tests need it present.
         # The genesis copy is the unsigned stage-3E test fixture
         # (genesis/testdata/genesis-3e.json), not the shipped config: the
-        # shipped genesis.json is the owner's SIGNED testnet config, of the
-        # shape before stage 3E until the owner regenerates it, and is never
-        # edited by code changes. Tests that need a chain build their own
-        # configs.
+        # shipped genesis.json is the owner's SIGNED config of the same shape,
+        # which the owner signs again for each protocol version and each new
+        # genesis (docs/genesis-procedure.md); CI never copies or edits it.
+        # Tests that need a chain build their own configs.
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.qwid/genesis/config"
