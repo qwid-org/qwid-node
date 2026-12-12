@@ -112,11 +112,33 @@ func TestPasswordChangeReleasesTheReloadedKeys(t *testing.T) {
 		t.Fatalf("%d signers of the reloaded wallet released, want its 2", released)
 	}
 	signsWithBothKeys(t, w)
+	// The archive w took from the reloaded copy holds ciphertext only, so
+	// cleansing that copy's keys left nothing for the next write to lose.
+	for name, a := range w.Accounts {
+		if len(a.secretKey.GetBytes()) > 0 {
+			t.Fatalf("archived %s entry shares a live key with the reloaded copy", name)
+		}
+	}
+	if err := w.StoreJSON(); err != nil {
+		t.Fatal(err)
+	}
 	again, err := LoadJSON(245, "new-password-456", w.SigName, w.SigName2)
 	if err != nil {
 		t.Fatalf("the changed wallet does not open: %v", err)
 	}
 	signsWithBothKeys(t, again)
+	for i, name := range []string{again.SigName, again.SigName2} {
+		acc, err := again.ArchivedAccount(name, i == 0)
+		if err != nil {
+			t.Fatalf("archived %s key does not open after the change: %v", name, err)
+		}
+		err = keyMakesItsOwnFile(acc, name, i == 0)
+		acc.signer.Clean()
+		acc.secretKey.Cleanse()
+		if err != nil {
+			t.Fatalf("archived %s key after the change: %v", name, err)
+		}
+	}
 }
 
 func TestRefusedSchemeKeyReleasesItsSigner(t *testing.T) {
