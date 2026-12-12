@@ -33,6 +33,9 @@ type expectedSet struct {
 	// headers list each expected hash (NETWORK-02, ListRunBodies); a body
 	// is charged to one of them when bx stores it.
 	payers map[[common.HashLength]byte]runPayers
+	// walked counts the entries the expiry walks of expectFor visited
+	// (tests).
+	walked int
 }
 
 // runPayers is a set of delegated accounts 0..255, and whether a
@@ -101,6 +104,7 @@ func (s *expectedSet) expectFor(payer int, floor bool, hashes [][]byte) [][]byte
 		resetLiveLocked(common.GetHeight())
 	}
 	now := expectedBodiesNow()
+	s.walked += len(s.m)
 	for k, at := range s.m {
 		if now.Sub(at) > expectedBodyForget {
 			delete(s.m, k)
