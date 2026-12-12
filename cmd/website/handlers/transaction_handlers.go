@@ -243,7 +243,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !openGate(w, wl, price, req.Quote) {
+	if !openGate(w, sess, price, req.Quote) {
 		return
 	}
 

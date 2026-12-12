@@ -87,6 +87,7 @@ func TestWebsiteSendAtUserGasPrice(t *testing.T) {
 func TestWebsiteOpeningAtRequestGasPrice(t *testing.T) {
 	wl := newOpeningTestWallet(t)
 	useNodeWallet(t, wl)
+	aliceHolds(t, wl)
 	node := startKeyNode(t, pubaJSON(nil, ""))
 	savedDec := tokenDisplayFunc
 	tokenDisplayFunc = func(common.Address) (uint8, string, error) { return 8, "TEST", nil }

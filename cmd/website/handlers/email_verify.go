@@ -406,10 +406,10 @@ func reconcileWelcome(username string, e *UserEntry) (retry bool, msg string) {
 	default:
 		return false, "The welcome QWD has already been sent to this account."
 	}
-	if height <= e.WelcomeTxHeight+common.MaxTransactionAgeBlocks+common.ExpiryMarginBlocks {
+	if !common.NeverIncludable(e.WelcomeTxHeight, height) {
 		return false, "The welcome payment is still being processed. Try again later."
 	}
-	// Unknown and out of its window (plus the reorg margin): it never made it.
+	// Unknown, and no rewind can bring back a block including it: it never made it.
 	// Return the claim, and the reservation only if this call released it.
 	if !releaseWelcomeIfLogged(username, e.WelcomeTxHash) {
 		return false, "The welcome payment is being processed. Try again later."

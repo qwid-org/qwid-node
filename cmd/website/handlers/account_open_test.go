@@ -186,6 +186,16 @@ func pubaJSON(keys map[string]bool, spare string) string {
 	return string(b)
 }
 
+// aliceHolds registers the account postAs sends as, holding w: an opening is
+// recorded under the session's account (REV5-7).
+func aliceHolds(t *testing.T, w *wallet.Wallet) {
+	t.Helper()
+	newEmailTestEnv(t)
+	if err := Users.Create("alice", "password123", "wd-alice", w.MainAddress.GetHex(), "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func postAs(w *wallet.Wallet, path, body string, h http.HandlerFunc) *httptest.ResponseRecorder {
 	req := httptest.NewRequest("POST", path, strings.NewReader(body))
 	req = req.WithContext(contextWithSession(req.Context(), &Session{Username: "alice", Wallet: w}))
@@ -228,6 +238,7 @@ func TestRegisterKeyHandlerSendsAVouchedRegistration(t *testing.T) {
 func TestFirstSendOpensTheAccount(t *testing.T) {
 	wl := newOpeningTestWallet(t)
 	useNodeWallet(t, wl)
+	aliceHolds(t, wl)
 	node := startKeyNode(t, `{}`)
 	body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":1,"includePubKey":true}`
 	rec := postAs(wl, "/api/send", body, SendTransaction)

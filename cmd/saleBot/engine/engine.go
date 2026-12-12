@@ -715,7 +715,7 @@ func (e *Engine) signed() error {
 				if loc == qwid.LocSettled {
 					// Never settled before stamp + the escrow delay (M6).
 					loc = qwid.SettledNotBefore(loc, stamped, height)
-				} else if height > stamped+common.MaxTransactionAgeBlocks+common.MaxForkRewindDepth {
+				} else if common.NeverIncludable(stamped, height) {
 					// No block above stamp + 8640 includes it, and a fork
 					// rewind brings back no block that deep (R2-SALE-02
 					// follow-up N3, qwid.VoidFinal's margin).
