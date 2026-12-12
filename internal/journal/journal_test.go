@@ -230,6 +230,30 @@ func TestTornTailIsDropped(t *testing.T) {
 	}
 }
 
+// A torn tail that Open cannot cut off durably refuses the open: the journal
+// is not reopened for appends while bytes past its last whole record may stay.
+// A later start, whose cut succeeds, keeps every whole record.
+func TestTornTailThatCannotBeCutRefusesTheOpen(t *testing.T) {
+	p, b, _ := logWithThree(t)
+	if err := os.WriteFile(p+".journal", b[:len(b)-3], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("injected sync failure")
+	_, _, _, err := Open(p, Options{
+		Snapshot:      func() ([]byte, error) { return nil, errors.New("not called") },
+		WriteSnapshot: func(string, []byte) error { return errors.New("not called") },
+		SyncFile:      func(*os.File) error { return failed },
+		SyncDir:       dirSync,
+		Perm:          0o600,
+		Logf:          func(string, ...any) {},
+	})
+	if !errors.Is(err, failed) || !strings.Contains(err.Error(), "dropping its torn last record") {
+		t.Fatalf("open whose cut of a torn tail did not sync: %v", err)
+	}
+	r := mustOpen(t, p)
+	sameState(t, r.m, map[string]string{"a": "a", "b": "b"})
+}
+
 func TestDamageBeforeTheTailRefusesTheLoad(t *testing.T) {
 	cases := map[string]func(b []byte, mid int){
 		"length bit":       func(b []byte, mid int) { b[mid+3] ^= 1 },

@@ -40,7 +40,8 @@ type UserEntry struct {
 	// transaction is signed and about to be, or has been, sent. Set before
 	// sending so a double click cannot pay twice. Cleared only on an explicit
 	// node rejection, or by a resend that finds the transaction unknown to
-	// the node after its height window plus margin (see WelcomeTxHash).
+	// the node once no fork rewind can bring back a block including it
+	// (common.NeverIncludable; see WelcomeTxHash).
 	WelcomePaid bool `json:"welcome_paid,omitempty"`
 	// WelcomeTxHash / WelcomeTxHeight (AUD-M2): the signed welcome transaction
 	// (hex hash) and the height it was stamped with, saved in the same write as
@@ -506,23 +507,6 @@ func (u *UserRegistry) ReleaseWelcomeIf(username, expectedHash string) (bool, er
 	return true, u.save(username)
 }
 
-// AccountAt is the account whose wallet has address addr, "" when none (or
-// without a registry). ponytail: a scan of every entry, run only while an
-// account still needs opening; an address index when that shows.
-func (u *UserRegistry) AccountAt(addr string) string {
-	if u == nil {
-		return ""
-	}
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	for name, e := range u.users {
-		if e.Address == addr && e.ReleasedEmail == "" {
-			return name
-		}
-	}
-	return ""
-}
-
 // OpeningOf is the opening last recorded for account name (WEB-14).
 func (u *UserRegistry) OpeningOf(name string) (string, int64) {
 	if u == nil || name == "" {
@@ -536,17 +520,18 @@ func (u *UserRegistry) OpeningOf(name string) (string, int64) {
 	return "", 0
 }
 
-// RecordOpening records the opening sent for account name ("" clears it);
-// nothing without an account.
+// RecordOpening records the opening sent for account name (hash "" clears
+// it). An empty or unknown name is an error: the opening is not sent without
+// its record.
 func (u *UserRegistry) RecordOpening(name, hash string, height int64) error {
-	if u == nil || name == "" {
-		return nil
+	if u == nil {
+		return fmt.Errorf("no user registry to record the opening in")
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	e, ok := u.users[name]
-	if !ok {
-		return nil
+	if name == "" || !ok {
+		return fmt.Errorf("no account %q to record the opening under", name)
 	}
 	prevHash, prevHeight := e.OpeningTxHash, e.OpeningTxHeight
 	e.OpeningTxHash, e.OpeningTxHeight = hash, height
@@ -615,8 +600,11 @@ func (u *UserRegistry) Authenticate(username, password string) (*UserEntry, bool
 }
 
 // SetPendingPasswordHash records the hash of a rotation's new password, before
-// the wallet is re-encrypted under it (AUD-M3, step 1). Rolled back in memory
-// if the save fails.
+// the wallet is re-encrypted under it (AUD-M3, step 1). The re-encryption is
+// the act this record must be durable for (saveForAct): errNotDurable keeps
+// the pending hash - both hashes are accepted, and a login with the old one
+// abandons it - and the caller re-encrypts nothing. Rolled back in memory on
+// any other save error.
 func (u *UserRegistry) SetPendingPasswordHash(username, hash string) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -626,8 +614,10 @@ func (u *UserRegistry) SetPendingPasswordHash(username, hash string) error {
 	}
 	prev := e.PendingPasswordHash
 	e.PendingPasswordHash = hash
-	if err := u.save(username); err != nil {
-		e.PendingPasswordHash = prev
+	if err := u.saveForAct(username); err != nil {
+		if !errors.Is(err, errNotDurable) {
+			e.PendingPasswordHash = prev
+		}
 		return err
 	}
 	return nil

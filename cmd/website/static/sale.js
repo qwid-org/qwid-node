@@ -70,6 +70,12 @@
     // An Accepted order refunds only from refundTimeout + proofGrace (day 22):
     // its delivery may have settled before day 15 and still await confirmation.
     const proofGrace = 7n * 86400n;
+    // The original Sepolia refund fixture predates PROOF_GRACE and has no delivery client.
+    function legacySepoliaCheckout(config) {
+        return config.chainId === 11155111 &&
+            config.contract.toLowerCase() === '0x0d504e55016790bf1f1a85c1a645d88d92fd0cd4';
+    }
+
     // The attested bridge (QwidAttestedBridge): 2 of 3 fixed attesters approve a delivery.
     const ATTESTED_ABI = ['function THRESHOLD() view returns (uint8)', 'function attester0() view returns (address)',
         'function attester1() view returns (address)', 'function attester2() view returns (address)',
@@ -116,7 +122,7 @@
         }
         if (revert?.name) return ERROR_TEXT[revert.name] || ('The sale refused: ' + revert.name);
         const message = (e && (e.shortMessage || e.message)) || String(e);
-        if (/unknown custom error|missing revert data/i.test(message)) {
+        if (/unknown custom error|missing revert data|no data present/i.test(message)) {
             return 'The contract call failed. Your wallet did not report a specific reason.';
         }
         return message;
@@ -167,6 +173,9 @@
         }
         if (!cfg || storageKey(cfg) !== storageKey(data)) clearRecipient();
         cfg = data;
+        $('sale-refund-terms').textContent = legacySepoliaCheckout(cfg)
+            ? 'This Sepolia checkout tests purchases and refunds. QWD cannot be delivered. You can refund a pending or accepted purchase from day 15.'
+            : 'A pending order can be refunded from day 15. If the seller accepts your order, you can refund it from day 22 if delivery is still unconfirmed.';
         $('sale-gate').textContent = cfg.gateOn
             ? 'This sale requires KYC approval of your account. Each KYC voucher is charged to your purchase budget (the amount plus 2%) even if you do not complete the purchase; a retry from this page (same wallet and recipient, an amount the voucher covers) reuses it while it has more than 5 minutes left; a reload or a second tab asks for a new voucher, which is charged again.'
             : '';
@@ -230,7 +239,7 @@
         const { asset, amount } = readAmount();
         const sale = saleContract(provider());
         if (await sale.WITHDRAWAL_PERIOD() !== withdrawalPeriod || await sale.REFUND_TIMEOUT() !== refundTimeout ||
-            await sale.PROOF_GRACE() !== proofGrace) {
+            (!legacySepoliaCheckout(cfg) && await sale.PROOF_GRACE() !== proofGrace)) {
             throw new Error('Unsupported sale contract.');
         }
         const trust = await attestedTerms(sale);
@@ -505,7 +514,14 @@
     // QwidDeliveryBridge) goes untold; any other failed read stops the quote, so
     // nobody buys untold.
     async function attestedTerms(sale) {
-        const bridge = new ethers.Contract(await sale.deliveryBridge(), ATTESTED_ABI, provider());
+        const address = await sale.deliveryBridge();
+        if (legacySepoliaCheckout(cfg)) {
+            if (address.toLowerCase() !== '0x42f8cd56b6e3676bbe0e1812c33d1225b8105472') {
+                throw new Error('Unexpected delivery bridge for the Sepolia checkout.');
+            }
+            return ' Sepolia checkout only. This bridge permits refunds but cannot confirm QWD delivery.';
+        }
+        const bridge = new ethers.Contract(address, ATTESTED_ABI, provider());
         let threshold;
         try {
             threshold = await bridge.THRESHOLD();
@@ -533,7 +549,7 @@
         line(row, 'QWID address: ' + ethers.hexlify(p.qwid).slice(2), 'stat-label');
         if (status === 1 || status === 2) {
             const end = BigInt(p.createdAt) + withdrawalPeriod;
-            const deadline = BigInt(p.createdAt) + refundTimeout + (status === 2 ? proofGrace : 0n);
+            const deadline = BigInt(p.createdAt) + refundTimeout + (status === 2 && !legacySepoliaCheckout(cfg) ? proofGrace : 0n);
             const now = BigInt((await provider().getBlock('latest')).timestamp);
             const cancel = status === 1 && now < end;
             if (cancel || now >= deadline) {

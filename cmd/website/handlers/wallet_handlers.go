@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -10,6 +11,7 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
+	"github.com/qwid-org/qwid-node/wallet"
 )
 
 type WalletInfoResponse struct {
@@ -261,6 +263,15 @@ func ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := wl.ChangePasswordInPlace(req.CurrentPassword, req.NewPassword); err != nil {
+		if errors.Is(err, wallet.ErrNotDurable) {
+			// The file is in place under the new password, but its directory
+			// did not sync: a power cut may bring back the old file. No commit:
+			// both hashes stay, and the next login - with whichever password
+			// the file is under - settles the rotation.
+			logger.GetLogger().Printf("change password for %q: %v; both passwords stay accepted until a login settles which one opens the wallet", sess.Username, err)
+			JsonError(w, "Password change failed. Log in again with your current or your new password.", http.StatusInternalServerError)
+			return
+		}
 		// The file may be under either password (the store itself may have
 		// failed after the in-memory switch). Put the wallet back under the
 		// old one; only when that is known to be on disk drop the pending

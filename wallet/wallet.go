@@ -903,12 +903,37 @@ func (w *Wallet) normalizeAccountRoles() {
 // (wallet<n>.json.pre-replace-<time>, ReplacedFileBackup); if the copy cannot
 // be made nothing is written. A re-save of the same keys copies nothing.
 func (w *Wallet) StoreJSON() error {
-	return w.storeJSON("pre-replace", backupChangedKeys)
+	return written(w.storeJSON("pre-replace", backupChangedKeys))
 }
 
 // StoreNewJSON publishes a new wallet only if its number is still unused.
 func (w *Wallet) StoreNewJSON() error {
-	return w.storeJSON("", createOnly)
+	return written(w.storeJSON("", createOnly))
+}
+
+// ErrNotDurable: the wallet file was written and renamed into place, but its
+// directory could not be synced, so a power cut may still bring back the file
+// it replaced. Only ChangePasswordInPlace returns it.
+var ErrNotDurable = errors.New("wallet written, but not yet durable")
+
+// written is what the writers other than ChangePasswordInPlace return: a file
+// in place whose directory did not sync counts as written, with a WARNING.
+func written(err error) error {
+	if errors.Is(err, ErrNotDurable) {
+		logger.GetLogger().Println("WARNING:", err)
+		return nil
+	}
+	return err
+}
+
+// syncDir makes a rename in dir durable; a variable so a test can fail it.
+var syncDir = func(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // StoreJSONReplacing writes the wallet file after keeping a copy of the file
@@ -917,7 +942,7 @@ func (w *Wallet) StoreNewJSON() error {
 // replace a wallet (cmd/generateNewWallet's confirmed overwrite,
 // cmd/resetWallet).
 func (w *Wallet) StoreJSONReplacing(label string) (string, error) {
-	if err := w.storeJSON(label, backupExisting); err != nil {
+	if err := written(w.storeJSON(label, backupExisting)); err != nil {
 		return "", err
 	}
 	return w.replacedBackup, nil
@@ -1100,11 +1125,12 @@ func (w *Wallet) storeJSON(backupLabel string, mode walletSaveMode) error {
 	// 0644 wallet is repaired to 0600 on the next save. Two concurrent website
 	// logins can no longer truncate the same file at once — each renames its own
 	// complete temp file, last writer wins with an intact result.
-	if err := atomicPublishFile(walletFile+".json", wm, 0600, mode == createOnly); err != nil {
+	err = atomicPublishFile(walletFile+".json", wm, 0600, mode == createOnly)
+	if err != nil && !errors.Is(err, ErrNotDurable) {
 		return err
 	}
-	w.Version = walletFileVersion
-	return nil
+	w.Version = walletFileVersion // in place, durable or not
+	return err
 }
 
 // atomicWriteFile writes data to path via a same-directory temp file that is
@@ -1114,7 +1140,7 @@ func (w *Wallet) storeJSON(backupLabel string, mode walletSaveMode) error {
 // rename itself is durable. On any error the temp file is removed and the
 // existing destination is left untouched.
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
-	return atomicPublishFile(path, data, perm, false)
+	return written(atomicPublishFile(path, data, perm, false))
 }
 
 func atomicPublishFile(path string, data []byte, perm os.FileMode, exclusive bool) error {
@@ -1169,9 +1195,8 @@ func atomicPublishFile(path string, data []byte, perm os.FileMode, exclusive boo
 		return err
 	}
 	// fsync the directory so the rename survives a crash right after it.
-	if d, derr := os.Open(dir); derr == nil {
-		_ = d.Sync()
-		_ = d.Close()
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("%w: %s: %v", ErrNotDurable, path, err)
 	}
 	return nil
 }
@@ -1938,7 +1963,9 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 	swapped = true
 	w.KdfSalt = newSalt
 
-	err := w.StoreJSON()
+	// ErrNotDurable reaches the caller: the file is under the new password,
+	// but a power cut may bring back the old one.
+	err := w.storeJSON("pre-replace", backupChangedKeys)
 	if err != nil {
 		logger.GetLogger().Println("Can not store new wallet")
 		return err
