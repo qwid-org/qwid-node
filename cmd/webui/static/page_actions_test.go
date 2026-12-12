@@ -60,3 +60,23 @@ func TestElementsTheScriptLooksUpExist(t *testing.T) {
 		}
 	}
 }
+
+// The binder itself: without it every page action is dead, and no test above
+// would notice. It pins the wiring the actions rely on - each element bound,
+// the function called with its data-arg or nothing, Enter judged on keyup.
+func TestScriptBindsThePageActions(t *testing.T) {
+	_, script := readPage(t)
+	for _, want := range []string{
+		`document.querySelectorAll('[data-click],[data-change],[data-enter]').forEach(el => {`,
+		`const fn = window[name];`,
+		`if (typeof fn !== 'function') throw new Error('page action ' + name + ' is not a function');`,
+		`if (arg === null) fn(); else fn(arg);`,
+		`bind('data-click', 'click', () => true);`,
+		`bind('data-change', 'change', () => true);`,
+		`bind('data-enter', 'keyup', event => event.key === 'Enter');`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("wallet.js lacks %s", want)
+		}
+	}
+}
