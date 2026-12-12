@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
+	"github.com/qwid-org/qwid-node/cmd/saleBot/qwid"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
-	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/therecipe/qt/widgets"
 	"strconv"
 	"strings"
@@ -93,20 +93,26 @@ func GetDetails(h string) string {
 	}
 
 	clientrpc.InRPC <- SignMessage(append([]byte("DETS"), b...))
-	var reply []byte
-	reply = <-clientrpc.OutRPC
+	return detailsText(<-clientrpc.OutRPC)
+}
+
+// detailsText is what the details view shows for the node's DETS reply.
+func detailsText(reply []byte) string {
+	var err error
+	if string(reply) == "TX" {
+		return "Transaction not found"
+	}
 	if len(reply) <= 2 {
 		return "reply from server is invalid"
 	}
 	switch string(reply[:2]) {
 	case "TX":
-		tx := transactionsDefinition.Transaction{}
-		tx, _, err := tx.GetFromBytes(reply[2:])
+		// "TX" + 1 byte length + location + the transaction.
+		_, tx, err := qwid.ParseDETSTx(reply)
 		if err != nil {
-			logger.GetLogger().Println(err)
-			return ""
+			return "Cannot read the node's reply: " + err.Error()
 		}
-		return tx.GetString()
+		return "Location: " + string(reply[3:3+int(reply[2])]) + "\n" + tx.GetString()
 	case "AC":
 		acc := account.Account{
 			Balance:               0,
