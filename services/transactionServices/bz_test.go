@@ -87,9 +87,9 @@ func TestQWID08_BzDecompressionIsBounded(t *testing.T) {
 	sigBytes[0] = 1
 	sig, _ := common.GetSignatureFromBytes(sigBytes, common.EmptyAddress())
 	tx := transactionsDefinition.Transaction{
-		TxParam:   transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: common.EmptyAddress(), Nonce: 1},
-		TxData:    transactionsDefinition.TxData{Recipient: common.EmptyAddress(), Amount: 1},
-		Height:    1, Signature: sig,
+		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: common.EmptyAddress(), Nonce: 1},
+		TxData:  transactionsDefinition.TxData{Recipient: common.EmptyAddress(), Amount: 1},
+		Height:  1, Signature: sig,
 	}
 	_ = tx.CalcHashAndSet()
 	bxMsg, _ := GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("bx"), tcpip.TransactionTopic)
