@@ -109,9 +109,11 @@ mining node prints the same values at start-up, under `GENESIS KEYS`.
 ## Step 2: the owner assembles genesis.json
 
 Start from the parameters of `genesis/testdata/genesis-3e.json` (the unsigned
-config of the stage 3E shape the tests use, with the testnet's values) - the
-shipped `genesis/config/genesis.json` is the pre-3E config and no longer loads
-(see "Stage 3E" below for every field that changed). Then:
+config of the shape the owner signs, with the testnet's values and
+`"consensus_rules": "v2"`; see "Stage 3E" below for every field), or from the
+shipped `genesis/config/genesis.json` with its `signature` fields set to `""`,
+since a config signed under an earlier protocol does not verify on this build
+(see "Stage 3F"). Then:
 
 1. Set `date` to a new value, the Unix time at which you prepare the config.
    The ChainTag is a hash of the whole config, so a config equal to one already
@@ -164,7 +166,11 @@ decoded config, not the file's bytes, so the formatting does not matter.
 It then checks the signed config the way the node will check it at start
 (every genesis transaction and the header verified against the operator's keys)
 and refuses, writing nothing, if a transaction would not verify - for example
-one paying a reserved address.
+one paying a reserved address - or if no delegated account could produce block
+1 (`genesis.ProducerRefusal`: an operator, `min_staking_for_node` staked and
+matured, a place in the top 128; under `consensus_rules` "v2" the operator's
+own stake must itself reach `min_staking_for_node`), naming what each staked
+account lacks.
 
 **Any edit after signing invalidates the signatures:** a changed field changes
 the ChainTag the header signs, and a changed transaction changes its own
@@ -233,7 +239,9 @@ an earlier run is another network.
    and fork set, signing domains - `genesis/protocolConstants.go`), and `tag`
    prints their digest as `protocol digest: <64 hex>`.
    Every operator runs the SAME release binary, and the `protocol digest`
-   lines must match too.
+   lines must match too. The digest depends on the config's rules as well:
+   this release prints `0c492529...` for a `consensus_rules` "v2" config and
+   `5321aef0...` for a legacy one (in full under "Stage 3F").
 2. The genesis operator starts its node on an **empty database** (a fresh
    `~/.qwid/db`; a node whose stored block 0 came from another config refuses
    to start and names both config digests). At start the node:
@@ -372,7 +380,7 @@ rebuild, is planned for the same genesis):
    would make a block about every 4.2 s until the controller raises it.
 3. **`block_time_interval`** is the controller's target in whole seconds, an
    integer in 1..3600: keep **10**.
-4. **Attestations.** For a new network set `"consensus_rules": "v2"` before signing. This selects parent-scheme attestations, a full-participation nonce size bound and a minimum own stake for the operator of a validator-sized account. Omitting the field keeps the legacy attestation rules. Either way the recovery bind epoch (KEYS-12) applies, and a config signed under an earlier protocol must be signed again (see "Stage 3F"). Keep `attestation_slots` **254** (the switch, 0 or absent
+4. **Attestations.** Set `"consensus_rules": "v2"` before signing (the owner's choice for the testnet restart). This selects parent-scheme attestations, a full-participation nonce size bound on the default schemes and a minimum own stake for the operator of a validator-sized account: in a delegated account holding at least `min_staking_for_node`, only an operational staker whose own stake reaches `min_staking_for_node` can be its operator (a stake split so that none does leaves the account without an operator, and `sign` refuses a config with no producer for block 1). It also refuses a `min_staking_for_attester` below 1,000 QWD while attestations are on. Omitting the field keeps the legacy attestation rules. Either way the recovery bind epoch (KEYS-12) applies, and a config signed under an earlier protocol must be signed again (see "Stage 3F"). Keep `attestation_slots` **254** (the switch, 0 or absent
    = off, and the cap per block) and `attestation_producer_per_mille` **900**,
    and set `min_staking_for_attester` to **100000000000** (1,000 QWD, the
    owner's choice). Why: the attestation share (S = 4.14 QWD a block on the
@@ -409,8 +417,9 @@ rebuild, is planned for the same genesis):
    (`.github/workflows/ci.yml`, which copies `genesis/testdata/genesis-3e.json`
    meanwhile) may copy the shipped file again.
 
-Until the owner does this, the shipped file is the live pre-3E testnet's and a
-3E node refuses it at start, naming `difficulty_multiplier`.
+Until the owner re-signs it (see "Stage 3F"), the shipped file is the config
+signed under protocol `3F-3`, and this build stops at start on it: its
+signatures do not verify under this build's ChainTag.
 
 On the live pre-3E testnet (until its restart) a third-party lock released after
 one block and unstaked at once can lower a delegated account's matured stake
@@ -425,8 +434,9 @@ minimum by more than any lock an outsider could place.
 config of the live public testnet. To join that network, copy it to
 `~/.qwid/genesis/config/genesis.json` and check its tag (step 4). The owner
 replaces it at every restart of the network, with a new `date`. The file in the
-repository now is the pre-3E testnet config: this version refuses it until the
-owner replaces it as "Stage 3E" above describes.
+repository now is signed under protocol `3F-3` (legacy rules, `attestation_slots`
+255): this version refuses it until the owner replaces it with the
+`consensus_rules` "v2" config "Stage 3F" below describes.
 
 The example configs shipped before stage 2B (`genesis_1node.json`,
 `genesis_2node.json`, `genesis_3nodes.json`, `genesis_internal_tests.json`,
@@ -434,7 +444,7 @@ The example configs shipped before stage 2B (`genesis_1node.json`,
 identity addresses and the lock rules and no longer loaded. For a devnet of
 your own, build a config with steps 1-3, starting from the unsigned 3E fixture
 `genesis/testdata/genesis-3e.json` (the shipped `genesis/config/genesis.json`
-is refused by this version until the owner regenerates it).
+is refused by this version until the owner re-signs it).
 
 The tests do not load the shipped file for its addresses. They build their own
 configs; the file's parameters (attestation slots, a ChainTag from a file, the
@@ -445,7 +455,7 @@ signed).
 
 ## Stage 3F
 
-The network owner regenerates the genesis for protocol `3F-4` and signs it once. The protocol version changes the ChainTag. Protocol `3F-4` (multisig transactions settle once, RF-1; `3F-3` was the recovery bind epoch, KEYS-12) changes the protocol digest of every configuration, legacy ones included - they no longer keep the digest they were signed under - so every network, the live testnet included, needs a new signed genesis for this release; a node of this build stops at start on a database of the old genesis. The shipped `genesis/config/genesis.json` is signed under `3F-3`: give it a new `date`, sign it once with this build (`go run ./cmd/genesisTool sign -genesis genesis/config/genesis.json`, the genesis operator's wallet 0), and compare `chain tag:` and `protocol digest:` from `go run ./cmd/genesisTool tag -genesis genesis/config/genesis.json` with the same release build on every operator's machine (`TestShippedGenesisIs3E` skips, naming the `3F-3` digest, until then). Distribute that exact signed file to every node. Startup requires a fresh-format database. Genesis uses the native setters, rejects duplicate staking allocations for the same address and delegated account before writing, and records stake as already mature. A zero lock creates no lock record. Genesis commits the combined root at `SC`+0 and the historical view at `NW`+0. Check that balances, stake and rewards account for the full genesis supply. After the first day, stop a node and run the offline state and supply checks.
+The network owner regenerates the genesis for protocol `3F-4` and signs it once. The protocol version changes the ChainTag. Protocol `3F-4` (multisig transactions settle once, RF-1; `3F-3` was the recovery bind epoch, KEYS-12) changes the protocol digest of every configuration, legacy ones included - they no longer keep the digest they were signed under - so every network, the live testnet included, needs a new signed genesis for this release; a node of this build stops at start on a database of the old genesis. The shipped `genesis/config/genesis.json` is signed under `3F-3` with the legacy rules and `attestation_slots` 255. The testnet restarts from that file with `"consensus_rules": "v2"`, `attestation_slots` 254 and a new `date` (the owner's decision): set `signature` and every transaction's `signature` to `""`, sign it once with this build (`go run ./cmd/genesisTool sign -genesis genesis/config/genesis.json`, the genesis operator's wallet 0), and compare `chain tag:` and `protocol digest:` from `go run ./cmd/genesisTool tag -genesis genesis/config/genesis.json` with the same release build on every operator's machine (`TestShippedGenesisIs3E` skips, naming the `3F-3` digest, until then). For a `consensus_rules` "v2" config `tag` must print `protocol digest: 0c492529c9ec94b1b5b31ed0a9311d22dbc3d65093ef9bde1d3896d0dfc9e746`; `5321aef0ec9e7cb074b675a4f1f4d69d7ec7e54abba619235b4abd7147ff4a3a` is this build's digest for a legacy config (no `consensus_rules`), so seeing it means the field is missing (`TestProtocolDigestsNamedInProcedure` pins both). Then the sale prover follows (`ethereum/sale/prover/README.md`). Its guest pins one protocol digest (`PROTOCOL` in `ethereum/sale/prover/header/src/genesis.rs`, still protocol `3F-2`'s legacy digest) and the ChainTags of the networks it executes, and its fixtures are legacy configs. A v2 network therefore needs the guest to take the digest by the config's `consensus_rules` (or every fixture regenerated as v2), the new ChainTag, and fixtures regenerated from the signed file and the new chain's first blocks - a change of the guest image. Distribute that exact signed file to every node. Startup requires a fresh-format database. Genesis uses the native setters, rejects duplicate staking allocations for the same address and delegated account before writing, and records stake as already mature. A zero lock creates no lock record. Genesis commits the combined root at `SC`+0 and the historical view at `NW`+0. Check that balances, stake and rewards account for the full genesis supply. After the first day, stop a node and run the offline state and supply checks.
 
 ### Reguły nowego genesis 3F-2
 

@@ -1,7 +1,9 @@
 package genesis
 
 import (
+	"encoding/hex"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -76,5 +78,29 @@ func TestConsensusRulesSelectNetwork(t *testing.T) {
 	}
 	if _, err := ChainTagOf(Genesis{ConsensusRules: "unknown"}); err == nil {
 		t.Fatal("accepted unknown rules")
+	}
+}
+
+// The protocol digests `genesisTool tag` prints for a legacy and a
+// consensus_rules v2 config (GENESIS-V2). docs/genesis-procedure.md names
+// both for the owner to compare before signing, so a change of the protocol
+// constants that moves either fails here until the procedure names the new
+// value.
+func TestProtocolDigestsNamedInProcedure(t *testing.T) {
+	doc, err := os.ReadFile("../docs/genesis-procedure.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ rules, want string }{
+		{"", "5321aef0ec9e7cb074b675a4f1f4d69d7ec7e54abba619235b4abd7147ff4a3a"},
+		{common.ConsensusRulesV2, "0c492529c9ec94b1b5b31ed0a9311d22dbc3d65093ef9bde1d3896d0dfc9e746"},
+	} {
+		pd := Genesis{ConsensusRules: c.rules}.ProtocolDigest()
+		if got := hex.EncodeToString(pd[:]); got != c.want {
+			t.Errorf("consensus_rules %q: protocol digest %s, pinned %s - update the pin and docs/genesis-procedure.md", c.rules, got, c.want)
+		}
+		if !strings.Contains(string(doc), c.want) {
+			t.Errorf("docs/genesis-procedure.md does not name the consensus_rules %q protocol digest %s", c.rules, c.want)
+		}
 	}
 }
