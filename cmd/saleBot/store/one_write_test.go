@@ -22,6 +22,9 @@ func TestPutAndTripOneWrite(t *testing.T) {
 	if err := s.PutAndTrip(halted, CauseRefunded); err == nil {
 		t.Fatal("PutAndTrip with no write allowed succeeded")
 	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
 	for _, st := range []*Store{s, reopen(t, p)} {
 		if r, _ := st.Get(1); r.State != StateSigned || len(st.BreakerTripped()) != 0 {
 			t.Fatalf("after a failed write: state %s, tripped %v", r.State, st.BreakerTripped())
@@ -98,6 +101,12 @@ func TestAddSeenOneWrite(t *testing.T) {
 	}
 	s, p = open(t)
 	if err := s.AddSeen(rs, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	a, err := os.ReadFile(q)

@@ -111,6 +111,12 @@ func run(cfg config) error {
 	if err != nil {
 		return fmt.Errorf("store %s: %w", cfg.Store, err)
 	}
+	// The store file holds every record while the bot is stopped.
+	defer func() {
+		if err := st.Close(); err != nil {
+			log.Printf("saleBot: WARNING: store %s: folding its journal failed, the journal keeps every change - start and stop the bot once before editing the store: %v", cfg.Store, err)
+		}
+	}()
 
 	// Stage 3E section 6: the version gate; the schemes the node's ENCR
 	// names are checked in RefreshEncryption (a failure stops the bot).

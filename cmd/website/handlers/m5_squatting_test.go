@@ -272,15 +272,12 @@ func TestM5TokenKeptWhenMarkVerifiedFails(t *testing.T) {
 	env := newEmailTestEnv(t)
 	mustRegister(t, "vic@example.com", "squatter-pw1")
 	tok := tokenOf(t, env)
-	// Make users.json unwritable: a non-empty directory in its place.
-	up := filepath.Join(WebsiteBasePath, "users.json")
-	data, err := os.ReadFile(up)
-	if err != nil {
+	// Make the registry unwritable: a non-empty directory where its next
+	// journal goes.
+	if err := Users.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(up); err != nil {
-		t.Fatal(err)
-	}
+	up := filepath.Join(WebsiteBasePath, "users.json.journal")
 	if err := os.MkdirAll(filepath.Join(up, "x"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -291,9 +288,6 @@ func TestM5TokenKeptWhenMarkVerifiedFails(t *testing.T) {
 		t.Fatal("verified in memory")
 	}
 	if err := os.RemoveAll(up); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(up, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if rr := verify(t, tok); rr.Code != 200 {

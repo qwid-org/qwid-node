@@ -19,6 +19,9 @@ func TestSaleBotPinsTagOnFirstRun(t *testing.T) {
 	if err := s.PinChainTag(netA); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +77,9 @@ func TestSaleBotRefusesUntaggedStoreWithRecords(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "before the new genesis") {
 		t.Fatalf("refusal does not tell the operator why: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(p)
 	if strings.Contains(string(raw), "ChainTag") {

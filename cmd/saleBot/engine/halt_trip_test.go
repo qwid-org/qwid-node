@@ -96,6 +96,9 @@ func TestHaltedRefundWithoutTripReTrips(t *testing.T) {
 	}
 
 	// The breaker's first format: one flag per purchase, cause unknown.
+	if err := h.st.Close(); err != nil {
+		t.Fatal(err)
+	}
 	b, err := os.ReadFile(h.path)
 	if err != nil {
 		t.Fatal(err)

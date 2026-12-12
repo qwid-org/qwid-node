@@ -6,18 +6,19 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/qwid-org/qwid-node/internal/journal"
 	"github.com/qwid-org/qwid-node/logger"
 )
 
 // atomicBeforeRename is a test seam: it runs after the temp file is written and
-// synced, just before the rename. An error simulates a crash or failure in the
-// middle of a save.
+// synced, just before the rename, and before the fsync of a users.json journal
+// record. An error simulates a crash or failure in the middle of a save.
 var atomicBeforeRename func() error
 
-// errNotDurable: the new file replaced the old one, but the directory holding
-// it could not be synced - the content is visible, and a power cut may still
-// lose it.
-var errNotDurable = errors.New("written, but not yet durable")
+// errNotDurable: the new file replaced the old one, or the journal that
+// holds the record was created, but the directory holding it could not be
+// synced - the content is visible, and a power cut may still lose it.
+var errNotDurable = journal.ErrNotDurable
 
 // written counts a save that is visible but not yet durable as done, with a
 // WARNING (RF-9). Only a caller that acts on the record it saves - a voucher,
