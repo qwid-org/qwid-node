@@ -978,10 +978,17 @@ contract Coin {
         }
 
         // API calls
-        async function api(endpoint, method = 'GET', body = null) {
+        // A read a timer makes (background) is marked, so it does not keep an
+        // untouched session from locking after 30 minutes.
+        async function api(endpoint, method = 'GET', body = null, background = false) {
             const options = { method, headers: { 'Content-Type': 'application/json' } };
+            if (background) options.headers['X-QWID-Background'] = '1';
             if (body) options.body = JSON.stringify(body);
             const res = await fetch(API_BASE + endpoint, options);
+            if (res.status === 401 && walletLoaded) {
+                walletLoaded = false;
+                showMessage('The wallet is locked (30 minutes without use, a logout or another session). Load it again.', 'error');
+            }
             return res.json();
         }
 
@@ -1058,7 +1065,7 @@ contract Coin {
             while (Date.now() < deadline) {
                 await new Promise(resolve => setTimeout(resolve, 5000));
                 try {
-                    const res = await api('/api/details?summary=1&hash=' + encodeURIComponent(hash));
+                    const res = await api('/api/details?summary=1&hash=' + encodeURIComponent(hash), 'GET', null, true);
                     if (res.type !== 'transaction') continue;
                     if (res.location === 'confirmed_db') {
                         if (res.execution === 'failed') {
@@ -1292,11 +1299,11 @@ contract Coin {
         }
 
         // Update account
-        async function updateAccount() {
+        async function updateAccount(background = false) {
             if (!walletLoaded) return;
 
             try {
-                const res = await api('/api/account');
+                const res = await api('/api/account', 'GET', null, background);
                 if (!res.error) {
                     showBalanceChange(res);
                     document.getElementById('totalBalance').textContent = res.totalHoldings.toFixed(8);
@@ -1358,7 +1365,7 @@ contract Coin {
 
             // Fetch pubkey registration info
             try {
-                const pk = await api('/api/pubkey-info');
+                const pk = await api('/api/pubkey-info', 'GET', null, background);
                 if (pk.error) throw new Error(pk.error);
                 if (typeof pk.hasPrimary !== 'boolean' || typeof pk.hasSecondary !== 'boolean' ||
                     (pk.addresses != null && (!Array.isArray(pk.addresses) ||
@@ -2199,7 +2206,7 @@ contract Coin {
 
         let dexRequest = 0;
         let dexRefreshTimer;
-        async function updateDexToken() {
+        async function updateDexToken(background = false) {
             clearTimeout(dexRefreshTimer);
             const request = ++dexRequest;
             const tokenAddr = document.getElementById('dexTokenSelect').value;
@@ -2213,7 +2220,7 @@ contract Coin {
             }
             if (!tokenAddr || document.hidden || !document.getElementById('panel-dex').classList.contains('active')) return;
             try {
-                const res = await api('/api/dex/info?token=' + encodeURIComponent(tokenAddr));
+                const res = await api('/api/dex/info?token=' + encodeURIComponent(tokenAddr), 'GET', null, background);
                 if (request !== dexRequest) return;
                 if (res.error) throw new Error(res.error);
                 price.textContent = res.spotPriceLine || 'Price unavailable';
@@ -2231,7 +2238,7 @@ contract Coin {
                 holdings.textContent = e.message;
                 pool.textContent = '';
             } finally {
-                if (request === dexRequest) dexRefreshTimer = setTimeout(updateDexToken, 10000);
+                if (request === dexRequest) dexRefreshTimer = setTimeout(() => updateDexToken(true), 10000);
             }
         }
         document.addEventListener('visibilitychange', () => {
@@ -2426,7 +2433,7 @@ contract Coin {
         updateEncryptionStatus();
         loadLogFiles();
         setInterval(updateStats, 1000);  // Every 1 seconds (was 1 second)
-        setInterval(() => { if (walletLoaded) updateAccount(); }, 3000);  // Every 3 seconds (was 3 seconds)
+        setInterval(() => { if (walletLoaded) updateAccount(true); }, 3000);  // Every 3 seconds, not counted as use
         setInterval(updateEncryptionStatus, 10000);  // Every 10 seconds
     </script>
 </body>

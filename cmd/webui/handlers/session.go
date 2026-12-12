@@ -153,7 +153,7 @@ func startSession(w http.ResponseWriter) {
 }
 
 // isAuthed reports whether the request carries the current, unexpired session
-// token, and refreshes its idle clock.
+// token, and refreshes its idle clock for a request the user made.
 func isAuthed(r *http.Request) bool {
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {
@@ -167,11 +167,19 @@ func isAuthed(r *http.Request) bool {
 	if subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(sessionToken)) != 1 {
 		return false
 	}
-	if r.URL.Path != "/api/recovery/reveal" || r.URL.Query().Get("hash") == "" {
+	// A read the page's timers make is not use, nor is the reveal poll: an open
+	// tab nobody touches must still lock (RF-5). The recovery bind poll is not
+	// marked and keeps the session, which holds the wallet that signs it.
+	if r.Header.Get(backgroundHeader) == "" && (r.URL.Path != "/api/recovery/reveal" || r.URL.Query().Get("hash") == "") {
 		sessionLastSeen = time.Now()
 	}
 	return true
 }
+
+// backgroundHeader marks a request the page's timers make (index.html api()).
+// It only withholds the renewal: whoever sets it can at most lock the session
+// sooner.
+const backgroundHeader = "X-QWID-Background"
 
 // sessionLiveLocked reports whether a session exists and has not idled out,
 // ending it if it has. The caller holds sessionMu.
