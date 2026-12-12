@@ -25,14 +25,13 @@ var ZerosHash = make([]byte, common.HashLength)
 var ErrEscrowAlreadyMatured = errors.New("escrow transaction has already matured")
 
 // markVoided records that a transaction is on the chain but its value never
-// moved. Failure to store is logged rather than returned: this is a record kept
-// for readers, not consensus state, and refusing the block over it would be a
-// far worse outcome than a transaction displayed with the wrong label.
+// moved. A failed write is a local fault and the block is not applied. The
+// marker is its own write, after the pool removal, so a reset of that removal
+// clears a marker this write managed to store.
 func markVoided(hash []byte, height int64, reason byte) {
 	if err := putVoidMarker(append(common.VoidedTxDBPrefix[:], hash...),
 		common.VoidedRecord(height, reason)); err != nil {
-		logger.GetLogger().Printf("WARNING: transaction %x was voided but the marker could not be stored: %v",
-			hash[:8], err)
+		panic(common.StorageError{Err: err})
 	}
 }
 

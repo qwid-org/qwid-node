@@ -111,13 +111,27 @@ func TestEscrowCreditOnlyForACredit(t *testing.T) {
 	})
 	t.Run("cancellation whose CX write fails", func(t *testing.T) {
 		defer account.TakeWriterForTest()()
-		sender, recipient, tx := escrowCreditUnit(t)
+		sender, _, tx := escrowCreditUnit(t)
 		saved := putVoidMarker
 		putVoidMarker = func([]byte, []byte) error { return errors.New("injected CX write failure") }
 		defer func() { putVoidMarker = saved }()
-		cancel(t, sender, tx.Hash)
+		func() {
+			defer func() {
+				r := recover()
+				se, ok := r.(common.StorageError)
+				require.True(t, ok, "recovered %#v, want a local fault and the block not applied", r)
+				require.EqualError(t, se.Err, "injected CX write failure")
+			}()
+			c := transactionsDefinition.Transaction{
+				TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: sender, SendingTime: 2, Nonce: 2},
+				TxData:  transactionsDefinition.TxData{Recipient: sender, OptData: transactionsDefinition.CancellationOptData(tx.Hash)},
+				Height:  110, GasPrice: 1, GasUsage: 1,
+			}
+			require.NoError(t, c.CalcHashAndSet())
+			require.NoError(t, ProcessTransaction(c, 110, 1100))
+			t.Fatal("a failed void marker applied the cancellation")
+		}()
 		require.False(t, voidMarker(t, tx.Hash), "the CX write did not fail")
-		noRecord(t, tx.Hash, recipient)
 	})
 	t.Run("credit without its inclusion record", func(t *testing.T) {
 		defer account.TakeWriterForTest()()
