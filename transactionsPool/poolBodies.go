@@ -524,7 +524,13 @@ func (tp *TransactionPool) storeChargedBody(t transactionsDefinition.Transaction
 	// A verified copy of a body already charged (one block application
 	// dropped for its signature) replaces it on that charge, past the bound.
 	_, already := tp.fallbackCharges[h]
+	_, marked := tp.provisional[h]
 	for _, l := range listing {
+		// A provisional run body takes a mark of its payer too: a payer
+		// whose marks are full is passed over, as one whose bytes are.
+		if run && !verified && !marked && !tp.runMarkRoomLocked(l.Payer, floor) {
+			continue
+		}
 		if charged = tp.setFallbackSizeLocked(h, l.Payer, size, verified && already, run, floor); charged {
 			source = l.Slot
 			if run {

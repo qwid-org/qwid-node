@@ -111,3 +111,49 @@ func TestRunMarksFloorForConfiguredServer(t *testing.T) {
 		t.Fatalf("%d run marks, want %d", run, (runSharedBatches+1)*2)
 	}
 }
+
+// A body two run headers list is charged to the first listing account with
+// room for it - in bytes and, for a provisional body, in marks: another
+// listing account's full share of marks does not refuse it.
+func TestProvisionalRunBodyTakesNextListingAccount(t *testing.T) {
+	withBodiesDB(t)
+	withMainPool(t)
+	withRunShare(t, 2)
+	for _, marker := range []byte{0xA1, 0xA2} {
+		if stored, full := storeRun(t, storableCopy(marker, 1), []int{3}, false); !stored {
+			t.Fatalf("fixture: stored %v full %v", stored, full)
+		}
+	}
+	both := storableCopy(0xA3, 1)
+	if stored, full := storeRun(t, both, []int{3, 5}, false); !stored {
+		t.Fatalf("a body listed by accounts 3 and 5, 3's marks full: stored %v full %v", stored, full)
+	}
+	if got, want := PoolsTx.RunCharged(5), len(both.GetBytes()); got != want {
+		t.Fatalf("account 5 is charged %d bytes, want %d", got, want)
+	}
+	PoolsTx.rwmutex.RLock()
+	marks3, marks5 := PoolsTx.provisionalRunByPayer[3], PoolsTx.provisionalRunByPayer[5]
+	PoolsTx.rwmutex.RUnlock()
+	if marks3 != 2 || marks5 != 1 {
+		t.Fatalf("marks: account 3 %d, account 5 %d; want 2 and 1", marks3, marks5)
+	}
+}
+
+// wantRunMarksCounted checks that the per-account counts of the run's marks
+// add up to the run's marks, with no account left at zero.
+func wantRunMarksCounted(t *testing.T) {
+	t.Helper()
+	run, _ := PoolsTx.ProvisionalShares()
+	PoolsTx.rwmutex.RLock()
+	defer PoolsTx.rwmutex.RUnlock()
+	sum := 0
+	for id, n := range PoolsTx.provisionalRunByPayer {
+		if n <= 0 {
+			t.Fatalf("account %d holds %d run marks", id, n)
+		}
+		sum += n
+	}
+	if sum != run {
+		t.Fatalf("the accounts' run marks add up to %d, the run holds %d", sum, run)
+	}
+}
