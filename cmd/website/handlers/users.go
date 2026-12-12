@@ -84,6 +84,11 @@ type UserRegistry struct {
 	// uniqueness check is a lookup, not a scan (WEB-04). Kept under mu by
 	// every write that sets or moves an Email; built at load.
 	emailIndex map[string]string
+	// releasedIndex maps a login name to the released entries it reaches
+	// (ReleasedEmail or ReleasedName equal to it), so a login does not scan
+	// every entry ((e)). Rebuilt with emailIndex; only a release and a load
+	// make released entries.
+	releasedIndex map[string][]string
 }
 
 var Users *UserRegistry
@@ -107,12 +112,19 @@ func InitUserRegistry(basePath string) error {
 	return Users.load()
 }
 
-// indexEmailsLocked rebuilds emailIndex. Two entries of one mailbox (only
-// possible in a registry from before emailKey folding) keep the mailbox
-// taken; the WARNING names them.
+// indexEmailsLocked rebuilds emailIndex and releasedIndex. Two entries of
+// one mailbox (only possible in a registry from before emailKey folding) keep
+// the mailbox taken; the WARNING names them.
 func (u *UserRegistry) indexEmailsLocked() {
 	u.emailIndex = make(map[string]string, len(u.users))
+	u.releasedIndex = map[string][]string{}
 	for name, e := range u.users {
+		if e.ReleasedName != "" {
+			u.releasedIndex[e.ReleasedName] = append(u.releasedIndex[e.ReleasedName], name)
+			if e.ReleasedEmail != e.ReleasedName {
+				u.releasedIndex[e.ReleasedEmail] = append(u.releasedIndex[e.ReleasedEmail], name)
+			}
+		}
 		if e.Email == "" {
 			continue
 		}
@@ -301,12 +313,7 @@ func (u *UserRegistry) ReleaseUnconfirmed(name, email, gen string) (bool, error)
 func (u *UserRegistry) ReleasedIDs(x string) []string {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
-	var ids []string
-	for id, e := range u.users {
-		if e.ReleasedName != "" && (e.ReleasedEmail == x || e.ReleasedName == x) {
-			ids = append(ids, id)
-		}
-	}
+	ids := append([]string(nil), u.releasedIndex[x]...)
 	sort.Slice(ids, func(i, j int) bool {
 		ti, tj := releasedAt(ids[i]), releasedAt(ids[j])
 		if ti != tj {
