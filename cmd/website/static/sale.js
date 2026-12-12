@@ -60,6 +60,9 @@
         EnforcedPause: 'The sale is paused.'
     };
     const POLL_MS = 15000;
+    // One Confirmed-log query covers this many blocks. The next poll continues
+    // from the block after the one just scanned.
+    const CONFIRMED_RANGE = 10000;
 
     let cfg = null;          // /api/sale/config
     let account = null;      // connected Ethereum address
@@ -216,7 +219,42 @@
     function confirmedFromBlock(c, id) {
         const cur = purchaseExtraOf(c)[id];
         const block = cur && cur.block;
-        return Number.isInteger(block) && block >= 0 ? block : 0;
+        const stored = Number.isInteger(block) && block >= 0 ? block : 0;
+        const deploy = Number(c && c.deployBlock);
+        const fromDeploy = Number.isInteger(deploy) && deploy >= 0 ? deploy : 0;
+        let from = Math.max(fromDeploy, stored);
+        const next = cur && cur.next;
+        if (Number.isInteger(next) && next > from) from = next;
+        return from;
+    }
+
+    function rememberConfirmedNext(c, id, next) {
+        const n = Number(next);
+        if (!Number.isInteger(n) || n < 0) return;
+        const extra = purchaseExtraOf(c);
+        const cur = extra[id] && typeof extra[id] === 'object' ? extra[id] : {};
+        cur.next = n;
+        extra[id] = cur;
+        storePurchaseExtra(c);
+    }
+
+    // A failed Confirmed query for one purchase waits twice as long next time,
+    // from the poll interval up to 10 minutes. A success starts again at the poll.
+    const confirmedWait = {};
+
+    function confirmedBackedOff(id) {
+        const b = confirmedWait[id];
+        return !!(b && Date.now() < b.until);
+    }
+
+    function confirmedBackoffFail(id) {
+        const prev = confirmedWait[id] ? confirmedWait[id].ms : POLL_MS;
+        const ms = Math.min(prev * 2, 10 * 60 * 1000);
+        confirmedWait[id] = { ms: ms, until: Date.now() + ms };
+    }
+
+    function confirmedBackoffReset(id) {
+        delete confirmedWait[id];
     }
 
     // loadConfig asks the server again, every time: the logged-in user can
@@ -662,18 +700,29 @@
                 line(row, 'Awaiting delivery proof. Refund available from ' + new Date(Number(deadline) * 1000).toLocaleString() + '.');
             }
         } else if (status === 3) {
-            // The QWID transaction hash is kept once found. A purchase this
-            // page sent is queried from its own block; any other id starts at
-            // block 0. A refused range still shows the status without the link.
+            // The QWID transaction hash is kept once found. The scan starts at
+            // the later of the deployment block and the purchase block, covers
+            // CONFIRMED_RANGE blocks, and the next poll continues from there.
+            // A failed query backs off for this purchase; the status still shows.
             const known = confirmedHashOf(cfg, id);
             if (known) {
                 qwidTxLink(row, known);
+            } else if (confirmedBackedOff(id)) {
+                line(row, 'Delivered on the QWID chain.');
             } else {
                 let evs = [];
                 try {
-                    evs = await sale.queryFilter(sale.filters.Confirmed(id), confirmedFromBlock(cfg, id), 'latest');
+                    const latest = await provider().getBlockNumber();
+                    const from = confirmedFromBlock(cfg, id);
+                    if (from <= latest) {
+                        const to = Math.min(from + CONFIRMED_RANGE - 1, latest);
+                        evs = await sale.queryFilter(sale.filters.Confirmed(id), confirmedFromBlock(cfg, id), to);
+                        rememberConfirmedNext(cfg, id, to + 1);
+                    }
+                    confirmedBackoffReset(id);
                 } catch (e) {
                     evs = [];
+                    confirmedBackoffFail(id);
                 }
                 if (evs.length > 0) {
                     const hash = evs[evs.length - 1].args.qwidTxHash.slice(2);
