@@ -111,7 +111,7 @@ type Wallet struct {
 	migration *AddressMigration
 	// leftOut names what the move of an earlier file to version 2 did not
 	// carry (fileFormat.go, carryV1). Never marshalled.
-	leftOut []string
+	leftOut, leftOutLog []string
 	// replacedBackup is the copy the last write kept of the file it replaced.
 	replacedBackup string
 
@@ -1046,7 +1046,10 @@ func (w *Wallet) storeJSON(backupLabel string, mode walletSaveMode) error {
 	// swallowed failure used to persist an unopenable phrase permanently. Both
 	// password-change functions now re-encrypt EncryptedMnemonic explicitly
 	// before calling StoreJSON, so by the time we get here it is already correct
-	// under the current key (or absent, for legacy wallets).
+	// under the current key (or absent, for legacy wallets). sealedFile, below,
+	// opens every ciphertext under the current key to seal it to its place in
+	// the file (version 2) and writes nothing when one does not open: a swallowed
+	// failure can no longer persist an unopenable phrase.
 
 	// OB-122: normalize account role metadata before persisting so a freshly
 	// generated wallet is identical to its own reloaded form. GenerateNewAccount
@@ -1570,6 +1573,9 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, 
 	w.legacyKeys = false // re-stored in GCM under the Argon2id key
 	if w.migration != nil {
 		w.migration.Backup = migrationBackup
+	}
+	for _, line := range w.leftOutLog {
+		logger.GetLogger().Println(line)
 	}
 	if len(w.leftOut) > 0 {
 		if w.migration == nil {

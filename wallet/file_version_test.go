@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -360,6 +361,15 @@ func TestV1MoveLeavesOutMovedCiphertexts(t *testing.T) {
 			if _, err, _ := loadNoPanic(c.w); err != nil {
 				t.Fatalf("the version 2 file did not reload: %v", err)
 			}
+			f := walletFileAsStored(t, c.w)
+			for _, what := range c.leftOut {
+				archived := strings.TrimSuffix(strings.TrimPrefix(what, "archived "), " key")
+				if what == "recovery phrase" && len(f.EncryptedMnemonic) > 0 ||
+					what == "recovery root" && len(f.EncryptedRecoveryRoot) > 0 ||
+					archived != what && len(f.Accounts[archived].EncryptedSecretKey) > 0 {
+					t.Fatalf("the version 2 file carries the %s it left out", what)
+				}
+			}
 		})
 	}
 }
@@ -472,5 +482,191 @@ func TestMigrateFileRecoveryRefusesV1File(t *testing.T) {
 	}
 	if _, err := patched.fileRecoveryRoot(); err != nil {
 		t.Fatalf("the patched file has no root: %v", err)
+	}
+}
+
+// A failed pre-v2 copy or a failed write of the moved file leaves the version
+// 1 file as it was. A pre-v2 copy restored over the file moves again with a
+// copy of its own, the first copy untouched.
+func TestV1MoveFailsWholeAndRepeats(t *testing.T) {
+	w := fieldBindingWallet(t, 239, true, nil)
+	v1 := writeV1File(t, w, nil)
+	for _, c := range []struct {
+		name string
+		hit  func(path string) bool
+	}{
+		{"the pre-v2 copy", func(path string) bool { return strings.Contains(filepath.Base(path), ".pre-v2-") }},
+		{"the version 2 file", func(path string) bool { return path == walletFileOf(w) }},
+	} {
+		restore := setWriteHookForTest(func(path string) error {
+			if c.hit(path) {
+				return errors.New("disk full")
+			}
+			return nil
+		})
+		_, err, panicked := loadNoPanic(w)
+		restore()
+		if err == nil || panicked != nil {
+			t.Fatalf("%s failed, yet the load went through: %v %v", c.name, err, panicked)
+		}
+		if now, _ := os.ReadFile(walletFileOf(w)); !bytes.Equal(now, v1) {
+			t.Fatalf("%s failed and the version 1 file changed", c.name)
+		}
+	}
+	for _, c := range preV2Copies(t, w) {
+		os.Remove(c) // a copy the failed write left beside the file
+	}
+	if _, err, _ := loadNoPanic(w); err != nil {
+		t.Fatal(err)
+	}
+	first := preV2Copies(t, w)
+	if len(first) != 1 {
+		t.Fatalf("want one pre-v2 copy, got %v", first)
+	}
+	if err := os.WriteFile(walletFileOf(w), v1, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err, _ := loadNoPanic(w); err != nil {
+		t.Fatal(err)
+	}
+	copies := preV2Copies(t, w)
+	if len(copies) != 2 {
+		t.Fatalf("the second move kept no copy of its own: %v", copies)
+	}
+	for _, c := range copies {
+		if kept, _ := os.ReadFile(c); !bytes.Equal(kept, v1) {
+			t.Fatalf("the copy %s is not the version 1 file", c)
+		}
+	}
+}
+
+// A password change that meets an archived key the wallet key does not open
+// leaves it out of the rewritten file; the pre-replace copy keeps it (the
+// in-place variant: archive_persistence_test.go).
+func TestChangePasswordLeavesUndecryptableArchiveEntryInCopy(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ew := EmptyWallet(238, common.SigName(), common.SigName2())
+	w := &ew
+	w.SetPassword("test-password-123")
+	w.Iv = GenerateNewIv()
+	if err := w.GenerateIdentityAccounts(); err != nil {
+		t.Fatal(err)
+	}
+	retired, err := GenerateNewAccount(*w, "ML-DSA-44")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.setArchivedAccount("ML-DSA-44", retired)
+	if err := w.StoreJSON(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadJSON(238, "test-password-123", w.SigName, w.SigName2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := loaded.Accounts["ML-DSA-44"]
+	entry.EncryptedSecretKey = []byte("this is not a valid AES-GCM ciphertext at all, on purpose")
+	loaded.Accounts["ML-DSA-44"] = entry
+	if err := loaded.ChangePassword("test-password-123", "new-password-456"); err != nil {
+		t.Fatalf("password change must not abort on one undecryptable archive entry: %v", err)
+	}
+	reopened, err := LoadJSON(238, "new-password-456", w.SigName, w.SigName2)
+	if err != nil {
+		t.Fatalf("wallet did not open with the new password: %v", err)
+	}
+	if _, ok := reopened.Accounts["ML-DSA-44"]; ok {
+		t.Fatal("the undecryptable archive entry is still in the rewritten file")
+	}
+	copies, _ := filepath.Glob(walletFileOf(w) + ".pre-replace-*")
+	if len(copies) != 1 {
+		t.Fatalf("want one pre-replace copy, got %v", copies)
+	}
+	raw, _ := os.ReadFile(copies[0])
+	var kept Wallet
+	if err := json.Unmarshal(raw, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(kept.Accounts["ML-DSA-44"].PublicKey.GetBytes(), retired.PublicKey.GetBytes()) {
+		t.Fatal("the pre-replace copy does not hold the archived ML-DSA-44 key")
+	}
+}
+
+// The phrase of a wallet file is read with its password and without a load,
+// from either version, and nothing is written.
+func TestMnemonicWordsOfFile(t *testing.T) {
+	w := fieldBindingWallet(t, 237, true, nil)
+	want, err := w.GetMnemonicWords(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, _ := os.ReadFile(walletFileOf(w))
+	v1 := writeV1File(t, w, nil)
+	for name, data := range map[string][]byte{"version 1": v1, "version 2": v2} {
+		got, err := MnemonicWordsOfFile(data, 237, "test-password-123")
+		if err != nil || got != want {
+			t.Fatalf("%s: phrase %q, %v", name, got, err)
+		}
+		if _, err := MnemonicWordsOfFile(data, 237, "wrong-password-1"); err == nil {
+			t.Fatalf("%s: a wrong password read the phrase", name)
+		}
+	}
+	if now, _ := os.ReadFile(walletFileOf(w)); !bytes.Equal(now, v1) {
+		t.Fatal("reading the phrase wrote the file")
+	}
+}
+
+// A write never puts a ciphertext the wallet key does not open into a
+// version 2 file: it fails and the file stays as it was.
+func TestStoreRefusesACiphertextThatDoesNotOpen(t *testing.T) {
+	w := fieldBindingWallet(t, 236, true, nil)
+	before, _ := os.ReadFile(walletFileOf(w))
+	w.EncryptedMnemonic = []byte("this is not a valid AES-GCM ciphertext at all, on purpose")
+	if err := w.StoreJSON(); err == nil {
+		t.Fatal("a phrase the wallet key does not open was written")
+	}
+	if now, _ := os.ReadFile(walletFileOf(w)); !bytes.Equal(now, before) {
+		t.Fatal("the refused write changed the file")
+	}
+}
+
+// An archived key of a scheme this liboqs does not know (one the library
+// dropped) cannot be judged: the move carries it while it opens, and the
+// version 2 file loads and is written again with it.
+func TestV1MoveCarriesAnArchivedKeyOfAnUnknownScheme(t *testing.T) {
+	w := fieldBindingWallet(t, 235, true, nil)
+	secret := make([]byte, 64)
+	if _, err := rand.Read(secret); err != nil {
+		t.Fatal(err)
+	}
+	ct, err := w.encrypt(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const unknown = "Retired-Scheme-7"
+	entry := w.Accounts["ML-DSA-44"]
+	entry.EncryptedSecretKey = ct
+	writeV1File(t, w, func(f *Wallet) { f.Accounts[unknown] = entry })
+	loaded, err, panicked := loadNoPanic(w)
+	if err != nil || panicked != nil {
+		t.Fatalf("the version 1 file did not load: %v %v", err, panicked)
+	}
+	if m := loaded.AddressMigration(); m != nil && slices.Contains(m.LeftOut, "archived "+unknown+" key") {
+		t.Fatalf("the key of an unknown scheme was left out: %v", m.LeftOut)
+	}
+	if f := walletFileAsStored(t, w); len(f.Accounts[unknown].EncryptedSecretKey) == 0 {
+		t.Fatal("the version 2 file does not carry the key of an unknown scheme")
+	}
+	for range 2 {
+		again, err, panicked := loadNoPanic(w)
+		if err != nil || panicked != nil {
+			t.Fatalf("the version 2 file did not load: %v %v", err, panicked)
+		}
+		got, err := again.decrypt(again.Accounts[unknown].EncryptedSecretKey)
+		if err != nil || !bytes.Equal(got, secret) {
+			t.Fatalf("the key of an unknown scheme reads %x, %v", got, err)
+		}
+		if err := again.StoreJSON(); err != nil {
+			t.Fatalf("a write with the key of an unknown scheme failed: %v", err)
+		}
 	}
 }

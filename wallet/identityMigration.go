@@ -23,9 +23,11 @@ import (
 // the two keys the load ends with - the file's keys, or, where the chain's
 // schemes differ from the file's, the keys of the chain's schemes from its
 // phrase or key archive - keeps a copy of the file next to it, and rewrites it
-// through StoreJSON's atomic write. No secret key, phrase or archived key is
-// dropped (a replaced stored key stays in the archive), and the change of
-// address is reported once (AddressMigration). A file that cannot get both
+// through StoreJSON's atomic write. This move drops no secret key, phrase or
+// archived key (a replaced stored key stays in the archive; the move to file
+// version 2 in the same load leaves out only what does not open or does not
+// read as its place, fileFormat.go), and the change of address is reported
+// once (AddressMigration). A file that cannot get both
 // keys of the chain's schemes is not migrated and not written.
 
 // ErrWalletMissingKey: a wallet file without IdentityKeys that holds only one

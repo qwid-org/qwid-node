@@ -2,6 +2,7 @@ package wallet
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -9,7 +10,6 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
-	"github.com/qwid-org/qwid-node/logger"
 )
 
 // Wallet file version 2. Every ciphertext of the file - a secret key, the
@@ -147,6 +147,28 @@ func (w *Wallet) openFile() error {
 	return fmt.Errorf("wallet %d: its %s does not open at its place; the file was edited or damaged - restore it from a backup or its recovery phrase", w.WalletNumber, bad)
 }
 
+// MnemonicWordsOfFile is the recovery phrase of wallet file data, opened with
+// password without loading the wallet: nothing is moved or written. A file of
+// version 2 must open whole, as its load requires.
+func MnemonicWordsOfFile(data []byte, number uint8, password string) (string, error) {
+	w := EmptyWallet(number, "", "")
+	if err := json.Unmarshal(data, &w); err != nil {
+		return "", err
+	}
+	w.WalletNumber = number
+	defer w.Wipe()
+	if w.Version > walletFileVersion {
+		return "", fmt.Errorf("wallet %d: its file is of version %d, which a newer wallet program wrote - upgrade this one", number, w.Version)
+	}
+	w.SetPassword(password)
+	if w.Version == walletFileVersion {
+		if err := w.openFile(); err != nil {
+			return "", err
+		}
+	}
+	return w.GetMnemonicWords(true)
+}
+
 // storedSeed is the seed of the stored recovery phrase. In a file of the
 // earlier format (v1) the phrase is bound to no place, so it must also derive
 // a key the file holds: another wallet's phrase moved in would otherwise
@@ -207,10 +229,11 @@ func (w *Wallet) seedDerivesHeldKey(seed []byte) bool {
 // carryV1 leaves out of a wallet moving from the earlier file format to
 // version 2 the root and the archived keys that do not open or do not read as
 // their place: the root must be 32 bytes, an archived key must make its own
-// public key (skipped while liboqs is refused, as checkHeldKeys is). The
-// phrase was judged where the load opened it (storedSeed). What is left out
-// leaves memory too - a later write could not seal it - and stays only in the
-// pre-v2 copy of the file.
+// public key (skipped while liboqs is refused, as checkHeldKeys is; a key of a
+// scheme this liboqs does not know cannot be judged and is carried if it
+// opens, as seedDerivesHeldKey does not judge it). The phrase was judged where
+// the load opened it (storedSeed). What is left out leaves memory too - a
+// later write could not seal it - and stays only in the pre-v2 copy.
 func (w *Wallet) carryV1() {
 	if len(w.EncryptedRecoveryRoot) > 0 {
 		root, err := w.fileRecoveryRoot()
@@ -221,16 +244,26 @@ func (w *Wallet) carryV1() {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(w.Accounts)) {
-		if len(w.Accounts[name].EncryptedSecretKey) == 0 {
+		ct := w.Accounts[name].EncryptedSecretKey
+		if len(ct) == 0 {
 			continue
 		}
-		acc, err := w.ArchivedAccount(name, true)
-		if err == nil {
-			if oqs.KnownAnswerRefusal() == nil {
-				err = keyMakesItsOwnFile(acc, name, true)
+		var err error
+		var s oqs.Signature
+		if s.Init(name, nil) != nil {
+			var pt []byte
+			pt, err = w.decrypt(ct)
+			ZeroBytes(pt)
+		} else {
+			s.Clean()
+			var acc Account
+			if acc, err = w.ArchivedAccount(name, true); err == nil {
+				if oqs.KnownAnswerRefusal() == nil {
+					err = keyMakesItsOwnFile(acc, name, true)
+				}
+				acc.signer.Clean()
+				acc.secretKey.Cleanse()
 			}
-			acc.signer.Clean()
-			acc.secretKey.Cleanse()
 		}
 		if err != nil {
 			delete(w.Accounts, name)
@@ -239,8 +272,9 @@ func (w *Wallet) carryV1() {
 	}
 }
 
-// leaveOut records what the move to file version 2 does not carry.
+// leaveOut records what the move to file version 2 does not carry; the load
+// logs it once the move is written (a load that fails moves nothing).
 func (w *Wallet) leaveOut(what string, why error) {
-	logger.GetLogger().Printf("WARNING: wallet %d: its %s is not carried into the version 2 file: %v", w.WalletNumber, what, why)
 	w.leftOut = append(w.leftOut, what)
+	w.leftOutLog = append(w.leftOutLog, fmt.Sprintf("WARNING: wallet %d: its %s is not carried into the version 2 file: %v", w.WalletNumber, what, why))
 }

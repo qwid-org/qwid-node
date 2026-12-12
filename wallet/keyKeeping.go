@@ -21,7 +21,8 @@ import (
 // key, every archived key that is not live in memory and whose ciphertext
 // opens under the legacy scheme. Called while legacyKeys is still true, on
 // the first load of a file without kdf_salt; StoreJSON then writes them out.
-// An entry that does not open is left exactly as it is, and named.
+// An entry that does not open is left exactly as it is, and named; the move
+// to file version 2 then leaves it out of the file (carryV1).
 func (w *Wallet) reencryptLegacyArchive() {
 	for name, acc := range w.Accounts {
 		if len(acc.secretKey.GetBytes()) > 0 || len(acc.EncryptedSecretKey) == 0 {
@@ -29,7 +30,7 @@ func (w *Wallet) reencryptLegacyArchive() {
 		}
 		pt, err := w.decrypt(acc.EncryptedSecretKey)
 		if err != nil {
-			logger.GetLogger().Printf("WARNING: archived %s key %s does not open with this password; it is kept in the file as it was",
+			logger.GetLogger().Printf("WARNING: archived %s key %s does not open with this password; the move to file version 2 leaves it out, its pre-v2 copy keeps it",
 				name, acc.Address.GetHex())
 			continue
 		}
