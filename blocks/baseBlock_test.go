@@ -4,9 +4,9 @@ import (
 	"math"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/stretchr/testify/assert"
 )
 
 // buildMinimalBaseHeader creates a BaseHeader with minimal valid data for serialization tests.
