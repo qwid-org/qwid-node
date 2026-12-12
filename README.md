@@ -19,6 +19,12 @@ Reference measurements from the public testnet reset on 2026-11-27:
 | Disk | 100 GB SSD | 250 GB+ NVMe SSD |
 | Network | public IPv4, 10 Mbit/s | public IPv4, 100 Mbit/s |
 
+- **Worst-case blocks:** the table reflects the testnet's ordinary load. How
+  long a machine takes for a block filled with the most expensive EVM work is
+  measured, not read off this table: [docs/node-requirements.md](docs/node-requirements.md)
+  gives the measurements, the open owner decision on the criterion and a
+  proposed minimum (proposed; the owner decides), and
+  `scripts/check-node-machine.sh` checks a candidate machine.
 - **Disk growth:** the database reached about 27 GB in the first three days
   of this testnet (stress tests included). Plan for several GB a day and watch
   `~/.qwid/db`. Logs take at most 256 MiB in `~/.qwid/logs` (16 parts of
