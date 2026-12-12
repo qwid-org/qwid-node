@@ -64,7 +64,10 @@ func TestBreakerTripAndAck(t *testing.T) {
 	// A write that fails leaves the store as it was: a new purchase, a new
 	// cause of an acknowledged one, and an ack.
 	before := s.BreakerTrips()
-	if err := os.Mkdir(p+".tmp", 0o700); err != nil {
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(p+".journal", 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -78,7 +81,7 @@ func TestBreakerTripAndAck(t *testing.T) {
 	if ids, err := s.AckBreaker(); err == nil || ids != nil || !reflect.DeepEqual(s.BreakerTrips(), before) {
 		t.Fatalf("failed AckBreaker = %v %v, trips %v", ids, err, s.BreakerTrips())
 	}
-	if err := os.Remove(p + ".tmp"); err != nil {
+	if err := os.Remove(p + ".journal"); err != nil {
 		t.Fatal(err)
 	}
 	if added, err := s.TripBreaker(7, CauseRefunded); err != nil || !added || !slices.Equal(s.BreakerTripped(), []uint64{3, 7, 9}) {

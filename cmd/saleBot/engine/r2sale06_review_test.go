@@ -275,6 +275,9 @@ func TestRev3WitnessStatusPath(t *testing.T) {
 func TestRev3OldStoreFile(t *testing.T) {
 	h, rc, _ := revSettled(t)
 	h.chain.status[1] = eth.StatusConfirmed // mined by the old binary
+	if err := h.st.Close(); err != nil {
+		t.Fatal(err)
+	}
 	b, err := os.ReadFile(h.path)
 	if err != nil {
 		t.Fatal(err)

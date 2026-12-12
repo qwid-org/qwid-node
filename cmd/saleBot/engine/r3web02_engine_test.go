@@ -123,7 +123,10 @@ func TestBreakerWriteFailureIsFatal(t *testing.T) {
 	h := newHarness(t)
 	r := settleOne(t, h, 1)
 	h.chain.now = r.CreatedAt + int64(ConfirmDeadline/time.Second)
-	if err := os.Mkdir(h.path+".tmp", 0o700); err != nil {
+	if err := h.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(h.path+".journal", 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.e.Step(); !IsFatal(err) {

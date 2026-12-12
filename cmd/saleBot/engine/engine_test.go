@@ -769,6 +769,9 @@ func TestStoreWriteErrorIsFatal(t *testing.T) {
 	h := newHarness(t)
 	h.purchase(1, 1e8)
 	h.step() // accepted
+	if err := h.st.Close(); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Dir(h.path)
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
@@ -1200,6 +1203,9 @@ func TestRestoredStoreDoesNotDeliverTwice(t *testing.T) {
 	if st := h.rec(1).State; st != store.StateAccepted {
 		t.Fatalf("purchase 1 %q, want accepted", st)
 	}
+	if err := h.st.Close(); err != nil {
+		t.Fatal(err)
+	}
 	backup, err := os.ReadFile(h.path)
 	if err != nil {
 		t.Fatal(err)
@@ -1212,6 +1218,9 @@ func TestRestoredStoreDoesNotDeliverTwice(t *testing.T) {
 	h.q.send(first) // included on QWID
 
 	// The operator restores the backup.
+	if err := h.st.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(h.path, backup, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1477,6 +1486,9 @@ func TestHotGuardFirstRunWithAcceptedRecords(t *testing.T) {
 	h.chain.finStatus = map[uint64]uint8{1: eth.StatusPending}
 	h.step() // accepted, guard initialised at 0
 	// Make it a pre-guard store: drop the guard state from the file.
+	if err := h.st.Close(); err != nil {
+		t.Fatal(err)
+	}
 	b, err := os.ReadFile(h.path)
 	if err != nil {
 		t.Fatal(err)

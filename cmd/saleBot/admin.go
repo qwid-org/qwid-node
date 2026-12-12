@@ -88,6 +88,11 @@ func runAdmin(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("store %s: %w", *path, err)
 	}
+	defer func() {
+		if err := st.Close(); err != nil {
+			fmt.Fprintf(out, "WARNING: store %s: folding its journal failed, the journal keeps the change - start and stop the bot once before editing the store: %v\n", *path, err)
+		}
+	}()
 	switch cmd {
 	case "release":
 		if err := st.Release(*id); err != nil {

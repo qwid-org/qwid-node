@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,9 +32,9 @@ func processWrittenBytes(t *testing.T) (int64, bool) {
 	return 0, false
 }
 
-// bytesForOneChange opens a store holding n purchases and returns what one
-// change of one purchase writes.
-func bytesForOneChange(t *testing.T, n int) int64 {
+// openStore opens a store file holding n purchases.
+func openStore(t *testing.T, n int) *Store {
+	t.Helper()
 	p := filepath.Join(t.TempDir(), "store.json")
 	data := fileFormat{LastEthBlock: 1, Records: make(map[uint64]Record, n)}
 	for i := uint64(1); i <= uint64(n); i++ {
@@ -50,30 +51,80 @@ func bytesForOneChange(t *testing.T, n int) int64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, _ := s.Get(1)
-	r.State = StateAcceptSent
+	return s
+}
+
+// writtenBy is the bytes the process writes while f runs and whether f
+// folded the store's journal.
+func writtenBy(t *testing.T, s *Store, f func()) (int64, bool) {
+	t.Helper()
+	folds := s.j.Folds()
 	before, ok := processWrittenBytes(t)
 	if !ok {
 		t.Skip("the kernel does not report the bytes a process wrote (/proc/self/io)")
 	}
-	if err := s.Put(r); err != nil {
-		t.Fatal(err)
-	}
+	f()
 	after, _ := processWrittenBytes(t)
-	return after - before
+	return after - before, s.j.Folds() != folds
 }
 
-// One change of the store writes what that change needs, not the whole
-// store: the bytes for one change at 10^5 purchases stay within a record's
-// worth of those at 10^3.
-func TestOneChangeWritesIndependentOfStoreSize(t *testing.T) {
+// A change of the store that does not fold writes what that change needs,
+// whatever the store's size: at most 4 KiB at 10^3 and at 10^5 purchases.
+func TestAChangeWritesIndependentOfStoreSize(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a store of 10^5 purchases")
 	}
-	small := bytesForOneChange(t, 1_000)
-	large := bytesForOneChange(t, 100_000)
-	t.Logf("bytes written for one change: %d at 10^3 purchases, %d at 10^5", small, large)
-	if large > small+4096 {
-		t.Fatalf("one change at 10^5 purchases wrote %d bytes, at 10^3 %d: the cost grows with the store", large, small)
+	for _, n := range []int{1_000, 100_000} {
+		s := openStore(t, n)
+		r, _ := s.Get(1)
+		r.State = StateAcceptSent
+		// The store starts folded, so this first change starts a new journal
+		// and cannot reach its fold size.
+		b, folded := writtenBy(t, s, func() {
+			if err := s.Put(r); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if folded {
+			t.Fatalf("the measured change at %d purchases folded the journal", n)
+		}
+		t.Logf("one change at %d purchases wrote %d bytes", n, b)
+		if b > 4096 {
+			t.Fatalf("one change at %d purchases wrote %d bytes: the cost grows with the store", n, b)
+		}
+	}
+}
+
+// Over many changes the folds they trigger at most double what the records
+// themselves write: every byte written, folds included, stays within twice
+// the changes times the largest change that did not fold, plus 64 KiB.
+func TestManyChangesWriteAtMostTwiceTheirRecords(t *testing.T) {
+	if testing.Short() {
+		t.Skip("writes changes until the journal folded twice")
+	}
+	s := openStore(t, 1_000)
+	start := s.j.Folds()
+	var total, record int64
+	k := 0
+	for ; s.j.Folds()-start < 2; k++ {
+		if k == 100_000 {
+			t.Fatal("10^5 changes did not fold the journal twice")
+		}
+		r, _ := s.Get(uint64(k%1_000 + 1))
+		r.Note = fmt.Sprintf("change %09d", k)
+		b, folded := writtenBy(t, s, func() {
+			if err := s.Put(r); err != nil {
+				t.Fatal(err)
+			}
+		})
+		total += b
+		if !folded {
+			record = max(record, b)
+		}
+	}
+	limit := 2*int64(k)*record + 64<<10
+	t.Logf("%d changes (records of at most %d bytes) and %d folds wrote %d bytes, limit %d", k, record, s.j.Folds()-start, total, limit)
+	if total > limit {
+		t.Fatalf("%d changes wrote %d bytes, more than twice their records (%d)", k, total, limit)
 	}
 }

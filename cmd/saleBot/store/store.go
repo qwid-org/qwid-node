@@ -7,8 +7,11 @@
 // could pay a buyer twice. Put enforces the state machine and that
 // immutability.
 //
-// Pure Go, no cgo. The whole store is one JSON file, replaced atomically
-// (write path.tmp, fsync, rename, fsync the directory).
+// Pure Go, no cgo. The store is one JSON file and a journal of the changes
+// since it, <path>.journal (internal/journal): a durable write appends one
+// record and returns once it is fsynced; the file is replaced atomically
+// (write path.tmp, fsync, rename, fsync the directory) when the journal is
+// folded - at its size, at Open after a stop that left changes, and at Close.
 package store
 
 import (
@@ -17,11 +20,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/qwid-org/qwid-node/internal/journal"
 )
 
 // State is a purchase's position in the delivery state machine.
@@ -180,11 +186,57 @@ type HotSentState struct {
 	Acked      map[string]string `json:",omitempty"`
 }
 
+// change is one journal record: what one durable write changed. Records are
+// whole, Trips whole per purchase named, LastEthBlock and HotSent set when
+// they changed.
+type change struct {
+	Records      []Record                   `json:",omitempty"`
+	Trips        map[uint64]map[string]bool `json:",omitempty"`
+	LastEthBlock *uint64                    `json:",omitempty"`
+	HotSent      *HotSentState              `json:",omitempty"`
+	ChainTag     string                     `json:",omitempty"`
+	Campaign     string                     `json:",omitempty"`
+}
+
+func (s *Store) apply(c change) {
+	for _, r := range c.Records {
+		s.data.Records[r.ID] = r
+	}
+	for id, causes := range c.Trips {
+		if s.data.Trips == nil {
+			s.data.Trips = map[uint64]map[string]bool{}
+		}
+		s.data.Trips[id] = causes
+	}
+	if c.LastEthBlock != nil {
+		s.data.LastEthBlock = *c.LastEthBlock
+	}
+	if c.HotSent != nil {
+		s.data.HotSent = c.HotSent
+	}
+	if c.ChainTag != "" {
+		s.data.ChainTag = c.ChainTag
+	}
+	if c.Campaign != "" {
+		s.data.Campaign = c.Campaign
+	}
+}
+
+// tripsOf is the cause maps of the purchases ids, for a change.
+func (s *Store) tripsOf(ids ...uint64) map[uint64]map[string]bool {
+	m := map[uint64]map[string]bool{}
+	for _, id := range ids {
+		m[id] = s.data.Trips[id]
+	}
+	return m
+}
+
 // Store is safe for concurrent use.
 type Store struct {
 	mu   sync.Mutex
 	path string
 	data fileFormat
+	j    *journal.Journal
 	// writesLeft, when set, is how many more durable writes may succeed;
 	// every later one fails (LimitWrites).
 	writesLeft *int
@@ -202,20 +254,27 @@ func (s *Store) LimitWrites(n int) {
 	s.writesLeft = &n
 }
 
-// Open loads the store at path, creating an empty one if the file does not
-// exist. A leftover path.tmp (a crash before the rename) is ignored: the main
-// file is always the last complete write.
+// Open loads the store at path and its journal, creating an empty store if
+// neither exists, and folds what a stop without Close left in the journal. A
+// leftover path.tmp (a crash before the rename) is ignored. A journal damaged
+// before its last record, or a store file changed while the journal holds
+// changes, is refused: restore the pair from one backup.
 func Open(path string) (*Store, error) {
 	s := &Store{path: path, data: fileFormat{Records: map[uint64]Record{}}}
-	b, err := os.ReadFile(path)
+	j, b, changes, err := journal.Open(path, journal.Options{
+		Snapshot:      func() ([]byte, error) { return json.Marshal(s.data) },
+		WriteSnapshot: writeFile,
+		SyncDir:       func(dir string) error { return syncDir(dir) },
+		Perm:          0o600,
+	})
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return s, nil
-		}
 		return nil, err
 	}
-	if err := json.Unmarshal(b, &s.data); err != nil {
-		return nil, fmt.Errorf("store %s: %w", path, err)
+	s.j = j
+	if b != nil {
+		if err := json.Unmarshal(b, &s.data); err != nil {
+			return nil, fmt.Errorf("store %s: %w", path, err)
+		}
 	}
 	if s.data.Records == nil {
 		s.data.Records = map[uint64]Record{}
@@ -230,7 +289,26 @@ func Open(path string) (*Store, error) {
 		s.data.Trips[id][CauseUnrecorded] = acked
 	}
 	s.data.Breaker = nil
+	// After the migration: a journalled trip holds the whole cause map.
+	for _, raw := range changes {
+		var c change
+		if err := json.Unmarshal(raw, &c); err != nil {
+			return nil, fmt.Errorf("store %s journal: %w", path, err)
+		}
+		s.apply(c)
+	}
+	if err := j.Fold(); err != nil {
+		log.Printf("saleBot: WARNING: store %s: folding its journal failed, the journal keeps every change: %v", path, err)
+	}
 	return s, nil
+}
+
+// Close folds the journal into the store file, so the file holds the whole
+// store while the bot is stopped. The store stays usable.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.j.Fold()
 }
 
 // TripBreaker records that purchase id tripped the circuit breaker for cause
@@ -249,7 +327,7 @@ func (s *Store) TripBreaker(id uint64, cause string) (bool, error) {
 		s.data.Trips[id] = map[string]bool{}
 	}
 	s.data.Trips[id][cause] = false
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{Trips: s.tripsOf(id)}); err != nil {
 		delete(s.data.Trips[id], cause) // an empty cause map is no trip
 		return false, err
 	}
@@ -277,7 +355,7 @@ func (s *Store) PutAndTrip(r Record, cause string) error {
 		}
 		s.data.Trips[r.ID][cause] = false
 	}
-	if err := s.write(r); err != nil {
+	if err := s.write(r, r.ID); err != nil {
 		if !had {
 			delete(s.data.Trips[r.ID], cause) // an empty cause map is no trip
 		}
@@ -335,13 +413,13 @@ func (s *Store) AckBreaker() ([]uint64, error) {
 		}
 	}
 	set(true)
-	if err := s.flush(); err != nil {
-		set(false)
-		return nil, err
-	}
 	var ids []uint64
 	for _, t := range trips {
 		ids = append(ids, t.ID)
+	}
+	if err := s.flush(change{Trips: s.tripsOf(ids...)}); err != nil {
+		set(false)
+		return nil, err
 	}
 	return ids, nil
 }
@@ -371,7 +449,7 @@ func (s *Store) PinChainTag(tag [32]byte) error {
 		return fmt.Errorf("store %s holds the hot account's sent-history state but no chain tag: it belongs to the chain before the new genesis; start this network with a new store", s.path)
 	}
 	s.data.ChainTag = want
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{ChainTag: want}); err != nil {
 		s.data.ChainTag = ""
 		return err
 	}
@@ -393,7 +471,7 @@ func (s *Store) PinCampaign(campaign string) error {
 		return fmt.Errorf("store %s contains another or unidentified sale campaign; use the original deployment and a separate store", s.path)
 	}
 	s.data.Campaign = campaign
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{Campaign: campaign}); err != nil {
 		s.data.Campaign = ""
 		return err
 	}
@@ -464,7 +542,7 @@ func (s *Store) AddSeen(rs []Record, last uint64) error {
 		s.data.Records[r.ID] = r
 	}
 	s.data.LastEthBlock = last
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{Records: add, LastEthBlock: &last}); err != nil {
 		for _, r := range add {
 			delete(s.data.Records, r.ID)
 		}
@@ -485,7 +563,7 @@ func (s *Store) SetLastEthBlock(n uint64) error {
 	defer s.mu.Unlock()
 	old := s.data.LastEthBlock
 	s.data.LastEthBlock = n
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{LastEthBlock: &n}); err != nil {
 		s.data.LastEthBlock = old
 		return err
 	}
@@ -517,7 +595,7 @@ func (s *Store) SetHotSentChecked(n int64) error {
 		next.Acked, next.HotAddress = old.Acked, old.HotAddress
 	}
 	s.data.HotSent = next
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{HotSent: next}); err != nil {
 		s.data.HotSent = old
 		return err
 	}
@@ -549,7 +627,7 @@ func (s *Store) ResetHotSent(hot string, n int64) error {
 		next.Acked = old.Acked
 	}
 	s.data.HotSent = next
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{HotSent: next}); err != nil {
 		s.data.HotSent = old
 		return err
 	}
@@ -573,7 +651,7 @@ func (s *Store) AckHotTx(hash [32]byte, note string) error {
 	}
 	next.Acked[hex.EncodeToString(hash[:])] = note
 	s.data.HotSent = next
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{HotSent: next}); err != nil {
 		s.data.HotSent = old
 		return err
 	}
@@ -704,10 +782,15 @@ func (s *Store) putUnchecked(r Record) error {
 	return s.write(r)
 }
 
-func (s *Store) write(r Record) error {
+// write stores r and the trips of the purchases tripIDs in one durable write.
+func (s *Store) write(r Record, tripIDs ...uint64) error {
 	old, existed := s.data.Records[r.ID]
 	s.data.Records[r.ID] = clone(r)
-	if err := s.flush(); err != nil {
+	c := change{Records: []Record{s.data.Records[r.ID]}}
+	if len(tripIDs) > 0 {
+		c.Trips = s.tripsOf(tripIDs...)
+	}
+	if err := s.flush(c); err != nil {
 		if existed {
 			s.data.Records[r.ID] = old
 		} else {
@@ -718,18 +801,29 @@ func (s *Store) write(r Record) error {
 	return nil
 }
 
-func (s *Store) flush() error {
+// flush appends c to the journal and returns once it is fsynced. Any error is
+// a failed write and the caller undoes c in memory; after ErrNotDurable (a new
+// journal whose directory did not sync) the journal still holds c, as the
+// file held a write whose directory sync failed before: a crash before the
+// next fold reads it back, a record whose act was withheld.
+func (s *Store) flush(c change) error {
 	if s.writesLeft != nil {
 		if *s.writesLeft <= 0 {
 			return errWriteLimit
 		}
 		*s.writesLeft--
 	}
-	b, err := json.Marshal(s.data)
+	b, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
+	return s.j.Append(b)
+}
+
+// writeFile replaces path with b: path.tmp, fsync, rename, fsync the
+// directory.
+func writeFile(path string, b []byte) error {
+	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -745,10 +839,15 @@ func (s *Store) flush() error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	d, err := os.Open(filepath.Dir(s.path))
+	return syncDir(filepath.Dir(path))
+}
+
+// syncDir fsyncs a directory; a variable for the tests.
+var syncDir = func(dir string) error {
+	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
