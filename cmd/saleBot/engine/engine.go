@@ -656,45 +656,26 @@ func (e *Engine) accepted() error {
 	return errors.Join(errs...)
 }
 
-// seqGate reads the rewind sequence once for one decision in a pass.
-type seqGate struct {
-	done bool
-	ok   bool
-	err  error
-}
-
-func (g *seqGate) allow(q qwid.Client, seq uint64) bool {
-	if !g.done {
-		g.done = true
-		_, now, err := q.Tip()
-		if err != nil {
-			g.err = err
-			return false
-		}
-		g.ok = now%2 == 0 && now == seq
-	}
-	return g.ok && g.err == nil
-}
-
 // signed follows each stored delivery by its hash.
 func (e *Engine) signed() error {
 	var errs []error
 	// The QWID height and rewind sequence, read once per pass immediately
 	// before the first delivery status, and not at all when the pass reads
 	// no status. A height taken after the status can be from a later chain.
-	// A decision that pairs this height with a status reads the sequence
-	// again (one read for that decision, shared by every record). An odd or
-	// changed sequence leaves the record as it was.
+	// Every decision that pairs this height with a status reads the sequence
+	// again, after that record's status: an odd or changed sequence leaves the
+	// record as it was. One read per decision, not per pass - a rewind that
+	// begins between two records must stop the later one.
 	var height int64
 	var seq uint64
 	haveHeight := false
-	var expiryGate, settleGate, voidGate seqGate
-	refuse := func(id uint64, g *seqGate) bool {
-		if g.allow(e.q, seq) {
+	refuse := func(id uint64) bool {
+		_, now, err := e.q.Tip()
+		if err == nil && now%2 == 0 && now == seq {
 			return false
 		}
-		if g.err != nil {
-			errs = append(errs, fmt.Errorf("purchase %d: rewind sequence: %w", id, g.err))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d: rewind sequence: %w", id, err))
 		} else {
 			errs = append(errs, fmt.Errorf("purchase %d: the node's rewind sequence changed; not acting this pass", id))
 		}
@@ -751,7 +732,7 @@ func (e *Engine) signed() error {
 				}
 			} else {
 				useHeight := loc == qwid.LocSettled || common.NeverIncludable(stamped, height) || height >= stamped+eth.InclusionAllowanceBlocks
-				if useHeight && refuse(r.ID, &expiryGate) {
+				if useHeight && refuse(r.ID) {
 					continue
 				}
 				if loc == qwid.LocSettled {
@@ -857,7 +838,7 @@ func (e *Engine) signed() error {
 				continue
 			}
 			// height was read above, for the escrow-delay check.
-			if refuse(r.ID, &settleGate) {
+			if refuse(r.ID) {
 				continue
 			}
 			if r.VoidedHeight != 0 {
@@ -885,7 +866,7 @@ func (e *Engine) signed() error {
 			}
 			haveHeight = true
 			c, voided, err := e.q.VoidHeight(r.QwidTxHash)
-			if refuse(r.ID, &voidGate) {
+			if refuse(r.ID) {
 				continue
 			}
 			if err == nil && !voided {
