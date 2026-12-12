@@ -22,8 +22,9 @@ Reference measurements from the public testnet reset on 2026-11-27:
 - **Disk growth:** the database reached about 27 GB in the first three days
   of this testnet (stress tests included). Plan for several GB a day and watch
   `~/.qwid/db`. Logs take at most 256 MiB in `~/.qwid/logs` (16 parts of
-  16 MiB, kept 7 days); every stop is recorded in `~/.qwid/logs/stops.log`
-  with the 200 lines before it.
+  16 MiB, kept 7 days), plus at most four state-root mismatch dumps
+  (`state-<height>-mismatch.txt`, 16 MiB each, kept 7 days); every stop is
+  recorded in `~/.qwid/logs/stops.log` with the 200 lines before it.
 - **Inbound TCP ports (open them):** 19023 (transactions), 18023 (nonce),
   17023 (self-nonce), 16023 (sync).
 - **Keep closed:** 19009 (wallet <-> node RPC), bound to 127.0.0.1 by
