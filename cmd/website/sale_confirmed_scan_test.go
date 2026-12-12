@@ -80,3 +80,22 @@ func confirmedQueryLine(t *testing.T, src string) string {
 	}
 	return call
 }
+
+// A Confirmed purchase has its event at or below the head, so an empty window
+// ending at the head means the provider's logs lag, not that the range is
+// empty: the cursor moves only past a window wholly below the head, and the
+// next poll scans the tail again.
+func TestSaleConfirmedCursorStaysBelowHead(t *testing.T) {
+	src := saleJSSource(t)
+	i := strings.Index(src, "status === 3")
+	if i < 0 {
+		t.Fatal("no confirmed status")
+	}
+	branch := src[i:]
+	if j := strings.Index(branch, "status === 4"); j >= 0 {
+		branch = branch[:j]
+	}
+	if !strings.Contains(branch, "if (to < latest) rememberConfirmedNext(cfg, id, to + 1)") {
+		t.Error("the cursor moves past a window that ends at the head")
+	}
+}
