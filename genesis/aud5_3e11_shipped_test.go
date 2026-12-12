@@ -15,8 +15,11 @@ const shippedGenesis = "config/genesis.json"
 // TestShippedGenesisIs3E: the shipped genesis.json is a signed config of the
 // stage 3E shape - it decodes without a removed field, its parameters apply,
 // its ChainTag computes and its signatures verify as a node verifies them.
-// While the file is the pre-3E testnet config the test skips; it becomes live
-// when the owner regenerates and signs a new genesis.json.
+// The shipped file is the owner's SIGNED config of the same shape, signed again
+// for each protocol version and each new genesis (docs/genesis-procedure.md):
+// the test skips while the file is signed under an earlier protocol digest (or
+// is a pre-3E config, which this version refuses) and runs in full once the
+// owner signs it with this build.
 func TestShippedGenesisIs3E(t *testing.T) {
 	logger.InitLogger()
 	raw, err := os.ReadFile(shippedGenesis)
@@ -24,7 +27,7 @@ func TestShippedGenesisIs3E(t *testing.T) {
 		t.Fatal(err)
 	}
 	if bytes.Contains(raw, []byte(`"difficulty_multiplier"`)) {
-		t.Skip("shipped genesis.json is the pre-3E testnet config; becomes live when the owner regenerates and signs it (docs/genesis-procedure.md)")
+		t.Skip("shipped genesis.json is a pre-3E config; the owner's signed config of the 3E shape replaces it (docs/genesis-procedure.md)")
 	}
 	g, err := DecodeConfig(raw)
 	if err != nil {
