@@ -209,7 +209,11 @@ func UndoPendingPoolsAbove(target int64) error {
 	prefix := common.PendingPoolJournalDBPrefix[:]
 	// First key of the next height. Byte order is height order, so every
 	// key at or below the target sorts before this and is not visited.
-	from := pendingJournalPrefix(target + 1)
+	first := target + 1
+	if first < 0 {
+		first = 0 // heights are never negative; a uint64 seek key must not wrap
+	}
+	from := pendingJournalPrefix(first)
 	var keys [][]byte
 	for {
 		var page [][]byte
