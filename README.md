@@ -19,6 +19,12 @@ Reference measurements from the public testnet reset on 2026-11-27:
 | Disk | 100 GB SSD | 250 GB+ NVMe SSD |
 | Network | public IPv4, 10 Mbit/s | public IPv4, 100 Mbit/s |
 
+- **Worst-case blocks:** the table reflects the testnet's ordinary load. How
+  long a machine takes for a block filled with the most expensive EVM work is
+  measured, not read off this table: [docs/node-requirements.md](docs/node-requirements.md)
+  gives the measurements, the open owner decision on the criterion and a
+  proposed minimum (proposed; the owner decides), and
+  `scripts/check-node-machine.sh` checks a candidate machine.
 - **Disk growth:** the database reached about 27 GB in the first three days
   of this testnet (stress tests included). Plan for several GB a day and watch
   `~/.qwid/db`. Logs take at most 256 MiB in `~/.qwid/logs` (16 parts of
@@ -196,7 +202,7 @@ Edit ~/.qwid/.env
     DELEGATED_ACCOUNT= the delegated account this node produces for, an integer in 1..255 (1 for the genesis node); the node refuses to start otherwise
     REWARD_PERCENTAGE= an integer 0 <= x <= 500    500 ==> means 50% reward to operator; the node refuses to start otherwise
     NODE_IP= your external IP
-    WHITELIST_IP= (optional) an IP to EXEMPT from banning and rate-limiting (it is never banned) — e.g. a trusted peer or your own monitoring host. Leave unset to enforce the limits on every peer.
+    WHITELIST_IP= (optional) an IP to EXEMPT from banning and rate-limiting (it is never banned) — e.g. a trusted peer or your own monitoring host. Leave unset to enforce the limits on every peer. A trusted peer here or on the command line keeps the node working under load attacks (see "Configure at least one trusted peer" below).
     HEIGHT_OF_NETWORK= sync target while the local chain is below it. Set it at or above the true network height: a value that is too low lets the node declare itself synced early and fork
 
 Optional node settings (leave unset for the secure defaults):
@@ -275,6 +281,22 @@ In the case you are the first who run blockchain and generate genesis block you 
   any peer your node dialled keep a flat 60 s, and `WHITELIST_IP` is never
   banned. A ban for opening connections too fast is always 60 s (two nodes
   behind one address can trip it).
+- **Configure at least one trusted peer.** Give an honest node you trust as
+  the peer argument of `cmd/mining` or as `WHITELIST_IP`. The node keeps part
+  of its budgets for such configured peers (and its own addresses), never for
+  a peer it merely found: 10,000 of the 30,000 gossiped transactions it
+  verifies per 10 s, and room for one sync batch of transaction bodies beside
+  the three batches other peers may fill. Without one: (1) a few peers
+  flooding new transactions can keep other peers' new transactions out of the
+  pool, 10 s at a time (`gossip verification budget: ... dropped unverified`;
+  they still come with their block); (2) nothing changes for what the node
+  asks for - each peer it serves is answered at most 1.49 GB of bodies a
+  minute; (3) eligible producers serving runs of their own (one fills the
+  hashes the node waits for, three its room for bodies) can slow its sync to
+  about one block per 15 seconds per peer serving it (`no run room for its N
+  missing transaction(s) - fetching them through the fallback slot`) for as
+  long as they keep serving them. A trusted peer serving the real chain gets
+  past all three.
 - **Port 17023 (self-nonce) accepts only your own node.** Nothing to
   configure. It carries your node's own nonces and blocks back to it: while the link is down the node neither receives its
   own nonces nor applies its own blocks (it learns them only through sync). The node re-dials its own link every 15 s
@@ -401,7 +423,7 @@ When running `cmd/website` on a public host, terminate TLS at a reverse proxy an
     COOKIE_INSECURE=true                    # ONLY for local HTTP development. Leave unset in production so the session cookie is marked Secure.
     SMTP_USER=... SMTP_PASS=...             # optional, for email features.
 
-The read-only `cmd/explorer` also honours `BIND_ADDRESS` (defaults to all interfaces); restrict it the same way behind a proxy.
+The read-only `cmd/explorer` also honours `BIND_ADDRESS` and, like the website, listens on 127.0.0.1 by default (OPS-11): behind a reverse proxy on the same host nothing needs setting. The host that serves the explorer directly must set `BIND_ADDRESS=0.0.0.0` before running this build - a public port forwarded straight to it, or a container that publishes its port - otherwise the explorer is unreachable. Its start-up banner names the address it listens on.
 
 Wallet backup & recovery
 
@@ -596,6 +618,14 @@ static solc release and the `paris` EVM target, exactly as the web UI does:
   the iteration count - msb of the exponent's first 32 bytes, plus 16 x
   (exponent length - 32) when the exponent is longer than 32 bytes, at least
   1; no divisor. Operands longer than 1,024 bytes fail.
+- **Unused gas is not refunded** (owner decision, 2026-12-12). A transaction
+  pays its gas price on all the gas it declares, whatever the EVM uses - a
+  failed execution included; Ethereum refunds the unused part. Wallets
+  declare ten times the EVM part of a contract call's or deployment's floor
+  (capped at 13,700,000), so such a transaction pays for about ten times the
+  EVM gas of its floor even when it executes less. Tooling that declares
+  less must declare what the call needs: the EVM runs on exactly the
+  declared gas, and a run that exceeds it fails with its fee paid.
 
 ## Tests and CI
 
@@ -911,6 +941,34 @@ an existing wallet file that cannot be read blocks the write. Website users
 keep their wallets; their addresses are recomputed at start-up, and a
 one-key website wallet is completed only on a login that carries the user's
 consent.
+
+### Wallet file version 2
+
+Every encrypted field of a wallet file - the secret keys, the archived keys,
+the phrase and the recovery root - is sealed to its place: its AES-GCM
+associated data names the field, the key's scheme and public key, and the
+wallet's address. A ciphertext moved to another field, another key or another
+wallet file, even one under the same password, makes the wallet refuse to
+load ("the file was edited or damaged - restore it from a backup or its
+recovery phrase"). Files written by this version carry `"version": 2`.
+
+A file of the earlier format moves to version 2 the first time it is opened
+with its password (with the identity move above, in the same load). A copy of
+the file as it was is kept next to it as `wallet<N>.json.pre-v2-<time>` (never
+overwritten; a second move adds a suffix). Whatever does not open with the
+password or does not belong to the wallet - an archived key of another
+password, a phrase that derives none of the wallet's keys, a recovery root that
+is not one - is left out of the new file, said once when the wallet is opened,
+and kept only in that copy. A failed copy or write leaves the file untouched.
+Readers that need no password (the address of a file, its stored schemes, the
+node's local wallet keys) read both versions.
+
+Older programs cannot open a version 2 file: they report a wrong password
+("Account1 init failed: wrong password"). Upgrade the node, the website, the
+web UI, the Qt wallet and the command-line tools together. To go back to an
+older program, restore the `pre-v2` copy; keys made since the move are not in
+it. `resetWallet file-recovery` needs a version 2 file: open the wallet once
+with this version first.
 
 ### Limits
 

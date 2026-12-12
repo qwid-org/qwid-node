@@ -58,6 +58,7 @@ func TestSelfDestructKeepsOlderContract(t *testing.T) {
 	}
 	setBalance(addr, 5_000)
 
+	indexTestBlock(t, 10)
 	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +76,7 @@ func TestSelfDestructKeepsOlderContract(t *testing.T) {
 		t.Fatal("the self-destructing contract kept its balance")
 	}
 
+	indexTestBlock(t, 11)
 	if err := PersistState(11); err != nil {
 		t.Fatal(err)
 	}
@@ -111,6 +113,7 @@ func TestCreateAndDestroyInOneTransaction(t *testing.T) {
 		t.Fatalf("factory: %v", err)
 	}
 
+	indexTestBlock(t, 10)
 	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}
@@ -257,6 +260,7 @@ func TestStateOpsMatchReference(t *testing.T) {
 	check("set-zero-revert")
 	height++
 
+	indexTestBlock(t, height)
 	if err := PersistState(height); err != nil {
 		t.Fatal(err)
 	}
@@ -327,6 +331,7 @@ func TestStateOpsMatchReference(t *testing.T) {
 			StateMutex.Unlock()
 			height++
 
+			indexTestBlock(t, height)
 			if err := PersistState(height); err != nil {
 				t.Fatal(err)
 			}
@@ -424,6 +429,7 @@ func TestExtCodeHashMergeRule(t *testing.T) {
 	setBalance(funded, 100)
 	never := testAddress(0x78)
 
+	indexTestBlock(t, 10)
 	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}

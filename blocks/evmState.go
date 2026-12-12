@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"github.com/qwid-org/qwid-node/account"
@@ -21,7 +22,8 @@ import (
 // back. Test with errors.Is.
 var ErrLocalStorage = errors.New("local storage fault")
 
-// ErrStateCommitMismatch means the stored marker conflicts with the journal roots.
+// ErrStateCommitMismatch means the stored marker conflicts with the journal
+// roots or with the block stored at its height.
 var ErrStateCommitMismatch = errors.New("state commit marker disagrees with durable roots")
 
 // storageErrorOf reports whether a recovered panic value is a failed state
@@ -49,15 +51,29 @@ var StateFatal = func(msg string) { logger.GetLogger().Fatal(msg) }
 const StateFatalStep = " - restart the node; if the same stop repeats, stop it and run `go run ./cmd/checkState`: " +
 	"exit 2 (corruption) means delete the blockchain database (never the wallets) and resync"
 
-// PersistState atomically commits both trees, the historical view inputs and the final SC marker.
+// PersistState atomically commits both trees, the historical view inputs and
+// the final SC marker: the state root and the hash of the block stored at
+// height, which the caller stores first.
 func PersistState(height int64) error {
 	StateMutex.Lock()
 	defer StateMutex.Unlock()
+	// HOSTSUPPLY-08: SC+height names the block it is the state after; every
+	// writer (live, sync batch end, kept suffix, genesis) stores it first.
+	block, found, err := indexedBlockHash(height)
+	if err != nil {
+		return fmt.Errorf("block index at %d: %w", height, err)
+	}
+	if !found {
+		return fmt.Errorf("no block is stored at %d: a persist point follows the storage of its block", height)
+	}
+	if len(block) != common.HashLength {
+		return fmt.Errorf("block index at %d holds %d bytes", height, len(block))
+	}
 	root, err := computeStateRootLocked()
 	if err != nil {
 		return fmt.Errorf("state root of %d: %w", height, err)
 	}
-	commit := stateDB.KV{Key: stateCommitKey(height), Value: root.GetBytes()}
+	commit := stateDB.KV{Key: stateCommitKey(height), Value: append(root.GetBytes(), block...)}
 	k, v := account.ViewInputsPut(height)
 	deletes, err := account.ViewInputsPrune(height, 64)
 	if err != nil {
@@ -93,26 +109,60 @@ func CanRewindState(target int64) error {
 	return w.Check(target)
 }
 
-func readStateCommit(target int64) (common.Hash, error) {
+// stateCommit is the SC value: the state root after a block, then that
+// block's hash (HOSTSUPPLY-08).
+type stateCommit struct{ root, block common.Hash }
+
+func readStateCommit(target int64) (stateCommit, error) {
 	if database.MainDB == nil {
-		return common.Hash{}, fmt.Errorf("rewind to %d: no database", target)
+		return stateCommit{}, fmt.Errorf("rewind to %d: no database", target)
 	}
 	if f := stateCommitReadFault.Load(); f != nil {
 		if err := (*f)(target); err != nil {
-			return common.Hash{}, fmt.Errorf("rewind to %d: reading its state commit marker: %w", target, err)
+			return stateCommit{}, fmt.Errorf("rewind to %d: reading its state commit marker: %w", target, err)
 		}
 	}
 	v, found, err := database.MainDB.GetOptional(stateCommitKey(target))
 	if err != nil {
-		return common.Hash{}, fmt.Errorf("rewind to %d: reading its state commit marker: %w", target, err)
+		return stateCommit{}, fmt.Errorf("rewind to %d: reading its state commit marker: %w", target, err)
 	}
 	if !found {
-		return common.Hash{}, fmt.Errorf("%w: height %d has no state commit marker", stateDB.ErrRewindRefused, target)
+		return stateCommit{}, fmt.Errorf("%w: height %d has no state commit marker", stateDB.ErrRewindRefused, target)
 	}
-	if len(v) != common.HashLength {
-		return common.Hash{}, fmt.Errorf("%w at height %d: marker has %d bytes", ErrStateCommitMismatch, target, len(v))
+	switch len(v) {
+	case 2 * common.HashLength:
+		return stateCommit{root: common.GetHashFromBytes(v[:common.HashLength]), block: common.GetHashFromBytes(v[common.HashLength:])}, nil
+	case common.HashLength:
+		return stateCommit{}, fmt.Errorf("%w at height %d: the marker names no block (written by an older node): "+
+			"this database cannot be used - delete the blockchain database (not the wallets) and resync", ErrStateCommitMismatch, target)
 	}
-	return common.GetHashFromBytes(v), nil
+	return stateCommit{}, fmt.Errorf("%w at height %d: marker has %d bytes", ErrStateCommitMismatch, target, len(v))
+}
+
+// indexedBlockHash reads the block index at height (BH+height); found is
+// false when no block is indexed there.
+func indexedBlockHash(height int64) ([]byte, bool, error) {
+	if database.MainDB == nil {
+		return nil, false, errors.New("no database")
+	}
+	return database.MainDB.GetOptional(append(common.BlockByHeightDBPrefix[:], common.GetByteInt64(height)...))
+}
+
+// checkCommittedBlock requires the block indexed at height to be the one
+// its marker names: a block index changed apart from the state (a hand
+// repair, a block store copied from another database) is a contradiction,
+// a height with no block is no rewind target.
+func checkCommittedBlock(height int64, block common.Hash) error {
+	got, found, err := indexedBlockHash(height)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: reading the hash of block %d: %v", ErrLocalStorage, height, err)
+	case !found:
+		return fmt.Errorf("%w: height %d has no block stored", stateDB.ErrRewindRefused, height)
+	case !bytes.Equal(got, block[:]):
+		return fmt.Errorf("%w at height %d: its marker names block %x, the block index holds %x", ErrStateCommitMismatch, height, block[:], got)
+	}
+	return nil
 }
 
 // StateRewindTargets decides many candidate rewind targets with ONE walk of
@@ -157,10 +207,13 @@ func (t *StateRewindTargets) checkedRoot(target int64) (common.Hash, error) {
 	if err != nil {
 		return common.Hash{}, err
 	}
-	if root := StateRootOf(native, evm); want != root {
-		return common.Hash{}, fmt.Errorf("%w at height %d: SC %x, computed %x", ErrStateCommitMismatch, target, want, root)
+	if root := StateRootOf(native, evm); want.root != root {
+		return common.Hash{}, fmt.Errorf("%w at height %d: SC %x, computed %x", ErrStateCommitMismatch, target, want.root, root)
 	}
-	return want, nil
+	if err := checkCommittedBlock(target, want.block); err != nil {
+		return common.Hash{}, err
+	}
+	return want.root, nil
 }
 
 // RewindState restores both roots, verifies SC and reloads the mirrors. The caller holds BlockMutex.

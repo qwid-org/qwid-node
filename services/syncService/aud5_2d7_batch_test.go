@@ -128,7 +128,7 @@ func TestRewindAcrossSyncBatchBoundary(t *testing.T) {
 	if h := common.GetHeight(); h != want {
 		t.Fatalf("a rewind asked for %d landed on %d, want the batch end %d", r.P+30, h, want)
 	}
-	if got := wiredchain.StateRootAt(t, want); string(got.GetBytes()) != string(sc) {
+	if got := wiredchain.StateRootAt(t, want); string(got.GetBytes()) != string(sc[:common.HashLength]) {
 		t.Fatalf("the state root after the rewind %x, SC+%d is %x", got.GetBytes(), want, sc)
 	}
 	if err := blocks.VerifyStateCommit(want); err != nil {

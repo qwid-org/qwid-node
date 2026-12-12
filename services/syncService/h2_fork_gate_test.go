@@ -104,9 +104,6 @@ func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 	chain := make([]blocks.Block, 0, top+1)
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {
-		if err := blocks.PersistState(h); err != nil {
-			t.Fatal(err)
-		}
 		bl := unsignedTestBlock(t, h, prev, h2Supply, 0)
 		// Stage 3E section 4: the anchors of a fork block's difficulty.
 		bl.BaseBlock.BlockTimeStamp = h2OurStamp(h)
@@ -116,6 +113,9 @@ func storeH2Chain(t *testing.T, top int64, producer *h2Key) []blocks.Block {
 			t.Fatal(err)
 		}
 		if err := bl.StoreBlock(); err != nil {
+			t.Fatal(err)
+		}
+		if err := blocks.PersistState(h); err != nil {
 			t.Fatal(err)
 		}
 		chain = append(chain, bl)

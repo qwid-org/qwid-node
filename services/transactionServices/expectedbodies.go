@@ -35,12 +35,16 @@ type expectedSet struct {
 	payers map[[common.HashLength]byte]runPayers
 }
 
-// runPayers is a set of delegated accounts 0..255.
-type runPayers [4]uint64
+// runPayers is a set of delegated accounts 0..255, and whether a
+// configured server's batch listed the hash (floor, NETWORK-02).
+type runPayers struct {
+	ids   [4]uint64
+	floor bool
+}
 
 func (p *runPayers) add(id int) {
 	if id >= 0 && id < 256 {
-		p[id/64] |= 1 << (id % 64)
+		p.ids[id/64] |= 1 << (id % 64)
 	}
 }
 
@@ -48,11 +52,22 @@ func (p *runPayers) add(id int) {
 func (p runPayers) list() []int {
 	var ids []int
 	for id := 0; id < 256; id++ {
-		if p[id/64]&(1<<(id%64)) != 0 {
+		if p.ids[id/64]&(1<<(id%64)) != 0 {
 			ids = append(ids, id)
 		}
 	}
 	return ids
+}
+
+// expectationCap is the run set's bound for a new hash: one batch of full
+// blocks, and one more - the floor - for a configured server's batch
+// (NETWORK-02), which other runs filling the shared part cannot refuse.
+// The live set takes the shared part only.
+func expectationCap(floor bool) int {
+	if floor {
+		return 2 * common.MaxBatchBodies()
+	}
+	return common.MaxBatchBodies()
 }
 
 // unlistedRunPayer is the account an expectation no run header was listed
@@ -75,10 +90,11 @@ var (
 // than common.MaxBatchBodies() (stage 2C task 9). A full set refuses new
 // hashes rather than forget ones in flight; the caller does not ask for what
 // was refused, and asks again on a later round.
-func (s *expectedSet) expect(hashes [][]byte) [][]byte { return s.expectFor(-1, hashes) }
+func (s *expectedSet) expect(hashes [][]byte) [][]byte { return s.expectFor(-1, false, hashes) }
 
-// expectFor is expect that also lists payer (>= 0) for every hash it took.
-func (s *expectedSet) expectFor(payer int, hashes [][]byte) [][]byte {
+// expectFor is expect that also lists payer (>= 0) for every hash it took;
+// floor: for a configured server's batch, within expectationCap(true).
+func (s *expectedSet) expectFor(payer int, floor bool, hashes [][]byte) [][]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s == liveBodies && liveHeight != common.GetHeight() {
@@ -91,7 +107,7 @@ func (s *expectedSet) expectFor(payer int, hashes [][]byte) [][]byte {
 			delete(s.payers, k)
 		}
 	}
-	limit := common.MaxBatchBodies()
+	limit := expectationCap(floor)
 	taken := make([][]byte, 0, len(hashes))
 	for _, h := range hashes {
 		if len(h) != common.HashLength {
@@ -106,6 +122,7 @@ func (s *expectedSet) expectFor(payer int, hashes [][]byte) [][]byte {
 		if s.payers != nil && payer >= 0 {
 			p := s.payers[k]
 			p.add(payer)
+			p.floor = p.floor || floor
 			s.payers[k] = p
 		}
 		taken = append(taken, h)
@@ -177,9 +194,22 @@ func ExpectTxBodies(hashes [][]byte) [][]byte { return expectedBodies.expect(has
 // header (or a fully verified block) produced for delegated account payer:
 // payer is listed for each hash taken, and bx charges the body to the first
 // listed account with room (NETWORK-02, transactionsPool.StoreRunBody).
+// floor: the batch's server is a configured source - the set, the bytes
+// and the provisional marks keep a floor of one batch for such hashes.
 // Called before the hashes are requested.
-func ListRunBodies(payer int, hashes [][]byte) [][]byte {
-	return expectedBodies.expectFor(payer, hashes)
+func ListRunBodies(payer int, floor bool, hashes [][]byte) [][]byte {
+	return expectedBodies.expectFor(payer, floor, hashes)
+}
+
+// RunBodyFloor reports whether the run expectation of h was listed for a
+// configured server's batch (ListRunBodies with floor).
+func RunBodyFloor(h []byte) bool {
+	if len(h) != common.HashLength {
+		return false
+	}
+	expectedBodies.mu.Lock()
+	defer expectedBodies.mu.Unlock()
+	return expectedBodies.payers[[common.HashLength]byte(h)].floor
 }
 
 // RunPayersForTest is the accounts listed for the run expectation of h.
@@ -242,23 +272,24 @@ func SetBodyClockForTest(now func() time.Time) func() {
 // listing is non-empty when only fallback slots expected it: every standing
 // slot listing it, the payers that may be charged for it (R4-NETWORK-01).
 // payers is non-empty when the run expected it: the accounts its run
-// headers list it for, ascending (unlistedRunPayer when none; NETWORK-02).
+// headers list it for, ascending (unlistedRunPayer when none; NETWORK-02),
+// and floor whether a configured server's batch listed it.
 // rearm puts a consumed run expectation back with the time it was taken at
 // and its payers, for a body that was not stored (AUD5-3A-7: bad by itself,
 // or the provisional set or the payers' bytes full), so the honest answer is
 // still taken and the expectation's lifetime is not renewed by bad answers.
 // A fallback slot's expectation was not consumed (the slot keeps its
 // header): its rearm does nothing.
-func takeExpectedBody(h []byte) (ok bool, listing []transactionsPool.FallbackPayer, payers []int, rearm func()) {
+func takeExpectedBody(h []byte) (ok bool, listing []transactionsPool.FallbackPayer, payers []int, floor bool, rearm func()) {
 	if at, p, taken := expectedBodies.take(h); taken {
 		payers = p.list()
 		if len(payers) == 0 {
 			payers = []int{unlistedRunPayer}
 		}
-		return true, nil, payers, func() { expectedBodies.restore(h, at, p) }
+		return true, nil, payers, p.floor, func() { expectedBodies.restore(h, at, p) }
 	}
 	listing = fallbackBodies.payersListing(h)
-	return len(listing) > 0, listing, nil, func() {}
+	return len(listing) > 0, listing, nil, false, func() {}
 }
 
 // take consumes the expectation of h and returns when it was recorded and
@@ -281,8 +312,8 @@ func (s *expectedSet) take(h []byte) (time.Time, runPayers, bool) {
 }
 
 // restore puts back an expectation take consumed, with its time and payers,
-// within the set's cap (common.MaxBatchBodies()); a newer expectation of h
-// stays.
+// within the set's cap (expectationCap of its floor); a newer expectation of
+// h stays.
 func (s *expectedSet) restore(h []byte, at time.Time, p runPayers) {
 	if len(h) != common.HashLength {
 		return
@@ -290,7 +321,7 @@ func (s *expectedSet) restore(h []byte, at time.Time, p runPayers) {
 	k := [common.HashLength]byte(h)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.m[k]; ok || len(s.m) >= common.MaxBatchBodies() {
+	if _, ok := s.m[k]; ok || len(s.m) >= expectationCap(p.floor) {
 		return
 	}
 	s.m[k] = at
@@ -303,18 +334,19 @@ func (s *expectedSet) restore(h []byte, at time.Time, p runPayers) {
 // sync bodies (AUD5-3A-7 fix round 1, transactionsPool.StoreProvisionalBody):
 // one header per fallback slot, maxFallbackClocks() x MaxTransactionsPerBlock
 // = 280 x 5000 = 1,400,000 at today's values. The verified run has its own,
-// reserved share, transactionsPool.ProvisionalRunShare() =
-// common.MaxBatchBodies() = 105,000, which slot traffic cannot fill. A body
-// that finds its share full is not stored and its expectation is put back
-// (ruling R6). A variable for tests.
+// reserved share, which slot traffic cannot fill: transactionsPool.
+// ProvisionalRunShare() = common.MaxBatchBodies() = 105,000 per delegated
+// account, 3 of them in all and one more for a configured server's batch
+// (NETWORK-02). A body that finds its share full is not stored and its
+// expectation is put back (ruling R6). A variable for tests.
 var maxProvisionalSlotBodies = func() int {
 	return maxFallbackClocks() * int(common.MaxTransactionsPerBlock)
 }
 
-// maxProvisionalBodies is the whole bound: both shares, 1,505,000 at today's
+// maxProvisionalBodies is the whole bound: both shares, 1,820,000 at today's
 // values.
 func maxProvisionalBodies() int {
-	return transactionsPool.ProvisionalRunShare() + maxProvisionalSlotBodies()
+	return 4*transactionsPool.ProvisionalRunShare() + maxProvisionalSlotBodies()
 }
 
 // ClearExpectedTxBodies forgets every bt expectation, run and fallback. Live
@@ -412,7 +444,7 @@ func TakeExpectedForTest(h []byte) bool { return takeExpected(h) }
 
 // takeExpected is takeExpectedBody without the payers.
 func takeExpected(h []byte) bool {
-	ok, _, _, _ := takeExpectedBody(h)
+	ok, _, _, _, _ := takeExpectedBody(h)
 	return ok
 }
 

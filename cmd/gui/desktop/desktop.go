@@ -14,7 +14,6 @@ void runWalletWindow(char *url);
 import "C"
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -61,12 +60,7 @@ func readWalletWords(number uint8, password string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := json.Unmarshal(data, &w); err != nil {
-		return "", err
-	}
-	defer w.Wipe()
-	w.SetPassword(password)
-	return w.GetMnemonicWords(true)
+	return wallet.MnemonicWordsOfFile(data, number, password)
 }
 
 //export saveWords

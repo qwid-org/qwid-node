@@ -51,6 +51,7 @@ func TestStartupReadsBoundedKeySet(t *testing.T) {
 			account.SetStakingEntryForTest(7, account.StakingEntry{Staker: address, Stake: 1})
 		}
 	}
+	indexTestBlock(t, 0)
 	if err := PersistState(0); err != nil {
 		t.Fatal(err)
 	}

@@ -18,6 +18,7 @@ func TestMismatchDumpsBoundedInSizeAndCount(t *testing.T) {
 	ResetMismatchDumpsForTest(t)
 	_ = evmTestSender(t)
 	defer account.TakeWriterForTest()()
+	indexTestBlock(t, 10)
 	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}

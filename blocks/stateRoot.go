@@ -306,10 +306,10 @@ func VerifyStateCommit(height int64) error {
 	if err != nil {
 		return err
 	}
-	if got != want {
+	if got != want.root {
 		return fmt.Errorf("stored state at height %d does not match its commit marker", height)
 	}
-	return nil
+	return checkCommittedBlock(height, want.block)
 }
 
 func stateCommitKey(height int64) []byte {

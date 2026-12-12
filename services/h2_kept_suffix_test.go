@@ -30,10 +30,10 @@ func storeKeptTestChain(t *testing.T, top int64, tag byte) [][]byte {
 	hashes := make([][]byte, 0, top+1)
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {
-		// Stage 2D: every height a persist point.
-		require.NoError(t, blocks.PersistState(h))
 		bl := linkedBlock(t, h, prev, supply, tag)
 		require.NoError(t, bl.StoreBlock())
+		// Stage 2D: every height a persist point.
+		require.NoError(t, blocks.PersistState(h))
 		hashes = append(hashes, bl.BlockHash.GetBytes())
 		prev = bl.BlockHash
 	}
