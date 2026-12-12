@@ -27,6 +27,15 @@ var (
 	jHash2 = strings.Repeat("cd", 32)
 )
 
+// recordOpening records hash for name while the entry is still the current one.
+func recordOpening(name, hash string, height int64) error {
+	gen, address, prev := "", "", ""
+	if e := Users.GetEntry(name); e != nil {
+		gen, address, prev = e.CreatedAt, e.Address, e.OpeningTxHash
+	}
+	return Users.RecordOpening(name, hash, height, gen, address, prev)
+}
+
 // journalRegistry starts the registry on a users.json holding jUser,
 // confirmed and KYC-approved.
 func journalRegistry(t *testing.T) string {
@@ -103,7 +112,7 @@ func TestKillBetweenVoucherChargeAndVoucherKeepsTheCharge(t *testing.T) {
 
 func TestKillBetweenOpeningRecordAndSendKeepsTheRecord(t *testing.T) {
 	dir := journalRegistry(t)
-	if err := Users.RecordOpening(jUser, jHash, 12); err != nil {
+	if err := recordOpening(jUser, jHash, 12); err != nil {
 		t.Fatal(err)
 	}
 	// Killed before the opening was sent.
@@ -153,7 +162,7 @@ func TestUnsyncedJournalKeepsTheClaimAndWithholdsThePayment(t *testing.T) {
 // hand edit made while the website is stopped is read at the next start.
 func TestStopWritesTheRegistryIntoUsersJSON(t *testing.T) {
 	dir := journalRegistry(t)
-	if err := Users.RecordOpening(jUser, jHash, 12); err != nil {
+	if err := recordOpening(jUser, jHash, 12); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Users.ChargeSaleVoucher(jUser, big.NewInt(100), big.NewInt(150)); err != nil {
@@ -198,7 +207,7 @@ func TestStopWritesTheRegistryIntoUsersJSON(t *testing.T) {
 // edit.
 func TestHandEditAfterAKillIsRefused(t *testing.T) {
 	dir := journalRegistry(t)
-	if err := Users.RecordOpening(jUser, jHash, 12); err != nil {
+	if err := recordOpening(jUser, jHash, 12); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(filepath.Join(dir, "users.json"))
@@ -219,7 +228,7 @@ func TestHandEditAfterAKillIsRefused(t *testing.T) {
 func TestDamagedJournalRecordRefusesTheRegistry(t *testing.T) {
 	dir := journalRegistry(t)
 	for i, h := range []string{jHash, jHash2, jHash} {
-		if err := Users.RecordOpening(jUser, h, int64(i)); err != nil {
+		if err := recordOpening(jUser, h, int64(i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -289,7 +298,7 @@ func TestRegistryAfterAKillEqualsTheRegistryBeforeIt(t *testing.T) {
 		{"MarkEmailVerifiedIfGen", func() error { return ok(Users.MarkEmailVerifiedIfGen(n, Users.GetEntry(n).CreatedAt)) }},
 		{"ClaimWelcome", func() error { return ok(Users.ClaimWelcome(n, jHash, 10)) }},
 		{"ReleaseWelcomeIf", func() error { return ok(Users.ReleaseWelcomeIf(n, jHash)) }},
-		{"RecordOpening", func() error { return Users.RecordOpening(jUser, jHash, 12) }},
+		{"RecordOpening", func() error { return recordOpening(jUser, jHash, 12) }},
 		{"SetPendingPasswordHash", func() error { return Users.SetPendingPasswordHash(jUser, "p1") }},
 		{"CommitPendingPassword", func() error { return Users.CommitPendingPassword(jUser, "p1") }},
 		{"SetPendingPasswordHash again", func() error { return Users.SetPendingPasswordHash(jUser, "p2") }},
