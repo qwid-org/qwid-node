@@ -125,7 +125,8 @@ func TestSaleConfirmedSkipsCachedHash(t *testing.T) {
 	if strings.Contains(call, ", 0,") {
 		t.Error("queryFilter for Confirmed always starts at block 0")
 	}
-	if !strings.Contains(call, "confirmedFromBlock(") {
+	scan := saleFunc(t, src, "async function scanConfirmed(")
+	if !strings.Contains(call, "from, to)") || !strings.Contains(scan, "const from = confirmedFromBlock(c, id)") {
 		t.Error("queryFilter for Confirmed ignores a stored purchase block")
 	}
 	buy := saleFunc(t, src, "async function buy()")
