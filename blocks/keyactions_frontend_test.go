@@ -164,8 +164,8 @@ func TestFrontEndCommittedSpareRegistrationIsNotVoidable(t *testing.T) {
 	}
 }
 
-// The front ends refuse to sign a multisig approval exactly when pool
-// admission refuses it for its staking target or lock.
+// The front ends refuse to sign a multisig approval exactly when the block
+// check refuses it for its staking target or lock.
 func TestFrontEndApprovalRefusalMatchesPoolRule(t *testing.T) {
 	ordinary := common.Address{}
 	ordinary.Init(append([]byte{9}, make([]byte, common.AddressLength-1)...))
@@ -181,7 +181,7 @@ func TestFrontEndApprovalRefusalMatchesPoolRule(t *testing.T) {
 		tx := transactionsDefinition.Transaction{}
 		tx.TxData.Recipient, tx.TxData.LockedAmount = c.recipient, c.locked
 		tx.TxParam.MultiSignTx = common.Hash{1}
-		pool, front := NamedMultiSigTargetRefusal(tx) != nil, keyactions.ApprovalRefusal(c.recipient, c.locked) != nil
+		pool, front := ApprovalShapeRefusal(tx) != nil, keyactions.ApprovalRefusal(c.recipient, c.locked) != nil
 		if pool != front {
 			t.Errorf("recipient %x lock %d: pool refuses %v, front ends %v", c.recipient.GetBytes(), c.locked, pool, front)
 		}

@@ -37,7 +37,7 @@ Reference measurements from the public testnet reset on 2026-11-27:
   operators of the network you intend to join. Nodes synchronize only with
   peers on the same chain. To create a network, follow the
   [genesis procedure](docs/genesis-procedure.md). This release (protocol
-  3F-3, the recovery bind epoch) changes the ChainTag of every `genesis.json`,
+  3F-4, multisig transactions settle once) changes the ChainTag of every `genesis.json`,
   so every network - the live testnet included - restarts from a newly signed
   genesis and a fresh database; this version refuses to start on a database
   of an earlier genesis.
