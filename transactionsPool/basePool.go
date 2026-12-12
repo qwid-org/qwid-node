@@ -66,3 +66,29 @@ func (q *minQueue) Pop() interface{} {
 	*q = old[:n-1]
 	return item
 }
+
+// lookQueue orders the entries of a held pool by the height from which Due
+// hands them out, earliest first.
+type lookQueue []*Item
+
+func (q lookQueue) Len() int           { return len(q) }
+func (q lookQueue) Less(i, j int) bool { return q[i].nextLook < q[j].nextLook }
+func (q lookQueue) Swap(i, j int) {
+	q[i], q[j] = q[j], q[i]
+	q[i].lookIndex = i
+	q[j].lookIndex = j
+}
+func (q *lookQueue) Push(x interface{}) {
+	item := x.(*Item)
+	item.lookIndex = len(*q)
+	*q = append(*q, item)
+}
+func (q *lookQueue) Pop() interface{} {
+	old := *q
+	n := len(old)
+	item := old[n-1]
+	old[n-1] = nil
+	item.lookIndex = -1
+	*q = old[:n-1]
+	return item
+}

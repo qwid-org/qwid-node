@@ -8,6 +8,7 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"math"
 	"sort"
 	"sync"
 )
@@ -42,6 +43,11 @@ type Item struct {
 	// eligible: transactionsDefinition.RevealLaneEligible - only such a
 	// reveal is ranked for, and may hold, a protected place.
 	eligible bool
+	// nextLook: the height from which Due hands out this entry of the
+	// escrow or multisig pool; lookIndex is its position in lookQueue, -1
+	// once deferred for good (Defer).
+	nextLook  int64
+	lookIndex int
 }
 
 func NewItem(tx transactionsDefinition.Transaction, priority int64) *Item {
@@ -103,8 +109,14 @@ type TransactionPool struct {
 	bannedTransactions map[[common.HashLength]byte]int
 	priorityQueue      PriorityQueue
 	minQueue           minQueue
-	maxTransactions    int
-	typePool           uint8 // 0 - standard Tx, 1 - Escrow/delayed, 2 - MultiSign
+	// Escrow and multisig pools only (REV5-10, REV5-11): lookQueue orders
+	// the entries by nextLook, so block application reads what is due, not
+	// the pool; byKey lists the entries under each multisig key, so an
+	// approval reads its group, not the pool.
+	lookQueue       lookQueue
+	byKey           map[int64][]*Item
+	maxTransactions int
+	typePool        uint8 // 0 - standard Tx, 1 - Escrow/delayed, 2 - MultiSign
 	// pendingBySender is the sum of (fee+amount) of every pooled transaction per
 	// sender. Admission uses it for the CUMULATIVE affordability check: a sender
 	// with 11 QWD must not be able to pool thousands of individually-affordable
@@ -265,6 +277,7 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		bannedTransactions:    make(map[[common.HashLength]byte]int),
 		priorityQueue:         make(PriorityQueue, 0),
 		minQueue:              make(minQueue, 0),
+		byKey:                 map[int64][]*Item{},
 		items:                 map[[common.HashLength]byte]*Item{},
 		pendingBySender:       make(map[[common.AddressLength]byte]int64),
 		revealOf:              make(map[[common.AddressLength]byte]*Item),
@@ -434,6 +447,15 @@ func (tp *TransactionPool) add(tx transactionsDefinition.Transaction, hash2check
 	heap.Push(&tp.priorityQueue, item)
 	heap.Push(&tp.minQueue, item)
 	tp.items[hash] = item
+	switch tp.typePool {
+	case 1:
+		item.nextLook = item.priority // what PeekTransactions hands out
+		heap.Push(&tp.lookQueue, item)
+	case 2:
+		item.nextLook = math.MinInt64 // at once
+		heap.Push(&tp.lookQueue, item)
+		tp.byKey[item.priority] = append(tp.byKey[item.priority], item)
+	}
 	if tp.priorityQueue.Len() > tp.maxTransactions {
 		// The queue is a MAX-heap (basePool.Less), so heap.Pop removes the
 		// HIGHEST-priority item — exactly the one PeekTransactions would
@@ -490,6 +512,8 @@ func (tp *TransactionPool) Clear() int {
 	tp.items = map[[common.HashLength]byte]*Item{}
 	tp.priorityQueue = make(PriorityQueue, 0)
 	tp.minQueue = make(minQueue, 0)
+	tp.lookQueue = nil
+	tp.byKey = map[int64][]*Item{}
 	tp.pendingBySender = make(map[[common.AddressLength]byte]int64)
 	tp.revealOf = make(map[[common.AddressLength]byte]*Item)
 	tp.protectedQ = nil
@@ -515,7 +539,79 @@ func (tp *TransactionPool) removeItemLocked(item *Item) {
 	if item.minIndex >= 0 && item.minIndex < len(tp.minQueue) && tp.minQueue[item.minIndex] == item {
 		heap.Remove(&tp.minQueue, item.minIndex)
 	}
+	if item.lookIndex >= 0 && item.lookIndex < len(tp.lookQueue) && tp.lookQueue[item.lookIndex] == item {
+		heap.Remove(&tp.lookQueue, item.lookIndex)
+	}
+	if group, ok := tp.byKey[item.priority]; ok && tp.typePool == 2 {
+		for i, it := range group {
+			if it == item {
+				group[i] = group[len(group)-1]
+				group[len(group)-1] = nil
+				group = group[:len(group)-1]
+				break
+			}
+		}
+		if len(group) == 0 {
+			delete(tp.byKey, item.priority)
+		} else {
+			tp.byKey[item.priority] = group
+		}
+	}
 	tp.removeRevealLocked(item)
+}
+
+// Due returns the entries of the escrow or multisig pool whose next look
+// (Defer) is at or below height - every entry not deferred yet: from its
+// pool key on for escrow, at once for multisig - in the order
+// PeekTransactions hands them out. Its cost follows what it returns, not
+// the pool.
+func (tp *TransactionPool) Due(height int64) []transactionsDefinition.Transaction {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	var due []*Item
+	for stack := []int{0}; len(stack) > 0; {
+		i := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if i >= len(tp.lookQueue) || tp.lookQueue[i].nextLook > height {
+			continue // a min-heap: nothing below is due either
+		}
+		due = append(due, tp.lookQueue[i])
+		stack = append(stack, 2*i+1, 2*i+2)
+	}
+	return tp.transactionsInQueueOrder(due, len(tp.priorityQueue))
+}
+
+// Defer sets the height from which Due hands out the pooled entry hash
+// again; math.MaxInt64 never again. The caller decides it from facts of
+// the entry that do not change while it is pooled.
+func (tp *TransactionPool) Defer(hash []byte, at int64) {
+	h := [common.HashLength]byte{}
+	copy(h[:], hash)
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	item, ok := tp.items[h]
+	if !ok || item.lookIndex < 0 || item.lookIndex >= len(tp.lookQueue) || tp.lookQueue[item.lookIndex] != item {
+		return
+	}
+	if at == math.MaxInt64 {
+		heap.Remove(&tp.lookQueue, item.lookIndex)
+		return
+	}
+	item.nextLook = at
+	heap.Fix(&tp.lookQueue, item.lookIndex)
+}
+
+// transactionsInQueueOrder returns the transactions of items whose place in
+// priorityQueue is below n, in that order. The caller holds the lock.
+func (tp *TransactionPool) transactionsInQueueOrder(items []*Item, n int) []transactionsDefinition.Transaction {
+	sort.Slice(items, func(i, j int) bool { return items[i].index < items[j].index })
+	txs := make([]transactionsDefinition.Transaction, 0, len(items))
+	for _, it := range items {
+		if it.index < n {
+			txs = append(txs, tp.transactions[it.value])
+		}
+	}
+	return txs
 }
 
 // dropItemLocked takes a pooled entry out without inclusion and releases its
@@ -557,6 +653,12 @@ func (tp *TransactionPool) PeekTransactions(n int, heightOrHash int64) []transac
 			}
 		}
 		return topTransactions
+	}
+
+	if tp.typePool == 2 {
+		// The entries under the key, as the scan below found them in the
+		// first n places of the queue (REV5-11).
+		return tp.transactionsInQueueOrder(append([]*Item(nil), tp.byKey[heightOrHash]...), n)
 	}
 
 	for i := 0; i < n; i++ {
