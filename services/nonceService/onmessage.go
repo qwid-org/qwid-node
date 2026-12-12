@@ -143,65 +143,8 @@ func OnMessage(addr [4]byte, m []byte) {
 		if w := wallet.GetActiveWallet(); w != nil {
 			self = w.MainAddress
 		}
-		// AUD-M10: a nonce of another node on a parent other than our tip is
-		// dropped (not penalised) before it claims the replay slots; then
-		// S2-08 and one nonce per validator and height. Our own nonces are
-		// exempt. A narrow race remains: h and the tip hash are read here
-		// without common.BlockMutex, so a rewind running concurrently can
-		// change the tip after this check, and the nonce then records a
-		// replay slot and a stale proof/attestation after the rewind hooks
-		// ran. The next rewind or tip advance clears them (entries below the
-		// tip are pruned); holding BlockMutex on this path would close it.
-		tipHash, terr := blocks.LoadHashOfBlock(h)
-		if terr != nil {
-			tipHash = nil
-			if shouldLogMissingTipHash(common.GetCurrentTimeStampInSecond()) {
-				logger.GetLogger().Println("WARNING: cannot load the hash of our tip", h, "- dropping the nonces of other nodes:", terr)
-			}
-		}
-		// Ruling R2 (AUD5-3A-3): the refusals that need no judgement come
-		// first and record nothing (off-tip, time window, duplicate, final
-		// slot); then whether the nonce counts (blocks.ProofCounts, KEYS-04)
-		// is judged BEFORE admitNonce claims the replay slots, so a registry
-		// read fault there drops the nonce with nothing recorded - neither
-		// its hash nor its validator's slot.
-		refused, needCounts := nonceRefusedUnjudged(&transaction, tipHash, nonceHash, mainAddress, self,
-			transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight)
-		if refused {
+		if !recordNonce(role, &transaction, h, nonceHash, mainAddress, self, txDelAcc, n, nonceHeight) {
 			return
-		}
-		var counted bool
-		if needCounts {
-			if fault := blocks.GuardLocalFault(func() {
-				counted = countsOnTip(&transaction, h, tipHash)()
-			}); fault != nil {
-				noteNonceLocalFault(fault)
-				return
-			}
-		}
-		claim := admitNonce(role, &transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h, func() bool { return counted })
-		if claim == slotRefused {
-			return
-		}
-		//delMy := common.GetDelegatedAccount()
-		//if addr != tcpip.MyIP && bytes.Equal(txDelAcc.GetBytes(), delMy.GetBytes()) && addr != [4]byte{0, 0, 0, 0} {
-		//	MyIP2 = addr
-		//}
-		// get oracles from nonce transaction
-		// NP-C7: validate length before slicing so a crafted short OptData
-		// cannot panic the node. Need the 8-byte + hash header, plus 8 bytes for
-		// price, 8 for rand.
-		if len(transaction.TxData.OptData) < 8+common.HashLength+16 {
-			logger.Limited().Println("nonce tx OptData too short for oracle/voting data")
-			return
-		}
-		if role == roleAttester {
-			// An attestation (docs/SPEC_attestation_difficulty.md): kept for
-			// the block of this height, never counted in the price or the
-			// votes. It may still give this node a winning second - below.
-			saveAttestation(transaction, txDelAcc, nonceHeight, claim == slotReplaces)
-		} else {
-			saveValidatorNonce(transaction, txDelAcc, n, nonceHeight, claim == slotReplaces)
 		}
 
 		lastBlock, err := blocks.LoadBlock(h)
@@ -620,6 +563,77 @@ func saveAttestation(transaction transactionsDefinition.Transaction, txDelAcc co
 	if err := save(txDelAcc, nonceHeight, transaction.GetBytes()); err != nil {
 		logger.GetLogger().Println("could not save attestation", err)
 	}
+}
+
+// beforeNonceSave lets a test run a rewind between a nonce's admission and
+// its save.
+var beforeNonceSave = func() {}
+
+// recordNonce admits a nonce for nonceHeight, whose signature and sender's
+// role were checked, on our tip at h, and saves it as an oracle proof and
+// votes or as an attestation. It reports whether the nonce was saved.
+//
+// AUD-M10: a nonce of another node on a parent other than our tip is
+// dropped (not penalised) before it claims the replay slots; then S2-08 and
+// one nonce per validator and height. Our own nonces are exempt. h and the
+// tip hash are read without common.BlockMutex; a rewind's drop of the
+// abandoned heights' records waits until the save is done
+// (services.HoldNonceRecords, M10), so a rewind that moves the tip meanwhile
+// removes what this saved - the stale proof or attestation and its
+// validator's replay slot. A receipt that starts after the drop finds the
+// rewound blocks already removed: its tip read fails and another node's
+// nonce is dropped. The sender is not charged. Our own nonces skip the
+// parent check, so one of them arriving in that window is still saved.
+func recordNonce(role nonceRole, transaction *transactionsDefinition.Transaction, h int64, nonceHash [32]byte, mainAddress, self, txDelAcc common.Address, n int, nonceHeight int64) bool {
+	defer services.HoldNonceRecords()()
+	tipHash, terr := blocks.LoadHashOfBlock(h)
+	if terr != nil {
+		tipHash = nil
+		if shouldLogMissingTipHash(common.GetCurrentTimeStampInSecond()) {
+			logger.GetLogger().Println("WARNING: cannot load the hash of our tip", h, "- dropping the nonces of other nodes:", terr)
+		}
+	}
+	// Ruling R2 (AUD5-3A-3): the refusals that need no judgement come
+	// first and record nothing (off-tip, time window, duplicate, final
+	// slot); then whether the nonce counts (blocks.ProofCounts, KEYS-04)
+	// is judged BEFORE admitNonce claims the replay slots, so a registry
+	// read fault there drops the nonce with nothing recorded - neither
+	// its hash nor its validator's slot.
+	refused, needCounts := nonceRefusedUnjudged(transaction, tipHash, nonceHash, mainAddress, self,
+		transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight)
+	if refused {
+		return false
+	}
+	var counted bool
+	if needCounts {
+		if fault := blocks.GuardLocalFault(func() {
+			counted = countsOnTip(transaction, h, tipHash)()
+		}); fault != nil {
+			noteNonceLocalFault(fault)
+			return false
+		}
+	}
+	claim := admitNonce(role, transaction, tipHash, nonceHash, mainAddress, self, transaction.TxParam.SendingTime, common.GetCurrentTimeStampInSecond(), nonceHeight, h, func() bool { return counted })
+	if claim == slotRefused {
+		return false
+	}
+	// NP-C7: validate length before slicing so a crafted short OptData
+	// cannot panic the node. Need the 8-byte + hash header, plus 8 bytes for
+	// price, 8 for rand.
+	if len(transaction.TxData.OptData) < 8+common.HashLength+16 {
+		logger.Limited().Println("nonce tx OptData too short for oracle/voting data")
+		return false
+	}
+	beforeNonceSave()
+	if role == roleAttester {
+		// An attestation (docs/SPEC_attestation_difficulty.md): kept for
+		// the block of this height, never counted in the price or the
+		// votes. It may still give this node a winning second.
+		saveAttestation(*transaction, txDelAcc, nonceHeight, claim == slotReplaces)
+	} else {
+		saveValidatorNonce(*transaction, txDelAcc, n, nonceHeight, claim == slotReplaces)
+	}
+	return true
 }
 
 // countsOnTip is blocks.ProofCounts for a nonce on our tip at height h (whose
