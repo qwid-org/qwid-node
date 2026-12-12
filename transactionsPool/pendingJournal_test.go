@@ -1,6 +1,7 @@
 package transactionsPool
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"strings"
@@ -166,8 +167,22 @@ func TestPendingJournalUndoReadsOnlyAboveTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var seen [][]byte
+	notePendingJournalReadForTest = func(k []byte) {
+		seen = append(seen, append([]byte(nil), k...))
+	}
+	t.Cleanup(func() { notePendingJournalReadForTest = nil })
 	if err := UndoPendingPoolsAbove(target); err != nil {
 		t.Fatalf("undo above %d: %v", target, err)
+	}
+	floor := pendingJournalPrefix(target + 1)
+	for _, k := range seen {
+		if bytes.Compare(k, floor) < 0 {
+			t.Fatalf("undo read a journal key at or below the target: %x", k)
+		}
+	}
+	if len(seen) != above+4 {
+		t.Fatalf("undo read %d journal keys, want the %d above the target", len(seen), above+4)
 	}
 	if p, d := inEscrow(a); p || d {
 		t.Fatalf("the transfer added and then removed came back (pool=%v db=%v): an older journal entry was applied first", p, d)

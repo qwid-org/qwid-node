@@ -479,6 +479,39 @@ func (db *BlockchainDB) KeysAfter(prefix, after []byte, limit int) ([][]byte, er
 	return keys, nil
 }
 
+// KeysFrom returns at most limit keys under prefix that sort at or after
+// from, in ascending order. An empty from starts at the first key under
+// prefix. Callers walk a large prefix page by page.
+func (db *BlockchainDB) KeysFrom(prefix, from []byte, limit int) ([][]byte, error) {
+	if db == nil {
+		return nil, fmt.Errorf("database is nil")
+	}
+	if len(prefix) == 0 {
+		return nil, errors.New("prefix cannot be empty")
+	}
+	db.mutex.RLock()
+	defer db.mutex.RUnlock()
+	if db.db == nil {
+		return nil, fmt.Errorf("database is closed")
+	}
+	ro := gorocksdb.NewDefaultReadOptions()
+	defer ro.Destroy()
+	iter := db.db.NewIterator(ro)
+	defer iter.Close()
+	start := prefix
+	if len(from) > 0 {
+		start = from
+	}
+	keys := [][]byte{}
+	for iter.Seek(start); iter.ValidForPrefix(prefix) && len(keys) < limit; iter.Next() {
+		keys = append(keys, append([]byte(nil), iter.Key().Data()...))
+	}
+	if err := iter.Err(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
 func (db *BlockchainDB) LoadAll(prefix []byte) ([][]byte, error) {
 	if db == nil {
 		return nil, fmt.Errorf("database is nil")

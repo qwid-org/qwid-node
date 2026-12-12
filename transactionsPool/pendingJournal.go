@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"sort"
 	"sync"
 
@@ -172,10 +173,23 @@ func removePending(pool *TransactionPool, hash []byte, poolByte byte, prefix [2]
 	pool.RemoveTransactionByHash(hash)
 }
 
+// pendingJournalPage is how many journal keys a rewind holds at a time while
+// it seeks to the first height above the target. Entries at or below the
+// target are not read.
+const pendingJournalPage = 64
+
+// notePendingJournalReadForTest, when set, is called with each journal key
+// UndoPendingPoolsAbove reads. Tests use it to show keys at or below the
+// target are not read.
+var notePendingJournalReadForTest func([]byte)
+
 // UndoPendingPoolsAbove reverts every journalled pool change of the blocks
-// above target, newest first, and drops those journal entries. It is called on
-// every rewind and at startup, where a block cut short by a crash may have
-// changed the pools without being stored.
+// above target, newest first, and drops those journal entries. It reads only
+// the keys of those heights. It is called on every rewind and at startup,
+// where a block cut short by a crash may have changed the pools without being
+// stored. A key of the wrong length, or an entry whose body does not decode,
+// stops the undo and is left in place: the rewind or the start stops with
+// that error, and the next one stops on the same entry.
 //
 // Each entry is undone in one batch with the deletion of its journal key: the
 // restored or removed pool record and, for a restored transaction, the
@@ -189,9 +203,34 @@ func UndoPendingPoolsAbove(target int64) error {
 	if database.MainDB == nil {
 		return nil // no database, nothing journalled
 	}
-	keys, err := database.MainDB.LoadAllKeys(common.PendingPoolJournalDBPrefix[:])
-	if err != nil {
-		return fmt.Errorf("pending-pool journal scan failed: %w", err)
+	if target == math.MaxInt64 {
+		return nil // no height is above the target
+	}
+	prefix := common.PendingPoolJournalDBPrefix[:]
+	// First key of the next height. Byte order is height order, so every
+	// key at or below the target sorts before this and is not visited.
+	from := pendingJournalPrefix(target + 1)
+	var keys [][]byte
+	for {
+		var page [][]byte
+		var err error
+		if len(keys) == 0 {
+			page, err = database.MainDB.KeysFrom(prefix, from, pendingJournalPage)
+		} else {
+			page, err = database.MainDB.KeysAfter(prefix, keys[len(keys)-1], pendingJournalPage)
+		}
+		if err != nil {
+			return fmt.Errorf("pending-pool journal scan failed: %w", err)
+		}
+		for _, k := range page {
+			if notePendingJournalReadForTest != nil {
+				notePendingJournalReadForTest(k)
+			}
+		}
+		keys = append(keys, page...)
+		if len(page) < pendingJournalPage {
+			break
+		}
 	}
 	return undoJournalKeys(keys, func(h int64) bool { return h > target })
 }
@@ -213,9 +252,12 @@ const pendingUndoBatchTag = "pending-pool-undo"
 
 func undoJournalKeys(keys [][]byte, undo func(height int64) bool) error {
 	const keyLen = 2 + 8 + 4
-	sel := keys[:0]
+	sel := make([][]byte, 0, len(keys))
 	for _, k := range keys {
-		if len(k) == keyLen && undo(int64(binary.BigEndian.Uint64(k[2:10]))) {
+		if len(k) != keyLen {
+			return fmt.Errorf("pending-pool journal key %x has length %d", k, len(k))
+		}
+		if undo(int64(binary.BigEndian.Uint64(k[2:10]))) {
 			sel = append(sel, k)
 		}
 	}
@@ -241,16 +283,19 @@ func undoJournalKeys(keys [][]byte, undo func(height int64) bool) error {
 		}
 		b := database.NewBatch()
 		b.SetTag(pendingUndoBatchTag)
-		if found && len(v) > 2 {
-			mt := &transactionsDefinition.Transaction{}
-			if tx, _, derr := mt.GetFromBytes(v[2:]); derr == nil {
-				if err := undoPendingChange(b, v[0], v[1], tx, int64(binary.BigEndian.Uint64(k[2:10]))); err != nil {
-					return err
-				}
-				undone++
-			} else {
-				logger.GetLogger().Println("undecodable pending-pool journal entry dropped:", derr)
+		if found {
+			if len(v) <= 2 {
+				return fmt.Errorf("pending-pool journal entry %x does not decode", k)
 			}
+			mt := &transactionsDefinition.Transaction{}
+			tx, _, derr := mt.GetFromBytes(v[2:])
+			if derr != nil {
+				return fmt.Errorf("pending-pool journal entry %x does not decode: %v", k, derr)
+			}
+			if err := undoPendingChange(b, v[0], v[1], tx, int64(binary.BigEndian.Uint64(k[2:10]))); err != nil {
+				return err
+			}
+			undone++
 		}
 		b.Delete(k)
 		if err := database.MainDB.CommitBatch(b); err != nil {
