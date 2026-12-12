@@ -16,6 +16,7 @@ import (
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/internal/journal"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/wallet"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -784,6 +785,12 @@ func newWalletDir(base string) (string, error) {
 		}
 		err := os.Mkdir(dir, 0700)
 		if err == nil {
+			// The new directory's entry lives in its parent. A power cut
+			// before that parent is synced drops the directory.
+			if serr := wallet.SyncDir(filepath.Dir(dir)); serr != nil {
+				_ = os.Remove(dir)
+				return "", serr
+			}
 			return dir, nil
 		}
 		if !os.IsExist(err) {

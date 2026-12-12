@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -210,6 +211,18 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	if err := wl.StoreJSON(); err != nil {
 		logger.GetLogger().Println("registration: cannot store the wallet:", err)
 		JsonError(w, "Failed to store wallet", http.StatusInternalServerError)
+		return
+	}
+	// StoreJSON counts a directory that did not sync as written. The account
+	// is recorded only once the wallet directory and its parent both synced.
+	if err := wallet.SyncDir(walletDir); err != nil {
+		logger.GetLogger().Println("registration: wallet directory not durable:", err)
+		JsonError(w, "Registration failed - please try again", http.StatusInternalServerError)
+		return
+	}
+	if err := wallet.SyncDir(filepath.Dir(walletDir)); err != nil {
+		logger.GetLogger().Println("registration: wallet parent directory not durable:", err)
+		JsonError(w, "Registration failed - please try again", http.StatusInternalServerError)
 		return
 	}
 
