@@ -412,10 +412,11 @@ rebuild, is planned for the same genesis):
    the bot on a NEW `-store` file with a `-start-block` at the sale contract's
    current block (docs/sale-runbook.md).
 9. **Commit the new file** as `genesis/config/genesis.json`. From then on the
-   test `TestShippedGenesisIs3E` (which skips while the shipped file is the
-   pre-3E config) loads and verifies it, and CI's provisioning step
-   (`.github/workflows/ci.yml`, which copies `genesis/testdata/genesis-3e.json`
-   meanwhile) may copy the shipped file again.
+   test `TestShippedGenesisIs3E` (which skips while the shipped file is signed
+   under an earlier protocol digest) loads and verifies it. CI's provisioning
+   step (`.github/workflows/ci.yml`) keeps copying the unsigned fixture
+   `genesis/testdata/genesis-3e.json`; it never copies or edits the shipped
+   file.
 
 Until the owner re-signs it (see "Stage 3F"), the shipped file is the config
 signed under protocol `3F-3`, and this build stops at start on it: its
@@ -430,8 +431,10 @@ minimum by more than any lock an outsider could place.
 
 ## The shipped config
 
-`genesis/config/genesis.json` is the only config in the repository: the signed
-config of the live public testnet. To join that network, copy it to
+`genesis/config/genesis.json` is the only config in the repository: the owner's
+SIGNED config of the live public testnet, of the same shape as the fixture
+`genesis/testdata/genesis-3e.json`, signed again for each protocol version and
+each new genesis. To join that network, copy it to
 `~/.qwid/genesis/config/genesis.json` and check its tag (step 4). The owner
 replaces it at every restart of the network, with a new `date`. The file in the
 repository now is signed under protocol `3F-3` (legacy rules, `attestation_slots`
@@ -444,7 +447,9 @@ The example configs shipped before stage 2B (`genesis_1node.json`,
 identity addresses and the lock rules and no longer loaded. For a devnet of
 your own, build a config with steps 1-3, starting from the unsigned 3E fixture
 `genesis/testdata/genesis-3e.json` (the shipped `genesis/config/genesis.json`
-is refused by this version until the owner re-signs it).
+is the owner's SIGNED config of the same shape, signed again for each protocol
+version and each new genesis; a copy signed under another protocol does not
+start on this build).
 
 The tests do not load the shipped file for its addresses. They build their own
 configs; the file's parameters (attestation slots, a ChainTag from a file, the
