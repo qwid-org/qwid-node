@@ -137,10 +137,10 @@ func main() {
 	// must keep a main tx across the blocks that carry its confirmations
 	// ("no main transaction in multi signature pool").
 	if err := transactionsPool.LoadEscrowPoolFromDB(); err != nil {
-		logger.GetLogger().Println("could not load persisted escrow pool", err)
+		logger.GetLogger().Fatalf("FATAL: cannot reload the pending escrow pool: %v - the node stops: without it this node would settle held transfers differently from the network. Check the disk and start the node again; if it keeps failing, delete the blockchain database (not the wallets) and resync.", err)
 	}
 	if err := transactionsPool.LoadMultiSignPoolFromDB(); err != nil {
-		logger.GetLogger().Println("could not load persisted multisig pool", err)
+		logger.GetLogger().Fatalf("FATAL: cannot reload the pending multisig pool: %v - the node stops: without it this node would settle held transfers differently from the network. Check the disk and start the node again; if it keeps failing, delete the blockchain database (not the wallets) and resync.", err)
 	}
 	// Stage 2C task 9: D0 bodies nothing needs any more - released or
 	// solicited before the restart (those sets live in memory), or fetched

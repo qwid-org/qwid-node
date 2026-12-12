@@ -25,14 +25,13 @@ var ZerosHash = make([]byte, common.HashLength)
 var ErrEscrowAlreadyMatured = errors.New("escrow transaction has already matured")
 
 // markVoided records that a transaction is on the chain but its value never
-// moved. Failure to store is logged rather than returned: this is a record kept
-// for readers, not consensus state, and refusing the block over it would be a
-// far worse outcome than a transaction displayed with the wrong label.
+// moved. A failed write is a local fault and the block is not applied. The
+// marker is its own write, after the pool removal, so a reset of that removal
+// clears a marker this write managed to store.
 func markVoided(hash []byte, height int64, reason byte) {
 	if err := putVoidMarker(append(common.VoidedTxDBPrefix[:], hash...),
 		common.VoidedRecord(height, reason)); err != nil {
-		logger.GetLogger().Printf("WARNING: transaction %x was voided but the marker could not be stored: %v",
-			hash[:8], err)
+		panic(common.StorageError{Err: err})
 	}
 }
 
@@ -1541,25 +1540,34 @@ func expireAbsentMultisigSenders(height int64) {
 	if pool == nil || height <= common.MaxTransactionInMultiSigPool {
 		return
 	}
-	entries := pool.PeekEntries(common.MaxTransactionInPool)
-	var expired map[common.Hash]bool
-	for _, entry := range entries {
-		tx := entry.Transaction
-		if tx.IsApproval() || height-tx.Height <= common.MaxTransactionInMultiSigPool || account.AccountStored(tx.TxParam.Sender.ByteValue) {
-			continue
+	// Walk by pointer: copy only the hash and sender of each main transaction
+	// past its window. Whether its owner is stored is read outside the pool
+	// lock, and only a transfer that expires is copied (with its group).
+	refs := pool.MainRefs(func(tx *transactionsDefinition.Transaction) bool {
+		return height-tx.Height > common.MaxTransactionInMultiSigPool
+	})
+	if len(refs) == 0 {
+		return
+	}
+	stored := map[[common.AddressLength]byte]bool{}
+	var expired []common.Hash
+	for _, ref := range refs {
+		known, ok := stored[ref.Sender]
+		if !ok {
+			known = account.AccountStored(ref.Sender)
+			stored[ref.Sender] = known
 		}
-		if expired == nil {
-			expired = make(map[common.Hash]bool)
+		if !known {
+			expired = append(expired, ref.Hash)
 		}
-		expired[tx.Hash] = true
 	}
 	if len(expired) == 0 {
 		return
 	}
 	var hashes []common.Hash
-	for _, entry := range entries {
-		if expired[transactionsPool.MultiSignPoolKeyFor(entry.Transaction)] {
-			hashes = append(hashes, entry.Transaction.Hash)
+	for _, main := range expired {
+		for _, t := range multiSigGroup(main) {
+			hashes = append(hashes, t.Hash)
 		}
 	}
 	sort.Slice(hashes, func(i, j int) bool { return bytes.Compare(hashes[i][:], hashes[j][:]) < 0 })
@@ -1749,10 +1757,16 @@ func ProcessTransactionsEscrow(height, blockTime int64, tree *transactionsPool.M
 	// settlement plus the EVM entry-value move (blocks/evaluate.go) would
 	// DOUBLE-MOVE the amount. Do not break that invariant.
 
-	txs := transactionsPool.PoolTxEscrow.PeekTransactions(common.MaxTransactionInPool, height)
+	// Walk the queue by pointer and copy only the entries the current rule
+	// finds due: the pool's priority filter (priority <= height), then the
+	// same post-filter as before. A due entry is copied; one that is not is
+	// left in the queue and judged again next block. Nothing is remembered
+	// between blocks: the settlement set is consensus, and caching a deferral
+	// would follow an invariant a later change could break.
+	pool := transactionsPool.PoolTxEscrow
 
 	// Counted, not narrated. This loop used to emit three to five lines PER
-	// TRANSACTION, and it walks the whole escrow pool — up to
+	// TRANSACTION, and it walked the whole escrow pool — up to
 	// MaxTransactionInPool entries — on EVERY block, whether or not anything is
 	// due. At any real escrow throughput that is hundreds of thousands of lines
 	// per block, and since the logger writes synchronously it was contending
@@ -1761,7 +1775,7 @@ func ProcessTransactionsEscrow(height, blockTime int64, tree *transactionsPool.M
 	// The per-transaction facts are all recoverable from the transaction
 	// itself; what an operator cannot reconstruct is how the batch was
 	// disposed of, so that is what gets reported.
-	var settled, notReady, movedToMultisig, delegatedSkipped, failed int
+	var settled, notReady, movedToMultisig, delegatedSkipped, failed, looked int
 	var settledAmount int64
 
 	// RF-12: the entries that settle nothing - a lock naming no delegated
@@ -1773,8 +1787,11 @@ func ProcessTransactionsEscrow(height, blockTime int64, tree *transactionsPool.M
 	// the same entries settle in the same order. The delay is read once per
 	// sender; balances are read where they are spent.
 	delays := map[[common.AddressLength]byte]int64{}
-	due := make([]transactionsDefinition.Transaction, 0)
-	for _, tx := range txs {
+	due := pool.CopyMatching(common.MaxTransactionInPool, func(tx *transactionsDefinition.Transaction, priority int64) bool {
+		if priority > height {
+			return false
+		}
+		looked++
 		if tx.GetLockedAmount() > 0 {
 			n, err := account.IntDelegatedAccountFromAddress(tx.TxData.DelegatedAccountForLocking)
 			if n <= 0 || n >= 256 || err != nil {
@@ -1785,7 +1802,7 @@ func ProcessTransactionsEscrow(height, blockTime int64, tree *transactionsPool.M
 			} else {
 				delegatedSkipped++
 			}
-			continue
+			return false
 		}
 		if _, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient); err == nil {
 			// AC-M7: a transfer to a delegated account (staking, unstaking,
@@ -1793,7 +1810,7 @@ func ProcessTransactionsEscrow(height, blockTime int64, tree *transactionsPool.M
 			// previous `return nil` abandoned all remaining escrow
 			// transactions on the first delegated-account match.
 			delegatedSkipped++
-			continue
+			return false
 		}
 		// Escrow settlement judges an absent sender on the default account.
 		sender := tx.GetSenderAddress().ByteValue
@@ -1810,10 +1827,10 @@ func ProcessTransactionsEscrow(height, blockTime int64, tree *transactionsPool.M
 			// escrow transfer was enough to hold every older, already due
 			// transfer past its promised delay.
 			notReady++
-			continue
+			return false
 		}
-		due = append(due, tx)
-	}
+		return true
+	})
 	// AUD5-STATE-04: the pool hands its entries out in heap-array order, which
 	// depends on insertion order - block order on a continuous node, DB-key
 	// order after a restart. Settle in an order taken from chain data only.
@@ -1884,7 +1901,7 @@ func ProcessTransactionsEscrow(height, blockTime int64, tree *transactionsPool.M
 	// seconds; reporting it says only that time passed.
 	if settled > 0 || movedToMultisig > 0 || delegatedSkipped > 0 || failed > 0 {
 		logger.GetLogger().Printf("escrow at height %d: %d settled (%d total), %d moved to multisig, %d skipped as delegated, %d failed, %d not due yet (%d in pool)",
-			height, settled, settledAmount, movedToMultisig, delegatedSkipped, failed, notReady, len(txs))
+			height, settled, settledAmount, movedToMultisig, delegatedSkipped, failed, notReady, looked)
 	}
 	return nil
 }

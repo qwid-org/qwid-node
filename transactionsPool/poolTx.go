@@ -103,8 +103,11 @@ type TransactionPool struct {
 	bannedTransactions map[[common.HashLength]byte]int
 	priorityQueue      PriorityQueue
 	minQueue           minQueue
-	maxTransactions    int
-	typePool           uint8 // 0 - standard Tx, 1 - Escrow/delayed, 2 - MultiSign
+	// Multisig pool only (REV5-11): byKey lists the entries under each
+	// pool key, so an approval reads its group, not the pool.
+	byKey           map[int64][]*Item
+	maxTransactions int
+	typePool        uint8 // 0 - standard Tx, 1 - Escrow/delayed, 2 - MultiSign
 	// pendingBySender is the sum of (fee+amount) of every pooled transaction per
 	// sender. Admission uses it for the CUMULATIVE affordability check: a sender
 	// with 11 QWD must not be able to pool thousands of individually-affordable
@@ -265,6 +268,7 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		bannedTransactions:    make(map[[common.HashLength]byte]int),
 		priorityQueue:         make(PriorityQueue, 0),
 		minQueue:              make(minQueue, 0),
+		byKey:                 map[int64][]*Item{},
 		items:                 map[[common.HashLength]byte]*Item{},
 		pendingBySender:       make(map[[common.AddressLength]byte]int64),
 		revealOf:              make(map[[common.AddressLength]byte]*Item),
@@ -434,6 +438,9 @@ func (tp *TransactionPool) add(tx transactionsDefinition.Transaction, hash2check
 	heap.Push(&tp.priorityQueue, item)
 	heap.Push(&tp.minQueue, item)
 	tp.items[hash] = item
+	if tp.typePool == 2 {
+		tp.byKey[item.priority] = append(tp.byKey[item.priority], item)
+	}
 	if tp.priorityQueue.Len() > tp.maxTransactions {
 		// The queue is a MAX-heap (basePool.Less), so heap.Pop removes the
 		// HIGHEST-priority item — exactly the one PeekTransactions would
@@ -490,6 +497,7 @@ func (tp *TransactionPool) Clear() int {
 	tp.items = map[[common.HashLength]byte]*Item{}
 	tp.priorityQueue = make(PriorityQueue, 0)
 	tp.minQueue = make(minQueue, 0)
+	tp.byKey = map[int64][]*Item{}
 	tp.pendingBySender = make(map[[common.AddressLength]byte]int64)
 	tp.revealOf = make(map[[common.AddressLength]byte]*Item)
 	tp.protectedQ = nil
@@ -515,7 +523,99 @@ func (tp *TransactionPool) removeItemLocked(item *Item) {
 	if item.minIndex >= 0 && item.minIndex < len(tp.minQueue) && tp.minQueue[item.minIndex] == item {
 		heap.Remove(&tp.minQueue, item.minIndex)
 	}
+	if group, ok := tp.byKey[item.priority]; ok && tp.typePool == 2 {
+		for i, it := range group {
+			if it == item {
+				group[i] = group[len(group)-1]
+				group[len(group)-1] = nil
+				group = group[:len(group)-1]
+				break
+			}
+		}
+		if len(group) == 0 {
+			delete(tp.byKey, item.priority)
+		} else {
+			tp.byKey[item.priority] = group
+		}
+	}
 	tp.removeRevealLocked(item)
+}
+
+// CopyMatching walks the first n queue entries by pointer, under the read
+// lock, and copies a transaction only when keep accepts it. keep sees the
+// queued transaction and the priority the pool sorts it by, in queue order,
+// and must not re-enter the pool. What it refuses is not copied.
+func (tp *TransactionPool) CopyMatching(n int, keep func(tx *transactionsDefinition.Transaction, priority int64) bool) []transactionsDefinition.Transaction {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	if n > len(tp.priorityQueue) {
+		n = len(tp.priorityQueue)
+	}
+	var out []transactionsDefinition.Transaction
+	for i := 0; i < n; i++ {
+		item := tp.priorityQueue[i]
+		if !keep(&item.Transaction, item.priority) {
+			continue
+		}
+		tx, ok := tp.transactions[item.value]
+		if !ok {
+			continue
+		}
+		out = append(out, tx)
+	}
+	return out
+}
+
+// PoolMain is a main transaction's hash and sender. An expiry walk copies
+// only this, never the transaction.
+type PoolMain struct {
+	Hash   common.Hash
+	Sender [common.AddressLength]byte
+}
+
+// MainRefs walks the queue by pointer, under the read lock, and copies the
+// hash and sender of each main transaction keep accepts. An approval is not
+// a main transaction. keep must not re-enter the pool.
+func (tp *TransactionPool) MainRefs(keep func(tx *transactionsDefinition.Transaction) bool) []PoolMain {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	accepts := func(tx *transactionsDefinition.Transaction) bool {
+		if tx.TxParam.MultiSignTx != (common.Hash{}) {
+			return false
+		}
+		return keep == nil || keep(tx)
+	}
+	n := 0
+	for _, item := range tp.priorityQueue {
+		if accepts(&item.Transaction) {
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	out := make([]PoolMain, 0, n)
+	for _, item := range tp.priorityQueue {
+		tx := &item.Transaction
+		if !accepts(tx) {
+			continue
+		}
+		out = append(out, PoolMain{Hash: tx.Hash, Sender: tx.TxParam.Sender.ByteValue})
+	}
+	return out
+}
+
+// transactionsInQueueOrder returns the transactions of items whose place in
+// priorityQueue is below n, in that order. The caller holds the lock.
+func (tp *TransactionPool) transactionsInQueueOrder(items []*Item, n int) []transactionsDefinition.Transaction {
+	sort.Slice(items, func(i, j int) bool { return items[i].index < items[j].index })
+	txs := make([]transactionsDefinition.Transaction, 0, len(items))
+	for _, it := range items {
+		if it.index < n {
+			txs = append(txs, tp.transactions[it.value])
+		}
+	}
+	return txs
 }
 
 // dropItemLocked takes a pooled entry out without inclusion and releases its
@@ -557,6 +657,12 @@ func (tp *TransactionPool) PeekTransactions(n int, heightOrHash int64) []transac
 			}
 		}
 		return topTransactions
+	}
+
+	if tp.typePool == 2 {
+		// The entries under the key, as the scan below found them in the
+		// first n places of the queue (REV5-11).
+		return tp.transactionsInQueueOrder(append([]*Item(nil), tp.byKey[heightOrHash]...), n)
 	}
 
 	for i := 0; i < n; i++ {

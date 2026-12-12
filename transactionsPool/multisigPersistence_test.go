@@ -11,7 +11,7 @@ import (
 func allowSyntheticMultiSignSignatures(t *testing.T) {
 	t.Helper()
 	saved := verifyPersistedMultiSign
-	verifyPersistedMultiSign = func(*transactionsDefinition.Transaction) bool { return true }
+	verifyPersistedMultiSign = func(*transactionsDefinition.Transaction) (bool, error) { return true, nil }
 	t.Cleanup(func() { verifyPersistedMultiSign = saved })
 }
 

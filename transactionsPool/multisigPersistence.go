@@ -32,26 +32,13 @@ func MultiSignPoolKeyFor(tx transactionsDefinition.Transaction) common.Hash {
 // multisigs on every restart - and a block carrying a confirmation then failed
 // with "no main transaction in multi signature pool" forever.
 func AddMultiSignTransaction(tx transactionsDefinition.Transaction) bool {
-	ok := PoolTxMultiSign.AddTransaction(tx, MultiSignPoolKeyFor(tx))
-	if ok {
-		journalPendingChange(journalMultiSig, journalAdded, tx)
-		if err := tx.StoreToDBPoolTx(common.MultiSignPoolDBPrefix[:]); err != nil {
-			logger.GetLogger().Println("could not persist multisig transaction", err)
-		}
-	}
-	return ok
+	return addPending(PoolTxMultiSign, tx, MultiSignPoolKeyFor(tx), journalMultiSig, common.MultiSignPoolDBPrefix)
 }
 
 // RemoveMultiSignTransaction removes a transaction from the multisig pool and
 // the database, used on settlement, expiry and owner-authorized cancellation.
 func RemoveMultiSignTransaction(hash []byte) {
-	if tx, ok := PoolTxMultiSign.GetTransactionByHash(hash); ok {
-		journalPendingChange(journalMultiSig, journalRemoved, tx)
-	}
-	PoolTxMultiSign.RemoveTransactionByHash(hash)
-	if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.MultiSignPoolDBPrefix[:], hash); err != nil {
-		logger.GetLogger().Println("could not delete persisted multisig transaction", err)
-	}
+	removePending(PoolTxMultiSign, hash, journalMultiSig, common.MultiSignPoolDBPrefix)
 }
 
 // LoadMultiSignPoolFromDB repopulates the in-memory multisig pool from
@@ -76,7 +63,10 @@ func LoadMultiSignPoolFromDB() error {
 	for i, bt := range values {
 		// Same check as the escrow loader, including the held main transaction
 		// whose Height was reset at inclusion (F3-08).
-		tx, verdict, why := checkPersistedPendingTx(keys[i], bt, len(common.MultiSignPoolDBPrefix), verifyPersistedMultiSign)
+		tx, verdict, why, err := checkPersistedPendingTx(keys[i], bt, len(common.MultiSignPoolDBPrefix), verifyPersistedMultiSign)
+		if err != nil {
+			return fmt.Errorf("reading the persisted multisig pool: %w", err)
+		}
 		switch verdict {
 		case pendingEntryDrop:
 			logger.GetLogger().Println("persisted multisig transaction dropped:", why)

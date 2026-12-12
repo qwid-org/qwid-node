@@ -17,9 +17,12 @@ import (
 // its block was applied, and re-judging it under the node's scheme of the
 // moment made a node that restarted after a scheme change skip settlements
 // every other node performs (audit 2026-11-12 F-POOL-02).
-func onChain(tx *transactionsDefinition.Transaction) bool {
+func onChain(tx *transactionsDefinition.Transaction) (bool, error) {
 	_, included, err := LookupIncludedTxHeight(tx.GetHash().GetBytes())
-	return err == nil && included
+	if err != nil {
+		return false, err
+	}
+	return included, nil
 }
 
 var verifyPersistedEscrow = onChain
@@ -29,26 +32,13 @@ var verifyPersistedEscrow = onChain
 // accepted, so the in-memory pool alone would lose pending escrows on a node
 // restart and fail to settle them (a consensus divergence).
 func AddEscrowTransaction(tx transactionsDefinition.Transaction) bool {
-	ok := PoolTxEscrow.AddTransaction(tx, tx.GetHash())
-	if ok {
-		journalPendingChange(journalEscrow, journalAdded, tx)
-		if err := tx.StoreToDBPoolTx(common.EscrowPoolDBPrefix[:]); err != nil {
-			logger.GetLogger().Println("could not persist escrow transaction", err)
-		}
-	}
-	return ok
+	return addPending(PoolTxEscrow, tx, tx.GetHash(), journalEscrow, common.EscrowPoolDBPrefix)
 }
 
 // RemoveEscrowTransaction removes a transaction from the escrow pool and the
 // database, used on settlement and on owner-authorized cancellation.
 func RemoveEscrowTransaction(hash []byte) {
-	if tx, ok := PoolTxEscrow.GetTransactionByHash(hash); ok {
-		journalPendingChange(journalEscrow, journalRemoved, tx)
-	}
-	PoolTxEscrow.RemoveTransactionByHash(hash)
-	if err := transactionsDefinition.RemoveTransactionFromDBbyHash(common.EscrowPoolDBPrefix[:], hash); err != nil {
-		logger.GetLogger().Println("could not delete persisted escrow transaction", err)
-	}
+	removePending(PoolTxEscrow, hash, journalEscrow, common.EscrowPoolDBPrefix)
 }
 
 // Outcome of checking one persisted pending-pool entry.
@@ -70,37 +60,53 @@ const (
 // body is not the signed one is now checked against the signed original, kept
 // in the confirmed-transaction DB: the two may differ in Height and nothing
 // else, and the original's signature must verify.
-func checkPersistedPendingTx(key, bt []byte, prefixLen int, verify func(*transactionsDefinition.Transaction) bool) (transactionsDefinition.Transaction, int, string) {
+func checkPersistedPendingTx(key, bt []byte, prefixLen int, verify func(*transactionsDefinition.Transaction) (bool, error)) (transactionsDefinition.Transaction, int, string, error) {
 	mt := &transactionsDefinition.Transaction{}
 	tx, rest, err := mt.GetFromBytes(bt)
 	if err != nil {
-		return tx, pendingEntryDrop, fmt.Sprintf("cannot decode: %v", err)
+		return tx, pendingEntryDrop, fmt.Sprintf("cannot decode: %v", err), nil
 	}
 	if len(rest) != 0 {
-		return tx, pendingEntryDrop, "trailing bytes"
+		return tx, pendingEntryDrop, "trailing bytes", nil
 	}
 	if len(key) != prefixLen+common.HashLength || !bytes.Equal(key[prefixLen:], tx.GetHash().GetBytes()) {
-		return tx, pendingEntryDrop, "hash does not match database key"
+		return tx, pendingEntryDrop, "hash does not match database key", nil
 	}
 	if tx.HashMatchesBody() {
-		if !verify(&tx) {
-			return tx, pendingEntryQuarantine, "no block carried it"
+		on, verr := verify(&tx)
+		if verr != nil {
+			return tx, 0, "", verr
 		}
-		return tx, pendingEntryLoad, ""
+		if !on {
+			return tx, pendingEntryQuarantine, "no block carried it", nil
+		}
+		return tx, pendingEntryLoad, "", nil
 	}
-	orig, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], key[prefixLen:])
-	if err != nil {
-		return tx, pendingEntryQuarantine, fmt.Sprintf("signed original not found: %v", err)
+	raw, found, rerr := database.MainDB.GetOptional(append(append([]byte{}, common.TransactionDBPrefix[:]...), key[prefixLen:]...))
+	if rerr != nil {
+		return tx, 0, "", rerr
+	}
+	if !found || len(raw) == 0 {
+		return tx, pendingEntryQuarantine, "signed original not found", nil
+	}
+	ot := &transactionsDefinition.Transaction{}
+	orig, orest, derr := ot.GetFromBytes(raw)
+	if derr != nil || len(orest) != 0 {
+		return tx, pendingEntryQuarantine, fmt.Sprintf("signed original not found: %v", derr), nil
 	}
 	held := tx
 	held.Height = orig.Height
 	if !bytes.Equal(held.GetBytes(), orig.GetBytes()) {
-		return tx, pendingEntryQuarantine, "differs from its signed original in more than its height"
+		return tx, pendingEntryQuarantine, "differs from its signed original in more than its height", nil
 	}
-	if !verify(&orig) {
-		return tx, pendingEntryQuarantine, "no block carried it"
+	on, verr := verify(&orig)
+	if verr != nil {
+		return tx, 0, "", verr
 	}
-	return tx, pendingEntryLoad, ""
+	if !on {
+		return tx, pendingEntryQuarantine, "no block carried it", nil
+	}
+	return tx, pendingEntryLoad, "", nil
 }
 
 // LoadEscrowPoolFromDB repopulates the in-memory escrow pool from persisted
@@ -121,7 +127,10 @@ func LoadEscrowPoolFromDB() error {
 		return fmt.Errorf("escrow persistence key/value count mismatch: %d/%d", len(keys), len(values))
 	}
 	for i, bt := range values {
-		tx, verdict, why := checkPersistedPendingTx(keys[i], bt, len(common.EscrowPoolDBPrefix), verifyPersistedEscrow)
+		tx, verdict, why, err := checkPersistedPendingTx(keys[i], bt, len(common.EscrowPoolDBPrefix), verifyPersistedEscrow)
+		if err != nil {
+			return fmt.Errorf("reading the persisted escrow pool: %w", err)
+		}
 		switch verdict {
 		case pendingEntryDrop:
 			logger.GetLogger().Println("persisted escrow transaction dropped:", why)

@@ -56,7 +56,7 @@ func withInMemoryDB(t *testing.T) func() {
 func allowSyntheticEscrowSignatures(t *testing.T) {
 	t.Helper()
 	saved := verifyPersistedEscrow
-	verifyPersistedEscrow = func(*transactionsDefinition.Transaction) bool { return true }
+	verifyPersistedEscrow = func(*transactionsDefinition.Transaction) (bool, error) { return true, nil }
 	t.Cleanup(func() { verifyPersistedEscrow = saved })
 }
 
@@ -155,7 +155,7 @@ func TestLoadEscrowPoolRejectsInvalidSignature(t *testing.T) {
 	tx := buildEscrowTx(12)
 	assert.NoError(t, tx.StoreToDBPoolTx(common.EscrowPoolDBPrefix[:]))
 	saved := verifyPersistedEscrow
-	verifyPersistedEscrow = func(*transactionsDefinition.Transaction) bool { return false }
+	verifyPersistedEscrow = func(*transactionsDefinition.Transaction) (bool, error) { return false, nil }
 	t.Cleanup(func() { verifyPersistedEscrow = saved })
 
 	assert.NoError(t, LoadEscrowPoolFromDB())

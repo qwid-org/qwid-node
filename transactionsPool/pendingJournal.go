@@ -84,20 +84,92 @@ func EndPendingPoolJournal() {
 	journalMu.Unlock()
 }
 
-func journalPendingChange(pool, kind byte, tx transactionsDefinition.Transaction) {
+// pendingChangeBatchTag is the batch that writes one escrow or multisig pool
+// change: the journal entry, while a block is applied, and the record.
+const pendingChangeBatchTag = "pending-pool-change"
+
+// commitPendingChange writes one pool change in a single batch. put stores
+// the transaction under recordKey; otherwise recordKey is deleted. With no
+// database nothing is written. The caller panics on the error outside the
+// pool lock and journalMu.
+func commitPendingChange(pool, kind byte, tx transactionsDefinition.Transaction, recordKey []byte, put bool) error {
+	if database.MainDB == nil {
+		return nil
+	}
+	b := database.NewBatch()
+	b.SetTag(pendingChangeBatchTag)
 	journalMu.Lock()
-	if journalHeight <= 0 || journalPaused {
-		journalMu.Unlock()
+	var jkey []byte
+	if journalHeight > 0 && !journalPaused {
+		jkey = binary.BigEndian.AppendUint32(pendingJournalPrefix(journalHeight), journalSeq)
+		journalSeq++
+	}
+	journalMu.Unlock()
+	if jkey != nil {
+		b.Put(jkey, append([]byte{pool, kind}, tx.GetBytes()...))
+	}
+	if put {
+		b.Put(recordKey, tx.GetBytes())
+	} else {
+		b.Delete(recordKey)
+	}
+	return database.MainDB.CommitBatch(b)
+}
+
+func poolRecordKey(prefix [2]byte, hash []byte) []byte {
+	key := make([]byte, len(prefix)+len(hash))
+	copy(key, prefix[:])
+	copy(key[len(prefix):], hash)
+	return key
+}
+
+// raisePendingFault panics with a storage fault. Call it with no pool lock
+// and no journal lock held.
+func raisePendingFault(err error) {
+	if err != nil {
+		panic(common.StorageError{Err: err})
+	}
+}
+
+// addPending inserts tx, then commits its record. The pool decides a full
+// pool or a refusal. A failed commit takes back an insertion this call made.
+func addPending(pool *TransactionPool, tx transactionsDefinition.Transaction, poolKey common.Hash, poolByte byte, prefix [2]byte) bool {
+	hash := tx.GetHash().GetBytes()
+	already := pool.HasTransaction(hash)
+	if !pool.AddTransaction(tx, poolKey) {
+		return false
+	}
+	record := poolRecordKey(prefix, hash)
+	if err := commitPendingChange(poolByte, journalAdded, tx, record, true); err != nil {
+		if !already {
+			pool.RemoveTransactionByHash(hash)
+			if database.MainDB != nil {
+				_ = database.MainDB.Delete(record)
+			}
+		}
+		raisePendingFault(err)
+	}
+	return true
+}
+
+// removePending commits the deletion, then drops the entry from memory.
+// A failed commit leaves the entry pooled and its record in place.
+func removePending(pool *TransactionPool, hash []byte, poolByte byte, prefix [2]byte) {
+	tx, ok := pool.GetTransactionByHash(hash)
+	record := poolRecordKey(prefix, hash)
+	if !ok {
+		if database.MainDB != nil {
+			raisePendingFault(database.MainDB.Delete(record))
+		}
 		return
 	}
-	key := binary.BigEndian.AppendUint32(pendingJournalPrefix(journalHeight), journalSeq)
-	journalSeq++
-	height := journalHeight
-	journalMu.Unlock()
-	value := append([]byte{pool, kind}, tx.GetBytes()...)
-	if err := database.MainDB.Put(key, value); err != nil {
-		logger.GetLogger().Printf("WARNING: could not journal a pending-pool change at height %d: %v", height, err)
+	if err := commitPendingChange(poolByte, journalRemoved, tx, record, false); err != nil {
+		if database.MainDB != nil {
+			raisePendingFault(tx.StoreToDBPoolTx(prefix[:]))
+		}
+		raisePendingFault(err)
 	}
+	pool.RemoveTransactionByHash(hash)
 }
 
 // UndoPendingPoolsAbove reverts every journalled pool change of the blocks
