@@ -36,19 +36,39 @@ Under `~/.qwid/website/`:
 | File | What it is |
 |---|---|
 | `users.json` | the account registry (login name, password hash, wallet directory, address, email state, the welcome claim and the account opening it sent) |
+| `users.json.journal` | the registry changes not yet written into `users.json`: each change is appended here and synced before the site acts on it; `users.json` is rewritten whole, and this file removed, at start, at a clean stop and whenever the journal grows to the size of `users.json` (at least 1 MiB). Absent after a clean stop. It belongs to the `users.json` beside it |
 | `users/<address>#g<unix>/wallet0.json` | one user's wallet file, encrypted with the user's password |
 | `email_verifications.json` | pending confirmation and release links (SHA-256 of each token) |
 | `faucet.json` | the lifetime welcome budget spent so far; at start it is set from the welcome claims in `users.json` (a `WARNING:` names any difference), so restore the two together |
 | `device_key` | the trusted-device key (below) |
 
-Back up the whole directory. The wallet files are encrypted with their users' passwords; the server
-cannot open them and holds no recovery phrase for them.
+Back up the whole directory, with the website stopped: a copy taken while it runs can pair `users.json`
+with a journal that does not belong to it, and a start on such a pair is refused (below). After a clean
+stop the directory holds no `users.json.journal`. To restore, stop the website, put the backup in place
+and delete a `users.json.journal` the backup does not hold - the only time that file may be deleted; a
+journal left beside a restored `users.json` either replays changes into it or refuses the start. The
+wallet files are encrypted with their users' passwords; the server cannot open them and holds no
+recovery phrase for them.
 
-Each of these files is written to a temporary file, synced and renamed into place. When the directory
-cannot be synced after the rename (a failing disk, a filesystem that refuses a directory sync), the log
-shows `WARNING: written, but not yet durable: <file>: <error> - kept; a power cut before the next save
-may lose it`. The new content is in place and the site goes on, except for the three acts it records
-before doing them, which it withholds:
+Run one website per directory: the site takes no lock on it, and two processes appending to one
+journal damage it (the next start refuses it).
+
+Editing `users.json` by hand (`kyc_approved`, `sale_voucher_usd`): stop the website and check that
+`users.json.journal` is absent. If it is there (a kill, a crash, or a stop that logged `WARNING:
+users.json: folding its journal failed`), start the website and stop it once first, then edit. A start
+after an edit while the journal held changes is refused with `users.json changed while its journal holds
+N changes not in it - restore the pair, start and stop once, then edit`: put back the `users.json` the
+journal belongs to (undo the edit byte for byte, or restore the backup pair), start and stop once, then
+make the edit again. A damaged record in the middle of the journal refuses the start too (`journal
+.../users.json.journal: the record at offset N is damaged - restore users.json and its journal together
+from a backup`); a record a stop cut short at its end is dropped with a `WARNING:` naming its size.
+
+Registry changes are appended to `users.json.journal` and synced; `users.json` itself (when the journal
+is folded into it) and the other files are written to a temporary file, synced and renamed into place.
+When the directory cannot be synced after creating the journal or after a rename (a failing disk, a
+filesystem that refuses a directory sync), the log shows `WARNING: written, but not yet durable: <file>:
+<error> - kept; a power cut before the next save may lose it`. The new content is in place and the site
+goes on, except for the three acts it records before doing them, which it withholds:
 
 - a KYC voucher is not signed ("Voucher signing is unavailable"), and its amount stays charged to the
   user's budget;

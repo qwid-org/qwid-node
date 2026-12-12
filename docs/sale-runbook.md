@@ -208,7 +208,26 @@ than risk paying a buyer twice. Fix the disk and restart. Every other error
 (RPC down, a call refused) is logged and retried at the next poll.
 
 **The store is the only record of which deliveries were signed. Back it up,
-and never delete it.** Moving the bot means moving the store file with it.
+and never delete it.** The store is two files: `<store>` and
+`<store>.journal`, the changes not yet written into `<store>`. Each change
+is appended to the journal and synced before the bot acts on it (signs,
+broadcasts, accepts); `<store>` is rewritten whole, and the journal removed,
+when the bot or a store command starts, when it stops cleanly and whenever
+the journal grows to the size of `<store>` (at least 1 MiB). A stop that
+could not do so logs `WARNING: store <store>: folding its journal failed`.
+Copy, move and back up the store only with the bot stopped and no store
+command running (they hold the store lock, `<store>.lock`, which covers the
+journal too), and always both files: after a clean stop there is no
+journal. Moving the bot means moving the store with it. A start on a
+`<store>` whose journal holds changes it lacks - a hand edit, or a copy taken
+while the bot ran - is refused (`<store> changed while its journal holds N
+changes not in it - restore the pair, start and stop once, then edit`), and
+so is a journal damaged in the middle (`journal <store>.journal: the record
+at offset N is damaged - ...`); a record a kill cut short at its end is
+dropped with a `WARNING:`. Before editing `<store>` by hand, stop the bot
+and check that `<store>.journal` is absent; if it is there, start and stop
+the bot once (its start folds the journal before its first pass), then
+edit.
 An empty or older store does not make the bot pay twice for a purchase it
 finds `Accepted` on the contract without its own `accept-sent` record: it
 parks it as `foreign` and alerts. A restored backup's own `accept-sent` and
@@ -240,7 +259,11 @@ Restoring a backup (or starting with an empty store) **parks every purchase
 accepted after the backup**: the bot cannot tell whether the lost store
 already signed a delivery for it.
 
-1. With the bot stopped, put the backup in place and run
+1. With the bot stopped, put the backup in place - `<store>` and, if the
+   backup holds one, `<store>.journal`; delete a `<store>.journal` the
+   backup does not hold (the only time it may be deleted: left beside a
+   restored `<store>`, it would replay the lost store's changes into it or
+   refuse the start) - and run
    `go run ./cmd/saleBot park-restored -store <store>`. **Never skip this
    step**, even if the guard raises no alert. It moves every
    `accept-sent` and `accepted` record of the backup to `foreign` and prints
