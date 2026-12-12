@@ -241,3 +241,17 @@ func TestMalformedPendingJournalEntryAboveTargetStops(t *testing.T) {
 		check(t, key)
 	})
 }
+
+// A target below -1 must still reach every height: the seek key is a uint64
+// and must not wrap past the whole journal.
+func TestPendingJournalUndoBelowZeroReachesEveryHeight(t *testing.T) {
+	logger.InitLogger()
+	defer withInMemoryDB(t)()
+	key := append(pendingJournalPrefix(1), []byte{9}...)
+	if err := database.MainDB.Put(key, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := UndoPendingPoolsAbove(-5); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%x", key)) {
+		t.Fatalf("undo above -5: error %v, want the key %x at height 1", err, key)
+	}
+}
