@@ -47,7 +47,7 @@ func TestGenesisLocksPerPositionBounded(t *testing.T) {
 	}
 }
 
-// The fixture of the next genesis and the shipped config load under the cap,
+// The genesis test fixture and the shipped config load under the cap,
 // unedited.
 func TestGenesisConfigsWithinLockCap(t *testing.T) {
 	for _, path := range []string{fixture3E, "config/genesis.json"} {

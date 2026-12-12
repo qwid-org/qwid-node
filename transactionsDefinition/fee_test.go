@@ -9,11 +9,11 @@ import (
 // operands instead of silently wrapping to a negative fee.
 func TestCalcFee(t *testing.T) {
 	cases := []struct {
-		name     string
-		price    int64
-		usage    int64
-		wantFee  int64
-		wantErr  bool
+		name    string
+		price   int64
+		usage   int64
+		wantFee int64
+		wantErr bool
 	}{
 		{"normal", 100, 2100, 210000, false},
 		{"zero price", 0, 2100, 0, false},
