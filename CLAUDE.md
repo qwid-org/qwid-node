@@ -1235,7 +1235,7 @@ NODE_IP_SELF_NONCE=<ip>      # IP the node uses to connect to ITSELF on the self
 
 Service/web env vars (read by `cmd/website` / `cmd/explorer` handlers, not from `.env`):
 ```
-BIND_ADDRESS=127.0.0.1               # HTTP listener bind host. cmd/website: default 127.0.0.1 (LEDGER-24) - run it behind a TLS reverse proxy; serving the network directly needs BIND_ADDRESS=0.0.0.0 (and WEBSITE_PUBLIC_URL, else start-up warns). cmd/explorer: default all interfaces (WH-M6/M12).
+BIND_ADDRESS=127.0.0.1               # HTTP listener bind host. cmd/website: default 127.0.0.1 (LEDGER-24) - run it behind a TLS reverse proxy; serving the network directly needs BIND_ADDRESS=0.0.0.0 (and WEBSITE_PUBLIC_URL, else start-up warns). cmd/explorer: default 127.0.0.1 too (OPS-11), its start-up banner naming the address; a host that serves the explorer directly (a forwarded public port, a published container port) must set BIND_ADDRESS=0.0.0.0.
 TRUST_PROXY=true                     # Trust X-Forwarded-For (and, in cmd/website without WEBSITE_PUBLIC_URL, X-Forwarded-Proto for the CSRF origin) only when behind a trusted proxy (else clients spoof IPs past rate limits).
 CORS_ALLOWED_ORIGINS=<origins>       # Comma-separated allowlist; only these origins are reflected. Default: none. Also governs the explorer's /api/contact (WEB-08): only a listed origin gets Access-Control-Allow-Origin there (list the landing page), the read API stays `*`. The contact form takes 5 mails per 10 min per IPv4 address or IPv6 /64, 20 per /48, 60 an hour site-wide; its table fails closed.
 COOKIE_INSECURE=true                 # Local HTTP dev only; unset in prod so the session cookie is Secure.

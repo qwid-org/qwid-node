@@ -19,6 +19,12 @@ Reference measurements from the public testnet reset on 2026-11-27:
 | Disk | 100 GB SSD | 250 GB+ NVMe SSD |
 | Network | public IPv4, 10 Mbit/s | public IPv4, 100 Mbit/s |
 
+- **Worst-case blocks:** the table reflects the testnet's ordinary load. How
+  long a machine takes for a block filled with the most expensive EVM work is
+  measured, not read off this table: [docs/node-requirements.md](docs/node-requirements.md)
+  gives the measurements, the open owner decision on the criterion and a
+  proposed minimum (proposed; the owner decides), and
+  `scripts/check-node-machine.sh` checks a candidate machine.
 - **Disk growth:** the database reached about 27 GB in the first three days
   of this testnet (stress tests included). Plan for several GB a day and watch
   `~/.qwid/db`. Logs take at most 256 MiB in `~/.qwid/logs` (16 parts of
@@ -417,7 +423,7 @@ When running `cmd/website` on a public host, terminate TLS at a reverse proxy an
     COOKIE_INSECURE=true                    # ONLY for local HTTP development. Leave unset in production so the session cookie is marked Secure.
     SMTP_USER=... SMTP_PASS=...             # optional, for email features.
 
-The read-only `cmd/explorer` also honours `BIND_ADDRESS` (defaults to all interfaces); restrict it the same way behind a proxy.
+The read-only `cmd/explorer` also honours `BIND_ADDRESS` and, like the website, listens on 127.0.0.1 by default (OPS-11): behind a reverse proxy on the same host nothing needs setting. The host that serves the explorer directly must set `BIND_ADDRESS=0.0.0.0` before running this build - a public port forwarded straight to it, or a container that publishes its port - otherwise the explorer is unreachable. Its start-up banner names the address it listens on.
 
 Wallet backup & recovery
 
@@ -612,6 +618,14 @@ static solc release and the `paris` EVM target, exactly as the web UI does:
   the iteration count - msb of the exponent's first 32 bytes, plus 16 x
   (exponent length - 32) when the exponent is longer than 32 bytes, at least
   1; no divisor. Operands longer than 1,024 bytes fail.
+- **Unused gas is not refunded** (owner decision, 2026-12-12). A transaction
+  pays its gas price on all the gas it declares, whatever the EVM uses - a
+  failed execution included; Ethereum refunds the unused part. Wallets
+  declare ten times the EVM part of a contract call's or deployment's floor
+  (capped at 13,700,000), so such a transaction pays for about ten times the
+  EVM gas of its floor even when it executes less. Tooling that declares
+  less must declare what the call needs: the EVM runs on exactly the
+  declared gas, and a run that exceeds it fails with its fee paid.
 
 ## Tests and CI
 
