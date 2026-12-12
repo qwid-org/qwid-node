@@ -646,11 +646,17 @@ func OnMessage(addr [4]byte, m []byte) {
 			noteDroppedSend()
 			return
 		}
+		// Bounded per source IP over time too (R2-NETWORK-05).
+		src := verifyBudgetSource(addr)
+		if !answerAllowed(src) {
+			return
+		}
 		budget := newAnswerBudget()
 		txs := []transactionsDefinition.Transaction{}
 		for _, v := range request {
 			txs = append(txs, budget.collect(v, loadStBody)...)
 		}
+		chargeAnswer(src, budget.used())
 		if budget.missing > 0 {
 			logger.GetLogger().Printf("st: %d unavailable transaction bodies", budget.missing)
 		}
@@ -678,8 +684,14 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		// De-duplicated and cut at one message's byte budget per request,
 		// as st (audit 2026-12-05 NETWORK-02); the requester re-asks for the
-		// hashes still missing after its retry interval.
+		// hashes still missing after its retry interval. Bounded per source
+		// IP over time as st (R2-NETWORK-05).
+		src := verifyBudgetSource(addr)
+		if !answerAllowed(src) {
+			return
+		}
 		budget := newAnswerBudget()
+		defer func() { chargeAnswer(src, budget.used()) }()
 		for topic, v := range txn {
 			txs := budget.collect(v, loadBtBody)
 			if len(txs) == 0 {
@@ -1342,6 +1354,9 @@ type answerBudget struct {
 func newAnswerBudget() *answerBudget {
 	return &answerBudget{seen: map[string]struct{}{}, left: common.MaxTxMessageBytes}
 }
+
+// used is the bytes collected so far, counted as collect counts them.
+func (b *answerBudget) used() int { return common.MaxTxMessageBytes - b.left }
 
 // collect loads the requested hashes in order, one body at a time, skipping
 // repeats and what load does not find, until the budget is spent.

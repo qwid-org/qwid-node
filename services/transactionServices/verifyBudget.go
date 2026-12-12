@@ -10,6 +10,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/tcpip"
+	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
 // Cheap-work limits of the transaction topic (AUD5-3A-10, design section 8).
@@ -84,7 +85,7 @@ func takeVerifySlot(src [4]byte, configured bool, now time.Time) bool {
 	w, ok := verifyBudgets[src]
 	if !ok {
 		if len(verifyBudgets) >= maxVerifyBudgetSources {
-			makeRoomForVerifyWindowLocked(now)
+			makeRoomForWindowLocked(verifyBudgets, now, common.GossipVerifyWindow)
 		}
 		w = &verifyWindow{start: now}
 		verifyBudgets[src] = w
@@ -109,23 +110,24 @@ func takeVerifySlot(src [4]byte, configured bool, now time.Time) bool {
 	return true
 }
 
-// makeRoomForVerifyWindowLocked drops every expired window, or else the
-// oldest one. The caller holds verifyBudgetMutex.
-func makeRoomForVerifyWindowLocked(now time.Time) {
+// makeRoomForWindowLocked drops every window of table that period has
+// expired, or else the oldest one. The caller holds the table's mutex.
+func makeRoomForWindowLocked(table map[[4]byte]*verifyWindow, now time.Time, period time.Duration) {
 	var oldest [4]byte
 	var oldestStart time.Time
-	found := false
-	for src, w := range verifyBudgets {
-		if now.Sub(w.start) >= common.GossipVerifyWindow {
-			delete(verifyBudgets, src)
+	found, expired := false, false
+	for src, w := range table {
+		if now.Sub(w.start) >= period {
+			delete(table, src)
+			expired = true
 			continue
 		}
 		if !found || w.start.Before(oldestStart) {
 			oldest, oldestStart, found = src, w.start, true
 		}
 	}
-	if len(verifyBudgets) >= maxVerifyBudgetSources && found {
-		delete(verifyBudgets, oldest)
+	if !expired && found {
+		delete(table, oldest)
 	}
 }
 
@@ -175,6 +177,79 @@ func noteVerifyBudgetDrop(n int) {
 	}
 	logger.GetLogger().Printf("gossip verification budget: %d transaction(s) dropped unverified since the last report (a source spent its %d verifications in %s, or the node its %d, %d of them kept for configured peers; nobody charged)",
 		verifyBudgetDropped.Swap(0), common.GossipVerifyBudget, common.GossipVerifyWindow, gossipVerifyCeiling, configuredVerifyReserve)
+}
+
+// R2-NETWORK-05: one st or bt answer is bounded (answerBudget), but a
+// requester that reads fast enough to keep its send queue uncongested was
+// answered every request the sync class's message rate let through - 100
+// answers of MaxTxMessageBytes per 10 s, 7.2 GB a minute per source IP. Each
+// source IP (verifyBudgetSource: every node id behind it; WHITELIST_IP and
+// configured peers too) is now answered at most answerAllowance() bytes of
+// bodies per answerAllowanceWindow, st and bt together: two batches' bodies
+// (2 x transactionsPool.RunPayerBytes, 1.49 GB at the default schemes) a
+// minute. An honest batch is at most one, which its requester asks for in
+// 42 s at the pace of its body requests (500 hashes per 200 ms). The window
+// is fixed, so up to twice the allowance across its edge; the allowance is
+// checked before an answer is built and charged with what was built, so one
+// answer (at most MaxTxMessageBytes, or one larger body) may cross it. Past
+// it a request is skipped, nobody charged, logged once a minute; the
+// requester asks again (bt: its missing-tx retry; st: a later sighting of the
+// block, or sync).
+const (
+	answerAllowanceWindow     = time.Minute
+	maxAnswerAllowanceSources = 4096
+)
+
+var (
+	answerAllowance = func() int { return 2 * transactionsPool.RunPayerBytes() }
+
+	answerAllowanceMutex sync.Mutex
+	answerAllowances     = map[[4]byte]*verifyWindow{} // used: bytes answered
+	// answerAllowanceNow is the allowance's clock; a variable for tests.
+	answerAllowanceNow = time.Now
+
+	answerAllowanceSkipped atomic.Int64
+	answerAllowanceLastLog atomic.Int64 // unix nanoseconds
+)
+
+// answerAllowed reports whether src has allowance left in its window; a
+// request it refuses is counted and logged at most once a minute.
+func answerAllowed(src [4]byte) bool {
+	now := answerAllowanceNow()
+	answerAllowanceMutex.Lock()
+	w, ok := answerAllowances[src]
+	left := !ok || now.Sub(w.start) >= answerAllowanceWindow || w.used < answerAllowance()
+	answerAllowanceMutex.Unlock()
+	if left {
+		return true
+	}
+	answerAllowanceSkipped.Add(1)
+	last := answerAllowanceLastLog.Load()
+	if now.UnixNano()-last >= int64(time.Minute) && answerAllowanceLastLog.CompareAndSwap(last, now.UnixNano()) {
+		logger.GetLogger().Printf("st/bt answer allowance: %d request(s) skipped since the last report (a source was answered %d bytes in %s; nobody charged)",
+			answerAllowanceSkipped.Swap(0), answerAllowance(), answerAllowanceWindow)
+	}
+	return false
+}
+
+// chargeAnswer counts n bytes answered to src. The table holds at most
+// maxAnswerAllowanceSources windows: a new source finding it full drops the
+// expired windows first, then the oldest one.
+func chargeAnswer(src [4]byte, n int) {
+	now := answerAllowanceNow()
+	answerAllowanceMutex.Lock()
+	defer answerAllowanceMutex.Unlock()
+	w, ok := answerAllowances[src]
+	if !ok {
+		if len(answerAllowances) >= maxAnswerAllowanceSources {
+			makeRoomForWindowLocked(answerAllowances, now, answerAllowanceWindow)
+		}
+		w = &verifyWindow{start: now}
+		answerAllowances[src] = w
+	} else if now.Sub(w.start) >= answerAllowanceWindow {
+		w.start, w.used = now, 0
+	}
+	w.used += n
 }
 
 // capBodyRequest keeps the first common.MaxHashesPerBodyRequest hashes of an
