@@ -599,6 +599,12 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleVOID(byt, reply)
 	case "CRED":
 		handleCRED(byt, reply)
+	case "TIPS":
+		// The sequence is read before the height. A rewind that finishes
+		// between the two reads publishes the lower height with the sequence
+		// from before it finished; the caller's second read sees the new one.
+		seq := common.RewindSequence()
+		*reply = common.TipReply(seq, common.GetHeight())
 	case "VALS":
 		handleVALS(byt, reply)
 	default:
@@ -1420,10 +1426,6 @@ func handleSTAT(byt []byte, reply *[]byte) {
 		return *sm.Stats
 	}()
 	replyStats.TransactionsPending = transactionsPool.PoolsTx.NumberOfTransactions()
-	// The sequence is read before the height. A rewind that finishes between
-	// the two reads publishes the lower height with the sequence from before
-	// it finished; the caller's second read sees the new sequence.
-	replyStats.Rewinds = common.RewindSequence()
 	replyStats.Height = common.GetHeight()
 	replyStats.HeightMax = common.GetHeightMax()
 	replyStats.Syncing = common.IsSyncing.Load()

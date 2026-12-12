@@ -311,13 +311,11 @@ func (f *fakeCall) call(msg []byte) []byte {
 }
 
 func TestRPCClientReads(t *testing.T) {
-	st, _ := common.Marshal(struct {
-		Height int64 `json:"height"`
-	}{77}, common.StatDBPrefix)
+	st := common.TipReply(4, 77)
 	acc := account.Account{Address: [20]byte{1, 2}, Balance: 5000}
 	tok := bytes.Repeat([]byte{0x77}, 20)
 	f := &fakeCall{replies: map[string][]byte{
-		"STAT": st,
+		"TIPS": st,
 		"DETS": append([]byte("AC"), acc.ReplyBytes()...),
 		"LTKN": []byte(`{"` + strings.Repeat("77", 20) + `":{"name":"T"}}`),
 		"PEND": []byte(`[{"hash":"` + strings.Repeat("ab", 32) + `","sender":"` + strings.Repeat("01", 20) +
@@ -328,6 +326,9 @@ func TestRPCClientReads(t *testing.T) {
 
 	if h, err := c.Height(); err != nil || h != 77 {
 		t.Errorf("Height = %d %v", h, err)
+	}
+	if h, seq, err := c.Tip(); err != nil || h != 77 || seq != 4 {
+		t.Errorf("Tip = %d %d %v", h, seq, err)
 	}
 	if b, err := c.Balance(addr(t, acc.Address[:])); err != nil || b != 5000 {
 		t.Errorf("Balance = %d %v", b, err)
@@ -362,7 +363,7 @@ func TestRPCClientReads(t *testing.T) {
 		t.Errorf("empty IsToken = %v %v", is, err)
 	}
 	// Errors are errors, never "no tokens" or "nothing pending".
-	for _, op := range []string{"LTKN", "PEND", "STAT", "DETS"} {
+	for _, op := range []string{"LTKN", "PEND", "TIPS", "DETS"} {
 		f.replies[op] = []byte("Timeout")
 	}
 	if _, err := c.IsToken(addr(t, tok)); err == nil {
@@ -753,6 +754,28 @@ func TestParseVOID(t *testing.T) {
 	for _, r := range [][]byte{[]byte("Invalid operation"), []byte("VOID: needs a 32-byte transaction hash"), []byte("VOID: cannot read the void record: x"), []byte("Timeout"), nil, rec[:10], append([]byte("CX"), make([]byte, 9)...)} {
 		if _, _, err := ParseVOID(r); err == nil {
 			t.Fatalf("%q read as an answer", r)
+		}
+	}
+}
+
+// Beside a node without TIPS - it answers "Invalid operation", or only STAT
+// carries the height - the height and the rewind sequence are errors, never a
+// height paired with sequence 0. So is a rewind under way.
+func TestRPCClientTipNeedsTIPS(t *testing.T) {
+	stat, _ := common.Marshal(struct {
+		Height int64 `json:"height"`
+	}{77}, common.StatDBPrefix)
+	for name, reply := range map[string][]byte{
+		"older node": []byte("Invalid operation"),
+		"rewinding":  common.TipReply(5, 77),
+	} {
+		f := &fakeCall{replies: map[string][]byte{"STAT": stat, "TIPS": reply}}
+		c := &RPCClient{call: f.call, guard: func() error { return nil }}
+		if h, seq, err := c.Tip(); err == nil {
+			t.Errorf("%s: Tip = %d %d, want an error", name, h, seq)
+		}
+		if h, err := c.Height(); err == nil {
+			t.Errorf("%s: Height = %d, want an error", name, h)
 		}
 	}
 }

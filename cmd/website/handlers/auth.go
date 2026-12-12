@@ -656,25 +656,29 @@ func buildWelcomeTransaction(recipient common.Address) (transactionsDefinition.T
 	return tx, nil
 }
 
-// nodeStat reads the node's height and rewind sequence with one STAT.
-// This does not use the shared account-view cache: a cached reply would pair
-// a height from before a rewind with a status read after it.
-func nodeStat() (int64, uint64, error) {
+// nodeHeight reads the node's current height with STAT.
+func nodeHeight() (int64, error) {
 	reply := clientrpc.Call(SignMessage([]byte("STAT")))
 	if bytes.Equal(reply, []byte("Timeout")) {
-		return 0, 0, errors.New("timeout getting stats")
+		return 0, errors.New("timeout getting stats")
 	}
 	var st statistics.Stats // only the node's reply is read
 	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
-		return 0, 0, fmt.Errorf("failed to unmarshal stats: %w", err)
+		return 0, fmt.Errorf("failed to unmarshal stats: %w", err)
 	}
-	return st.Height, st.Rewinds, nil
+	return st.Height, nil
 }
 
-// nodeHeight reads the node's current height with STAT.
-func nodeHeight() (int64, error) {
-	height, _, err := nodeStat()
-	return height, err
+// nodeTip reads the node's height and rewind sequence with TIPS. A node
+// without TIPS, or one rewinding, is an error: the caller keeps the claim or
+// the opening record. Never the shared account-view cache: a cached reply
+// would pair a height from before a rewind with a status read after it.
+func nodeTip() (int64, uint64, error) {
+	reply := clientrpc.Call(SignMessage([]byte("TIPS")))
+	if bytes.Equal(reply, []byte("Timeout")) {
+		return 0, 0, errors.New("timeout reading the node's tip")
+	}
+	return common.ParseTipReply(reply)
 }
 
 // lookupWelcomeTx: DETS on the hash answers "TX" + location + bytes for a
@@ -699,9 +703,9 @@ func lookupWelcomeTx(h common.Hash) (string, int64, error) {
 
 func readWelcomeTx(h common.Hash) (string, int64, error) {
 	// Height and rewind sequence first, then status, then the sequence again.
-	// A changed or odd sequence, or a height that fell, is indeterminate.
-	// The caller keeps the claim or the opening record.
-	height, seq, err := nodeStat()
+	// A changed or odd sequence, or a node that does not report it, is
+	// indeterminate. The caller keeps the claim or the opening record.
+	height, seq, err := nodeTip()
 	if err != nil {
 		return "", 0, err
 	}
@@ -713,12 +717,12 @@ func readWelcomeTx(h common.Hash) (string, int64, error) {
 	if len(reply) > 3 && len(reply) >= 3+int(reply[2]) {
 		loc = string(reply[3 : 3+int(reply[2])])
 	}
-	height2, seq2, err := nodeStat()
+	height2, seq2, err := nodeTip()
 	if err != nil {
 		return "", 0, err
 	}
-	if seq%2 == 1 || seq != seq2 || height2 < height {
-		return "", 0, errors.New("the node's height changed while the transaction was checked")
+	if seq != seq2 || height2 < height {
+		return "", 0, errors.New("the node rewound while the transaction was checked")
 	}
 	return loc, height, nil
 }

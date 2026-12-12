@@ -108,6 +108,8 @@ func startKeyNode(t *testing.T, puba string) *keyNode {
 					n.mu.Unlock()
 				case "STAT":
 					reply = statBytes
+				case "TIPS":
+					reply = common.TipReply(2, st.Height)
 				case "ACCS", "VALS":
 					n.mu.Lock()
 					if r := map[string][]byte{"ACCS": n.accs, "VALS": n.vals}[op]; r != nil {

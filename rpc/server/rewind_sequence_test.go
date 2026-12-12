@@ -1,7 +1,6 @@
 package serverrpc
 
 import (
-	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -11,13 +10,12 @@ import (
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/services"
-	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/stretchr/testify/require"
 )
 
 // A rewind whose target has no usable persist point lands lower. While the
 // blocks above that target are already gone and the old height is still
-// published, the rewind sequence is odd and STAT reports it. Afterwards the
+// published, the rewind sequence is odd and TIPS reports it. Afterwards the
 // sequence is even and two higher.
 func TestRewindSequenceWhileTargetLandsLower(t *testing.T) {
 	logger.InitLogger()
@@ -43,7 +41,6 @@ func TestRewindSequenceWhileTargetLandsLower(t *testing.T) {
 		storeGapBlock(t, h) // stored, but not a persist point
 	}
 	common.SetHeight(42)
-	statistics.InitStatsManager()
 
 	before := common.RewindSequence()
 	require.Equal(t, uint64(0), before%2, "sequence %d is odd before the rewind", before)
@@ -58,18 +55,10 @@ func TestRewindSequenceWhileTargetLandsLower(t *testing.T) {
 		require.Equal(t, uint64(1), seq%2)
 
 		var reply []byte
-		handleSTAT(nil, &reply)
-		require.Greater(t, len(reply), 2)
-		var fields map[string]json.RawMessage
-		require.NoError(t, json.Unmarshal(reply[2:], &fields))
-		raw, ok := fields["rewinds"]
-		require.True(t, ok, "STAT reply has no rewinds field: %s", reply[2:])
-		var got uint64
-		require.NoError(t, json.Unmarshal(raw, &got))
-		require.Equal(t, seq, got)
-		var height int64
-		require.NoError(t, json.Unmarshal(fields["height"], &height))
-		require.Equal(t, int64(42), height)
+		dispatch("TIPS", nil, &reply)
+		require.Equal(t, common.TipReply(seq, 42), reply, "TIPS while the old height is published")
+		_, _, err = common.ParseTipReply(reply)
+		require.Error(t, err, "a client read a rewind under way as a settled view")
 	})
 
 	require.True(t, services.ResetAccountsAndBlocksSync(20), "rewind refused")
@@ -77,6 +66,12 @@ func TestRewindSequenceWhileTargetLandsLower(t *testing.T) {
 	after := common.RewindSequence()
 	require.Equal(t, before+2, after)
 	require.Equal(t, uint64(0), after%2)
+	var reply []byte
+	dispatch("TIPS", nil, &reply)
+	height, seq, err := common.ParseTipReply(reply)
+	require.NoError(t, err)
+	require.Equal(t, int64(10), height)
+	require.Equal(t, after, seq)
 }
 
 func storeGapBlock(t *testing.T, h int64) {

@@ -27,17 +27,12 @@ func TestWelcomeNotSentReleasesClaim(t *testing.T) {
 	}
 }
 
-// welcomeNode answers DETS for an unknown transaction and a STAT height far
+// welcomeNode answers DETS for an unknown transaction and a TIPS height far
 // past every window - what another network's node would say about our
 // welcome transaction - and counts the requests.
 func welcomeNode(t *testing.T, height int64) func() []string {
 	t.Helper()
-	st, err := common.Marshal(struct {
-		Height int64 `json:"height"`
-	}{height}, common.StatDBPrefix)
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := common.TipReply(2, height)
 	var mu sync.Mutex
 	var ops []string
 	stop := make(chan struct{})
@@ -56,7 +51,7 @@ func welcomeNode(t *testing.T, height int64) func() []string {
 				switch op {
 				case "DETS":
 					clientrpc.OutRPC <- []byte("TX")
-				case "STAT":
+				case "TIPS":
 					clientrpc.OutRPC <- st
 				default:
 					clientrpc.OutRPC <- []byte("Timeout")
@@ -70,7 +65,7 @@ func welcomeNode(t *testing.T, height int64) func() []string {
 	return func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), ops...) }
 }
 
-// No claim is released from DETS/STAT answers while the ChainTag guard
+// No claim is released from DETS/TIPS answers while the ChainTag guard
 // refuses - before the reads, or after them (a reconnection during the reads
 // may have reached a node of another network).
 func TestWelcomeReconcileRefusedOffNetwork(t *testing.T) {

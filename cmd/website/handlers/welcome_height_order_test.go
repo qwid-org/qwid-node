@@ -25,7 +25,7 @@ func TestLookupWelcomeReadsHeightBeforeStatus(t *testing.T) {
 	got := ops()
 	statAt, detsAt := -1, -1
 	for i, op := range got {
-		if op == "STAT" && statAt < 0 {
+		if op == "TIPS" && statAt < 0 {
 			statAt = i
 		}
 		if op == "DETS" && detsAt < 0 {
@@ -33,20 +33,14 @@ func TestLookupWelcomeReadsHeightBeforeStatus(t *testing.T) {
 		}
 	}
 	if statAt < 0 || detsAt < 0 || statAt > detsAt {
-		t.Fatalf("calls %v: STAT (height) must be read before DETS (status)", got)
+		t.Fatalf("calls %v: TIPS (height) must be read before DETS (status)", got)
 	}
 }
 
-// statReply is a STAT payload whose height field is height.
+// statReply is a TIPS payload at height, no rewind under way.
 func statReply(t *testing.T, height int64) []byte {
 	t.Helper()
-	st, err := common.Marshal(struct {
-		Height int64 `json:"height"`
-	}{height}, common.StatDBPrefix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return st
+	return common.TipReply(2, height)
 }
 
 // detsStatus is a DETS payload. An empty location is the bare "TX" of a
@@ -85,7 +79,7 @@ func changingWelcomeNode(t *testing.T, low, high int64) func() []string {
 				n++
 				mu.Unlock()
 				switch op {
-				case "STAT":
+				case "TIPS":
 					if first {
 						clientrpc.OutRPC <- lowStat
 					} else {
