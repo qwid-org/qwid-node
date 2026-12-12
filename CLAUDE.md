@@ -1293,7 +1293,7 @@ Genesis config: `~/.qwid/genesis/config/genesis.json`. The repository ships one 
 - Minimum staking for node: 100,000,000,000,000 (1,000,000 QWD with 8 decimals)
 - Minimum staking for user: 100,000,000,000 (1,000 QWD with 8 decimals)
 - Oracles update interval: every 6 blocks (~1 minute)
-- Voting window: every 60 blocks (~10 minutes)
+- Scheme votes: every block counts the votes in the validator nonces it embeds, against the parent's eligible stake (`blocks/encryptionVote.go`; a third pauses the live primary, two thirds for any other change); `voting_height_distance` (60 blocks, ~10 minutes, `common.VotingHeightDistance`) only bounds how long a node keeps a received vote live in its local vote memory (`voting/`), which consensus does not read
 - Max transaction delay (escrow): 60,480 blocks (~1 week)
 - Operator change delay: 8,640 blocks (~1 day, `OperatorChangeDelayBlocks`)
 - Policy and recovery-commitment maturity: 60,480 blocks (~1 week, `RecoveryCommitMaturityBlocks`)
