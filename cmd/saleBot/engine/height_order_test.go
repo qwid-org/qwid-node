@@ -20,6 +20,11 @@ func (q *callQwid) Height() (int64, error) {
 	return q.fakeQwid.Height()
 }
 
+func (q *callQwid) Tip() (int64, uint64, error) {
+	q.ops = append(q.ops, "height")
+	return q.fakeQwid.Tip()
+}
+
 func (q *callQwid) Location(h [32]byte) (qwid.Location, error) {
 	q.ops = append(q.ops, "location")
 	return q.fakeQwid.Location(h)

@@ -1420,6 +1420,10 @@ func handleSTAT(byt []byte, reply *[]byte) {
 		return *sm.Stats
 	}()
 	replyStats.TransactionsPending = transactionsPool.PoolsTx.NumberOfTransactions()
+	// The sequence is read before the height. A rewind that finishes between
+	// the two reads publishes the lower height with the sequence from before
+	// it finished; the caller's second read sees the new sequence.
+	replyStats.Rewinds = common.RewindSequence()
 	replyStats.Height = common.GetHeight()
 	replyStats.HeightMax = common.GetHeightMax()
 	replyStats.Syncing = common.IsSyncing.Load()

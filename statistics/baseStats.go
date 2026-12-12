@@ -15,10 +15,13 @@ import (
 // Stats represents the main statistics structure
 type Stats struct {
 	// Native supply components in integer base units, included in RPC STAT.
-	Balances                int64   `json:"balances"`
-	Staked                  int64   `json:"staked"`
-	Rewards                 int64   `json:"rewards"`
-	Height                  int64   `json:"height"`
+	Balances int64 `json:"balances"`
+	Staked   int64 `json:"staked"`
+	Rewards  int64 `json:"rewards"`
+	Height   int64 `json:"height"`
+	// Rewinds is the node's rewind sequence (common.RewindSequence). Odd while
+	// a rewind runs. Added to the STAT reply; a reply without it reads as 0.
+	Rewinds                 uint64  `json:"rewinds"`
 	HeightMax               int64   `json:"heightMax"`
 	TimeInterval            int64   `json:"timeInterval"`
 	Transactions            int     `json:"transactions"`

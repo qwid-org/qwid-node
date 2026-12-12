@@ -132,8 +132,8 @@ func TestReconcileWelcomeKeepsClaimWhenChainMovesBetweenReads(t *testing.T) {
 	low := claimed.WelcomeTxHeight + common.MaxTransactionAgeBlocks + common.MaxForkRewindDepth
 	ops := changingWelcomeNode(t, low, low+1)
 	msg := tryPayWelcome("eve")
-	if len(ops()) != 2 {
-		t.Fatalf("reads %v, want the height and the status", ops())
+	if len(ops()) != 3 {
+		t.Fatalf("reads %v, want the height, the status and the height again", ops())
 	}
 	en := Users.GetEntry("eve")
 	if !en.WelcomePaid || en.WelcomeTxHash != claimed.WelcomeTxHash {
