@@ -120,12 +120,15 @@ func dueFallbackRequests(peer tcpip.PeerRef, header common.Hash, missing [][]byt
 // that the link to the serving peer should be recycled.
 //
 // The bookkeeping holds at most common.MaxBatchBodies() hashes - one batch of
-// full blocks (stage 2C task 9). When it is full, entries whose body came in
-// (their expectation consumed) or was forgotten make room first; hashes for
-// which there is still no room are not requested this round - sync asks again
-// later - and nothing in flight is evicted. A hash is due only when the
-// expected-body set took it too (transactionServices.ExpectTxBodies, capped
-// alike): an answer to anything else would be dropped as unsolicited.
+// full blocks (stage 2C task 9) - and one batch more, the floor, for hashes
+// a configured server's batch listed (transactionServices.RunBodyFloor,
+// NETWORK-02): other runs filling the shared part cannot refuse them. When
+// it is full, entries whose body came in (their expectation consumed) or was
+// forgotten make room first; hashes for which there is still no room are not
+// requested this round - sync asks again later - and nothing in flight is
+// evicted. A hash is due only when the expected-body set took it too
+// (transactionServices.ExpectTxBodies, capped alike): an answer to anything
+// else would be dropped as unsolicited.
 func dueMissingTxRequests(hashes [][]byte, now time.Time) (due [][]byte, escalate [][]byte, recycle bool) {
 	missingTxMutex.Lock()
 	defer missingTxMutex.Unlock()
@@ -166,7 +169,7 @@ func dueMissingTxRequests(hashes [][]byte, now time.Time) (due [][]byte, escalat
 					}
 				}
 			}
-			if len(missingTx)+added >= limit {
+			if n := len(missingTx) + added; n >= limit && (n >= 2*limit || !transactionServices.RunBodyFloor(h)) {
 				continue
 			}
 		}
@@ -321,6 +324,15 @@ func clearMissingTxFor(addr [4]byte, hashes [][]byte) {
 	transactionServices.ForgetExpectedTxBodies(hashes)
 }
 
+// configuredServer reports whether a batch's server addr (a peer handle or
+// an address) is a configured source - WHITELIST_IP, a CLI peer, our own
+// address: the run bodies its batches list may use the floor of the run's
+// bounds (NETWORK-02). A variable for tests.
+var configuredServer = func(addr [4]byte) bool {
+	ip, ok := tcpip.RealIPForHandle(addr)
+	return ok && tcpip.IsConfiguredSource(ip)
+}
+
 // requestMissingTxs sends bt requests for the hashes that are due to peer,
 // spreading them over MaxNumberTransactionInChunk-sized chunks. Escalated
 // hashes additionally go to every live peer ahead of us and are called out in
@@ -390,7 +402,7 @@ func reRequestProvisional(server tcpip.PeerRef, sigErr *blocks.TxSignatureError,
 		peer = tcpip.RefOf(other)
 	}
 	rearmMissingTx(hashes)
-	transactionServices.ListRunBodies(payer, hashes)
+	transactionServices.ListRunBodies(payer, configuredServer(addr), hashes)
 	logger.GetLogger().Printf("%d transaction body(ies) of a failed block were provisional and failed their signature - dropped without a ban, asking %s again, first: %x",
 		len(hashes), tcpip.PeerLabel(peer.Key), hashes[0][:8])
 	requestMissingTxs(peer, hashes, height)

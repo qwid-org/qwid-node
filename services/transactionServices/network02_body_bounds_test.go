@@ -103,7 +103,7 @@ func listRun(payer int, txs ...transactionsDefinition.Transaction) {
 	for _, tx := range txs {
 		hashes = append(hashes, tx.Hash.GetBytes())
 	}
-	ListRunBodies(payer, hashes)
+	ListRunBodies(payer, false, hashes)
 }
 
 // The run's bx bodies are charged to the account of the run header listing
@@ -182,5 +182,95 @@ func TestVerifiedRunBodyChargedOnBx(t *testing.T) {
 	}
 	if *charges != 0 {
 		t.Fatal("a verified body refused for its account's budget charged its relay")
+	}
+}
+
+// runHashes is n distinct hashes tagged tag.
+func runHashes(tag byte, n int) [][]byte {
+	out := make([][]byte, n)
+	for i := range out {
+		b := make([]byte, common.HashLength)
+		b[0], b[1], b[2], b[3] = tag, byte(i>>16), byte(i>>8), byte(i)
+		out[i] = b
+	}
+	return out
+}
+
+// The run's expectation set keeps a floor of one batch for a configured
+// server's batch: other runs filling the shared part refuse it nothing.
+func TestRunExpectationFloorForConfiguredServer(t *testing.T) {
+	ClearExpectedTxBodies()
+	t.Cleanup(ClearExpectedTxBodies)
+	limit := common.MaxBatchBodies()
+	if got := len(ListRunBodies(1, false, runHashes(0xA1, limit))); got != limit {
+		t.Fatalf("fixture: %d of %d taken", got, limit)
+	}
+	if got := ListRunBodies(2, false, runHashes(0xA2, 1)); len(got) != 0 {
+		t.Fatal("an unconfigured run took a hash past the shared part")
+	}
+	floor := runHashes(0xA9, limit)
+	if got := len(ListRunBodies(9, true, floor)); got != limit {
+		t.Fatalf("a configured server's batch had %d of %d hashes taken past a full shared part", got, limit)
+	}
+	if got := ListRunBodies(10, true, runHashes(0xAA, 1)); len(got) != 0 {
+		t.Fatal("a hash past the floor was taken")
+	}
+	if !RunBodyFloor(floor[0]) || RunBodyFloor(runHashes(0xA1, 1)[0]) {
+		t.Fatal("the floor mark is on the wrong hashes")
+	}
+	// A floor expectation taken and put back keeps its floor and its place.
+	ok, _, payers, isFloor, rearm := takeExpectedBody(floor[0])
+	if !ok || !isFloor || len(payers) != 1 || payers[0] != 9 {
+		t.Fatalf("take: ok %v floor %v payers %v", ok, isFloor, payers)
+	}
+	rearm()
+	if !RunBodyExpected(floor[0]) || !RunBodyFloor(floor[0]) {
+		t.Fatal("the floor expectation was not put back")
+	}
+}
+
+// End to end on bx: three accounts' runs fill the shared bytes and marks
+// with provisional bodies; a fourth unconfigured account's body is refused,
+// a configured server's batch is stored in full, nobody is charged.
+func TestBxRunFloorForConfiguredServer(t *testing.T) {
+	_, charges := wiredPool(t)
+	withFreshBodyPool(t)
+	t.Cleanup(ClearExpectedTxBodies)
+	withRunShare(t, 2)
+	n := 0x900
+	next := func() transactionsDefinition.Transaction { n++; return keylessTxN(t, n) }
+	probe := next()
+	size := len(probe.GetBytes())
+	saved := transactionsPool.RunPayerBytes
+	transactionsPool.RunPayerBytes = func() int { return 2 * size }
+	t.Cleanup(func() { transactionsPool.RunPayerBytes = saved })
+	deliver := func(payer int, floor bool) transactionsDefinition.Transaction {
+		t.Helper()
+		tx := next()
+		if len(tx.GetBytes()) != size {
+			t.Fatalf("fixture: body of %d bytes, want %d", len(tx.GetBytes()), size)
+		}
+		ListRunBodies(payer, floor, [][]byte{tx.Hash.GetBytes()})
+		OnMessage(provisionalPeer, bxMessage(tx))
+		return tx
+	}
+	for id := 1; id <= 3; id++ {
+		for i := 0; i < 2; i++ {
+			if tx := deliver(id, false); !storedInD0(tx) {
+				t.Fatalf("account %d's body %d within the shared part was not stored", id, i+1)
+			}
+		}
+	}
+	if tx := deliver(4, false); storedInD0(tx) || !BodyExpected(tx.Hash.GetBytes()) {
+		t.Fatal("an unconfigured account's body past the shared part was stored, or its expectation lost")
+	}
+	for i := 0; i < 2; i++ {
+		tx := deliver(9, true)
+		if !storedInD0(tx) || !transactionsPool.PoolsTx.IsProvisional(tx.Hash.GetBytes()) {
+			t.Fatalf("a configured server's body %d was not stored provisional past full shared parts", i+1)
+		}
+	}
+	if *charges != 0 {
+		t.Fatalf("charged %d time(s)", *charges)
 	}
 }

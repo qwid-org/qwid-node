@@ -146,7 +146,10 @@ type TransactionPool struct {
 	// sources whose body of the hash block application dropped (AUD5-3B-9).
 	provisional      map[[common.HashLength]byte]provisionalMark
 	provisionalSlots int
-	rwmutex          sync.RWMutex
+	// provisionalRunByPayer counts the run's marks per delegated account
+	// (ProvisionalRunShare each, NETWORK-02).
+	provisionalRunByPayer map[int]int
+	rwmutex               sync.RWMutex
 }
 
 // txSpend is TxSpend for the pending-spend accounting (0 when it fails).
@@ -256,24 +259,25 @@ func (tp *TransactionPool) PendingSpend(sender []byte) int64 {
 
 func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 	return &TransactionPool{
-		approvals:          make(map[approvalSlot]int),
-		positions:          make(map[positionSlot]positionHold),
-		transactions:       make(map[[common.HashLength]byte]transactionsDefinition.Transaction),
-		bannedTransactions: make(map[[common.HashLength]byte]int),
-		priorityQueue:      make(PriorityQueue, 0),
-		minQueue:           make(minQueue, 0),
-		items:              map[[common.HashLength]byte]*Item{},
-		pendingBySender:    make(map[[common.AddressLength]byte]int64),
-		revealOf:           make(map[[common.AddressLength]byte]*Item),
-		released:           make(map[[common.HashLength]byte]struct{}),
-		fallbackCharges:    make(map[[common.HashLength]byte]fallbackCharge),
-		fallbackByPayer:    make(map[int]int),
-		runByPayer:         make(map[int]int),
-		solicited:          make(map[[common.HashLength]byte]solicitedBody),
-		held:               make(map[[common.HashLength]byte]heldBody),
-		provisional:        make(map[[common.HashLength]byte]provisionalMark),
-		typePool:           typePool,
-		maxTransactions:    maxTransactions,
+		approvals:             make(map[approvalSlot]int),
+		positions:             make(map[positionSlot]positionHold),
+		transactions:          make(map[[common.HashLength]byte]transactionsDefinition.Transaction),
+		bannedTransactions:    make(map[[common.HashLength]byte]int),
+		priorityQueue:         make(PriorityQueue, 0),
+		minQueue:              make(minQueue, 0),
+		items:                 map[[common.HashLength]byte]*Item{},
+		pendingBySender:       make(map[[common.AddressLength]byte]int64),
+		revealOf:              make(map[[common.AddressLength]byte]*Item),
+		released:              make(map[[common.HashLength]byte]struct{}),
+		fallbackCharges:       make(map[[common.HashLength]byte]fallbackCharge),
+		fallbackByPayer:       make(map[int]int),
+		runByPayer:            make(map[int]int),
+		solicited:             make(map[[common.HashLength]byte]solicitedBody),
+		held:                  make(map[[common.HashLength]byte]heldBody),
+		provisional:           make(map[[common.HashLength]byte]provisionalMark),
+		provisionalRunByPayer: make(map[int]int),
+		typePool:              typePool,
+		maxTransactions:       maxTransactions,
 	}
 }
 func (tp *TransactionPool) AddTransaction(tx transactionsDefinition.Transaction, hash2check common.Hash) bool {
