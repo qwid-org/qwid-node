@@ -141,6 +141,7 @@ func TestStateFatalsCarryTheOperatorStep(t *testing.T) {
 	r = newWiredRun(t, 2)
 	fatal = recordFatal(t)
 	ran = faultOnce(t, stateDB.PersistBatchTag, database.BatchFaultBeforeWrite)
+	storeTestBlock(t, r.Tip()+1, 0, 0)
 	blocks.PersistStateOrDie(r.Tip() + 1)
 	require.True(t, ran())
 	require.Len(t, *fatal, 1)

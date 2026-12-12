@@ -1,4 +1,5 @@
 {
+    "consensus_rules": "v2",
     "date": 1796611921,
     "chain_id": 23,
     "difficulty": 820,

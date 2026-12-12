@@ -43,12 +43,13 @@ func TestPersistSiteWritesStateAndViewTogether(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	indexTestBlock(t, 0)
 	StorePersistPoint(0)
 	if len(recorder.commits) != 1 {
 		t.Fatalf("%d commits", len(recorder.commits))
 	}
 	puts := recorder.commits[0]
-	if !bytes.Equal(puts[len(puts)-1].Key, stateCommitKey(0)) || !bytes.Equal(puts[len(puts)-1].Value, want[:]) {
+	if !bytes.Equal(puts[len(puts)-1].Key, stateCommitKey(0)) || !bytes.Equal(puts[len(puts)-1].Value[:common.HashLength], want[:]) {
 		t.Fatal("SC is not the final record")
 	}
 	if totals, ok := account.TotalsAt(0); !ok || totals.Balances != 17 {
@@ -62,6 +63,7 @@ func TestPersistSiteWritesStateAndViewTogether(t *testing.T) {
 	}
 	recorder.fail = true
 	account.SetBalance(a, 25)
+	indexTestBlock(t, 1)
 	if err := PersistState(1); err == nil {
 		t.Fatal("failed write accepted")
 	}

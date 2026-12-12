@@ -36,6 +36,9 @@ func checkBlockConsistencyWith(height int64, targets *blocks.StateRewindTargets)
 	// its undo chain); its evmRoot comes from EM or the journal record above
 	// it - O(1) reads, no EVM state is loaded.
 	if err := targets.Check(height); err != nil {
+		if errors.Is(err, blocks.ErrLocalStorage) { // the block index (HOSTSUPPLY-08)
+			return fmt.Errorf("%w: %w", errBlockStoreUnreadable, err)
+		}
 		if !errors.Is(err, stateDB.ErrRewindRefused) {
 			return fmt.Errorf("%w: height %d: %w", errEVMStoreUnusable, height, err)
 		}

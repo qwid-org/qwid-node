@@ -105,6 +105,7 @@ func TestStartUpDamagedJournalStops(t *testing.T) {
 func TestStartUpBrokenStoreIsItsOwnClass(t *testing.T) {
 	r := newWiredRun(t, 2)
 	ran := faultOnce(t, stateDB.PersistBatchTag, database.BatchFaultBeforeWrite)
+	storeTestBlock(t, r.Tip()+1, 0, 0)
 	require.Error(t, blocks.PersistState(r.Tip()+1))
 	require.True(t, ran())
 	h, err := checkMainChain()

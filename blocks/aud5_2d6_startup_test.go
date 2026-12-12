@@ -65,11 +65,13 @@ func evmContract(t *testing.T, marker byte, n int) common.Address {
 func TestStartUpReadsO1(t *testing.T) {
 	switchDB(t)
 
+	indexTestBlock(t, 0)
 	if err := PersistState(0); err != nil {
 		t.Fatal(err)
 	}
 	evmContract(t, 1, 100_000)
 
+	indexTestBlock(t, 1)
 	if err := PersistState(1); err != nil {
 		t.Fatal(err)
 	}
@@ -113,11 +115,13 @@ func TestStartUpReadsO1(t *testing.T) {
 func TestStateDumpListsChangedKeys(t *testing.T) {
 	switchDB(t)
 
+	indexTestBlock(t, 0)
 	if err := PersistState(0); err != nil {
 		t.Fatal(err)
 	}
 	a := evmContract(t, 2, 50)
 
+	indexTestBlock(t, 1)
 	if err := PersistState(1); err != nil {
 		t.Fatal(err)
 	}

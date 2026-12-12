@@ -403,6 +403,7 @@ func TestSchemeBreakRestartsPendingOperatorClocks(t *testing.T) {
 	}
 	applyOperatorChanges(r)
 	brk := r + common.OperatorChangeDelayBlocks - 1
+	indexTestBlock(t, brk-1)
 	if err := PersistState(brk - 1); err != nil {
 		t.Fatal(err)
 	}
