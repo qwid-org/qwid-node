@@ -16,6 +16,9 @@ func TestNativeFaultAtHeldTxRefusal(t *testing.T) {
 	withBalanceTestDB(t)
 	injected := errors.New("injected NV read failure")
 	fault := &stateDB.FaultingBackend{Prefix: common.NativeValueDBPrefix[:], Err: injected}
+	// The account store stays bound to this backend after the test: a fault
+	// left on would fail the next test's native reads.
+	t.Cleanup(func() { fault.Enabled.Store(false) })
 	defer WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { fault.Backend = b; return fault })()
 	InitStateDB()
 	defer account.BindStoreForTest(State.Native())()
@@ -42,6 +45,7 @@ func TestCorruptNativeValueIsLocalFault(t *testing.T) {
 func TestNativeFaultOnlyAffectsReadersOfTheFailedRecords(t *testing.T) {
 	withBalanceTestDB(t)
 	fault := &stateDB.FaultingBackend{Prefix: common.NativeValueDBPrefix[:], Err: errors.New("NV unavailable")}
+	t.Cleanup(func() { fault.Enabled.Store(false) })
 	defer WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { fault.Backend = b; return fault })()
 	InitStateDB()
 	defer account.BindStoreForTest(State.Native())()
