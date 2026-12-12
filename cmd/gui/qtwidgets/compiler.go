@@ -193,7 +193,7 @@ func ShowSmartContractPage() *widgets.QTabWidget {
 		ret := SendPasiveFunctionQuery(pf)
 		v = fmt.Sprint(ret)
 		info = &v
-		outputData.SetText(ret)
+		outputData.SetPlainText(ret) // the node's reply, never rich text
 		SmartContractData.SetText(inputData.ToPlainText())
 		Recipient.SetText(addressData.Text())
 	})

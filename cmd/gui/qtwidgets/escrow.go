@@ -9,6 +9,7 @@ import (
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/therecipe/qt/core"
 	"github.com/therecipe/qt/widgets"
 	"math/rand"
 	"strconv"
@@ -156,6 +157,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 
 	// The pending policy, with its maturity height, and its cancel.
 	pendingLabel := widgets.NewQLabel2("Pending policy: press \"Show pending policy\"", nil, 0)
+	pendingLabel.SetTextFormat(core.Qt__PlainText) // shows the node's ACCT reply
 	pendingLabel.SetWordWrap(true)
 	widget.Layout().AddWidget(pendingLabel)
 	buttonShowPending := widgets.NewQPushButton2("Show pending policy", nil)

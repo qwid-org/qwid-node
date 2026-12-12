@@ -852,8 +852,7 @@ contract Coin {
                     return;
                 }
                 if (res.mode === 'address') {
-                    html += 'Route: <b>opening an account that never registered a key</b>, with its old ' +
-                        escapeHtml(res.oldScheme) + ' key<br>';
+                    html += 'Route: <b>opening an account that never registered a key</b>, with its old ' + escapeHtml(res.oldScheme) + ' key<br>';
                 } else {
                     html += 'Route: <b>recovery through your recovery commitment</b><br>';
                 }
@@ -862,8 +861,7 @@ contract Coin {
                 const b = res.bind || {};
                 const counts = res.verdict === 'counts';
                 if (b.exists) {
-                    html += 'Bind: on chain since block ' + b.height + ', reveal possible from block ' + b.readyAt +
-                        ', expires after block ' + b.expiresAt;
+                    html += 'Bind: on chain since block ' + escapeHtml(b.height) + ', reveal possible from block ' + escapeHtml(b.readyAt) + ', expires after block ' + escapeHtml(b.expiresAt);
                 } else {
                     html += 'Bind: not sent yet';
                 }
@@ -871,9 +869,7 @@ contract Coin {
                     html += '<br>Bind window: ' + escapeHtml(res.bindNote);
                 }
                 if (res.verdict === 'hold') {
-                    html += '<br>The web UI cannot keep a bind waiting that long. On this machine run<br>' +
-                        'go run ./cmd/recoverKey bind -wallet &lt;paying wallet&gt; -max-bind-spend &lt;QWD&gt; -data ' + escapeHtml(res.bindData) +
-                        '<br>and keep it running until the bind is on chain.';
+                    html += '<br>The web UI cannot keep a bind waiting that long. On this machine run<br>go run ./cmd/recoverKey bind -wallet &lt;paying wallet&gt; -max-bind-spend &lt;QWD&gt; -data ' + escapeHtml(res.bindData) + '<br>and keep it running until the bind is on chain.';
                 }
                 if (res.fundingAdvice) {
                     html += '<br>' + escapeHtml(res.fundingAdvice);
@@ -1107,8 +1103,7 @@ contract Coin {
                     showMessage('Wallet loaded successfully!');
                     walletLoaded = true;
                     document.getElementById('walletInfoCard').style.display = 'block';
-                    document.getElementById('walletDetails').innerHTML =
-                        '<p class="wallet-info">Address: ' + res.address + '</p>';
+                    document.getElementById('walletDetails').innerHTML = '<p class="wallet-info">Address: ' + escapeHtml(res.address) + '</p>';
                     if (res.warnings && res.warnings.length > 0) {
                         res.warnings.forEach(w => showMessage(w, 'warning'));
                     }
@@ -1151,10 +1146,9 @@ contract Coin {
                     showMessage('Wallet created. It has NO recovery phrase — back up the wallet file!');
                     walletLoaded = true;
                     document.getElementById('walletInfoCard').style.display = 'block';
-                    document.getElementById('walletDetails').innerHTML =
-                        '<p class="wallet-info">Address: ' + res.address + '</p>' +
-                        (res.warning ? '<p class="wallet-info"><strong>No recovery phrase:</strong> ' +
-                            res.warning.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</p>' : '');
+                    let html = '<p class="wallet-info">Address: ' + escapeHtml(res.address) + '</p>';
+                    if (res.warning) html += '<p class="wallet-info"><strong>No recovery phrase:</strong> ' + escapeHtml(res.warning) + '</p>';
+                    document.getElementById('walletDetails').innerHTML = html;
                     updateAccount();
                     checkWallet();
                 }
@@ -1273,21 +1267,22 @@ contract Coin {
                 return;
             }
 
-            const parts = [];
+            let html = '';
             let touchedAvailable = false;
             for (const key of ['available', 'staked', 'rewards']) {
                 const diff = now[key] - lastAmounts[key];
                 if (Math.abs(diff) < 1e-8) continue;
                 if (key === 'available') touchedAvailable = true;
                 const up = diff > 0;
-                parts.push('<span style="color:' + (up ? '#31633e' : '#93353e') + ';">' +
-                    (up ? '▲ +' : '▼ ') + diff.toFixed(8) + ' ' + key + '</span>');
+                const color = up ? '#31633e' : '#93353e';
+                const text = (up ? '▲ +' : '▼ ') + diff.toFixed(8) + ' ' + key;
+                html += '<span style="color:' + escapeHtml(color) + ';">' + escapeHtml(text) + '</span> &nbsp; ';
             }
             lastAmounts = now;
-            if (parts.length === 0) return;   // unchanged: keep the previous note
+            if (!html) return;   // unchanged: keep the previous note
 
             const stamp = new Date().toLocaleTimeString();
-            el.innerHTML = parts.join(' &nbsp; ') + ' <span style="color:var(--quiet);">at ' + stamp + '</span>';
+            el.innerHTML = html + '<span style="color:var(--quiet);">at ' + escapeHtml(stamp) + '</span>';
             // A change in "available" is the one that can mean an escrow just
             // settled, so keep it emphasised for longer than reward noise.
             clearTimeout(balanceDeltaTimer);
@@ -1314,17 +1309,16 @@ contract Coin {
                         let html = '';
                         res.stakingDetails.forEach(s => {
                             html += '<div class="staking-row">';
-                            html += '<span>Delegated: ' + s.delegatedAddress.substring(0, 16) + '...</span>';
-                            html += '<span>Staked: ' + s.staked.toFixed(4) + ' | ' + escapeHtml(s.rewardsLine) + '</span>';
+                            html += '<span>Delegated: ' + escapeHtml(s.delegatedAddress.substring(0, 16)) + '...</span>';
+                            html += '<span>Staked: ' + escapeHtml(s.staked.toFixed(4)) + ' | ' + escapeHtml(s.rewardsLine) + '</span>';
                             html += '</div>';
                             // Stage 2C: the operator and a recorded change, and whose each lock is.
                             if (s.operatorNote) {
                                 html += '<div style="font-size:11px;color:var(--quiet);margin:0 0 4px 10px;word-break:break-all;">' + escapeHtml(s.operatorNote) + '</div>';
                             }
                             (s.locks || []).forEach(l => {
-                                html += '<div style="font-size:11px;color:var(--quiet);margin:0 0 4px 10px;word-break:break-all;">Locked ' +
-                                    l.remaining.toFixed(8) + ' QWD, fully released at block ' + escapeHtml(l.releasedAt) + ' - ' +
-                                    (l.own ? 'your own lock' : escapeHtml(l.note)) + '</div>';
+                                const whose = l.own ? 'your own lock' : l.note;
+                                html += '<div style="font-size:11px;color:var(--quiet);margin:0 0 4px 10px;word-break:break-all;">Locked ' + escapeHtml(l.remaining.toFixed(8)) + ' QWD, fully released at block ' + escapeHtml(l.releasedAt) + ' - ' + escapeHtml(whose) + '</div>';
                             });
                         });
                         document.getElementById('stakingDetails').innerHTML = html;
@@ -1335,10 +1329,8 @@ contract Coin {
                     const msEl = document.getElementById('accountMultiSig');
                     if (res.multiSignNumber && res.multiSignAddresses && res.multiSignAddresses.length) {
                         // Show who may sign, not just how many are needed.
-                        msEl.innerHTML = res.multiSignNumber + ' of ' + res.multiSignAddresses.length +
-                            '<div style="font-size:11px;font-family:monospace;color:var(--quiet);margin-top:4px;">' +
-                            res.multiSignAddresses.map(a => a.substring(0, 20) + '&hellip;').join('<br>') +
-                            '</div>';
+                        const signers = res.multiSignAddresses.map(a => a.substring(0, 20) + '…').join('\n');
+                        msEl.innerHTML = escapeHtml(res.multiSignNumber + ' of ' + res.multiSignAddresses.length) + '<div style="font-size:11px;font-family:monospace;color:var(--quiet);margin-top:4px;white-space:pre-line;">' + escapeHtml(signers) + '</div>';
                     } else {
                         msEl.textContent = res.multiSignNumber || '0';
                     }
@@ -1398,15 +1390,14 @@ contract Coin {
                         const label = a.primary ? 'Primary' : 'Secondary';
                         const color = a.primary ? '#315e73' : '#68446c';
                         html += '<div style="margin-bottom:3px;">';
-                        html += '<span style="color:' + color + ';">[' + label + ']</span> ';
-                        html += '<span style="color:var(--quiet);">' + a.address + '</span>';
+                        html += '<span style="color:' + escapeHtml(color) + ';">[' + escapeHtml(label) + ']</span> ';
+                        html += '<span style="color:var(--quiet);">' + escapeHtml(a.address) + '</span>';
                         html += '</div>';
                     });
                     html += '</div>';
                     document.getElementById('pubkeyAddresses').innerHTML = html;
                 } else {
-                    document.getElementById('pubkeyAddresses').innerHTML =
-                        '<p style="color:var(--quiet);font-size:12px;">No pubkey addresses registered. Open the account with "Register Key" (Send tab) to register one.</p>';
+                    document.getElementById('pubkeyAddresses').innerHTML = '<p style="color:var(--quiet);font-size:12px;">No pubkey addresses registered. Open the account with "Register Key" (Send tab) to register one.</p>';
                 }
             } catch (e) {
                 for (const id of ['primaryPubKeyStatus', 'secondaryPubKeyStatus']) {
@@ -1436,18 +1427,19 @@ contract Coin {
                         html += '<th style="padding:8px;text-align:left;">Topics</th></tr>';
                         res.connectedPeers.forEach((p, i) => {
                             const bg = i % 2 === 0 ? 'var(--cream)' : 'var(--paper)';
-                            html += `<tr style="background:${bg};">`;
-                            html += `<td style="padding:8px;font-family:monospace;">${p.ip}</td>`;
-                            html += `<td style="padding:8px;text-align:center;">${p.trustLevel}</td>`;
-                            html += `<td style="padding:8px;text-align:center;">${p.isNodePeer ? '<span style="color:#31633e;">Yes</span>' : '<span style="color:var(--quiet);">No</span>'}</td>`;
-                            html += `<td style="padding:8px;">${p.topics ? p.topics.join(', ') : '-'}</td>`;
+                            const nodePeer = p.isNodePeer ? ['Yes', '#31633e'] : ['No', 'var(--quiet)'];
+                            const topics = p.topics ? p.topics.join(', ') : '-';
+                            html += `<tr style="background:${escapeHtml(bg)};">`;
+                            html += `<td style="padding:8px;font-family:monospace;">${escapeHtml(p.ip)}</td>`;
+                            html += `<td style="padding:8px;text-align:center;">${escapeHtml(p.trustLevel)}</td>`;
+                            html += `<td style="padding:8px;text-align:center;"><span style="color:${escapeHtml(nodePeer[1])};">${escapeHtml(nodePeer[0])}</span></td>`;
+                            html += `<td style="padding:8px;">${escapeHtml(topics)}</td>`;
                             html += '</tr>';
                         });
                         html += '</table>';
                         document.getElementById('connectedPeersContainer').innerHTML = html;
                     } else {
-                        document.getElementById('connectedPeersContainer').innerHTML =
-                            '<p style="color:var(--quiet);">No connected peers</p>';
+                        document.getElementById('connectedPeersContainer').innerHTML = '<p style="color:var(--quiet);">No connected peers</p>';
                     }
 
                     // Banned peers
@@ -1459,29 +1451,27 @@ contract Coin {
                             const bg = i % 2 === 0 ? 'var(--cream)' : 'var(--paper)';
                             const mins = Math.floor(p.remainingTime / 60);
                             const secs = p.remainingTime % 60;
-                            html += `<tr style="background:${bg};">`;
-                            html += `<td style="padding:8px;font-family:monospace;color:#93353e;">${p.ip}</td>`;
-                            html += `<td style="padding:8px;text-align:center;">${mins}m ${secs}s</td>`;
+                            html += `<tr style="background:${escapeHtml(bg)};">`;
+                            html += `<td style="padding:8px;font-family:monospace;color:#93353e;">${escapeHtml(p.ip)}</td>`;
+                            html += `<td style="padding:8px;text-align:center;">${escapeHtml(mins)}m ${escapeHtml(secs)}s</td>`;
                             html += '</tr>';
                         });
                         html += '</table>';
                         document.getElementById('bannedPeersContainer').innerHTML = html;
                     } else {
-                        document.getElementById('bannedPeersContainer').innerHTML =
-                            '<p style="color:var(--quiet);">No banned peers</p>';
+                        document.getElementById('bannedPeersContainer').innerHTML = '<p style="color:var(--quiet);">No banned peers</p>';
                     }
 
                     // Whitelisted IPs
                     if (res.whitelistedIPs && res.whitelistedIPs.length > 0) {
                         let html = '<div style="display:flex;flex-wrap:wrap;gap:10px;">';
                         res.whitelistedIPs.forEach(ip => {
-                            html += `<span style="background:var(--paper);padding:5px 10px;border-radius:4px;font-family:monospace;font-size:12px;">${ip}</span>`;
+                            html += `<span style="background:var(--paper);padding:5px 10px;border-radius:4px;font-family:monospace;font-size:12px;">${escapeHtml(ip)}</span>`;
                         });
                         html += '</div>';
                         document.getElementById('whitelistedIPsContainer').innerHTML = html;
                     } else {
-                        document.getElementById('whitelistedIPsContainer').innerHTML =
-                            '<p style="color:var(--quiet);">No whitelisted IPs</p>';
+                        document.getElementById('whitelistedIPsContainer').innerHTML = '<p style="color:var(--quiet);">No whitelisted IPs</p>';
                     }
                 }
             } catch (e) {
@@ -1673,7 +1663,7 @@ contract Coin {
                 }
 
                 let html = '<div style="overflow-x:auto;">';
-                html += '<p style="color:var(--quiet);margin-bottom:10px;">Total pending: ' + res.count + '</p>';
+                html += '<p style="color:var(--quiet);margin-bottom:10px;">Total pending: ' + escapeHtml(res.count) + '</p>';
                 html += '<table style="width:100%;border-collapse:collapse;font-size:12px;">';
                 html += '<tr style="border-bottom:1px solid var(--line);">';
                 html += '<th style="padding:8px;text-align:left;">Pool</th>';
@@ -1689,42 +1679,43 @@ contract Coin {
                 // escrow transaction is already confirmed on-chain and only waits
                 // for its settlement height, so seeing it listed next to a hash
                 // that DETS reports as confirmed_db is expected, not a fault.
+                // Returns [text, color]; the caller escapes both.
                 function statusOf(tx) {
+                    const quiet = 'var(--quiet)';
                     if (tx.pool === 'escrow') {
-                        return tx.maturesAt
-                            ? 'Confirmed &middot; settles at #' + tx.maturesAt
-                            : 'Confirmed &middot; awaiting settlement';
+                        return [tx.maturesAt
+                            ? 'Confirmed · settles at #' + tx.maturesAt
+                            : 'Confirmed · awaiting settlement', quiet];
                     }
                     if (tx.pool === 'multisig') {
                         // A co-signature: say which transfer it approves, so an
                         // owner with several pending transfers can tell whether
                         // the signatures landed on the same one.
                         if (tx.approves) {
-                            return 'Signature for ' + tx.approves.substring(0, 12) + '&hellip;';
+                            return ['Signature for ' + tx.approves.substring(0, 12) + '…', quiet];
                         }
                         // A main transaction: show the progress. The transfer
                         // itself never counts as one of its own approvals, so
                         // "0 of 2" on a transaction you submitted is correct.
                         if (tx.required) {
                             const done = tx.approvals || 0;
-                            const short = done >= tx.required ? '#31633e' : '#815419';
-                            return '<span style="color:' + short + ';">' + done + ' of ' +
-                                tx.required + ' signatures</span>';
+                            return [done + ' of ' + tx.required + ' signatures', done >= tx.required ? '#31633e' : '#815419'];
                         }
-                        return 'Awaiting co-signers';
+                        return ['Awaiting co-signers', quiet];
                     }
-                    return 'Awaiting block';
+                    return ['Awaiting block', quiet];
                 }
 
                 for (const tx of res.transactions) {
                     const poolColor = tx.pool === 'main' ? 'var(--clay)' : (tx.pool === 'escrow' ? '#815419' : '#93353e');
                     html += '<tr style="border-bottom:1px solid var(--cream);">';
-                    html += '<td style="padding:8px;color:' + poolColor + ';">' + tx.pool.toUpperCase() + '</td>';
-                    html += '<td style="padding:8px;color:var(--quiet);">' + statusOf(tx) + '</td>';
-                    html += '<td style="padding:8px;">' + tx.amount.toFixed(8) + ' QWD</td>';
-                    html += '<td style="padding:8px;font-family:monospace;font-size:10px;">' + tx.sender.substring(0, 12) + '...</td>';
-                    html += '<td style="padding:8px;font-family:monospace;font-size:10px;">' + tx.recipient.substring(0, 12) + '...</td>';
-                    html += '<td style="padding:8px;font-family:monospace;font-size:10px;word-break:break-all;">' + tx.hash + '</td>';
+                    const status = statusOf(tx);
+                    html += '<td style="padding:8px;color:' + escapeHtml(poolColor) + ';">' + escapeHtml(tx.pool.toUpperCase()) + '</td>';
+                    html += '<td style="padding:8px;color:' + escapeHtml(status[1]) + ';">' + escapeHtml(status[0]) + '</td>';
+                    html += '<td style="padding:8px;">' + escapeHtml(tx.amount.toFixed(8)) + ' QWD</td>';
+                    html += '<td style="padding:8px;font-family:monospace;font-size:10px;">' + escapeHtml(tx.sender.substring(0, 12)) + '...</td>';
+                    html += '<td style="padding:8px;font-family:monospace;font-size:10px;">' + escapeHtml(tx.recipient.substring(0, 12)) + '...</td>';
+                    html += '<td style="padding:8px;font-family:monospace;font-size:10px;word-break:break-all;">' + escapeHtml(tx.hash) + '</td>';
                     html += '</tr>';
                 }
 
@@ -1783,20 +1774,19 @@ contract Coin {
                     // mistaken for its opposite: the transaction IS on the
                     // chain, so everything except the value transfer looks
                     // like a completed one.
-                    cancelled:               ['Cancelled &middot; not transferred', '#93353e'],
-                    expired:                 ['Expired &middot; not enough signatures', '#93353e'],
+                    cancelled:               ['Cancelled · not transferred', '#93353e'],
+                    expired:                 ['Expired · not enough signatures', '#93353e'],
                     confirmed_db:            ['Confirmed',                       '#31633e'],
-                    'confirmed_db+escrow':   ['Confirmed &middot; not settled',  '#815419'],
-                    'confirmed_db+multisig': ['Confirmed &middot; needs signatures', '#815419'],
+                    'confirmed_db+escrow':   ['Confirmed · not settled',         '#815419'],
+                    'confirmed_db+multisig': ['Confirmed · needs signatures',    '#815419'],
                     pool_db:                 ['In pool',                         '#815419'],
                     memory_main:             ['Pending',                         '#815419'],
                     memory_escrow:           ['Escrow, not settled',             '#815419'],
                     memory_multisign:        ['Awaiting signatures',             '#815419']
                 };
+                // Returns [text, color]; the caller escapes both.
                 function historyStatus(tx) {
-                    const known = LOCATIONS[tx.location];
-                    if (known) return '<span style="color:' + known[1] + ';">' + known[0] + '</span>';
-                    return '<span style="color:var(--quiet);">' + (tx.location || 'unknown') + '</span>';
+                    return LOCATIONS[tx.location] || [tx.location || 'unknown', 'var(--quiet)'];
                 }
 
                 for (const tx of res.transactions) {
@@ -1804,12 +1794,14 @@ contract Coin {
                     const typeSign = tx.type === 'sent' ? '-' : '+';
                     const addr = tx.type === 'sent' ? tx.recipient : tx.sender;
                     html += '<tr style="border-bottom:1px solid var(--cream);">';
-                    html += '<td style="padding:8px;color:' + typeColor + ';">' + tx.type.toUpperCase() + '</td>';
-                    html += '<td style="padding:8px;">' + historyStatus(tx) + '</td>';
-                    html += '<td style="padding:8px;color:' + typeColor + ';">' + typeSign + tx.amount.toFixed(8) + ' QWD</td>';
-                    html += '<td style="padding:8px;font-family:monospace;font-size:10px;">' + (addr ? addr.substring(0, 16) + '...' : '-') + '</td>';
-                    html += '<td style="padding:8px;">' + tx.height + '</td>';
-                    html += '<td style="padding:8px;font-family:monospace;font-size:10px;word-break:break-all;">' + tx.hash + '</td>';
+                    const status = historyStatus(tx);
+                    const shortAddr = addr ? addr.substring(0, 16) + '...' : '-';
+                    html += '<td style="padding:8px;color:' + escapeHtml(typeColor) + ';">' + escapeHtml(tx.type.toUpperCase()) + '</td>';
+                    html += '<td style="padding:8px;"><span style="color:' + escapeHtml(status[1]) + ';">' + escapeHtml(status[0]) + '</span></td>';
+                    html += '<td style="padding:8px;color:' + escapeHtml(typeColor) + ';">' + escapeHtml(typeSign + tx.amount.toFixed(8)) + ' QWD</td>';
+                    html += '<td style="padding:8px;font-family:monospace;font-size:10px;">' + escapeHtml(shortAddr) + '</td>';
+                    html += '<td style="padding:8px;">' + escapeHtml(tx.height) + '</td>';
+                    html += '<td style="padding:8px;font-family:monospace;font-size:10px;word-break:break-all;">' + escapeHtml(tx.hash) + '</td>';
                     html += '</tr>';
                 }
 
@@ -1881,9 +1873,7 @@ contract Coin {
                 if (res.loaded) {
                     walletLoaded = true;
                     document.getElementById('walletInfoCard').style.display = 'block';
-                    document.getElementById('walletDetails').innerHTML =
-                        '<p class="wallet-info">Address: ' + res.address + '</p>' +
-                        '<p class="wallet-info">Encryption: ' + res.sigName + ' / ' + res.sigName2 + '</p>';
+                    document.getElementById('walletDetails').innerHTML = '<p class="wallet-info">Address: ' + escapeHtml(res.address) + '</p><p class="wallet-info">Encryption: ' + escapeHtml(res.sigName) + ' / ' + escapeHtml(res.sigName2) + '</p>';
                     // Update encryption status in vote panel
                     document.getElementById('currentPrimary').textContent = res.sigName || 'Unknown';
                     document.getElementById('currentSecondary').textContent = res.sigName2 || 'Unknown';
@@ -2366,7 +2356,7 @@ contract Coin {
 
                 const res = await api(url);
                 if (res.error) {
-                    document.getElementById('logContent').innerHTML = '<span style="color:#93353e;">Error: ' + res.error + '</span>';
+                    document.getElementById('logContent').innerHTML = '<span style="color:#93353e;">Error: ' + escapeHtml(res.error) + '</span>';
                     return;
                 }
 
@@ -2383,8 +2373,8 @@ contract Coin {
                     'Showing lines ' + (startLine + 1) + '-' + endLine + ' of ' + logTotalLines;
 
                 if (lines.length === 0) {
-                    document.getElementById('logContent').innerHTML = '<span style="color:var(--quiet);">No logs found' +
-                        (filter ? ' matching "' + filter + '"' : '') + '</span>';
+                    const none = 'No logs found' + (filter ? ' matching "' + filter + '"' : '');
+                    document.getElementById('logContent').innerHTML = '<span style="color:var(--quiet);">' + escapeHtml(none) + '</span>';
                     return;
                 }
 
@@ -2403,14 +2393,12 @@ contract Coin {
                     } else if (line.includes('transaction') || line.includes('Transaction')) {
                         color = '#68446c';
                     }
-                    // Escape HTML and add color
-                    const escaped = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                    html += '<div style="color:' + color + ';border-bottom:1px solid var(--cream);padding:2px 0;">' + escaped + '</div>';
+                    html += '<div style="color:' + escapeHtml(color) + ';border-bottom:1px solid var(--cream);padding:2px 0;">' + escapeHtml(line) + '</div>';
                 }
                 document.getElementById('logContent').innerHTML = html;
 
             } catch (e) {
-                document.getElementById('logContent').innerHTML = '<span style="color:#93353e;">Failed to load logs: ' + e.message + '</span>';
+                document.getElementById('logContent').innerHTML = '<span style="color:#93353e;">Failed to load logs: ' + escapeHtml(e.message) + '</span>';
             }
         }
 

@@ -10,6 +10,7 @@ import (
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/wallet"
+	"github.com/therecipe/qt/core"
 	"github.com/therecipe/qt/widgets"
 	"strconv"
 	"strings"
@@ -175,6 +176,7 @@ func ShowAccountPage() *widgets.QTabWidget {
 	// with a custom placeholder text
 	// and add it to the central widgets layout
 	StatsLabel = widgets.NewQLabel2("Your holdings:", nil, widget.WindowType())
+	StatsLabel.SetTextFormat(core.Qt__PlainText) // shows node replies
 	widget.Layout().AddWidget(StatsLabel)
 
 	return widget
