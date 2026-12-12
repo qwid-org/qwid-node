@@ -84,7 +84,7 @@ func ShowStakingPage() *widgets.QTabWidget {
 		v := "Transaction sent"
 		info = &v
 		defer func(nfo *string) {
-			widgets.QMessageBox_Information(nil, "Info", *nfo, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			infoBox("Info", *nfo)
 		}(info)
 		if !MainWallet.Check() {
 			v = fmt.Sprint("Load wallet first")

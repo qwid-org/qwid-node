@@ -180,7 +180,7 @@ func ShowSmartContractPage() *widgets.QTabWidget {
 		v := "Compiled successful"
 		info = &v
 		defer func(nfo *string) {
-			widgets.QMessageBox_Information(nil, "Info", *nfo, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			infoBox("Info", *nfo)
 		}(info)
 		address := common.Address{}
 		ba, _ := hex.DecodeString(addressData.Text())
@@ -193,7 +193,7 @@ func ShowSmartContractPage() *widgets.QTabWidget {
 		ret := SendPasiveFunctionQuery(pf)
 		v = fmt.Sprint(ret)
 		info = &v
-		outputData.SetText(ret)
+		outputData.SetPlainText(ret) // the node's reply, never rich text
 		SmartContractData.SetText(inputData.ToPlainText())
 		Recipient.SetText(addressData.Text())
 	})
@@ -209,7 +209,7 @@ func ShowSmartContractPage() *widgets.QTabWidget {
 		v := "Compiled successful"
 		info = &v
 		defer func(nfo *string) {
-			widgets.QMessageBox_Information(nil, "Info", *nfo, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			infoBox("Info", *nfo)
 		}(info)
 
 		code := codeData.ToPlainText()

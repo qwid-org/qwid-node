@@ -1108,20 +1108,30 @@ func GetPendingTransactions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse the response - it contains transaction data
-	transactions := []map[string]interface{}{}
+	transactions := []pendingView{}
 
 	if len(reply) > 0 {
-		// Try to parse as JSON first
-		var txList []map[string]interface{}
-		if err := json.Unmarshal(reply, &txList); err == nil {
-			transactions = txList
-		} else {
+		if !json.Valid(reply) {
 			// Return raw data if not JSON
 			jsonResponse(w, map[string]interface{}{
 				"raw":   hex.EncodeToString(reply),
 				"count": 0,
 			})
 			return
+		}
+		var txList []pendingView
+		if err := json.Unmarshal(reply, &txList); err != nil {
+			jsonError(w, "The node sent an invalid pending list", http.StatusBadGateway)
+			return
+		}
+		for i := range txList {
+			if !txList[i].canonical() {
+				jsonError(w, "The node sent an invalid pending list", http.StatusBadGateway)
+				return
+			}
+		}
+		if txList != nil {
+			transactions = txList
 		}
 	}
 
@@ -1181,7 +1191,7 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 						// DETS already reports where the transaction lives; the
 						// history discarded it and listed everything alike, so a
 						// transfer still sitting in escrow looked settled.
-						"location": string(reply[3 : 3+locLen]),
+						"location": knownLocation(reply[3 : 3+locLen]),
 					})
 				}
 			}
@@ -1209,7 +1219,7 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 						"amount":   account.Int64toFloat64(tx.TxData.Amount),
 						"height":   tx.Height,
 						"time":     tx.TxParam.SendingTime,
-						"location": string(reply[3 : 3+locLen]),
+						"location": knownLocation(reply[3 : 3+locLen]),
 					})
 				}
 			}
@@ -1280,7 +1290,7 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Invalid response format", http.StatusInternalServerError)
 			return
 		}
-		location := string(reply[3 : 3+locLen])
+		location := knownLocation(reply[3 : 3+locLen])
 		tx := transactionsDefinition.Transaction{}
 		tx, _, err := tx.GetFromBytes(reply[3+locLen:])
 		if err != nil {
@@ -1639,12 +1649,12 @@ func GetPubKeyInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var resp map[string]interface{}
+	var resp *pubKeyView
 	if _, err := wallet.ParsePUBA(reply); err != nil {
 		jsonError(w, "The node did not return registered key information. Try again.", http.StatusBadGateway)
 		return
 	}
-	if err := json.Unmarshal(reply, &resp); err != nil || resp == nil {
+	if err := json.Unmarshal(reply, &resp); err != nil || resp == nil || !resp.canonical() {
 		jsonError(w, "Failed to parse pubkey info", http.StatusBadGateway)
 		return
 	}
@@ -2643,8 +2653,8 @@ func GetPeers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var resp map[string]interface{}
-	if err := json.Unmarshal(reply, &resp); err != nil {
+	var resp peersView
+	if err := json.Unmarshal(reply, &resp); err != nil || !resp.canonical() {
 		jsonError(w, "Failed to parse peer info", http.StatusInternalServerError)
 		return
 	}
