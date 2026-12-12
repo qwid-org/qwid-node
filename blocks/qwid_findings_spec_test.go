@@ -106,6 +106,36 @@ func TestQWID38_BlockGasSumIsOverflowSafe(t *testing.T) {
 	}
 }
 
+// LEDGER-20: the same bound through the block checker. A block carrying one
+// transaction that declares more than MaxGasUsage is refused whatever the
+// rest of the block; one declaring exactly MaxGasUsage passes. The verifier
+// refuses the oversized transaction first (QWID-2026-11) and the block loop's
+// addBlockGas bounds it again, so this fails only when both bounds are gone.
+func TestOversizedGasTransactionRefusedByBlockCheck(t *testing.T) {
+	k := registeredStageBKey(t)
+	fund(k.addr)
+	withFreshHeldPools(t)
+	last := parentAt(t, 99)
+	withGas := func(gas, nonce int64) transactionsDefinition.Transaction {
+		tx := transactionsDefinition.Transaction{
+			TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: k.addr, SendingTime: 1, Nonce: nonce},
+			TxData:  transactionsDefinition.TxData{Recipient: testAddress(0x71), Amount: 1},
+			Height:  99, GasPrice: 1, GasUsage: gas,
+		}
+		k.sign(t, &tx)
+		return tx
+	}
+	if _, _, err := CheckBlockTransfers(childOf(last, pooled(t, withGas(common.MaxGasUsage, 1))...), last, nil, true, NoAttestationSettlement(last)); err != nil {
+		t.Fatalf("a transaction declaring exactly MaxGasUsage was refused: %v", err)
+	}
+	for i, gas := range []int64{common.MaxGasUsage + 1, math.MaxInt64} {
+		blk := childOf(last, pooled(t, withGas(gas, int64(2+i)))...)
+		if _, _, err := CheckBlockTransfers(blk, last, nil, true, NoAttestationSettlement(last)); err == nil {
+			t.Fatalf("a block carrying a transaction that declares gas %d passed the block check", gas)
+		}
+	}
+}
+
 // An impossible pool cannot mint or burn a provider's shares.
 func TestQWID24_DexRebalanceArithmeticIsSafe(t *testing.T) {
 	for _, p := range []account.Pool{{CoinPool: 1, TotalShares: 1001}, {TokenPool: 1, TotalShares: 1001}} {
