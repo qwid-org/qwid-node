@@ -37,6 +37,7 @@ Under `~/.qwid/website/`:
 |---|---|
 | `users.json` | the account registry (login name, password hash, wallet directory, address, email state, the welcome claim and the account opening it sent) |
 | `users.json.journal` | the registry changes not yet written into `users.json`: each change is appended here and synced before the site acts on it; `users.json` is rewritten whole, and this file removed, at start, at a clean stop and whenever the journal grows to the size of `users.json` (at least 1 MiB). Absent after a clean stop. It belongs to the `users.json` beside it |
+| `users.json.journal.lock` | empty; the website's lock on this directory (below). It stays after a stop and is harmless; a backup need not hold it |
 | `users/<address>#g<unix>/wallet0.json` | one user's wallet file, encrypted with the user's password |
 | `email_verifications.json` | pending confirmation and release links (SHA-256 of each token) |
 | `faucet.json` | the lifetime welcome budget spent so far; at start it is set from the welcome claims in `users.json` (a `WARNING:` names any difference), so restore the two together |
@@ -50,8 +51,10 @@ journal left beside a restored `users.json` either replays changes into it or re
 wallet files are encrypted with their users' passwords; the server cannot open them and holds no
 recovery phrase for them.
 
-Run one website per directory: the site takes no lock on it, and two processes appending to one
-journal damage it (the next start refuses it).
+Run one website per directory: two processes appending to one journal would damage it, so the website
+locks the directory (`users.json.journal.lock`, released with the process), and a second website started
+on it stops at once with `Failed to initialize user registry: another process holds .../users.json - run
+one website per directory`.
 
 Editing `users.json` by hand (`kyc_approved`, `sale_voucher_usd`): stop the website and check that
 `users.json.journal` is absent. If it is there (a kill, a crash, or a stop that logged `WARNING:

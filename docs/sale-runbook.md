@@ -217,8 +217,14 @@ the journal grows to the size of `<store>` (at least 1 MiB). A stop that
 could not do so logs `WARNING: store <store>: folding its journal failed`.
 Copy, move and back up the store only with the bot stopped and no store
 command running (they hold the store lock, `<store>.lock`, which covers the
-journal too), and always both files: after a clean stop there is no
-journal. Moving the bot means moving the store with it. A start on a
+journal too; the journal takes its own lock beside it, `<store>.journal.lock`,
+which never refuses where the store lock was taken - both files stay on disk
+and are harmless), and always both files: after a clean stop there is no
+journal. A store write the bot cannot make durable - the journal written but
+its directory not synced (`written, but not yet durable`) - is withheld like
+any failed store write: no act follows it and the bot stops; the clean stop
+then drops that record, which never had an act behind it, and the bot
+re-derives from the chain at its next start. Moving the bot means moving the store with it. A start on a
 `<store>` whose journal holds changes it lacks - a hand edit, or a copy taken
 while the bot ran - is refused (`<store> changed while its journal holds N
 changes not in it - restore the pair, start and stop once, then edit`), and
