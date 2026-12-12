@@ -89,3 +89,33 @@ func TestVoidedDeliveryNotHaltedWhenRewindSequenceChanges(t *testing.T) {
 		t.Fatalf("record changed: %+v", r)
 	}
 }
+
+// A rewind that starts after one record's decision and before the next
+// record's status read must stop the next record: the sequence is read again
+// for every decision, never once for the pass.
+func TestRewindBetweenRecordsStopsTheLaterOne(t *testing.T) {
+	h := newHarness(t)
+	h.purchase(1, 500*1e8)
+	h.purchase(2, 500*1e8)
+	h.step()
+	stamp := h.q.height
+	h.step()
+	for _, id := range []uint64{1, 2} {
+		if r := h.rec(id); r.State != store.StateSigned {
+			t.Fatalf("purchase %d not signed: %+v", id, r)
+		}
+		h.q.loc[h.rec(id).QwidTxHash] = qwid.LocUnknown
+	}
+	h.q.height = stamp + common.MaxTransactionAgeBlocks + common.MaxForkRewindDepth + 1
+	// Pass height, record 1's decision, then record 2's after a rewind began.
+	h.q.rewindSeqs = []uint64{4, 4, 5}
+	if err := h.e.Step(); err == nil {
+		t.Fatal("a rewind began between the records and the pass reported nothing")
+	}
+	if r := h.rec(1); r.State != store.StateHalted {
+		t.Fatalf("record 1, decided before the rewind: %+v", r)
+	}
+	if r := h.rec(2); r.State != store.StateSigned {
+		t.Fatalf("record 2 acted on a height from before the rewind: %+v", r)
+	}
+}
