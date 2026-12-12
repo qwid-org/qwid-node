@@ -48,7 +48,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 		v := "Transaction sent"
 		info = &v
 		defer func(nfo *string) {
-			widgets.QMessageBox_Information(nil, "Info", *nfo, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			infoBox("Info", *nfo)
 		}(info)
 
 		if !MainWallet.Check() {
@@ -182,7 +182,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 	buttonCancelPending.ConnectClicked(func(bool) {
 		v := "Not sent"
 		defer func() {
-			widgets.QMessageBox_Information(nil, "Info", v, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			infoBox("Info", v)
 		}()
 		if !MainWallet.Check() {
 			v = "Load wallet first"
@@ -217,7 +217,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 	//	v := "Transaction sent"
 	//	info = &v
 	//	defer func(nfo *string) {
-	//		widgets.QMessageBox_Information(nil, "Info", *nfo, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+	//		infoBox("Info", *nfo)
 	//	}(info)
 	//
 	//	if !MainWallet.Check() {

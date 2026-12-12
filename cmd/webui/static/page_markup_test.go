@@ -155,7 +155,7 @@ func markupRefusals(src string) []string {
 }
 
 func TestPageWritesValuesIntoMarkupOnlyEscaped(t *testing.T) {
-	for _, file := range []string{"index.html", "sale-sign.js"} {
+	for _, file := range []string{"index.html", "sale-sign.html", "sale-sign.js"} {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
