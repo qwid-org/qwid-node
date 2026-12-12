@@ -97,14 +97,8 @@ func main() {
 	fmt.Printf("  Press Ctrl+C to stop\n")
 	fmt.Printf("===========================================\n\n")
 
-	// WH-M12: bind address is configurable (default all interfaces for a public
-	// explorer). Set BIND_ADDRESS=127.0.0.1 to restrict, e.g. behind a TLS proxy.
-	bindHost := os.Getenv("BIND_ADDRESS")
-	if bindHost == "" {
-		bindHost = "0.0.0.0"
-	}
 	server := &http.Server{
-		Addr:    bindHost + ":" + port,
+		Addr:    explorerBindHost() + ":" + port,
 		Handler: handler,
 		// WH-M5: connection timeouts to mitigate Slowloris.
 		ReadTimeout:       15 * time.Second,
@@ -135,6 +129,16 @@ func main() {
 // securityHeaders sets the response headers that are missing by default from
 // net/http. Applied to every route; the API handlers below deliberately relax
 // one of them.
+// explorerBindHost is the listener's host: BIND_ADDRESS, by default all
+// interfaces (WH-M12). Set BIND_ADDRESS=127.0.0.1 to restrict, e.g. behind a
+// TLS proxy.
+func explorerBindHost() string {
+	if h := os.Getenv("BIND_ADDRESS"); h != "" {
+		return h
+	}
+	return "0.0.0.0"
+}
+
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
