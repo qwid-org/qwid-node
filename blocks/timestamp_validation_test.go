@@ -3,8 +3,8 @@ package blocks
 import (
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/stretchr/testify/assert"
 )
 
 func timestampBlock(height, timestamp int64) Block {
