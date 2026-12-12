@@ -8,7 +8,6 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
-	"math"
 	"sort"
 	"sync"
 )
@@ -43,11 +42,6 @@ type Item struct {
 	// eligible: transactionsDefinition.RevealLaneEligible - only such a
 	// reveal is ranked for, and may hold, a protected place.
 	eligible bool
-	// nextLook: the height from which Due hands out this entry of the
-	// escrow or multisig pool; lookIndex is its position in lookQueue, -1
-	// once deferred for good (Defer).
-	nextLook  int64
-	lookIndex int
 }
 
 func NewItem(tx transactionsDefinition.Transaction, priority int64) *Item {
@@ -109,11 +103,8 @@ type TransactionPool struct {
 	bannedTransactions map[[common.HashLength]byte]int
 	priorityQueue      PriorityQueue
 	minQueue           minQueue
-	// Escrow and multisig pools only (REV5-10, REV5-11): lookQueue orders
-	// the entries by nextLook, so block application reads what is due, not
-	// the pool; byKey lists the entries under each multisig key, so an
-	// approval reads its group, not the pool.
-	lookQueue       lookQueue
+	// Multisig pool only (REV5-11): byKey lists the entries under each
+	// pool key, so an approval reads its group, not the pool.
 	byKey           map[int64][]*Item
 	maxTransactions int
 	typePool        uint8 // 0 - standard Tx, 1 - Escrow/delayed, 2 - MultiSign
@@ -447,13 +438,7 @@ func (tp *TransactionPool) add(tx transactionsDefinition.Transaction, hash2check
 	heap.Push(&tp.priorityQueue, item)
 	heap.Push(&tp.minQueue, item)
 	tp.items[hash] = item
-	switch tp.typePool {
-	case 1:
-		item.nextLook = item.priority // what PeekTransactions hands out
-		heap.Push(&tp.lookQueue, item)
-	case 2:
-		item.nextLook = math.MinInt64 // at once
-		heap.Push(&tp.lookQueue, item)
+	if tp.typePool == 2 {
 		tp.byKey[item.priority] = append(tp.byKey[item.priority], item)
 	}
 	if tp.priorityQueue.Len() > tp.maxTransactions {
@@ -512,7 +497,6 @@ func (tp *TransactionPool) Clear() int {
 	tp.items = map[[common.HashLength]byte]*Item{}
 	tp.priorityQueue = make(PriorityQueue, 0)
 	tp.minQueue = make(minQueue, 0)
-	tp.lookQueue = nil
 	tp.byKey = map[int64][]*Item{}
 	tp.pendingBySender = make(map[[common.AddressLength]byte]int64)
 	tp.revealOf = make(map[[common.AddressLength]byte]*Item)
@@ -539,9 +523,6 @@ func (tp *TransactionPool) removeItemLocked(item *Item) {
 	if item.minIndex >= 0 && item.minIndex < len(tp.minQueue) && tp.minQueue[item.minIndex] == item {
 		heap.Remove(&tp.minQueue, item.minIndex)
 	}
-	if item.lookIndex >= 0 && item.lookIndex < len(tp.lookQueue) && tp.lookQueue[item.lookIndex] == item {
-		heap.Remove(&tp.lookQueue, item.lookIndex)
-	}
 	if group, ok := tp.byKey[item.priority]; ok && tp.typePool == 2 {
 		for i, it := range group {
 			if it == item {
@@ -560,45 +541,68 @@ func (tp *TransactionPool) removeItemLocked(item *Item) {
 	tp.removeRevealLocked(item)
 }
 
-// Due returns the entries of the escrow or multisig pool whose next look
-// (Defer) is at or below height - every entry not deferred yet: from its
-// pool key on for escrow, at once for multisig - in the order
-// PeekTransactions hands them out. Its cost follows what it returns, not
-// the pool.
-func (tp *TransactionPool) Due(height int64) []transactionsDefinition.Transaction {
+// CopyMatching walks the first n queue entries by pointer, under the read
+// lock, and copies a transaction only when keep accepts it. keep sees the
+// queued transaction and the priority the pool sorts it by, in queue order,
+// and must not re-enter the pool. What it refuses is not copied.
+func (tp *TransactionPool) CopyMatching(n int, keep func(tx *transactionsDefinition.Transaction, priority int64) bool) []transactionsDefinition.Transaction {
 	tp.rwmutex.RLock()
 	defer tp.rwmutex.RUnlock()
-	var due []*Item
-	for stack := []int{0}; len(stack) > 0; {
-		i := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if i >= len(tp.lookQueue) || tp.lookQueue[i].nextLook > height {
-			continue // a min-heap: nothing below is due either
-		}
-		due = append(due, tp.lookQueue[i])
-		stack = append(stack, 2*i+1, 2*i+2)
+	if n > len(tp.priorityQueue) {
+		n = len(tp.priorityQueue)
 	}
-	return tp.transactionsInQueueOrder(due, len(tp.priorityQueue))
+	var out []transactionsDefinition.Transaction
+	for i := 0; i < n; i++ {
+		item := tp.priorityQueue[i]
+		if !keep(&item.Transaction, item.priority) {
+			continue
+		}
+		tx, ok := tp.transactions[item.value]
+		if !ok {
+			continue
+		}
+		out = append(out, tx)
+	}
+	return out
 }
 
-// Defer sets the height from which Due hands out the pooled entry hash
-// again; math.MaxInt64 never again. The caller decides it from facts of
-// the entry that do not change while it is pooled.
-func (tp *TransactionPool) Defer(hash []byte, at int64) {
-	h := [common.HashLength]byte{}
-	copy(h[:], hash)
-	tp.rwmutex.Lock()
-	defer tp.rwmutex.Unlock()
-	item, ok := tp.items[h]
-	if !ok || item.lookIndex < 0 || item.lookIndex >= len(tp.lookQueue) || tp.lookQueue[item.lookIndex] != item {
-		return
+// PoolMain is a main transaction's hash and sender. An expiry walk copies
+// only this, never the transaction.
+type PoolMain struct {
+	Hash   common.Hash
+	Sender [common.AddressLength]byte
+}
+
+// MainRefs walks the queue by pointer, under the read lock, and copies the
+// hash and sender of each main transaction keep accepts. An approval is not
+// a main transaction. keep must not re-enter the pool.
+func (tp *TransactionPool) MainRefs(keep func(tx *transactionsDefinition.Transaction) bool) []PoolMain {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	accepts := func(tx *transactionsDefinition.Transaction) bool {
+		if tx.TxParam.MultiSignTx != (common.Hash{}) {
+			return false
+		}
+		return keep == nil || keep(tx)
 	}
-	if at == math.MaxInt64 {
-		heap.Remove(&tp.lookQueue, item.lookIndex)
-		return
+	n := 0
+	for _, item := range tp.priorityQueue {
+		if accepts(&item.Transaction) {
+			n++
+		}
 	}
-	item.nextLook = at
-	heap.Fix(&tp.lookQueue, item.lookIndex)
+	if n == 0 {
+		return nil
+	}
+	out := make([]PoolMain, 0, n)
+	for _, item := range tp.priorityQueue {
+		tx := &item.Transaction
+		if !accepts(tx) {
+			continue
+		}
+		out = append(out, PoolMain{Hash: tx.Hash, Sender: tx.TxParam.Sender.ByteValue})
+	}
+	return out
 }
 
 // transactionsInQueueOrder returns the transactions of items whose place in

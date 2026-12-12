@@ -132,10 +132,19 @@ func TestMultisigExpiryWithNothingDueAllocatesLittle(t *testing.T) {
 	height := common.MaxTransactionInMultiSigPool + 1000
 	multisigBacklog(t, int(common.MaxTransactionInPool), 0, height)
 
-	for _, h := range []int64{height, height + common.MaxTransactionInMultiSigPool} {
+	for i, h := range []int64{height, height + common.MaxTransactionInMultiSigPool} {
 		expireAbsentMultisigSenders(h)
 		got := allocatedBy(func() { expireAbsentMultisigSenders(h + 1) })
-		require.Less(t, got, uint64(1<<20), "a block at %d expiring nothing allocated %d bytes over a full multisig pool", h+1, got)
+		// Inside the window the walk copies nothing. Past it, with every
+		// owner stored, it copies the hash and sender of each main
+		// transaction (52 bytes; 2,605,272 B measured on a full pool) and
+		// reads each distinct owner once. Still far under the 126,252,608 B
+		// a copy of every transaction cost.
+		bound := uint64(1 << 20)
+		if i == 1 {
+			bound = 3 << 20
+		}
+		require.Less(t, got, bound, "a block at %d expiring nothing allocated %d bytes over a full multisig pool", h+1, got)
 		require.Equal(t, int(common.MaxTransactionInPool), transactionsPool.PoolTxMultiSign.NumberOfTransactions())
 	}
 }
