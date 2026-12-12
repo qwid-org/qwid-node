@@ -68,3 +68,33 @@ func TestReleasedAccountOpeningIsRecorded(t *testing.T) {
 		t.Fatalf("%d openings sent while the released account's first could still land", n)
 	}
 }
+
+// An opening is sent only for a session whose account holds the wallet's
+// address, and only with its record: a session of another account sends
+// nothing, and the record refuses an empty or unknown account.
+func TestOpeningNeedsTheAccountHoldingTheWallet(t *testing.T) {
+	newEmailTestEnv(t)
+	wl := newOpeningTestWallet(t)
+	useNodeWallet(t, wl)
+	node := startKeyNode(t, `{}`)
+	if err := Users.Create("alice", "password123", "wd-alice", strings.Repeat("00", common.AddressLength), "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		openingMu.Lock()
+		openingInFlight = map[[common.AddressLength]byte]openingRecord{}
+		openingMu.Unlock()
+	})
+	body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":"1"}`
+	if rec := postAs(wl, "/api/send", body, SendTransaction); rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if n := len(node.sent()); n != 0 {
+		t.Fatalf("%d transactions sent for an account that does not hold the wallet", n)
+	}
+	for _, name := range []string{"", "nobody@example.com"} {
+		if err := Users.RecordOpening(name, strings.Repeat("cd", 32), 7); err == nil {
+			t.Fatalf("an opening recorded under %q", name)
+		}
+	}
+}

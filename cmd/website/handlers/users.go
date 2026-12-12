@@ -507,23 +507,6 @@ func (u *UserRegistry) ReleaseWelcomeIf(username, expectedHash string) (bool, er
 	return true, u.save(username)
 }
 
-// AccountAt is the account whose wallet has address addr, "" when none (or
-// without a registry). ponytail: a scan of every entry, run only while an
-// account still needs opening; an address index when that shows.
-func (u *UserRegistry) AccountAt(addr string) string {
-	if u == nil {
-		return ""
-	}
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	for name, e := range u.users {
-		if e.Address == addr && e.ReleasedEmail == "" {
-			return name
-		}
-	}
-	return ""
-}
-
 // OpeningOf is the opening last recorded for account name (WEB-14).
 func (u *UserRegistry) OpeningOf(name string) (string, int64) {
 	if u == nil || name == "" {
@@ -537,17 +520,18 @@ func (u *UserRegistry) OpeningOf(name string) (string, int64) {
 	return "", 0
 }
 
-// RecordOpening records the opening sent for account name ("" clears it);
-// nothing without an account.
+// RecordOpening records the opening sent for account name (hash "" clears
+// it). An empty or unknown name is an error: the opening is not sent without
+// its record.
 func (u *UserRegistry) RecordOpening(name, hash string, height int64) error {
-	if u == nil || name == "" {
-		return nil
+	if u == nil {
+		return fmt.Errorf("no user registry to record the opening in")
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	e, ok := u.users[name]
-	if !ok {
-		return nil
+	if name == "" || !ok {
+		return fmt.Errorf("no account %q to record the opening under", name)
 	}
 	prevHash, prevHeight := e.OpeningTxHash, e.OpeningTxHeight
 	e.OpeningTxHash, e.OpeningTxHeight = hash, height

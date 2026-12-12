@@ -118,14 +118,18 @@ func accountRecord(wl *wallet.Wallet) []byte {
 // the hash of the registration sent now or still pending ("" when the account
 // is open, or when the node cannot say - consensus decides then). It is signed
 // at price, the gas price of the request that needs it (0: the default,
-// COORD-04).
-func ensureAccountOpen(wl *wallet.Wallet, price int64) (string, error) {
+// COORD-04). name is the session's account - a released one included - whose
+// entry records the opening; it must hold wl's address.
+func ensureAccountOpen(name string, wl *wallet.Wallet, price int64) (string, error) {
 	keys, err := nodeKeys(wl)
 	if err != nil || !accountNeedsOpening(keys) {
 		return "", nil
 	}
 	hash, err := openOnce(wl.MainAddress.ByteValue, func() (string, error) {
-		if hash, err := pendingOpening(wl); err != nil || hash != "" {
+		if e := Users.GetEntry(name); e == nil || e.Address != wl.MainAddress.GetHex() {
+			return "", fmt.Errorf("cannot record the key registration: the account %q does not hold this wallet", name)
+		}
+		if hash, err := pendingOpening(name); err != nil || hash != "" {
 			return hash, err
 		}
 		act, raw, err := openingAction(wl, keys, price)
@@ -139,7 +143,6 @@ func ensureAccountOpen(wl *wallet.Wallet, price int64) (string, error) {
 		// Recorded before it is sent (as the welcome claim, AUD-M2): a stop
 		// in between leaves a record of nothing sent, which only waits out
 		// its window - never a second opening beside a first.
-		name := Users.AccountAt(wl.MainAddress.GetHex())
 		if err := Users.RecordOpening(name, tx.Hash.GetHex(), tx.Height); err != nil {
 			return "", fmt.Errorf("cannot record the key registration: %w", err)
 		}
@@ -157,13 +160,13 @@ func ensureAccountOpen(wl *wallet.Wallet, price int64) (string, error) {
 	return hash, err
 }
 
-// pendingOpening is the opening last sent for wl's account (users.json) while
-// it may still land (WEB-14): the node holds it, or does not know it and its
-// height window has not passed - another node may still include it. A second
-// opening beside it would land as a commitment change: a second fee and a
-// restarted maturity of the recovery commitment. "" when there is none.
-func pendingOpening(wl *wallet.Wallet) (string, error) {
-	hash, height := Users.OpeningOf(Users.AccountAt(wl.MainAddress.GetHex()))
+// pendingOpening is the opening last sent for account name (users.json) while
+// it may still land (WEB-14): the node holds it, or does not know it and a
+// block that includes it may still be adopted - another node may include it.
+// A second opening beside it would land as a commitment change: a second fee
+// and a restarted maturity of the recovery commitment. "" when there is none.
+func pendingOpening(name string) (string, error) {
+	hash, height := Users.OpeningOf(name)
 	raw, err := hex.DecodeString(hash)
 	if hash == "" || err != nil || len(raw) != common.HashLength {
 		return "", nil
@@ -198,9 +201,10 @@ func openingAction(wl *wallet.Wallet, keys wallet.RegisteredKeys, price int64) (
 // (COORD-04): a quote sends nothing, and for an account that still needs
 // opening it answers the opening's quote ("opening": true) - the registration
 // the real request sends first, at the same price.
-func openGate(w http.ResponseWriter, wl *wallet.Wallet, price int64, quote bool) bool {
+func openGate(w http.ResponseWriter, sess *Session, price int64, quote bool) bool {
+	wl := sess.Wallet
 	if !quote {
-		return requireOpenAccount(w, wl, price)
+		return requireOpenAccount(w, sess, price)
 	}
 	if !chainTagReady(w) {
 		return false
@@ -264,11 +268,11 @@ func openOnce(id [common.AddressLength]byte, send func() (string, error)) (strin
 // true when the account may send; otherwise it has answered the request with
 // what happened (registration sent or pending, or why it cannot be). An
 // opening is signed at price, the request's own gas price.
-func requireOpenAccount(w http.ResponseWriter, wl *wallet.Wallet, price int64) bool {
+func requireOpenAccount(w http.ResponseWriter, sess *Session, price int64) bool {
 	if !chainTagReady(w) {
 		return false
 	}
-	hash, err := ensureAccountOpen(wl, price)
+	hash, err := ensureAccountOpen(sess.Username, sess.Wallet, price)
 	if errors.Is(err, errOpeningInFlight) {
 		JsonError(w, "Your account's key registration is being sent. Wait about 20 seconds, then repeat this operation.",
 			http.StatusConflict)
@@ -353,7 +357,7 @@ func registerKeyAction(w http.ResponseWriter, r *http.Request, recovery bool) {
 	}
 	if act.Kind == keyactions.Opening {
 		// One opening at a time, shared with the automatic one.
-		hash, err := ensureAccountOpen(wl, price)
+		hash, err := ensureAccountOpen(sess.Username, wl, price)
 		if err != nil {
 			JsonError(w, "Key registration failed: "+err.Error(), http.StatusBadRequest)
 			return
