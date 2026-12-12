@@ -2,6 +2,7 @@ package genesis
 
 import (
 	"bytes"
+	"encoding/hex"
 	"os"
 	"testing"
 
@@ -14,8 +15,11 @@ const shippedGenesis = "config/genesis.json"
 // TestShippedGenesisIs3E: the shipped genesis.json is a signed config of the
 // stage 3E shape - it decodes without a removed field, its parameters apply,
 // its ChainTag computes and its signatures verify as a node verifies them.
-// While the file is the pre-3E testnet config the test skips; it becomes live
-// when the owner regenerates and signs a new genesis.json.
+// The shipped file is the owner's SIGNED config of the same shape, signed again
+// for each protocol version and each new genesis (docs/genesis-procedure.md):
+// the test skips while the file is signed under an earlier protocol digest (or
+// is a pre-3E config, which this version refuses) and runs in full once the
+// owner signs it with this build.
 func TestShippedGenesisIs3E(t *testing.T) {
 	logger.InitLogger()
 	raw, err := os.ReadFile(shippedGenesis)
@@ -23,7 +27,7 @@ func TestShippedGenesisIs3E(t *testing.T) {
 		t.Fatal(err)
 	}
 	if bytes.Contains(raw, []byte(`"difficulty_multiplier"`)) {
-		t.Skip("shipped genesis.json is the pre-3E testnet config; becomes live when the owner regenerates and signs it (docs/genesis-procedure.md)")
+		t.Skip("shipped genesis.json is a pre-3E config; the owner's signed config of the 3E shape replaces it (docs/genesis-procedure.md)")
 	}
 	g, err := DecodeConfig(raw)
 	if err != nil {
@@ -45,6 +49,62 @@ func TestShippedGenesisIs3E(t *testing.T) {
 		t.Fatal("the shipped genesis.json is not signed")
 	}
 	if err := verifyAsNode(g, op); err != nil {
+		if signedUnderProtocol(t, g, op, shippedProtocolDigestHex) {
+			t.Skipf("the shipped genesis.json is signed for the protocol digest %s of protocol 3F-3 (the settle-once multisig rule bumped ProtocolVersion to %s); "+
+				"live again once the owner re-signs it for this binary (go run ./cmd/genesisTool sign, docs/genesis-procedure.md)",
+				shippedProtocolDigestHex, common.ProtocolVersion)
+		}
 		t.Fatalf("the shipped genesis.json's signatures do not verify: %v", err)
 	}
+}
+
+// previousProtocolDigestHex is genesis.ProtocolConstantsDigest() of protocol
+// 3F-2, the one the prover fixtures were made under (the Rust prover pins it
+// too, ethereum/sale/prover/header/src/genesis.rs). Only to recognise them;
+// drop it with the skips that use it once the owner re-signs for this
+// protocol.
+const previousProtocolDigestHex = "e19299010804ec06a6e1a1ec78d3298c6a8f6ddca72fc437a035ffe98888a77a"
+
+// shippedProtocolDigestHex is genesis.ProtocolConstantsDigest() of protocol
+// 3F-3, the one the shipped genesis.json is signed under. Only to recognise
+// it; drop it with the skip once the owner re-signs for this protocol.
+const shippedProtocolDigestHex = "a7a961a6f4ec2a59ce6fb220415719ee8ec2f6b28adecde04e3caf3298699fb0"
+
+// withProtocolDigest runs f with the protocol digest set to d.
+func withProtocolDigest(t *testing.T, d [32]byte, f func()) {
+	t.Helper()
+	saved := protocolDigest
+	defer func() { protocolDigest = saved }()
+	protocolDigest = d
+	f()
+}
+
+func previousProtocolDigest(t *testing.T) [32]byte {
+	t.Helper()
+	return protocolDigestFromHex(t, previousProtocolDigestHex)
+}
+
+func protocolDigestFromHex(t *testing.T, h string) [32]byte {
+	t.Helper()
+	b, err := hex.DecodeString(h)
+	if err != nil || len(b) != 32 {
+		t.Fatalf("protocol digest %q: %v", h, err)
+	}
+	return [32]byte(b)
+}
+
+// signedUnderProtocol: g's signatures verify as the node verifies them when
+// this binary's protocol digest is replaced by digestHex - a config signed
+// before the bump, not a bad one.
+func signedUnderProtocol(t *testing.T, g Genesis, op genesisIdentity, digestHex string) (ok bool) {
+	t.Helper()
+	withProtocolDigest(t, protocolDigestFromHex(t, digestHex), func() {
+		tag, err := ChainTagOf(g)
+		if err != nil {
+			return
+		}
+		common.SetChainTagForTest(t, tag)
+		ok = verifyAsNode(g, op) == nil
+	})
+	return ok
 }

@@ -10,9 +10,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/logger"
-	"github.com/qwid-org/qwid-node/oracles"
 	"github.com/qwid-org/qwid-node/transactionsPool"
-	"github.com/qwid-org/qwid-node/voting"
 )
 
 var QUIT = atomic.Bool{}
@@ -233,8 +231,13 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// held since (no persist point can have moved the store), and is not
 	// walked again (M4).
 	// H2: keep the blocks about to be removed (or extend a kept record down
-	// to the new target) before anything is deleted.
-	keepSuffixBeforeRewind(height, adopt)
+	// to the new target) before anything is deleted. A fork rewind whose
+	// record cannot be stored is refused here, with nothing touched yet: the
+	// caller stays on its chain, marks nothing abandoned and charges nobody.
+	if err := keepSuffixBeforeRewind(height, adopt); err != nil {
+		logger.GetLogger().Println("LOCAL STORAGE FAULT: the fork rewind to", height, "is refused:", err)
+		return resetRefused
+	}
 
 	// From here on the state is touched: a failure is fatal (R1), the
 	// checks above having said every load will succeed.
@@ -279,8 +282,12 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 		return resetFatal
 	}
 	// The escrow and multisig pools come back to the target with the rest of
-	// the state (F3-07).
-	transactionsPool.UndoPendingPoolsAbove(height)
+	// the state (F3-07). A failed undo leaves its journal entries for the
+	// next start, which does them again (R2-SALE-02).
+	if err := transactionsPool.UndoPendingPoolsAbove(height); err != nil {
+		blocks.StateFatal(fmt.Sprintf("FATAL: rewind to %d failed after the native loads: cannot undo the pending-pool changes above it: %v", height, err) + blocks.StateFatalStep)
+		return resetFatal
+	}
 	hm, err := transactionsPool.LastHeightStoredInMerleTrie()
 	if err != nil {
 		logger.GetLogger().Println(err)
@@ -297,13 +304,10 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// and the strictly-newer save rule would refuse every fresh submission
 	// until the chain regrew past them - a lone producer stayed stuck until
 	// restarted. Keep tip+1: the next block's nonces build on our tip.
-	oracles.DropSubmissionsAbove(height + 1)
-	voting.DropVotesAbove(height + 1)
 	// AUD-M10: the same for attestations and for the nonce replay records
 	// (registered by the nonce service): a stale entry refused the new
 	// branch's attestation and nonce of the same validator and height.
-	oracles.DropAttestationsAbove(height + 1)
-	NotifyRewind(height)
+	DropAbandonedNonceRecords(height)
 
 	common.SetHeight(height)
 	if fault := blocks.GuardLocalFault(func() {

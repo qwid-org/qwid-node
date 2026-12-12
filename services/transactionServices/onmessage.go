@@ -346,9 +346,11 @@ func OnMessage(addr [4]byte, m []byte) {
 						}
 						// H5: only a body this node asked for is stored.
 						var listing []transactionsPool.FallbackPayer
+						var payers []int // the run's: charged to one of them (NETWORK-02)
+						var floor bool   // a configured server's batch listed it
 						expected, rearm := false, func() {}
 						if !inD0 {
-							expected, listing, rearm = takeExpectedBody(h)
+							expected, listing, payers, floor, rearm = takeExpectedBody(h)
 						}
 						fromSlot := len(listing) > 0
 						if !expected && !provisional {
@@ -390,9 +392,16 @@ func OnMessage(addr [4]byte, m []byte) {
 							// A verified body: stored, and a provisional one it
 							// replaces ends its provisional state, atomically
 							// with block application's drop.
-							if fromSlot {
-								stored, full, storeErr := transactionsPool.PoolsTx.StoreFallbackBody(t, listing, transactionsPool.ProvisionalOrigin{}, true, 0, expectedBodiesNow())
-								err = storeErr
+							if expected {
+								// Charged to a listing account, verified or not
+								// (R4-NETWORK-01, NETWORK-02): none with room - not
+								// stored, the expectation back.
+								var stored, full bool
+								if fromSlot {
+									stored, full, err = transactionsPool.PoolsTx.StoreFallbackBody(t, listing, transactionsPool.ProvisionalOrigin{}, true, 0, expectedBodiesNow())
+								} else {
+									stored, full, err = transactionsPool.PoolsTx.StoreRunBody(t, payers, floor, transactionsPool.ProvisionalOrigin{}, true, expectedBodiesNow())
+								}
 								if full {
 									rearm()
 									return
@@ -412,9 +421,6 @@ func OnMessage(addr [4]byte, m []byte) {
 								resMutex.Unlock()
 								return
 							}
-							if expected && !fromSlot {
-								transactionsPool.PoolsTx.KeepSolicitedBody(h, expectedBodiesNow())
-							}
 							resMutex.Lock()
 							if provisional {
 								provisionalReplaced++
@@ -426,13 +432,13 @@ func OnMessage(addr [4]byte, m []byte) {
 							return
 						}
 						// Not verified. Bad by itself - its hash and shape say so
-						// whatever our state (intrinsicBodyFailure, at most
-						// maxIntrinsicChecksPerFrame checks per frame; a signature
-						// too short to name its slot needs none) - it is not
+						// whatever our state (bodyShapeFailure for every body,
+						// NETWORK-02; the rest of intrinsicBodyFailure at most
+						// maxIntrinsicChecksPerFrame times per frame) - it is not
 						// stored and the frame's sender is charged once (ruling
 						// R7). A signature this node could not judge is no one's
 						// fault: an honest relay cannot judge it either.
-						intrinsic := len(sigBytes) < 2
+						intrinsic := bodyShapeFailure(t)
 						if !intrinsic {
 							resMutex.Lock()
 							judge := intrinsicChecks < maxIntrinsicChecksPerFrame
@@ -459,7 +465,7 @@ func OnMessage(addr [4]byte, m []byte) {
 							charge = true
 							droppedCount++
 							if firstDropReason == "" {
-								firstDropReason = fmt.Sprintf("tx %x is bad by itself (signature shape or key possession proof)", h[:8])
+								firstDropReason = fmt.Sprintf("tx %x is bad by itself (signature shape, declared gas, initcode size or key possession proof)", h[:8])
 							}
 							resMutex.Unlock()
 							return
@@ -483,8 +489,10 @@ func OnMessage(addr [4]byte, m []byte) {
 						// (AUD5-FINAL, review Important 1): the hash was taken
 						// from the expected set above (H5), filled only from the
 						// lists of authentic headers (S2-05), which is the bound
-						// NP-C6 needed. A full provisional set stores nothing and
-						// puts the expectation back (ruling R6); the run and the
+						// NP-C6 needed. A full provisional set, or no listing
+						// account with room for its bytes (R4-NETWORK-01,
+						// NETWORK-02), stores nothing and puts the expectation
+						// back (ruling R6); the run and the
 						// fallback slots have separate shares, the run's
 						// reserved (fix round 1). The frame's source is
 						// recorded as the supplier (ruling R17).
@@ -498,7 +506,7 @@ func OnMessage(addr [4]byte, m []byte) {
 						if fromSlot {
 							stored, full, err = transactionsPool.PoolsTx.StoreFallbackBody(t, listing, origin, false, maxProvisionalSlotBodies(), expectedBodiesNow())
 						} else {
-							stored, full, err = transactionsPool.PoolsTx.StoreProvisionalBody(t, origin, maxProvisionalSlotBodies())
+							stored, full, err = transactionsPool.PoolsTx.StoreRunBody(t, payers, floor, origin, false, expectedBodiesNow())
 						}
 						if errors.Is(err, transactionsPool.ErrRepeatedBadSupplier) {
 							rearm()
@@ -529,9 +537,6 @@ func OnMessage(addr [4]byte, m []byte) {
 							}
 							resMutex.Unlock()
 							return
-						}
-						if expected && !fromSlot {
-							transactionsPool.PoolsTx.KeepSolicitedBody(h, expectedBodiesNow())
 						}
 						resMutex.Lock()
 						storedProvisional++
@@ -642,11 +647,17 @@ func OnMessage(addr [4]byte, m []byte) {
 			noteDroppedSend()
 			return
 		}
+		// Bounded per source IP over time too (R2-NETWORK-05).
+		src := verifyBudgetSource(addr)
+		if !answerAllowed(src) {
+			return
+		}
 		budget := newAnswerBudget()
 		txs := []transactionsDefinition.Transaction{}
 		for _, v := range request {
 			txs = append(txs, budget.collect(v, loadStBody)...)
 		}
+		chargeAnswer(src, budget.used())
 		if budget.missing > 0 {
 			logger.GetLogger().Printf("st: %d unavailable transaction bodies", budget.missing)
 		}
@@ -674,8 +685,14 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		// De-duplicated and cut at one message's byte budget per request,
 		// as st (audit 2026-12-05 NETWORK-02); the requester re-asks for the
-		// hashes still missing after its retry interval.
+		// hashes still missing after its retry interval. Bounded per source
+		// IP over time as st (R2-NETWORK-05).
+		src := verifyBudgetSource(addr)
+		if !answerAllowed(src) {
+			return
+		}
 		budget := newAnswerBudget()
+		defer func() { chargeAnswer(src, budget.used()) }()
 		for topic, v := range txn {
 			txs := budget.collect(v, loadBtBody)
 			if len(txs) == 0 {
@@ -731,6 +748,10 @@ const (
 	// refusedVerifyBudget: the gossip source spent its verification
 	// budget (LEDGER-08, AUD5-3A-10); nothing was verified or charged.
 	refusedVerifyBudget
+	// refusedBanned: this node banned the hash (transactionsPool.ErrTxBanned:
+	// it broke a block, or was refused past MaxNumberOfTxBans). It used to
+	// answer alreadyKnown, which TRAN reports as success (DEVNET-02).
+	refusedBanned
 	storedSolicited
 )
 
@@ -816,6 +837,8 @@ func (a admission) String() string {
 		return "the node could not store the transaction"
 	case refusedVerifyBudget:
 		return "the source's budget of signature verifications is spent for now; send it again later"
+	case refusedBanned:
+		return "this node has banned the transaction (it made a block fail, or was refused too often); it is not pooled here"
 	case storedSolicited:
 		return "stored for a block being applied, outside the pool"
 	}
@@ -921,8 +944,9 @@ func onOurChain(h []byte) bool {
 }
 
 // beforePoolInsert lets a test store a block between admitVerified's
-// inclusion check and its insertion.
-var beforePoolInsert = func() {}
+// inclusion check and its insertion; afterPoolInsert lets it change the pool
+// right after the insertion.
+var beforePoolInsert, afterPoolInsert = func() {}, func() {}
 
 // admitVerified is admitToPool after the full-pool guard and the signature
 // check: the pool rules and the insertion.
@@ -948,7 +972,8 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		return refusedUnpayable
 	}
 	// A reveal replaces its identity's pooled one: that one's spend is not
-	// counted (fix plan 02, R4-KEYS-01).
+	// counted (fix plan 02, R4-KEYS-01). An early refusal, which keeps the
+	// order of the refusal reasons; the insertion below judges it again.
 	pending := transactionsPool.PoolsTx.PendingSpend(senderAddr.GetBytes())
 	if t.IsRecoveryReveal() {
 		pending = transactionsPool.PoolsTx.PendingSpendReplacingReveal(t)
@@ -956,7 +981,9 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	if total, ok := common.AddInt64Checked(pending, cost); !ok || total > sacc.Balance {
 		return refusedUnpayable
 	}
-	// The block check's shape rule for an approval (P01-2, fix plan 01 C3).
+	// The block check's shape rule for a transaction naming a multisig
+	// transaction (P01-2, fix plan 01 C3), a staking, lock or reward
+	// transaction naming one included (RF-1).
 	if err := blocks.ApprovalShapeRefusal(t); err != nil {
 		logger.Limited().Println("pool admission:", err)
 		return refusedHeld
@@ -999,18 +1026,33 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	provisional := transactionsPool.PoolsTx.IsProvisional(t.Hash.GetBytes())
 	hadBody := !provisional && transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], t.Hash.GetBytes())
 	beforePoolInsert()
-	added, evicted := transactionsPool.PoolsTx.AddTransactionEvicting(t, t.Hash)
-	if !added {
-		if t.IsApproval() && transactionsPool.PoolsTx.HasApproval(t.TxParam.MultiSignTx, t.TxParam.Sender) && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
-			return refusedHeld
-		}
+	// The affordability above is binding only here, judged under the pool
+	// lock with the insertion: two admissions of one sender between the
+	// check and the insertion cannot both pass. Why nothing was pooled comes
+	// from the insertion too, never from a re-read the pool may have moved
+	// past: only a pooled hash is "already known", which TRAN reports as
+	// success.
+	evicted, err := transactionsPool.PoolsTx.AdmitTransaction(t, sacc.Balance)
+	afterPoolInsert()
+	switch {
+	case err == nil:
+	case errors.Is(err, transactionsPool.ErrUnaffordable):
+		return refusedUnpayable
+	case errors.Is(err, transactionsPool.ErrApprovalPooled):
+		return refusedHeld
+	case errors.Is(err, transactionsPool.ErrPositionHeld):
 		// The pool holds another transaction on this staking position (fix
 		// plan 01 C2): not charged, the sender sends this one after that
 		// one is included.
-		if n, ok := t.StakePosition(); ok && transactionsPool.PoolsTx.HasStakePosition(senderAddr, n) && !transactionsPool.PoolsTx.HasTransaction(t.Hash.GetBytes()) {
-			logger.Limited().Printf("pool admission: %s already has a pooled operation on staking position %d", senderAddr.GetHex(), n)
-			return refusedState
-		}
+		n, _ := t.StakePosition()
+		logger.Limited().Printf("pool admission: %s already has a pooled operation on staking position %d", senderAddr.GetHex(), n)
+		return refusedState
+	case errors.Is(err, transactionsDefinition.ErrRevealKeyLimit):
+		return refusedRevealCapacity
+	case errors.Is(err, transactionsPool.ErrTxBanned):
+		return refusedBanned
+	default:
+		// Pooled already.
 		return alreadyKnown
 	}
 	if bytes.Equal(evicted, t.Hash.GetBytes()) {
@@ -1109,6 +1151,12 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 	if fault := blocks.GuardLocalFault(func() {
 		if admissibleTxHeight(t.GetHeight()) && poolAdmits(t) {
 			res = admitVerified(t)
+			// A banned hash is answered as before refusedBanned existed:
+			// its body is not stored outside the pool (DEVNET-02 changes
+			// only TRAN and gossip).
+			if res == refusedBanned {
+				res = alreadyKnown
+			}
 			admittedNow = res == admitted || res == alreadyKnown
 		}
 	}); fault != nil {
@@ -1307,6 +1355,9 @@ type answerBudget struct {
 func newAnswerBudget() *answerBudget {
 	return &answerBudget{seen: map[string]struct{}{}, left: common.MaxTxMessageBytes}
 }
+
+// used is the bytes collected so far, counted as collect counts them.
+func (b *answerBudget) used() int { return common.MaxTxMessageBytes - b.left }
 
 // collect loads the requested hashes in order, one body at a time, skipping
 // repeats and what load does not find, until the budget is spent.

@@ -98,10 +98,10 @@ contract QwidLightClientTest is Test {
         QwidDeliveryBridge bridge = new QwidDeliveryBridge(client,TAG,bytes20(address(11)),address(this),1);
         bytes32 txHash = bytes32("native payment");
         bytes20 recipient = bytes20(address(12));
-        bytes32 statement = bridge.statementOf(9,txHash,recipient,100,900);
+        bytes32 statement = bridge.statementOf(9,txHash,recipient,100,900,2000);
         verifier.allow("receipt", keccak256(abi.encode("QwidSale/receipt/v2",TAG,G,old,old,old,statement)));
-        bridge.submit(9,txHash,recipient,100,900,old,"test");
-        assertTrue(bridge.isSettled(address(this),9,txHash,recipient,100,900));
+        bridge.submit(9,txHash,recipient,100,900,2000,old,"test");
+        assertTrue(bridge.isSettled(address(this),9,txHash,recipient,100,900,2000));
         hs[1] = QwidLightClient.Header(bytes32("fork"),G,G,0,985);
         hs[2] = QwidLightClient.Header(bytes32("tip"),G,G,0,990);
         vm.expectRevert(QwidLightClient.InvalidCheckpoint.selector);
@@ -114,7 +114,7 @@ contract QwidLightClientTest is Test {
         vm.warp(1022);
         assertTrue(client.confirmedAnchor(hs[1].hash,1));
         assertFalse(client.confirmedAnchor(old,1));
-        assertFalse(bridge.isSettled(address(this),9,txHash,recipient,100,900));
+        assertFalse(bridge.isSettled(address(this),9,txHash,recipient,100,900,2000));
         client.submitBatch(G,hs,"test");
         assertTrue(client.confirmedAnchor(hs[1].hash,1));
     }

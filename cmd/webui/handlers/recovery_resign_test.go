@@ -44,7 +44,7 @@ func TestRecoveryRevealResumesAfterResign(t *testing.T) {
 			case "STAT":
 				reply, _ = common.Marshal(map[string]int64{"height": 104}, common.StatDBPrefix)
 			case "RBND":
-				reply = []byte(`{"exists":true,"readyAt":1,"expiresAt":100000}`)
+				reply = []byte(fmt.Sprintf(`{"exists":true,"readyAt":1,"expiresAt":100000,"identity":"%x"}`, wl.MainAddress.GetBytes()))
 			case "ACCT":
 				reply = account.Account{Address: wl.MainAddress.ByteValue, Balance: 1 << 50}.ReplyBytes()
 			case "TRAN":

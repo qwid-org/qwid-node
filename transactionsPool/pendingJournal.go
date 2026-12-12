@@ -3,6 +3,7 @@ package transactionsPool
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"sort"
 	"sync"
 
@@ -53,12 +54,16 @@ func pendingJournalPrefix(height int64) []byte {
 // BeginPendingPoolJournal starts journalling pool changes for the block at
 // height. Entries already journalled at that height belong to an apply that
 // failed or was cut short by a crash, against the same parent state, so they
-// are undone first.
-func BeginPendingPoolJournal(height int64) {
-	undoPendingPoolsAt(height)
+// are undone first; an error is a local storage fault of that undo (see
+// UndoPendingPoolsAbove), and nothing is journalled then.
+func BeginPendingPoolJournal(height int64) error {
+	if err := undoPendingPoolsAt(height); err != nil {
+		return err
+	}
 	journalMu.Lock()
 	journalHeight, journalSeq = height, 0
 	journalMu.Unlock()
+	return nil
 }
 
 // ResumePendingPoolJournal journals further pool changes of the block at
@@ -79,45 +84,134 @@ func EndPendingPoolJournal() {
 	journalMu.Unlock()
 }
 
-func journalPendingChange(pool, kind byte, tx transactionsDefinition.Transaction) {
+// pendingChangeBatchTag is the batch that writes one escrow or multisig pool
+// change: the journal entry, while a block is applied, and the record.
+const pendingChangeBatchTag = "pending-pool-change"
+
+// commitPendingChange writes one pool change in a single batch. put stores
+// the transaction under recordKey; otherwise recordKey is deleted. With no
+// database nothing is written. The caller panics on the error outside the
+// pool lock and journalMu.
+func commitPendingChange(pool, kind byte, tx transactionsDefinition.Transaction, recordKey []byte, put bool) error {
+	if database.MainDB == nil {
+		return nil
+	}
+	b := database.NewBatch()
+	b.SetTag(pendingChangeBatchTag)
 	journalMu.Lock()
-	if journalHeight <= 0 || journalPaused {
-		journalMu.Unlock()
+	var jkey []byte
+	if journalHeight > 0 && !journalPaused {
+		jkey = binary.BigEndian.AppendUint32(pendingJournalPrefix(journalHeight), journalSeq)
+		journalSeq++
+	}
+	journalMu.Unlock()
+	if jkey != nil {
+		b.Put(jkey, append([]byte{pool, kind}, tx.GetBytes()...))
+	}
+	if put {
+		b.Put(recordKey, tx.GetBytes())
+	} else {
+		b.Delete(recordKey)
+	}
+	return database.MainDB.CommitBatch(b)
+}
+
+func poolRecordKey(prefix [2]byte, hash []byte) []byte {
+	key := make([]byte, len(prefix)+len(hash))
+	copy(key, prefix[:])
+	copy(key[len(prefix):], hash)
+	return key
+}
+
+// raisePendingFault panics with a storage fault. Call it with no pool lock
+// and no journal lock held.
+func raisePendingFault(err error) {
+	if err != nil {
+		panic(common.StorageError{Err: err})
+	}
+}
+
+// addPending inserts tx, then commits its record. The pool decides a full
+// pool or a refusal. A failed commit takes back an insertion this call made.
+func addPending(pool *TransactionPool, tx transactionsDefinition.Transaction, poolKey common.Hash, poolByte byte, prefix [2]byte) bool {
+	hash := tx.GetHash().GetBytes()
+	already := pool.HasTransaction(hash)
+	if !pool.AddTransaction(tx, poolKey) {
+		return false
+	}
+	record := poolRecordKey(prefix, hash)
+	if err := commitPendingChange(poolByte, journalAdded, tx, record, true); err != nil {
+		if !already {
+			pool.RemoveTransactionByHash(hash)
+			if database.MainDB != nil {
+				_ = database.MainDB.Delete(record)
+			}
+		}
+		raisePendingFault(err)
+	}
+	return true
+}
+
+// removePending commits the deletion, then drops the entry from memory.
+// A failed commit leaves the entry pooled and its record in place.
+func removePending(pool *TransactionPool, hash []byte, poolByte byte, prefix [2]byte) {
+	tx, ok := pool.GetTransactionByHash(hash)
+	record := poolRecordKey(prefix, hash)
+	if !ok {
+		if database.MainDB != nil {
+			raisePendingFault(database.MainDB.Delete(record))
+		}
 		return
 	}
-	key := binary.BigEndian.AppendUint32(pendingJournalPrefix(journalHeight), journalSeq)
-	journalSeq++
-	height := journalHeight
-	journalMu.Unlock()
-	value := append([]byte{pool, kind}, tx.GetBytes()...)
-	if err := database.MainDB.Put(key, value); err != nil {
-		logger.GetLogger().Printf("WARNING: could not journal a pending-pool change at height %d: %v", height, err)
+	if err := commitPendingChange(poolByte, journalRemoved, tx, record, false); err != nil {
+		if database.MainDB != nil {
+			raisePendingFault(tx.StoreToDBPoolTx(prefix[:]))
+		}
+		raisePendingFault(err)
 	}
+	pool.RemoveTransactionByHash(hash)
 }
 
 // UndoPendingPoolsAbove reverts every journalled pool change of the blocks
 // above target, newest first, and drops those journal entries. It is called on
 // every rewind and at startup, where a block cut short by a crash may have
 // changed the pools without being stored.
-func UndoPendingPoolsAbove(target int64) {
+//
+// Each entry is undone in one batch with the deletion of its journal key: the
+// restored or removed pool record and, for a restored transaction, the
+// deletion of the void marker the rewound block wrote (R2-SALE-02). A failed
+// read or write returns an error and leaves that entry and the older ones
+// journalled, so the next undo - the start-up after the caller's fatal stop -
+// does them again; it never leaves a pending transaction marked as voided,
+// which RPC VOID would report. Undoing an entry twice is harmless: the pools
+// keep a transaction once, and the records are written whole.
+func UndoPendingPoolsAbove(target int64) error {
+	if database.MainDB == nil {
+		return nil // no database, nothing journalled
+	}
 	keys, err := database.MainDB.LoadAllKeys(common.PendingPoolJournalDBPrefix[:])
 	if err != nil {
-		logger.GetLogger().Println("pending-pool journal scan failed:", err)
-		return
+		return fmt.Errorf("pending-pool journal scan failed: %w", err)
 	}
-	undoJournalKeys(keys, func(h int64) bool { return h > target })
+	return undoJournalKeys(keys, func(h int64) bool { return h > target })
 }
 
-func undoPendingPoolsAt(height int64) {
+func undoPendingPoolsAt(height int64) error {
+	if database.MainDB == nil {
+		return nil
+	}
 	keys, err := database.MainDB.LoadAllKeys(pendingJournalPrefix(height))
 	if err != nil {
-		logger.GetLogger().Println("pending-pool journal scan failed at height", height, ":", err)
-		return
+		return fmt.Errorf("pending-pool journal scan failed at height %d: %w", height, err)
 	}
-	undoJournalKeys(keys, func(int64) bool { return true })
+	return undoJournalKeys(keys, func(int64) bool { return true })
 }
 
-func undoJournalKeys(keys [][]byte, undo func(height int64) bool) {
+// pendingUndoBatchTag labels the batch that undoes one journal entry
+// (database.SetBatchFaultForTest).
+const pendingUndoBatchTag = "pending-pool-undo"
+
+func undoJournalKeys(keys [][]byte, undo func(height int64) bool) error {
 	const keyLen = 2 + 8 + 4
 	sel := keys[:0]
 	for _, k := range keys {
@@ -126,7 +220,7 @@ func undoJournalKeys(keys [][]byte, undo func(height int64) bool) {
 		}
 	}
 	if len(sel) == 0 {
-		return
+		return nil
 	}
 	// Big-endian height and sequence: byte order is apply order.
 	sort.Slice(sel, func(i, j int) bool { return string(sel[i]) > string(sel[j]) })
@@ -139,44 +233,74 @@ func undoJournalKeys(keys [][]byte, undo func(height int64) bool) {
 		journalMu.Unlock()
 	}()
 	undone := 0
+	defer func() { logger.GetLogger().Printf("pending pools: undid %d journalled change(s)", undone) }()
 	for _, k := range sel {
-		v, err := database.MainDB.Get(k)
-		if err == nil && len(v) > 2 {
+		v, found, err := database.MainDB.GetOptional(k)
+		if err != nil {
+			return fmt.Errorf("reading pending-pool journal entry %x: %w", k, err)
+		}
+		b := database.NewBatch()
+		b.SetTag(pendingUndoBatchTag)
+		if found && len(v) > 2 {
 			mt := &transactionsDefinition.Transaction{}
 			if tx, _, derr := mt.GetFromBytes(v[2:]); derr == nil {
-				undoPendingChange(v[0], v[1], tx, int64(binary.BigEndian.Uint64(k[2:10])))
+				if err := undoPendingChange(b, v[0], v[1], tx, int64(binary.BigEndian.Uint64(k[2:10]))); err != nil {
+					return err
+				}
 				undone++
 			} else {
 				logger.GetLogger().Println("undecodable pending-pool journal entry dropped:", derr)
 			}
 		}
-		_ = database.MainDB.Delete(k)
+		b.Delete(k)
+		if err := database.MainDB.CommitBatch(b); err != nil {
+			return fmt.Errorf("undoing pending-pool journal entry %x: %w", k, err)
+		}
 	}
-	logger.GetLogger().Printf("pending pools: undid %d journalled change(s)", undone)
+	return nil
 }
 
-func undoPendingChange(pool, kind byte, tx transactionsDefinition.Transaction, height int64) {
+// undoPendingChange reverts one journalled change in memory and adds its
+// database writes to b, as AddEscrowTransaction and the other three helpers
+// would write them. A transaction already pooled is added again with ok, so
+// an undo done again after a failed batch writes its record too.
+func undoPendingChange(b *database.Batch, pool, kind byte, tx transactionsDefinition.Transaction, height int64) error {
 	hash := tx.GetHash().GetBytes()
 	switch {
 	case pool == journalEscrow && kind == journalAdded:
-		RemoveEscrowTransaction(hash)
+		PoolTxEscrow.RemoveTransactionByHash(hash)
+		b.Delete(append(common.EscrowPoolDBPrefix[:], hash...))
 	case pool == journalEscrow && kind == journalRemoved:
-		AddEscrowTransaction(tx)
-		clearRewoundVoid(hash, height, common.VoidedCancelled)
-		clearRewoundVoid(hash, height, common.VoidedExpired)
+		if PoolTxEscrow.AddTransaction(tx, tx.GetHash()) {
+			b.Put(append(common.EscrowPoolDBPrefix[:], hash...), tx.GetBytes())
+		}
+		for _, reason := range []byte{common.VoidedCancelled, common.VoidedExpired} {
+			if err := clearRewoundVoid(b, hash, height, reason); err != nil {
+				return err
+			}
+		}
 	case pool == journalMultiSig && kind == journalAdded:
-		RemoveMultiSignTransaction(hash)
+		PoolTxMultiSign.RemoveTransactionByHash(hash)
+		b.Delete(append(common.MultiSignPoolDBPrefix[:], hash...))
 	case pool == journalMultiSig && kind == journalRemoved:
-		AddMultiSignTransaction(tx)
-		clearRewoundVoid(hash, height, common.VoidedExpired)
+		if PoolTxMultiSign.AddTransaction(tx, MultiSignPoolKeyFor(tx)) {
+			b.Put(append(common.MultiSignPoolDBPrefix[:], hash...), tx.GetBytes())
+		}
+		return clearRewoundVoid(b, hash, height, common.VoidedExpired)
 	}
+	return nil
 }
 
-func clearRewoundVoid(hash []byte, height int64, reason byte) {
+// clearRewoundVoid adds to b the deletion of hash's void marker when the
+// rewound block at height wrote it for reason.
+func clearRewoundVoid(b *database.Batch, hash []byte, height int64, reason byte) error {
 	key := append(common.VoidedTxDBPrefix[:], hash...)
-	if marker, err := database.MainDB.Get(key); err == nil && bytes.Equal(marker, common.VoidedRecord(height, reason)) {
-		if err := database.MainDB.Delete(key); err != nil {
-			logger.GetLogger().Println("could not restore transaction status on rewind:", err)
-		}
+	marker, found, err := database.MainDB.GetOptional(key)
+	if err != nil {
+		return fmt.Errorf("reading the void record of %x: %w", hash[:8], err)
 	}
+	if found && bytes.Equal(marker, common.VoidedRecord(height, reason)) {
+		b.Delete(key)
+	}
+	return nil
 }

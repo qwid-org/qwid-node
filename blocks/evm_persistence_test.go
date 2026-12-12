@@ -24,6 +24,7 @@ func TestEVMStatePersistsAcrossReload(t *testing.T) {
 	State.ResetTransient()
 	StateMutex.Unlock()
 
+	indexTestBlock(t, 100)
 	if err := PersistState(100); err != nil {
 		t.Fatal(err)
 	}

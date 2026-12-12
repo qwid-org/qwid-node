@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net"
@@ -207,7 +208,7 @@ func (v *EmailVerifications) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(v.filePath, data, 0600)
+	return written(writeFileAtomic(v.filePath, data, 0600))
 }
 
 func tokenKey(token string) string {
@@ -317,6 +318,7 @@ func sendVerificationMail(username, email string, registration bool) error {
 		"please confirm your email address for your QWID wallet by opening this link:\n\n%s\n\n"+
 		"Once it is confirmed, %d test QWD are sent to your wallet. The link is valid for 24 hours.\n\n"+
 		"This is a custodial testnet demo wallet: test QWD have no monetary value and do not carry over to mainnet. This service holds the demo wallet keys. Use Send to transfer your welcome funds to your own QWID testnet wallet. Leave enough for the network fee.\n\n"+
+		"NOTE: this wallet has NO 24-word recovery phrase - recovery phrases are never sent over the network. Your password and this site's encrypted wallet file are the only way to reach its funds.\n\n"+
 		"If you did not create a QWID wallet, ignore this message.\n\n-- QWID\n",
 		username, link, welcomeAmountQWD)
 	runAsync(func() {
@@ -404,10 +406,10 @@ func reconcileWelcome(username string, e *UserEntry) (retry bool, msg string) {
 	default:
 		return false, "The welcome QWD has already been sent to this account."
 	}
-	if height <= e.WelcomeTxHeight+common.MaxTransactionAgeBlocks+common.ExpiryMarginBlocks {
+	if !common.NeverIncludable(e.WelcomeTxHeight, height) {
 		return false, "The welcome payment is still being processed. Try again later."
 	}
-	// Unknown and out of its window (plus the reorg margin): it never made it.
+	// Unknown, and no rewind can bring back a block including it: it never made it.
 	// Return the claim, and the reservation only if this call released it.
 	if !releaseWelcomeIfLogged(username, e.WelcomeTxHash) {
 		return false, "The welcome payment is being processed. Try again later."
@@ -477,7 +479,11 @@ func tryPayWelcome(username string) string {
 	}
 	claimed, err := Users.ClaimWelcome(username, tx.Hash.GetHex(), tx.Height)
 	if err != nil {
-		Faucet.refund(welcomeAmountQWD)
+		// A claim the file already holds keeps its reservation; the unsent
+		// transaction releases both once it can no longer land (RF-9).
+		if !errors.Is(err, errNotDurable) {
+			Faucet.refund(welcomeAmountQWD)
+		}
 		logger.GetLogger().Println("welcome claim for", username, "failed:", err)
 		return "The welcome payment could not be recorded. Try again later."
 	}

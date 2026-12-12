@@ -253,7 +253,7 @@ func StakingWritesForTest() (delegated, entries uint64) {
 
 func BindStoreForTest(kv KV) func() { return BindTemporaryStore(kv) }
 
-var testRecordTypes = []byte{TypeAccount, TypeRecoveryBind, TypeDelegated, TypeStakingEntry, TypeDexPool, TypeDexShare, TypeSupplyTotals, TypeSchemeBreaks, TypeHistoryCounters, TypePolicyDueIndex, TypeBindExpiryIndex, TypeYoungLockIndex, TypeOperatorCandidateIndex, TypePacingExpiryIndex, TypeLockExpiryIndex}
+var testRecordTypes = []byte{TypeAccount, TypeRecoveryBind, TypeDelegated, TypeStakingEntry, TypeDexPool, TypeDexShare, TypeSupplyTotals, TypeSchemeBreaks, TypeHistoryCounters, TypeEscrowCredit, TypePolicyDueIndex, TypeBindExpiryIndex, TypeYoungLockIndex, TypeOperatorCandidateIndex, TypePacingExpiryIndex, TypeLockExpiryIndex}
 
 func usableTestStore() KV {
 	kv := nativeAccounts.kv

@@ -1,0 +1,61 @@
+@font-face {
+  font-family: Orbitron;
+  src: url("fonts/Orbitron-900-normal-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 900;
+  font-display: swap;
+}
+
+.nav-logo-text {
+  display: inline-block;
+  padding: .18em .26em .18em .34em;
+  border-radius: .2em;
+  background: #020810;
+  color: #fff;
+  font: 900 1.5rem/1 Orbitron, sans-serif;
+  letter-spacing: .08em;
+}
+.nav-logo-text span { color: #00e5ff; }
+
+.brand-mark {
+  display: inline-block;
+  flex: none;
+  position: relative;
+  width: 20px;
+  height: 20px;
+  color: #24201d;
+  transform: rotate(-12deg);
+}
+.brand-mark i, .brand-mark::before, .brand-mark::after {
+  position: absolute;
+  display: block;
+  background: currentColor;
+}
+.brand-mark i { width: 30%; height: 30%; border-radius: 50%; z-index: 1; }
+.brand-mark i:nth-child(1) { left: 5%; top: 5%; }
+.brand-mark i:nth-child(2) { left: 55%; top: 5%; }
+.brand-mark i:nth-child(3) { left: 5%; top: 55%; }
+.brand-mark i:nth-child(4) { left: 55%; top: 55%; width: 40%; height: 40%; background: #98472f; }
+.brand-mark::before, .brand-mark::after {
+  content: ""; height: 12%; width: 56%; left: 18%; transform-origin: 5% 50%;
+}
+.brand-mark::before { top: 15%; transform: rotate(90deg); }
+.brand-mark::after { top: 65%; }
+
+@font-face {
+  font-family: Inter; font-weight: 100 900; font-display: swap;
+  src: url("fonts/inter.woff2") format("woff2");
+}
+@font-face {
+  font-family: Orbitron; font-weight: 700; font-display: swap;
+  src: url("fonts/Orbitron-700-normal-latin.woff2") format("woff2");
+}
+:root {
+  --paper: #efe6d6; --cream: #faf5eb; --ink: #24201d;
+  --clay: #98472f; --line: #cfc1ab; --quiet: #68594c;
+}
+body {font-family: Inter, system-ui, sans-serif; color: var(--ink); background: var(--paper);
+  background-image: radial-gradient(#876b4826 .9px, transparent 1px); background-size: 19px 19px;}
+.header-brand {display:inline-flex;align-items:center;gap:9px;margin:0;text-decoration:none}
+.header-sub {font:600 .85rem/1.2 Inter,sans-serif;color:var(--quiet);letter-spacing:0;text-transform:none;border:0;padding:0}
+:focus-visible {outline:3px solid var(--clay);outline-offset:3px}

@@ -38,6 +38,13 @@ type Account struct {
 	// recovery commitment: both are set by the same registration.
 	SpareCommit        [common.AddressLength]byte `json:"spareCommit,omitempty"`
 	SparePendingCommit [common.AddressLength]byte `json:"sparePendingCommit,omitempty"`
+	// Bind epoch of the recovery commitment (KEYS-12): the commitment and the
+	// height of the first bind whose tag opened it while it was effective
+	// (ApplyRecoveryBind). A commitment reveal counts only with a bind made
+	// in the epoch's first common.RecoveryBindWindowBlocks blocks
+	// (InRecoveryEpoch). Both zero while no epoch ran; a reveal clears them.
+	RecoveryEpochCommit [common.AddressLength]byte `json:"recoveryEpochCommit,omitempty"`
+	RecoveryEpochHeight int64                      `json:"recoveryEpochHeight,omitempty"`
 	// Account policy waiting to take force (stage 2C, spec section 4): a
 	// policy transaction records the escrow delay or the multisig signers
 	// here, with the height of its block; PromoteDuePolicies moves them into

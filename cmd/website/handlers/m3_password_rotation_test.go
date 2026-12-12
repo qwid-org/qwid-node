@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/wallet"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // AUD-M3: the hosted password rotation writes the wallet file and the login
@@ -99,6 +101,9 @@ func m3WalletOpens(t *testing.T, password string) bool {
 
 func m3DiskEntry(t *testing.T) UserEntry {
 	t.Helper()
+	if err := Users.Close(); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(filepath.Join(WebsiteBasePath, "users.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -344,5 +349,63 @@ func TestM3WalletStoreFailureLeavesAWorkingPassword(t *testing.T) {
 	m3OnePasswordWorks(t, m3Old, m3New)
 	if e := m3DiskEntry(t); e.PendingPasswordHash != "" {
 		t.Fatal("the login with the old password must abandon the failed rotation")
+	}
+}
+
+// The pending hash is appended to a journal whose directory does not sync
+// (not durable): a power cut could lose it, so the wallet is not re-encrypted
+// - only the old password opens it, and a login with it settles the rotation.
+func TestRotationStopsWhenThePendingHashIsNotDurable(t *testing.T) {
+	newRotationEnv(t)
+	m3Register(t, m3User, m3Old)
+	_, sess := m3Login(t, m3User, m3Old)
+	if err := Users.Close(); err != nil { // fold: the next change creates the journal
+		t.Fatal(err)
+	}
+	saved := syncDir
+	t.Cleanup(func() { syncDir = saved })
+	syncDir = func(string) error { return errors.New("injected directory sync failure") }
+	rr := m3ChangePassword(sess, m3Old, m3New)
+	syncDir = saved
+	if rr.Code == http.StatusOK {
+		t.Fatalf("password changed on a pending hash that is not durable: %s", rr.Body.String())
+	}
+	if !m3WalletOpens(t, m3Old) || m3WalletOpens(t, m3New) {
+		t.Fatal("the wallet was re-encrypted on a pending hash that is not durable")
+	}
+	m3Restart(t)
+	m3OnePasswordWorks(t, m3Old, m3New)
+}
+
+// The wallet file is renamed into place but its directory does not sync (it
+// cannot be opened to sync it): the new hash is not committed, both stay, and
+// the login with the password the file is under settles the rotation.
+func TestRotationKeepsBothHashesWhenTheWalletIsNotDurable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a directory without read permission")
+	}
+	newRotationEnv(t)
+	m3Register(t, m3User, m3Old)
+	_, sess := m3Login(t, m3User, m3Old)
+	dir := Users.GetEntry(m3User).WalletDir
+	if err := os.Chmod(dir, 0o300); err != nil { // write and search, no read: rename works, open fails
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	rr := m3ChangePassword(sess, m3Old, m3New)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if rr.Code == http.StatusOK {
+		t.Fatalf("password change reported done although the wallet is not durable: %s", rr.Body.String())
+	}
+	if e := m3DiskEntry(t); e.PendingPasswordHash == "" ||
+		bcrypt.CompareHashAndPassword([]byte(e.PasswordHash), []byte(m3Old)) != nil {
+		t.Fatal("the rotation was committed although the wallet is not durable")
+	}
+	m3Restart(t)
+	m3OnePasswordWorks(t, m3New, m3Old)
+	if e := m3DiskEntry(t); e.PendingPasswordHash != "" {
+		t.Fatal("the login with the new password must finish the rotation")
 	}
 }

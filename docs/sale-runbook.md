@@ -17,10 +17,15 @@ Roles used below:
   balance.
 - **QWID multisig**: the Foundation's QWID treasury, which tops up the hot
   account.
+- **Attesters** (attested mode only): the three Ethereum addresses fixed in
+  `QwidAttestedBridge`. Each runs its own QWID node and Ethereum endpoint and
+  approves deliveries with `saleBot attest` ("Attester procedure" below). The
+  seller holds at most one of the three keys, and none of them is the owner,
+  confirmer, treasury, deployer or voucher signer.
 
 ## Campaign deployment and accounting
 
-Deploy a new contract and use a fresh SaleBot store and dedicated hot wallet. Existing orders must settle under their original contract. The public deployment requires the QWID light client, proof generator and bridge settlement relayer described in [the bridge design](qwid-delivery-bridge.md). The mock verifier is for local tests.
+Deploy a new contract and use a fresh SaleBot store and dedicated hot wallet. Existing orders must settle under their original contract. **One hot account serves exactly one deployment and is never shared**: QwidSale refuses a QWID transaction hash it already confirmed, but only within its own deployment, so a hot account shared by two sales could have one delivery confirmed in both. The trustless deployment requires the QWID light client, proof generator and bridge settlement relayer described in [the bridge design](qwid-delivery-bridge.md). Until those pass independent review a campaign may run in the disclosed attested mode instead ([Attested mode](qwid-delivery-bridge.md#attested-mode)): 2 of 3 fixed attesters approve each delivery, and buyers are told before they buy (the sale page names the attesters in its quote). The mock verifier is for local tests.
 
 The campaign accepts purchases in the half-open interval [campaignStart, campaignEnd). Its fixed cap is 500,000 USD, in units of 1e-8 USD. Both feeds quote USD at purchase time. Pending, Accepted and Confirmed orders count once. Refunds release the original booked amount. Sale close stops new purchases and external bookings. Existing orders keep their cancellation, settlement and refund windows. `reservedQwd` tracks obligations in base units. The Safe must fund the dedicated native wallet to cover them plus fees. The Ethereum inventory counter cannot freeze native funds in that wallet.
 
@@ -28,7 +33,7 @@ Before concluding an external sale, the Safe calls `recordExternalSale(uniqueRef
 
 ## Buyer calls when the website or SaleBot is offline
 
-Use the verified sale address on the original Ethereum network and the wallet that paid. Read `purchases(id)` and the timestamp of the latest Ethereum block. Before `createdAt + 14 days`, send `cancelPurchase(id)`. At or after `createdAt + 15 days`, send `refund(id)` if the order is still Pending or Accepted. Both return the exact original ETH or USDC amount. The caller pays network gas. Wallets can use a block explorer's write-contract interface or a local signer, for example:
+Use the verified sale address on the original Ethereum network and the wallet that paid. Read `purchases(id)` and the timestamp of the latest Ethereum block. Before `createdAt + 14 days`, send `cancelPurchase(id)`. At or after `createdAt + 15 days`, send `refund(id)` if the order is still Pending; an Accepted order refunds from `createdAt + 22 days`. Both return the exact original ETH or USDC amount. The caller pays network gas. Wallets can use a block explorer's write-contract interface or a local signer, for example:
 
 ```sh
 cast send "$SALE" 'cancelPurchase(uint256)' "$ID" --rpc-url "$ETH_RPC" --account buyer
@@ -39,13 +44,14 @@ cast send "$SALE" 'refund(uint256)' "$ID" --rpc-url "$ETH_RPC" --account buyer
 ## How a purchase flows
 
 1. The buyer pays on Ethereum; the purchase is `Pending`. The buyer can take
-   the full payment back with `cancelPurchase(id)` before day 14, paying Ethereum gas. From day 15 the buyer can call `refund(id)` for a Pending or Accepted purchase. Both calls work directly on Ethereum while paused.
+   the full payment back with `cancelPurchase(id)` before day 14, paying Ethereum gas. From day 15 the buyer can call `refund(id)` for a Pending purchase, and from day 22 for an Accepted one: accepting an order locks the payment for the 7-day proof grace after the delivery window. Both calls work directly on Ethereum while paused.
 2. Once the purchase's block is **finalized** (~13-15 min), the bot sees it.
    If the QWID address is one it must never pay (zero/precompile, delegated
    accounts, the DEX account, recovery addresses, DEX tokens, the hot account
    itself) it calls `reject` (buyer refunded). Otherwise it waits until day 14 and calls `accept` if
-   the purchase is at least `-accept-margin` (default 4 h) away from its day-15
-   refund timeout, the hot balance covers it plus every outstanding
+   the purchase is at least `-accept-margin` (default 4 h) plus 20 minutes
+   away from its day-15 refund timeout (the 20 minutes let `accept` become
+   final before the delivery deadline, `-accept-margin` before day 15), the hot balance covers it plus every outstanding
    delivery plus `-delivery-fee` (default 1 QWD) each, and the hot account
    can sign (it has a registered key of the signature scheme in force; see
    "After a primary-scheme pause"). If not, it leaves the purchase `Pending`
@@ -58,16 +64,29 @@ cast send "$SALE" 'refund(uint256)' "$ID" --rpc-url "$ETH_RPC" --account buyer
    never signs a second delivery for a purchase; it only re-broadcasts the
    same bytes. A QWID block includes a transaction only while its stamped
    height is at most 8640 blocks (~1 day) below the block (S4-01,
-   `common.MaxTransactionAgeBlocks`): a delivery still not on chain once the
-   QWID height passes stamp + 8640 + 10 can never be included, and the bot
-   marks it `halted` ("delivery expired unincluded - safe to ownerRefund")
-   and alerts. It never re-signs it automatically.
+   `common.MaxTransactionAgeBlocks`), and a fork rewind of up to 128 blocks
+   can still bring back a block that included it on a branch this node does
+   not follow: a delivery still not on chain once the QWID height passes
+   stamp + 8640 + 128 can never be included, and the bot then marks it
+   `halted` ("delivery expired unincluded - safe to ownerRefund") and
+   alerts. It never re-signs it automatically.
 4. The delivery enters the escrow pool and **settles about 2 hours later**
    (720 blocks). The buyer gets the QWD only then; the website says so.
    The bot never counts a delivery as settled before the QWID height reaches
    its stamped height + 720, whatever the node reports.
 5. `-confirmations` (default 6) QWID blocks after settlement the bot calls
-   `confirm(id, deliveryHash)`. Treasury is paid only once a permissionless relayer has published a verified receipt on Ethereum and the bridge still recognizes its anchor. Confirmation must be mined strictly before creation + 15 × 24 hours.
+   `confirm(id, deliveryHash)`. A delivery the bot ever read voided (a
+   cancellation a rewind undid) waits 129 blocks after settlement instead:
+   a rewind back to the cancellation's branch voids it again. This holds
+   also when the node did not say in which block it was voided. The bot
+   moves a delivery to `settled`, and sends `confirm`, only after the
+   node's RPC `VOID` answers that it holds no void record for it; any other
+   answer (a read fault, an older node) moves and confirms nothing and
+   alerts. `confirm` pays the treasury only for a delivery the bridge recognizes: in light-client mode a permissionless relayer has published a verified receipt and the bridge still recognizes its anchor; in attested mode 2 of the 3 attesters approved its exact statement ("Attester procedure"). Either way the transfer must have been included at or after creation + 14 days and credited by its escrow settlement strictly before creation + 15 days, and `confirm` must be mined strictly before creation + 22 days.
+   The store says `confirmed` only once the `-eth-witness-rpc` endpoint reads the purchase Confirmed at its finalized block, about 15 minutes after `confirm` is mined. Until then the record stays `settled`. The primary endpoint's status or receipt alone never makes it `confirmed`.
+   - If the primary reads `confirm` mined but the witness does not see it, even at its latest block, the bot alerts and sends `confirm` again through the witness checks. This applies to a purchase that reads Confirmed on the primary, and to a receipt the witness has not seen 2 minutes after the bot's first `confirm` (or after a `confirm` it sends again because a reorg dropped one the witness had seen).
+   - The bot halts a delivered purchase, or stops re-broadcasting its delivery, as refunded only when the witness reads it Refunded at its finalized block too. When only the primary reads Refunded it alerts once and keeps the record.
+   - The bot does not read `isSettled` at the witness's finalized block, because `confirm` checks it on chain. Before sending, the bot simulates `confirm` with the exact arguments at the witness's latest block.
 
 Store states (`-store` file): `seen -> accept-sent -> accepted -> signed ->
 settled -> confirmed`, plus `rejected`, `halted` (needs a human: the delivery
@@ -82,14 +101,35 @@ the store"). A `foreign` record refunded on Ethereum becomes `rejected`.
   there too. The node's wallet RPC (port 19009) is loopback-only, `LTKN`
   (DEX token list) is answered only for a request signed by a wallet on the
   node's machine, and `PEND` only for one signed with the hot key itself.
+- **Upgrade the QWID node together with the bot.** The bot reads the block
+  that voided a delivery through RPC `VOID`, which an older node does not
+  answer: it replies `Invalid signature with length 0` to the bot on its
+  host (`Private operations only allowed from localhost` to a request from
+  another host). The bot then halts no voided delivery, moves no delivery
+  to `settled` and confirms nothing, and alerts once per purchase (`reads
+  voided but the node does not say in which block`, `reads settled but the
+  node gives no clean "no void record" answer`), and `saleBot void-status`
+  fails. Attesters likewise need a node that answers `CRED`; `saleBot attest`
+  refuses on an older one.
+- **The bot trusts its one QWID node** for every QWID fact: a delivery's
+  location, the block that voided it and the height. A node on a minority
+  branch can show a cancellation the rest of the network never saw. Before
+  an owner refund, check the delivery on a second, independent node too
+  (`saleBot void-status` on that node's host, "Manual refund" below).
 - The confirmer EOA pays gas for every `accept`, `confirm` and `reject`
   (two transactions per completed purchase). **Monitor its ETH balance** and
   keep enough for a few days of sales; when it runs dry every call fails and
-  the bot logs the error each poll, while purchases drift toward their day-15
-  refund timeout.
+  the bot logs the error each poll, while purchases drift toward their
+  refund deadlines (day 15 for a purchase not yet accepted, day 22 for an
+  accepted one, which then trips the circuit breaker).
 - The confirmer key file holds the hex private key (with or without `0x`)
   and must be mode `0600` (or `0400`); the bot refuses anything readable by
   group or others.
+- **The witness endpoint (`-eth-witness-rpc`) must be run by another operator
+  than the primary.** The bot refuses only an identical URL, and both
+  endpoints must serve the deployment's pinned Ethereum genesis.
+  - Some pairs pass that check but are one witness: `localhost` and `127.0.0.1`, a URL with and without a trailing slash, or two API keys at one provider. Both checks then come from one party.
+  - The URL check is a floor, not proof of independence. Choosing the endpoints is the operator's responsibility.
 - At startup the bot refuses to run unless: the hot account exists on the
   node, is an escrow account with delay exactly 720, and is open (has spare
   cover, so a plain transfer passes the spare rule); and the confirmer key's
@@ -110,7 +150,15 @@ go run ./cmd/saleBot \
 ```
 
 Optional: `-poll 15s`, `-accept-margin 4h`, `-confirmations 6`,
-`-delivery-fee 100000000` (base units), `-block-range 2000`. Every flag can
+`-delivery-fee 100000000` (base units), `-gas-price 10` (the least gas price
+a delivery is signed at; the escrow hold fee raises it to 41, so only a
+higher value changes anything - raise it when deliveries wait in a full pool;
+the bot refuses to start when `-delivery-fee` does not cover a delivery's fee
+at it, 30,000 gas times the price), `-block-range 2000`. The bot also
+refuses to start when the host clock is more than 60 s behind the Ethereum
+head block's time (it names both): a block's time never runs ahead of real
+time, and the bot's own clock decides the circuit breaker and the deadline
+alerts - fix the clock (NTP). Every flag can
 also be given in the environment as `SALEBOT_<NAME>` (for example
 `SALEBOT_ETH_RPC`, useful to keep a provider key out of the process list); a
 flag on the command line wins.
@@ -160,7 +208,32 @@ than risk paying a buyer twice. Fix the disk and restart. Every other error
 (RPC down, a call refused) is logged and retried at the next poll.
 
 **The store is the only record of which deliveries were signed. Back it up,
-and never delete it.** Moving the bot means moving the store file with it.
+and never delete it.** The store is two files: `<store>` and
+`<store>.journal`, the changes not yet written into `<store>`. Each change
+is appended to the journal and synced before the bot acts on it (signs,
+broadcasts, accepts); `<store>` is rewritten whole, and the journal removed,
+when the bot or a store command starts, when it stops cleanly and whenever
+the journal grows to the size of `<store>` (at least 1 MiB). A stop that
+could not do so logs `WARNING: store <store>: folding its journal failed`.
+Copy, move and back up the store only with the bot stopped and no store
+command running (they hold the store lock, `<store>.lock`, which covers the
+journal too; the journal takes its own lock beside it, `<store>.journal.lock`,
+which never refuses where the store lock was taken - both files stay on disk
+and are harmless), and always both files: after a clean stop there is no
+journal. A store write the bot cannot make durable - the journal written but
+its directory not synced (`written, but not yet durable`) - is withheld like
+any failed store write: no act follows it and the bot stops; the clean stop
+then drops that record, which never had an act behind it, and the bot
+re-derives from the chain at its next start. Moving the bot means moving the store with it. A start on a
+`<store>` whose journal holds changes it lacks - a hand edit, or a copy taken
+while the bot ran - is refused (`<store> changed while its journal holds N
+changes not in it - restore the pair, start and stop once, then edit`), and
+so is a journal damaged in the middle (`journal <store>.journal: the record
+at offset N is damaged - ...`); a record a kill cut short at its end is
+dropped with a `WARNING:`. Before editing `<store>` by hand, stop the bot
+and check that `<store>.journal` is absent; if it is there, start and stop
+the bot once (its start folds the journal before its first pass), then
+edit.
 An empty or older store does not make the bot pay twice for a purchase it
 finds `Accepted` on the contract without its own `accept-sent` record: it
 parks it as `foreign` and alerts. A restored backup's own `accept-sent` and
@@ -192,7 +265,11 @@ Restoring a backup (or starting with an empty store) **parks every purchase
 accepted after the backup**: the bot cannot tell whether the lost store
 already signed a delivery for it.
 
-1. With the bot stopped, put the backup in place and run
+1. With the bot stopped, put the backup in place - `<store>` and, if the
+   backup holds one, `<store>.journal`; delete a `<store>.journal` the
+   backup does not hold (the only time it may be deleted: left beside a
+   restored `<store>`, it would replay the lost store's changes into it or
+   refuse the start) - and run
    `go run ./cmd/saleBot park-restored -store <store>`. **Never skip this
    step**, even if the guard raises no alert. It moves every
    `accept-sent` and `accepted` record of the backup to `foreign` and prints
@@ -219,11 +296,14 @@ already signed a delivery for it.
    (`purchases(id).qwid`) for the purchase's `qwdAmount` since the purchase
    time, on the explorer **and** on a second, independent node (a pending or
    escrowed delivery is a delivery). Remember a broadcast delivery can still
-   be included until its stamped height + 8640: if the lost store may have
-   signed one in the last day, wait a day and look again.
+   be included until its stamped height + 8640, and a rewind can bring such
+   a block back for 128 blocks more: if the lost store may have signed one
+   in the last day, wait a day and look again.
    - **A delivery exists**: leave the record `foreign`. Once that delivery
      has settled, `confirm(id, thatHash)` by hand with the confirmer key
-     (bot stopped); if it was cancelled, `ownerRefund(id)` from the Safe.
+     (bot stopped); if it was cancelled, `ownerRefund(id)` from the Safe
+     only once `saleBot void-status` says so on both nodes (the wait of
+     the manual refund below).
    - **No delivery exists**: stop the bot, run
      `go run ./cmd/saleBot release -store <store> -id N` (moves it from
      `foreign` to `accepted`), and restart: the bot builds and sends one
@@ -234,23 +314,47 @@ already signed a delivery for it.
 
 Alerts are log lines starting `ALERT:`. Route the bot's log to whatever pages
 a human. They are de-duplicated **in memory only**: each fires once per run,
-and fires again after every restart for a condition that still holds.
+and fires again after every restart for a condition that still holds. The
+witness-down clock (5 minutes) is kept in memory too: a restart starts it
+again.
 
 | Alert | Meaning | Response |
 | --- | --- | --- |
 | `purchase N waiting: hot balance ...` | Not enough QWD in the hot account | Top up (below) before the purchase gets within `-accept-margin` of its refund timeout |
-| `purchase N not accepted: within ... of the refund timeout` | Too late to accept safely | Nothing; the buyer refunds from day 15 |
+| `purchase N not accepted: within ... of the refund timeout` | Too late to accept safely: `accept` is sent only until `-accept-margin` plus 20 minutes before day 15, so that it is final (about 15 minutes) before the delivery deadline | Nothing; the buyer refunds from day 15 |
+| `purchase N: accepted on Ethereum but past its delivery deadline (... before day 15) with no delivery built` | The purchase is Accepted, no delivery was signed, and the delivery deadline (`-accept-margin` before day 15) has passed: an `accept` final too late (slow finality) or a bot that was down. The bot never delivers it, and the buyer can refund it only from day 22. Raised once per purchase, also while the bot cannot deliver (circuit breaker, no key of the live scheme, hot account not clean) | "Manual refund of an Accepted purchase", case "No delivery signed": stop the bot, `ownerRefund(id)` from the Safe |
 | `purchase N not accepted: qwdAmount ... does not fit int64` | Amount outside int64 | Nothing; the buyer refunds from day 15 |
 | `purchase N: contract status S for an unaccepted purchase` / `stored accepted but contract status S` / `accept sent but contract status S` | Someone else changed the purchase (a manual confirm or refund) | Check it matches a manual procedure below |
 | `purchase N: Accepted on chain without our intent - possible lost/restored store` / `purchase N parked (...)` | The contract says `Accepted` but this store never sent the `accept`; record `foreign`, never delivered by the bot | "Restoring the store", step 3: verify on QWID, then release or refund |
 | `purchase N: accept() sent but not mined, and now within ... of the refund timeout` | Our `accept` never mined in time; the bot does not resend it | Nothing; the buyer refunds from day 15 (the record becomes `rejected`) |
+| `purchase N: refunded on Ethereum (...); record rejected, nothing delivered` | A purchase with no delivery signed (not yet accepted, `accept-sent`, `accepted` or parked) reads Refunded at the witness's finalized block too; the record is `rejected`. While only the primary reads it Refunded the record stays as it is (the "primary Ethereum RPC reads it refunded" row) | Nothing |
 | `cannot sign deliveries: the hot account has no registered key of the signature scheme in force` | The wallet's own key of the scheme in force is not registered for the hot account as the newest key of its slot (the primary is paused and the spare is not registered, or a newer key was registered after it): nothing is accepted or built | "After a primary-scheme pause" |
 | `cannot sign deliveries: signature scheme replaced since the bot started: restart the bot (and register the new key)` | The chain replaced the scheme in force while the bot ran; the wallet still holds the old scheme's signer: nothing is accepted or built | "After a scheme replacement" |
 | `purchase N accepted but its recipient is now refused` | The recipient became a DEX token after acceptance; no delivery was built | Owner refund (case "no delivery signed") |
-| `purchase N was refunded on Ethereum while its delivery ... is ...` | Owner refund of a purchase whose delivery is pending or in escrow; the bot stops re-broadcasting it | Should not happen if the refund procedure below was followed (it refunds only after a cancel or an expiry). Cancel the delivery now if it is in escrow; if it is not on chain it expires by itself |
+| `purchase N was refunded on Ethereum while its delivery ... is ...` | Owner refund of a purchase whose delivery is pending or in escrow; the bot stops re-broadcasting it. Raised only when the witness reads the purchase Refunded at its finalized block too | Should not happen if the refund procedure below was followed (it refunds only after a cancel or an expiry). Cancel the delivery now if it is in escrow; if it is not on chain it expires by itself |
 | `purchase N: delivery ... expired unincluded ...; halted, safe to ownerRefund` | The delivery can never be included; record `halted` | Refund: case "signed but never included" below |
-| `purchase N: delivery ... was voided; halted` | The delivery was cancelled or expired | Expected after a cancel below; otherwise investigate, then owner refund |
-| `purchase N: delivery ... settled but the purchase was refunded` | QWD reached a buyer who was also refunded | Recover off-band; find how the refund happened |
+| `purchase N: delivery ... reads voided in QWID block C (tip T)` | The delivery was cancelled or expired in block C, and a rewind can still undo that. Raised again when the node reports another block C (the void was undone and redone): the count starts again from it | While the bot runs: do not refund yet; it halts the record at height C + 129 if it stays voided (`saleBot void-status -hash H` prints the same numbers). In the manual refund below the bot is stopped until `ownerRefund` is mined, so this alert and the `halted` one come after the refund: nothing to do |
+| `purchase N: delivery ... is ... again after reading voided in QWID block C` | A rewind undid the void; the delivery is back and can settle | If you still mean to refund: the cancellation is gone from the chain and no node sends it again by itself, so send a new escrow cancellation before the delivery leaves escrow, then wait as below. The new cancellation is a hot-account transaction the store does not know: the guard pauses new accepts and deliveries until you stop the bot, `ack-hot-tx` it and restart. Otherwise nothing: if it settles, the bot confirms it 129 blocks after settlement, not `-confirmations` |
+| `purchase N: delivery ... reads voided but the node does not say in which block` | The node does not answer RPC `VOID` (it is older than the bot), cannot read its void record, or its two answers disagree. Nothing is halted; the bot remembers that the delivery read voided, so a settlement that follows is confirmed only 129 blocks after it | Upgrade the node together with the bot; otherwise check the node's disk. The bot retries every poll |
+| `purchase N: delivery ... reads voided, but VOID names block C, above the node's tip T` | The node names a void block above the height the bot read just before. Once, while the node syncs: a batch applied block C and more between the two reads. Repeated for one C on a synced node: a node bug. Nothing is halted, remembered as for the row above; raised once per C | While the node syncs, nothing: the next poll reads the higher tip and counts from C. On a synced node, check `saleBot void-status -hash H` and the node's version |
+| `purchase N: delivery ... reads settled but the node gives no clean "no void record" answer` | The node does not answer RPC `VOID` (it is older than the bot), cannot read its void record, or holds a void record its `DETS` answer did not show. The delivery is not moved to `settled`, or `confirm` is not sent. The record stays `signed` (or `settled`) although the delivery may already have settled on QWID | Upgrade the node together with the bot; otherwise check the node's disk (`saleBot void-status -hash H`). The bot retries every poll. For a `signed` record the deadline alert that follows reads `settled on QWID but held as signed` (row "signed but not settled on QWID" below): do not cancel or refund on it; check the delivery's location on the explorer and fix the node's `VOID` |
+| `purchase N: delivery ... was voided in QWID block C (tip T); halted` | The void is final on this node (the tip is more than 128 blocks above C) | Expected after a cancel below; otherwise investigate, then owner refund |
+| `purchase N: the primary Ethereum RPC reads confirm() mined, the witness does not` | The witness does not see a `confirm` the primary reports. Raised at once for a purchase that reads Confirmed on the primary, or 2 minutes after the bot's own `confirm` (counted again from a `confirm` sent after a reorg dropped one the witness had seen). Raised once per purchase; the other witness alerts of the purchase do not hide it. The bot sends `confirm` again through the witness checks, every pass, and the record stays `settled` | Check the purchase on a block explorer. Not Confirmed there: the primary endpoint is faulty or dishonest, so replace it before day 22. Confirmed there: the witness is faulty, so replace it. The record stays `settled` until a witness reads it Confirmed at its finalized block |
+| `purchase N: the witness Ethereum RPC reads confirm() at its head but not at its finalized block, M minutes on` | One hour after the bot's `confirm`, measured on the bot's own clock, which is kept in the store across restarts. Ethereum finality has stalled, or the witness's `finalized` block is stale. Funds are safe: `confirm` is mined | Check finality on an explorer. If Ethereum finalizes normally, replace the witness |
+| `purchase N: the primary Ethereum RPC reads confirm() mined, the witness reads status S at its finalized block` | The witness's final status is neither Accepted (2) nor Confirmed (3), for example Refunded (4). The record stays `settled` | Check the explorer. If the purchase was refunded after the QWID delivery, recover off-band and replace the primary endpoint |
+| `purchase N: delivered and settled but not stored as confirmed; the buyer can refund in M minutes` | Raised once, within a minute of the day before the buyer can refund the Accepted purchase (creation + 22 days), by the bot's clock, for any reason the record is still `settled`: a refusing witness, a confirmer without ETH, a delivery proof not relayed, attesters not approving, the QWID node down or stalled (the bot checks the deadline even on a pass it skips, and before each record of a slow pass). The day is one of the seven of the proof grace: a delivery settles before day 15, and an honest one is stored confirmed within a day after that (attested mode: within a day of its credit being 129 blocks deep). A delivery alerted as `signed but not settled` that then settles gets `purchase N: delivery H settled on QWID ...; disregard the earlier "signed but not settled" alert - do not cancel or refund on it` at once, and this alert still at its time | Read the bot's log for the failing step and fix it: top up the confirmer, restore the witness, relay the proof, ask the attesters to run `saleBot attest`. Unconfirmed at day 22, it trips the circuit breaker |
+| `purchase N: delivery H signed but not settled on QWID; it can be confirmed only if it settles within M minutes (the settlement deadline)` | Raised once, within a minute of the hour before the settlement deadline (creation + 15 days), by the bot's clock, for a delivery the node last read pending or in escrow: the QWID node down or stalled, the delivery not included. The bridge never recognizes a delivery credited at or after that deadline, while the buyer keeps the QWD and refunds the purchase from day 22. The bot checks it as the row above. A delivery the node last read settled that stays `signed` gets `purchase N: delivery H settled on QWID but held as signed: <why>; the buyer can refund in M minutes ...` instead, a day before day 22 like the row above: the VOID check (row "reads settled but the node gives no clean "no void record" answer" above) or a refund only the primary reads (row "the primary Ethereum RPC reads it refunded" below). A delivery that settles after this alert went out gets a correction at once (`... settled on QWID ...; disregard the earlier "signed but not settled" alert`) | If the delivery cannot settle before the deadline, follow "Manual refund of an Accepted purchase" for where it is (in escrow: cancel it before it leaves escrow); otherwise restore the QWID node. `held as signed`: never cancel or refund on this alert - the delivery has settled; follow the row it names before day 22 |
+| `purchase N: delivery H (stamped at QWID height S) is not included at height T, K blocks after its stamp` | Raised once when a delivery is still pending or unknown to the node 180 blocks (about 30 minutes) after its stamp: the delivery budget (`DeliveryBudgetSeconds`, at least 9,915 s) allows no more for its inclusion, so once included its 720-block escrow may end after the settlement deadline. The bot keeps re-broadcasting it until `-accept-margin` before day 15 | Find why it is not included (the node's peers and pool, the hot account's fee balance). Nothing to cancel while it is not on chain: once it is included the bot judges its settlement time and raises the next row if it is late; if it is never included it expires ("expired unincluded") |
+| `purchase N: delivery H is in escrow and settles at QWID height M (...), which may be after the settlement deadline` | Raised once while the delivery is in escrow and its settlement height, at 10 s a block plus three standard deviations and 15 s, comes at or after creation + 15 days by the bot's clock. The height is the node's escrow list (`PEND`, exact) or, for a delivery the list does not name (it names 50), "at the latest": the tip when this run first read it in escrow plus 720 - never too low, so after a restart it can come early. Such a delivery can never be confirmed, and the buyer keeps the QWD and refunds from day 22 | Cancel the delivery in its 720-block escrow window, then `ownerRefund`: "Manual refund of an Accepted purchase", case "Delivery in a block, still in its 2-hour escrow window" (stop the bot and pause the sale first; refund only once `void-status` says it is safe on two nodes; `ack-hot-tx` the cancellation before the restart). If it settles before you cancel, the buyer has the QWD: do not `ownerRefund` (the buyer can still refund from day 22; recover off-band); the purchase trips the circuit breaker at day 22 |
+| `circuit breaker tripped by purchase(s) [N ...] (N: cause; ...): the QWD possibly delivered for a purchase that will not be confirmed` | Each purchase is named with its unacknowledged causes. `unconfirmed at day 22`: a delivery signed or settled is not stored as confirmed at creation + 22 days, when the buyer can refund the Accepted purchase and may keep the QWD. `settled late`: a delivery credited after the settlement deadline, or read settled after it with no credit time from the node for an hour (row below). `refunded after settlement`: a delivery settled and the purchase's refund is final on the witness (halted). The trip is kept in the store: no purchase is accepted and no delivery built, across restarts, until acknowledged; settling, confirming and re-broadcasting deliveries already signed go on. Raised once per run for each set of trips | "Circuit breaker" below |
+| `purchase N: halted (NOTE) with no circuit breaker trip in the store (written by an earlier version); tripped now (runbook)` | The store holds purchase N halted because its refund became final after its delivery settled (NOTE `delivery settled but the purchase was refunded on Ethereum` or `payment refunded after native delivery settled`), and no `refunded after settlement` trip for it, left by an earlier bot version: the oldest did not trip the breaker for this case at all, a later one wrote the halt and the trip in two store writes and a stop between them left the trip out. Either way that version accepted purchases again. The bot trips the breaker for each such purchase at its first pass (before any purchase is accepted), once: an acknowledged trip stays acknowledged. A purchase acknowledged only as `cause not recorded` (the breaker's first format) gets this trip once too. The bot writes the halt and its trip in one store write now | "Circuit breaker" below: the QWD were delivered and the payment refunded - recover off-band, then `ack-breaker` |
+| `purchase N: delivery H credited on QWID at T (block B), after the settlement deadline (creation + 15 days): the bridge will not recognize it ...` or `purchase N: delivery H first read settled on QWID after the settlement deadline (creation + 15 days) and the node holds no credit for it (CRED): unless its credit is earlier, the bridge will not recognize it ...` (`... and the node did not answer for its credit (...)` when `CRED` failed) | When the bot first reads a delivery settled, its node's credit record (RPC `CRED`) decides, by the attesters' rule: credited before creation + 15 days, the delivery is in time - no alert, and an earlier `signed but not settled` alert gets its correction. The first form: the credit is at or after day 15, the bridge never recognizes it, and the buyer can refund from day 22 and keep the QWD. The second form: the node gave no credit time (none recorded at its last persist point, a node older than `CRED`, a read fault) for an hour since the bot's clock first read it settled at or after day 15 - a bot down or stalled across day 15, or a clock running ahead (the waiting row below). The first form trips the circuit breaker at once, the second after that hour (cause `settled late`). Raised once per purchase | First form: a loss - recover off-band; "Circuit breaker" below. Second form: find the credit time. Attested mode: `saleBot attest -dry-run` for the purchase ("Attester procedure"; it loads no key) - `every check holds` means in time, `credited at T (block N), not before the settlement deadline` a loss. In either mode the bot keeps confirming the delivery: Confirmed on Ethereum means it was in time. Then `ack-breaker`. Acknowledging before it is confirmed, to resume sales, does not disarm the purchase: still unconfirmed at day 22, it trips the breaker again (`unconfirmed at day 22`) |
+| `purchase N: delivery H reads settled on QWID after the settlement deadline (creation + 15 days) by the bot's clock, and the node holds no credit for it (CRED): the bot cannot tell whether it settled before the deadline (it is settled: do not cancel or refund on it). Retrying each poll; the circuit breaker trips on the bot's clock after 1 h without a credit time, and in any case at day 22 if the purchase is unconfirmed` (`... and the node did not answer for its credit (...)` when `CRED` failed) | The bot first read the delivery settled at or after day 15 by its clock and the node gave no credit time. The record stays `signed` (not moved to settled, no `confirm`), and every poll asks `CRED` again: a credit before day 15 settles it with no trip (and corrects an earlier `signed but not settled` alert), one at or after day 15 trips at once (row above), and an hour without one trips on the bot's clock (row above, second form). Raised once per purchase per run under its own alert key, `late-settled-unknown:N` - the trip after the hour still raises the row above (`late-settled:N`); the hour starts again after a restart | Check that the node answers `CRED` (it is up, synced, of this version; its log shows no read fault) and find the credit time: attested mode, `saleBot attest -dry-run` for the purchase ("Attester procedure"). Do not cancel or refund on it: the delivery is settled |
+| `purchase N: confirm()'s pre-send check has failed for M minutes, last because the witness Ethereum RPC, which answers, refused or failed the confirm() simulation` | One hour after the first failed pre-send check of `confirm`, on the bot's own clock, kept in the store across restarts; the last failure was the simulation at the witness, whose status reads work. No `confirm` is sent, the record stays `settled`. Either the delivery proof has not been relayed to Ethereum yet, or the witness's `eth_call` alone fails. Raised once per purchase. **Attested mode**: the message says "2 of the 3 attesters have not approved the delivery", and it comes 24 hours and 1,605 s after the first failed check, not one hour: no attester approves before the credit is 129 blocks deep (123 blocks after the bot's first check, 1,605 s with margin), and the attesters are allowed a day after that | The `last:` error says which. Proof not relayed: check the relayer. Attested: ask the attesters to run `saleBot attest` for the purchase ("Attester procedure"); each prints why it refuses. `eth_call` failing: replace the witness. Purchases near day 22 are at risk |
+| `purchase N: confirm()'s pre-send check has failed for M minutes, last at the primary Ethereum RPC reading the purchase's finalized delivery intent` | As the row above (one clock for both), but the last failure was the primary's read of `acceptIntent` at its finalized block: the read failed, or the intent differs from the store's. The witness is not blamed and not read for it. Raised once per purchase, one hour after the first failed check also in attested mode: one failed primary read after a longer wait for the attesters raises it at once | `last:` a read error: restore or replace the primary endpoint. `intent changed`: the purchase's acceptance on chain is not this store's; investigate by hand ("Restoring the store") |
+| `purchase N: the primary Ethereum RPC reads it refunded, the witness reads status S at its head` | The primary reads the purchase Refunded; the witness reads it so neither at its finalized block nor at its head. Nothing is halted and no `confirm` is sent while the primary reads Refunded; the record stays `signed` or `settled`. (A witness whose head reads Refunded but not yet its finalized block raises nothing: the bot waits for finality, about 15 minutes.) | Check the purchase on a block explorer. Not refunded there: the primary endpoint is faulty, so replace it before day 22. Refunded there: the witness is faulty, so replace it; the bot then halts as for a refund. A delivery already settled on QWID stays `signed` meanwhile, and its deadline alert reads `settled on QWID but held as signed` (row "signed but not settled on QWID" above): do not cancel or refund on it |
+| `the witness Ethereum RPC reads have failed for D` | Every witness read, and every pre-send check failing at the witness, has failed for 5 minutes; one success ends the outage, so a witness that fails most but not all reads raises none (the per-purchase alerts still come). No `confirm` is sent and none is stored as confirmed, so records stay `settled`. Raised once per outage | Restore the witness, or restart with `-eth-witness-rpc` pointing at another independent endpoint. Each witness read times out after 1 minute. Purchases near day 22 are at risk |
+| `purchase N: delivery ... settled but the purchase was refunded` / `purchase N: payment refunded after native delivery settled` | QWD reached a buyer who was also refunded; record `halted`. Only when the witness reads the purchase Refunded at its finalized block too | Recover off-band; find how the refund happened |
 | `purchase N: delivery ... in unexpected state` / `was settled, now ...` / `delivered but contract status` | A state the bot cannot resolve; it waits and never re-signs | Investigate by hand |
 | `restored-store guard: hot account transaction H is on QWID but unknown to this store` | The store is a restored or older copy, or someone else used the hot key; nothing is accepted or built | A restored store: "Restoring the store". Otherwise: "Watchdog alert" |
 | `restored-store guard: the hot account sent N transactions since this store last checked ..., more than the node lists` | The bot was down while more than 50 hot-account transactions were sent; nothing is accepted or built | Verify them on the explorer, `ack-hot-tx` every one not in the store, then `hot-checked -count` |
@@ -258,6 +362,62 @@ and fires again after every restart for a condition that still holds.
 | `hot account changed: restored-store guard restarted for the new account` | The bot runs with another hot wallet than the store's guard counted for (expected after "Set up a new hot account") | None if expected; otherwise check `-wallet` |
 | `watchdog: hot account key registration H pending: if you sent it, ack-hot-tx it` | A pending amount-0 transaction from the hot account to itself or to the commitment marker - the spare or new-key registration of the procedures below; nothing is accepted or built until acknowledged | If you sent it: stop the bot, `ack-hot-tx -hash H`, restart. Otherwise: "Watchdog alert" |
 | `watchdog: hot account transaction ... is not a sale delivery` | A pending transfer from the hot account the bot did not make; nothing is accepted or built | See "Watchdog alert" |
+
+## Circuit breaker
+
+The bot trips its circuit breaker when a purchase whose delivery it signed is
+still not stored as confirmed at creation + 22 days: the buyer can now refund
+the Accepted purchase, while the QWD may already be theirs. It trips at once
+for a delivery credited after the settlement deadline (day 15) - or, when
+its node gives no credit time for an hour, first read settled after it - and for a
+delivery that settled while the purchase's refund is final (halted). Each
+trip is written to the store with its cause (`Trips`, purchase id -> cause ->
+acknowledged; a store of the breaker's first format, `Breaker`, loads as
+`cause not recorded`), so a restart keeps it. A halt for a refund is written
+in the same store write as its trip; a store an earlier version left halted
+without the trip is tripped at the first pass after the upgrade (the alert
+`... with no circuit breaker trip in the store ...`), so the upgrade itself can
+stop sales until you acknowledge it. While any trip is unacknowledged the bot accepts no purchase and
+builds no delivery; it keeps settling, confirming and re-broadcasting the
+deliveries it already signed. Accepted purchases that wait undelivered stay
+locked for their buyers until day 22, so do not leave the breaker tripped:
+acknowledge it, or `ownerRefund` those purchases ("Manual refund of an
+Accepted purchase", case "No delivery signed").
+
+For each purchase the alert names:
+
+1. Read the bot's log for why it was never confirmed (the alerts above).
+2. Read `purchases(id)` on Ethereum. Refunded with the QWD delivered: recover
+   off-band, and find what failed - the witness, the confirmer, the relayer
+   or the attesters. Still Accepted and the delivery credited before day 15:
+   `confirm` can no longer be mined (its window ended at day 22), so the
+   buyer can refund at will; recover off-band. Delivery never credited (in
+   escrow, pending, expired, voided): follow "Manual refund of an Accepted
+   purchase" for where it is.
+3. Fix the cause before more purchases are delivered.
+
+A `confirm()` mined in the last minutes before day 22 can trip the breaker:
+the bot stores a purchase confirmed only once the witness's finalized block
+reads it so (about 15 minutes). Check that the purchase reads Confirmed on
+Ethereum, then run `ack-breaker`.
+
+Then acknowledge, with the bot stopped (the command takes the store lock):
+
+```bash
+go run ./cmd/saleBot ack-breaker -store /var/lib/qwid-sale/store.json
+```
+
+It prints the purchases and causes it acknowledged, and the bot accepts and
+delivers again after the restart. An acknowledgement covers only the causes
+it printed: an acknowledged cause never trips again, another cause of the
+same purchase does. A purchase acknowledged for `settled late` that is still
+unconfirmed at day 22 trips the breaker as `unconfirmed at day 22`; any other
+purchase that reaches day 22 unconfirmed does too.
+
+A bot version from before the circuit breaker does not know `Trips` and drops
+it at its first store write, and that older binary then sees no trip: before
+rolling the bot back past the breaker, resolve and acknowledge every trip, or
+do not roll back past it.
 
 ## Hot account setup
 
@@ -326,7 +486,7 @@ via the Safe).
 
 ## Manual refund of an Accepted purchase
 
-A buyer can refund an Accepted purchase at its deadline. The following procedure is for an earlier operator-assisted refund to the buyer.
+A buyer can refund an Accepted purchase from day 22. The following procedure is for an earlier operator-assisted refund to the buyer.
 
 **First stop the bot (`SIGTERM`, wait for it to exit) and `pause()` the sale
 from the Safe.** A running bot keeps accepting, signing and broadcasting while
@@ -337,7 +497,12 @@ done.
 
 Then find out where the delivery is: the purchase's record in the store
 (`QwidTxHash`, all zero when none was signed) and that hash on the node (web
-UI "Details" or the explorer; RPC `DETS`).
+UI "Details" or the explorer; RPC `DETS`). The store keeps the hash as a JSON
+array of 32 numbers; this prints it in hex (N the purchase id):
+`jq -r '.Records["N"].QwidTxHash | map(. as $b | "0123456789abcdef" as $h | $h[($b/16|floor):($b/16|floor)+1] + $h[$b%16:$b%16+1]) | join("")' <store>`.
+The bot's alerts about a delivery print the same hash, and it is the hot
+account's transfer of the purchase's `qwdAmount` to `purchases(id).qwid` in
+the web UI or explorer history.
 
 - **No delivery signed** (store state `accept-sent`, `accepted` or `foreign`, zero hash): `ownerRefund(id)`
   from the Safe, with the bot stopped. After the restart the bot moves the
@@ -348,9 +513,27 @@ UI "Details" or the explorer; RPC `DETS`).
   node through the `CNCL` RPC, which for an escrowed transfer only answers
   "escrow cancellation transaction required", and then builds, signs and sends
   the escrow cancellation transaction (a transaction from the hot account to
-  itself whose OptData names the delivery). Wait until the cancellation is in
-  a block and the delivery reads voided, then `ownerRefund(id)`. After the
-  restart the bot marks the record `halted` and alerts. The cancellation is
+  itself whose OptData names the delivery). Then run
+  `go run ./cmd/saleBot void-status -hash <delivery hash> [-node IP]` (pass
+  the bot's own `-node` when the bot runs with one; it reads the node's RPCs
+  `STAT`, `DETS` and `VOID` only - unsigned, no wallet -, runs beside the bot
+  and opens no store): it prints
+  the block c the node holds the cancellation in, the node's height and the
+  earliest safe refund height c + 129 (about 22 minutes after c). The
+  explorer's "height" of the delivery is its signing height, not c. Refund
+  with `ownerRefund(id)` only once it prints `safe to refund: yes` on this
+  node AND on a second node you run independently of it (run the command on
+  that node's host): the bot and this check trust the node they ask, and a
+  node on a minority branch can show a cancellation the network never saw.
+  A fork rewind or a start-up rewind to a consistent tip removes at most 128
+  blocks below the tip; until then it can undo the cancellation and the
+  delivery can still settle, so an earlier refund can pay the buyer twice.
+  129 is no hard bound: two fork rewinds in a row, or a start-up that finds
+  no consistent tip within 128 blocks, can go deeper - both need an
+  attacker who out-produces the network. If the delivery reads in escrow
+  again, the cancellation was undone: send a new one before the escrow ends
+  and start again. After the restart the bot counts the same 129 blocks
+  from c, then marks the record `halted` and alerts. The cancellation is
   itself a hot-account transaction the store does not know: before the
   restart run `go run ./cmd/saleBot ack-hot-tx -store <store> -hash
   <cancellation hash> -note "cancel of purchase N"` (add `-confirm` if it
@@ -358,10 +541,12 @@ UI "Details" or the explorer; RPC `DETS`).
   not restored), or the guard stops new accepts and deliveries until you do.
 - **Delivery signed but never included** (the node does not have it on chain:
   unknown, or only in the pending pool): until it expires anyone holding the
-  bytes can still get it included. Wait until the QWID height is above its
-  stamped height + 8640 (the bot's "expired unincluded" alert gives both
-  numbers; it fires at + 8640 + 10), confirm with `DETS` that the hash is not
-  on chain, then `ownerRefund(id)`. No balance sweep is needed. The record is
+  bytes can still get it included, and a fork rewind of up to 128 blocks can
+  bring back a block that included it. Wait until the QWID height is above
+  its stamped height + 8640 + 128 (the bot's "expired unincluded" alert
+  gives both numbers; it fires at + 8640 + 129), confirm with `DETS` on this
+  node and a second, independent node that the hash is not on chain, then
+  `ownerRefund(id)`. No balance sweep is needed. The record is
   `halted` (or becomes so after the restart).
 - **Delivery settled**: the buyer has the QWD. No refund.
 
@@ -484,9 +669,54 @@ does not care which confirmer accepted a purchase.
 
 The paid deployment script requires an independently reviewed campaign artifact commitment in source. It currently refuses to broadcast. The checkout-only Sepolia script remains available. The paid campaign requires a `BUYER_CAP_USD` below the campaign hard cap and above zero (USD with 8 decimals). The owner can adjust it within that range.
 
-For the funded deployment set `VOUCHER_SIGNER`, `BRIDGE_CODEHASH`, `CLIENT_CODEHASH`, `VERIFIER_CODEHASH`, `PROOF_BACKEND_CODEHASH`, `QWID_GENESIS_PROGRAM`, `QWID_BLOCK_PROGRAM`, `QWID_BATCH_PROGRAM`, `QWID_SETTLEMENT_PROGRAM`, `QWID_GENESIS`, `QWID_GENESIS_CONTEXT`, `QWID_CONFIRMATIONS`, `QWID_CHAIN_TAG` and `QWID_HOT_ACCOUNT` from the reviewed campaign artifacts. A funded deployment requires recipient vouchers for the life of the contract. The sale bot reads an approved JSON file containing `ChainGenesis` (Ethereum genesis block hash), `SaleCode`, `BridgeCode`, `ClientCode`, `VerifierCode`, `ProofBackendCode` (Keccak-256 hashes of the deployed runtimes including immutables), `Bridge`, `Client`, `Verifier`, `ProofBackend` (addresses), and the durations `DeliveryBudgetSeconds` and `ProvingAndRelaySeconds`. Measure proof generation, relay and mining time for the campaign. The total budget must also cover the 720-block escrow, bridge confirmation depth and client contest interval. The second Ethereum endpoint must have an independent operator. The bot checks its finalized order and the client's liveness before signing a delivery.
+For the funded light-client deployment set `VOUCHER_SIGNER`, `BRIDGE_CODEHASH`, `CLIENT_CODEHASH`, `VERIFIER_CODEHASH`, `PROOF_BACKEND_CODEHASH`, `QWID_GENESIS_PROGRAM`, `QWID_BLOCK_PROGRAM`, `QWID_BATCH_PROGRAM`, `QWID_SETTLEMENT_PROGRAM`, `QWID_GENESIS`, `QWID_GENESIS_CONTEXT`, `QWID_CONFIRMATIONS`, `QWID_CHAIN_TAG` and `QWID_HOT_ACCOUNT` from the reviewed campaign artifacts. A funded deployment requires recipient vouchers for the life of the contract. The sale bot reads an approved JSON file containing `"Mode": "light-client"`, `ChainGenesis` (Ethereum genesis block hash), `SaleCode`, `BridgeCode`, `ClientCode`, `VerifierCode`, `ProofBackendCode` (Keccak-256 hashes of the deployed runtimes including immutables), `Bridge`, `Client`, `Verifier`, `ProofBackend` (addresses), and the durations `DeliveryBudgetSeconds` and `ProvingAndRelaySeconds`. Measure proof generation, relay and mining time for the campaign. The total budget must also cover the 720-block escrow, bridge confirmation depth and client contest interval. The second Ethereum endpoint must have an independent operator. The bot checks its finalized order and the client's liveness before signing a delivery.
 
-To cancel before day 14 call `cancelPurchase(id)` from the buying wallet. From day 15 call `refund(id)` for an unconfirmed purchase. The caller pays Ethereum gas. Check `refundDue(id)` after the receipt. A positive value is the original asset still owed to the buyer. From that same wallet call `claimRefund(id, receivingAddress)` directly on Ethereum to collect it. The receiving address must be able to receive the original ETH or USDC. Neither a backend nor a treasury signature is needed.
+An attested deployment runs `DeployAttested` (`ethereum/sale/script/Deploy.s.sol`) with the sale's variables and `DEPLOYER`, `ATTESTER_0`..`ATTESTER_2`, `QWID_CHAIN_TAG` and `QWID_HOT_ACCOUNT`. It refuses until `APPROVED_ATTESTED_COMMITMENT` in its source holds the owner's approval of exactly that chain, attester set, chain tag and hot account, and it refuses an attester that holds a seller role. Its manifest carries `"Mode": "attested"`, `ChainGenesis`, `SaleCode`, `BridgeCode`, `Bridge`, `Attesters` (the three addresses, in the bridge's order `attester0`..`attester2`), `DeliveryAccount` (the QWID hot account, `QWID_HOT_ACCOUNT`, 20-byte hex) and `ChainTag` (`QWID_CHAIN_TAG`, 32-byte hex) - the values the approved commitment names - and `DeliveryBudgetSeconds` (at least 9,915 s: the 720-block escrow, a 180-block inclusion allowance and their variance), and no light-client field: a manifest mixing the two modes is refused. At start the bot checks the bridge's code, its three attesters, its `deliveryAccount()` and `qwidChainTag()` against the manifest and that no attester is the sale's owner, pending owner, confirmer, treasury or voucher signer; before each acceptance and delivery it checks the bridge's code, attesters, delivery account and chain tag again. Attesters take the delivery account and chain tag from the manifest, so give each attester the approved manifest, not one rebuilt from an Ethereum endpoint.
+
+The website's sale routes (`/api/sale/challenge`, `/api/sale/checkout`, `/api/sale/voucher`) open only for an account whose email address is confirmed, whether `SALE_VOUCHER_KEY_FILE` is set (KYC gate on) or not; any other gets 403 "Confirm your email address before buying QWD".
+
+The website signs vouchers only within `SALE_USER_BUDGET_USD`, a budget per KYC-approved website account in USD base units (8 decimals: `200000000000` is 2,000 USD).
+- While `SALE_VOUCHER_KEY_FILE` is set and the budget is unset, zero or malformed, no voucher is signed (503).
+- Each voucher's `maxUsd` is charged to the account's `sale_voucher_usd` in `users.json` and saved before the voucher is returned. The page asks for the quoted price plus 2%, and only for an order within the contract's purchase limits: it reads `minUsd`, `maxUsd` and `priceUsd` from the contract at every quote and refuses an amount surely outside them before it asks for a voucher or a USDC approval. When it cannot read them it says so and goes on; the contract decides at the purchase. The website server does not check the limits: it does not read the contract, so a client that skips the page's check can still spend its own account's budget on a voucher the contract will refuse. A request above what is left is refused, with the amount left. The charge checks the account's `kyc_approved` again.
+- The website never gives budget back. A voucher that expired or was never used, a voucher withheld because `users.json` could not be made durable (docs/website-runbook.md, "Files"), and a cancelled or refunded purchase, all stay charged. The page says so, and a retry from the same page (same wallet and recipient, an amount the voucher covers) uses its last voucher again while it has more than 5 minutes left - also after the purchase reverted on chain (outside the limits, slippage, a pause, the cap), which leaves the voucher unused. The page drops it once a purchase used it or the contract refused the voucher itself (expired, used, wrong signer or amount).
+- Because of the 2% headroom, about the last 2% of a budget cannot be spent.
+- To grant more: stop the website, lower the account's `sale_voucher_usd` (a whole number of USD base units, quoted or not) or delete it, or raise `SALE_USER_BUDGET_USD` for every account, then start it again. Any other value refuses that account's vouchers as unreadable.
+- Before rolling the website back to a version without the budget, keep a copy of `users.json`: that version drops `sale_voucher_usd` at its first save. After rolling forward again, stop the website and restore each account's `sale_voucher_usd` from the copy.
+- The budget bounds the vouchers of one website account. It does not bound one person with several approved accounts, so approve one account per person.
+- Approve only confirmed accounts. The sale routes refuse an account whose email address is not confirmed (above), so an approval of an unconfirmed sign-up signs nothing. An unconfirmed sign-up can be released and its address registered by someone else.
+
+To cancel before day 14 call `cancelPurchase(id)` from the buying wallet. From day 15 call `refund(id)` for a Pending purchase, from day 22 for an Accepted one. The caller pays Ethereum gas. Check `refundDue(id)` after the receipt. A positive value is the original asset still owed to the buyer. From that same wallet call `claimRefund(id, receivingAddress)` directly on Ethereum to collect it. The receiving address must be able to receive the original ETH or USDC. Neither a backend nor a treasury signature is needed.
+
+## Attester procedure
+
+Attested mode only. Each attester keeps its key, its QWID node and its Ethereum endpoint to itself, and never takes another attester's or the seller's word for a delivery. Run your own QWID node of this version (it must answer `CRED`) on the same network as the bridge, synced, on the host where you run the command. Keep the attester key in a file of mode `0600` holding the hex private key, and keep a little ETH on its address for gas.
+
+For a purchase the bot has delivered (its id, and the delivery's QWID transaction hash from the bot's log, the store or the hot account's history):
+
+```bash
+go run ./cmd/saleBot attest \
+  -eth-rpc <your Ethereum RPC> \
+  -deployment <the approved attested manifest> \
+  -contract 0x<QwidSale> \
+  -attester-key /path/to/attester.key \
+  -id <purchase id> -tx <delivery hash, 64 hex digits> \
+  [-node 127.0.0.1] [-dry-run]
+```
+
+It reads the statement it signs from Ethereum, never from the command line: the purchase at Ethereum's finalized block (it must be Accepted), its recipient, amount and `createdAt`, after checking the manifest against the deployed code. The delivery account and QWID chain tag it checks your node against are the manifest's (`DeliveryAccount`, `ChainTag`), compared with the bridge's: the bridge puts its own into the statement, so an Ethereum endpoint that answered others could make you approve another sale's delivery. Then it asks your node, and approves only when all of these hold:
+
+- your node is on the network the bridge names;
+- the node holds a settled escrow credit for the hash (`CRED`): the transfer included in a block stamped at or after `createdAt + 14 days`, credited by its escrow settlement in a block stamped before `createdAt + 15 days`;
+- the node stores the crediting block, and it is at least 129 blocks below the node's tip (one more than any rewind removes);
+- the transaction is on chain (`confirmed_db`), hashes to the given hash, and is a plain transfer of exactly the purchase's amount to its recipient, from the bridge's delivery account, with the purchase id as nonce;
+- the node holds no cancellation or expiry for it;
+- the credit and the crediting block read the same a second time.
+
+Any other answer, or no answer, is a refusal that names the reason (for example `only 37 below the tip 1797: run it again from height 1889`).
+
+The tool checks the depth only against your own node, which cannot tell whether it is synced or on the network's majority branch. So run it first with `-dry-run`: it runs every check and, instead of approving, prints the crediting block S, its hash and your node's tip; it never loads the attester key (`-attester-key` may be left out) and sends nothing. Compare them with a second, independent QWID node (another operator's, or a public explorer of the network): the block at S must have the same hash there, and its tip must be close to yours (not far above: then your node is behind or on another branch). Do not approve until they agree; then run the command again without `-dry-run`. The approval is simulated first: one that would revert, such as a second approval by the same attester, sends nothing. It prints the Ethereum transaction once it is mined. Two approvals of the same statement let the confirmer's `confirm` pay the treasury. An approval is final: it cannot be withdrawn.
+
+When an attester is lost or compromised, the attester set cannot change: deploy a new campaign. Two attesters acting together can release a payment for QWD that was never delivered; this is the trust buyers are told about.
 
 ## Restore a hosted welcome wallet
 

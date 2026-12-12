@@ -392,7 +392,7 @@ func TestCodecRejectsNonCanonical(t *testing.T) {
 		{"account short", decAcc, plain[:8]},
 		{"account trailing byte", decAcc, append(append([]byte{}, plain...), 0)},
 		{"account encoded default", decAcc, make([]byte, 9)},
-		{"account unknown mask bit 5", decAcc, bb().u8(0x20).i64(1).bytes()},
+		{"account unknown mask bit 6", decAcc, bb().u8(0x40).i64(1).bytes()},
 		{"account unknown mask bit 7", decAcc, bb().u8(0x80).i64(1).bytes()},
 		{"account policy group all zero", decAcc, bb().u8(0x01).i64(1).i64(0).u8(0).u8(0).bytes()},
 		{"account recovery group zero", decAcc, bb().u8(0x02).i64(1).addr(0).bytes()},

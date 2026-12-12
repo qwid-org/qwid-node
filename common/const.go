@@ -136,7 +136,7 @@ var (
 	MaxMessageSizeBytes            int32 = 151126018           // should be adjusted to maximal message sent
 	DefaultWalletHomePath                = "/.qwid/wallet/"
 	DefaultBlockchainHomePath            = "/.qwid/db/blockchain/"
-	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("SHIS"), []byte("STKR"), []byte("ADEX"), []byte("PUBA"), []byte("RBND"), []byte("HELO"), []byte("VALS"), []byte("CHTG"), []byte("BHAT")}
+	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("SHIS"), []byte("STKR"), []byte("ADEX"), []byte("PUBA"), []byte("RBND"), []byte("HELO"), []byte("VALS"), []byte("CHTG"), []byte("BHAT"), []byte("VOID"), []byte("CRED")}
 	CurrentHeightOfNetwork         int64 = 23
 
 	// SyncedTolerance is how many blocks behind the observed network height this
@@ -328,9 +328,7 @@ var (
 	TransactionToSendHashesDBPrefix  = [2]byte{'E', '0'}
 	TransactionSyncingHashesDBPrefix = [2]byte{'S', '0'}
 
-	OutputLogsHashesDBPrefix      = [2]byte{'O', '0'}
-	OutputLogDBPrefix             = [2]byte{'Z', '0'}
-	OutputAddressesHashesDBPrefix = [2]byte{'C', '0'}
+	OutputLogDBPrefix = [2]byte{'Z', '0'}
 	// Stage 2D EVM store (core/stateDB/store*.go; design sec. 3); the old
 	// EV snapshots are gone (new genesis, no migration).
 	//   ES address(20)+slot key(32) -> 32-byte value, never zero
@@ -351,9 +349,10 @@ var (
 	EVMMetaDBPrefix         = [2]byte{'E', 'M'}
 	TokenDetailsDBPrefix    = [2]byte{'T', 'D'}
 
-	// StateCommitDBPrefix + height holds the state root after that block,
-	// written LAST after all of its snapshots (S9-03): its presence commits
-	// the height, its value lets startup verify the stored state.
+	// StateCommitDBPrefix + height holds the state root after that block
+	// followed by the hash of the block stored at that height (HOSTSUPPLY-08),
+	// written in the persist batch (S9-03): its presence commits the height,
+	// its value lets startup verify the stored state and the block under it.
 	StateCommitDBPrefix    = [2]byte{'S', 'C'}
 	BadTransactionDBPrefix = [2]byte{'B', 'T'}
 	EscrowPoolDBPrefix     = [2]byte{'E', 'P'}
@@ -676,11 +675,23 @@ func ApplyChainParams(b []byte) error {
 	return nil
 }
 
-// ExpiryMarginBlocks is added to MaxTransactionAgeBlocks before an unincluded
-// transaction is declared expired (a block applied at the edge of the window,
-// a rewind or an equal-height replacement can still include it). Shared by the
-// sale bot and the website welcome payment.
+// ExpiryMarginBlocks was the margin the website added to
+// MaxTransactionAgeBlocks before it sent an unincluded transaction again. It
+// was too small - a fork rewind brings back up to MaxForkRewindDepth blocks -
+// and no program uses it now: the website and the sale bot wait for
+// NeverIncludable. Only a sale bot test still names it, as a wait that is too
+// short to expire a delivery.
 const ExpiryMarginBlocks int64 = 10
+
+// NeverIncludable reports whether a transaction stamped at stamp
+// (Transaction.Height) that is not on our chain at height can never be: no
+// block above stamp + MaxTransactionAgeBlocks includes it, and a fork rewind
+// removes at most MaxForkRewindDepth blocks, so none can bring back a block
+// that does. Only then may a sender build a second transaction in its place.
+// Written as a difference, so a stamp near MaxInt64 cannot wrap it.
+func NeverIncludable(stamp, height int64) bool {
+	return height-stamp > MaxTransactionAgeBlocks+MaxForkRewindDepth
+}
 
 // MaxLockBlocks is the longest a stake lock may take to release in full
 // (stage 2C, owner's decision): 15 768 000 blocks, ~5 years at 10 s. A lock
@@ -689,8 +700,14 @@ const ExpiryMarginBlocks int64 = 10
 // genesis, genesis allocations included.
 const MaxLockBlocks int64 = 15768000
 
-const MaxActiveLocks = 64
-const MaxForeignLocks = 63
+// MaxActiveLocks and MaxForeignLocks bound the unreleased locks of one
+// staking position (account.LockCounts.CanAdd), the second those paid by other
+// addresses (R4-STATE-01, protocol 3F-3: 64/63 before). A position is one
+// native record holding all its locks, and every write journals the whole old
+// value: at 8 a touch journals about 457 B (TestJournalPerTouchAtLockCap), so
+// a block of 5,000 touches stays within the undo window stage 2D documents.
+const MaxActiveLocks = 8
+const MaxForeignLocks = 7
 const LockExpiryCleanupPerBlock = 64
 
 // OperatorChangeDelayBlocks is how long a recorded change of a delegated

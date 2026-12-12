@@ -1,7 +1,9 @@
 package wallet
 
 import (
+	"encoding"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -42,4 +44,65 @@ func TestPublicViewRedactsEncryptionMaterial(t *testing.T) {
 func TestPublicViewNilSafe(t *testing.T) {
 	var w *Wallet
 	_ = w.PublicView() // must not panic
+}
+
+// publicViewFields is every JSON key PublicWalletView may carry, by path.
+// LEDGER-17: a field added to the view - encrypted_mnemonic, a salt, an
+// archive - fails TestPublicViewFieldsAreAllowListed until it is listed here.
+var publicViewFields = func() map[string]bool {
+	keys := map[string]bool{"wallet_number": true, "sig_name": true, "sig_name_2": true}
+	addr := func(p string) { keys[p] = true } // an address is one text value
+	addr("main_address")
+	for _, a := range []string{"account_1", "account_2"} {
+		keys[a], keys[a+".public_key"], keys[a+".public_key.byte_value"], keys[a+".public_key.primary"] = true, true, true, true
+		addr(a + ".public_key.address")
+		addr(a + ".public_key.mainAddress")
+		addr(a + ".address")
+	}
+	return keys
+}()
+
+// jsonFieldPaths walks a type's exported fields as encoding/json names them,
+// into nested structs (through pointers, slices, arrays and maps) that do not
+// marshal themselves.
+func jsonFieldPaths(t reflect.Type, prefix string, out map[string]bool) {
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array || t.Kind() == reflect.Map {
+		t = t.Elem()
+	}
+	self := []reflect.Type{reflect.TypeFor[json.Marshaler](), reflect.TypeFor[encoding.TextMarshaler]()}
+	for _, m := range self {
+		if t.Implements(m) || reflect.PointerTo(t).Implements(m) {
+			return
+		}
+	}
+	if t.Kind() != reflect.Struct {
+		return
+	}
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		name := strings.Split(f.Tag.Get("json"), ",")[0]
+		if !f.IsExported() || name == "-" {
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		out[prefix+name] = true
+		jsonFieldPaths(f.Type, prefix+name+".", out)
+	}
+}
+
+func TestPublicViewFieldsAreAllowListed(t *testing.T) {
+	got := map[string]bool{}
+	jsonFieldPaths(reflect.TypeOf(PublicWalletView{}), "", got)
+	for p := range got {
+		if !publicViewFields[p] {
+			t.Errorf("PublicWalletView carries %q, which is not on the allow list", p)
+		}
+	}
+	for p := range publicViewFields {
+		if !got[p] {
+			t.Errorf("allow list names %q, which PublicWalletView does not carry", p)
+		}
+	}
 }

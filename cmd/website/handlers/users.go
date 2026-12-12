@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/internal/journal"
 	"github.com/qwid-org/qwid-node/logger"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -37,7 +40,8 @@ type UserEntry struct {
 	// transaction is signed and about to be, or has been, sent. Set before
 	// sending so a double click cannot pay twice. Cleared only on an explicit
 	// node rejection, or by a resend that finds the transaction unknown to
-	// the node after its height window plus margin (see WelcomeTxHash).
+	// the node once no fork rewind can bring back a block including it
+	// (common.NeverIncludable; see WelcomeTxHash).
 	WelcomePaid bool `json:"welcome_paid,omitempty"`
 	// WelcomeTxHash / WelcomeTxHeight (AUD-M2): the signed welcome transaction
 	// (hex hash) and the height it was stamped with, saved in the same write as
@@ -45,11 +49,23 @@ type UserEntry struct {
 	// the flag or paying blindly; empty on a claim from before this field.
 	WelcomeTxHash   string `json:"welcome_tx_hash,omitempty"`
 	WelcomeTxHeight int64  `json:"welcome_tx_height,omitempty"`
+	// OpeningTxHash and OpeningTxHeight name the opening registration the
+	// website last sent for the account (WEB-14, pendingOpening).
+	OpeningTxHash   string `json:"opening_tx_hash,omitempty"`
+	OpeningTxHeight int64  `json:"opening_tx_height,omitempty"`
 	// KycApproved: the user passed KYC for the QWD sale, so the website signs
 	// sale vouchers for them (SALE-8, only while the gate is on). Default
 	// false; an admin sets it by hand in users.json with the website STOPPED
-	// (the running server rewrites users.json from memory on every change).
+	// (the running server keeps its changes in users.json.journal and folds
+	// them into users.json when it stops; an edit while it runs is lost, and
+	// one made after a crash is refused at start until it is folded).
 	KycApproved bool `json:"kyc_approved,omitempty"`
+	// SaleVoucherUsd (R3-WEB-03): the sum of maxUsd (USD base units, 8
+	// decimals) of every sale voucher signed for this account, charged and
+	// saved before the voucher is returned; it may reach SALE_USER_BUDGET_USD.
+	// The website never lowers it: a voucher that expired unused stays
+	// charged. An admin resets it by hand like kyc_approved, website STOPPED.
+	SaleVoucherUsd saleSpent `json:"sale_voucher_usd,omitempty"`
 	// ReleasedEmail / ReleasedName (AUD-M5): this entry was an abandoned
 	// signup whose address (and name) a new registrant took over. The entry
 	// keeps its credentials and wallet under a new id (<name>#<unix>), so
@@ -73,6 +89,15 @@ type UserRegistry struct {
 	// uniqueness check is a lookup, not a scan (WEB-04). Kept under mu by
 	// every write that sets or moves an Email; built at load.
 	emailIndex map[string]string
+	// releasedIndex maps a login name to the released entries it reaches
+	// (ReleasedEmail or ReleasedName equal to it), so a login does not scan
+	// every entry ((e)). Rebuilt with emailIndex; only a release and a load
+	// make released entries.
+	releasedIndex map[string][]string
+	// j keeps users.json current: each save appends the entries it changed
+	// to users.json.journal; users.json itself is rewritten when the journal
+	// is folded (its size, start after a stop that left changes, Close).
+	j *journal.Journal
 }
 
 var Users *UserRegistry
@@ -96,12 +121,19 @@ func InitUserRegistry(basePath string) error {
 	return Users.load()
 }
 
-// indexEmailsLocked rebuilds emailIndex. Two entries of one mailbox (only
-// possible in a registry from before emailKey folding) keep the mailbox
-// taken; the WARNING names them.
+// indexEmailsLocked rebuilds emailIndex and releasedIndex. Two entries of
+// one mailbox (only possible in a registry from before emailKey folding) keep
+// the mailbox taken; the WARNING names them.
 func (u *UserRegistry) indexEmailsLocked() {
 	u.emailIndex = make(map[string]string, len(u.users))
+	u.releasedIndex = map[string][]string{}
 	for name, e := range u.users {
+		if e.ReleasedName != "" {
+			u.releasedIndex[e.ReleasedName] = append(u.releasedIndex[e.ReleasedName], name)
+			if e.ReleasedEmail != e.ReleasedName {
+				u.releasedIndex[e.ReleasedEmail] = append(u.releasedIndex[e.ReleasedEmail], name)
+			}
+		}
 		if e.Email == "" {
 			continue
 		}
@@ -113,16 +145,47 @@ func (u *UserRegistry) indexEmailsLocked() {
 	}
 }
 
+func (u *UserRegistry) journalOptions() journal.Options {
+	return journal.Options{
+		Snapshot: func() ([]byte, error) { return json.MarshalIndent(u.users, "", "  ") },
+		WriteSnapshot: func(path string, data []byte) error {
+			return writeFileAtomic(path, data, 0600)
+		},
+		SyncFile: func(f *os.File) error {
+			if atomicBeforeRename != nil {
+				if err := atomicBeforeRename(); err != nil {
+					return err
+				}
+			}
+			return f.Sync()
+		},
+		SyncDir: func(dir string) error { return syncDir(dir) },
+		Perm:    0600,
+		Logf:    logger.GetLogger().Printf,
+	}
+}
+
 func (u *UserRegistry) load() error {
-	data, err := os.ReadFile(u.filePath)
+	j, data, changes, err := journal.Open(u.filePath, u.journalOptions())
+	if errors.Is(err, journal.ErrLocked) {
+		return fmt.Errorf("%w - run one website per directory", err)
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
 		return err
 	}
-	if err := json.Unmarshal(data, &u.users); err != nil {
-		return err
+	u.j = j
+	if data == nil && len(changes) == 0 {
+		return nil
+	}
+	if data != nil {
+		if err := json.Unmarshal(data, &u.users); err != nil {
+			return err
+		}
+	}
+	for _, c := range changes {
+		if err := u.applyChange(c); err != nil {
+			return fmt.Errorf("users.json.journal: %w", err)
+		}
 	}
 	u.indexEmailsLocked()
 	u.warnMissingWalletDirs()
@@ -140,15 +203,69 @@ func (u *UserRegistry) load() error {
 	if n := u.PaidWithoutHash(); len(n) > 0 {
 		logger.GetLogger().Println("WARNING: welcome payment marked paid without a transaction hash (may have been stranded by a stop before sending; check by hand):", n)
 	}
+	// Folds what a stop without Close left in the journal; nothing else.
+	if err := u.j.Fold(); err != nil {
+		logger.GetLogger().Println("WARNING: users.json: folding its journal failed, the journal keeps every change:", err)
+	}
 	return nil
 }
 
-func (u *UserRegistry) save() error {
-	data, err := json.MarshalIndent(u.users, "", "  ")
+// applyChange applies one journal record: each entry it names, or its
+// removal (null).
+func (u *UserRegistry) applyChange(raw []byte) error {
+	var c map[string]*UserEntry
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return err
+	}
+	for name, e := range c {
+		if e == nil {
+			delete(u.users, name)
+		} else {
+			u.users[name] = e
+		}
+	}
+	return nil
+}
+
+func (u *UserRegistry) save(names ...string) error {
+	return written(u.saveForAct(names...))
+}
+
+// saveForAct is save for a record an outside act follows (a voucher, a welcome
+// payment, an account opening): errNotDurable reaches the caller, which keeps
+// the record - the journal already holds it - and withholds the act (RF-9).
+// It appends the entries named, as they are now (null for a removed one), to
+// users.json.journal and returns once the record is fsynced; on another error
+// the record is not there and the caller undoes the change in memory.
+func (u *UserRegistry) saveForAct(names ...string) error {
+	if u.j == nil { // a registry not loaded from its file
+		j, _, _, err := journal.Open(u.filePath, u.journalOptions())
+		if err != nil {
+			return err
+		}
+		u.j = j
+	}
+	c := make(map[string]*UserEntry, len(names))
+	for _, n := range names {
+		c[n] = u.users[n]
+	}
+	data, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(u.filePath, data, 0600)
+	return u.j.Append(data)
+}
+
+// Close folds the journal into users.json, so the file holds every account
+// while the website is stopped (the hand edits of kyc_approved and
+// sale_voucher_usd are made then). The registry stays usable.
+func (u *UserRegistry) Close() error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.j == nil {
+		return nil
+	}
+	return u.j.Fold()
 }
 
 func (u *UserRegistry) Exists(username string) bool {
@@ -186,7 +303,7 @@ func (u *UserRegistry) Create(username, password, walletDir, address, email stri
 		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
 		Email:        email,
 	}
-	if err := u.save(); err != nil {
+	if err := u.save(username); err != nil {
 		delete(u.users, username) // not persisted: do not keep a ghost account
 		return err
 	}
@@ -263,7 +380,7 @@ func (u *UserRegistry) ReleaseUnconfirmed(name, email, gen string) (bool, error)
 	moved.Email, moved.EmailVerified, moved.WelcomePaid = "", false, false
 	delete(u.users, name)
 	u.users[newID] = &moved
-	if err := u.save(); err != nil {
+	if err := u.save(name, newID); err != nil {
 		delete(u.users, newID)
 		u.users[name] = e
 		return false, err
@@ -290,12 +407,7 @@ func (u *UserRegistry) ReleaseUnconfirmed(name, email, gen string) (bool, error)
 func (u *UserRegistry) ReleasedIDs(x string) []string {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
-	var ids []string
-	for id, e := range u.users {
-		if e.ReleasedName != "" && (e.ReleasedEmail == x || e.ReleasedName == x) {
-			ids = append(ids, id)
-		}
-	}
+	ids := append([]string(nil), u.releasedIndex[x]...)
 	sort.Slice(ids, func(i, j int) bool {
 		ti, tj := releasedAt(ids[i]), releasedAt(ids[j])
 		if ti != tj {
@@ -352,7 +464,7 @@ func (u *UserRegistry) MarkEmailVerifiedIfGen(username, gen string) (bool, error
 	}
 	prev := e.EmailVerified
 	e.EmailVerified = true
-	if err := u.save(); err != nil {
+	if err := u.save(username); err != nil {
 		e.EmailVerified = prev
 		return false, err
 	}
@@ -372,8 +484,10 @@ func (u *UserRegistry) ClaimWelcome(username, txHash string, txHeight int64) (bo
 		return false, nil
 	}
 	e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = true, txHash, txHeight
-	if err := u.save(); err != nil {
-		e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = false, "", 0
+	if err := u.saveForAct(username); err != nil {
+		if !errors.Is(err, errNotDurable) {
+			e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = false, "", 0
+		}
 		return false, err
 	}
 	return true, nil
@@ -390,7 +504,61 @@ func (u *UserRegistry) ReleaseWelcomeIf(username, expectedHash string) (bool, er
 		return false, nil
 	}
 	e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = false, "", 0
-	return true, u.save()
+	return true, u.save(username)
+}
+
+// OpeningOf is the opening last recorded for account name (WEB-14).
+func (u *UserRegistry) OpeningOf(name string) (string, int64) {
+	if u == nil || name == "" {
+		return "", 0
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if e, ok := u.users[name]; ok {
+		return e.OpeningTxHash, e.OpeningTxHeight
+	}
+	return "", 0
+}
+
+// RecordOpening records the opening sent for account name (hash "" clears
+// it). An empty or unknown name is an error: the opening is not sent without
+// its record.
+func (u *UserRegistry) RecordOpening(name, hash string, height int64) error {
+	if u == nil {
+		return fmt.Errorf("no user registry to record the opening in")
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[name]
+	if name == "" || !ok {
+		return fmt.Errorf("no account %q to record the opening under", name)
+	}
+	prevHash, prevHeight := e.OpeningTxHash, e.OpeningTxHeight
+	e.OpeningTxHash, e.OpeningTxHeight = hash, height
+	if err := u.saveForAct(name); err != nil {
+		if !errors.Is(err, errNotDurable) {
+			e.OpeningTxHash, e.OpeningTxHeight = prevHash, prevHeight
+		}
+		return err
+	}
+	return nil
+}
+
+// WelcomeClaims counts the accounts marked paid: those naming their welcome
+// transaction and those from before the hash was stored (M2).
+func (u *UserRegistry) WelcomeClaims() (withHash, withoutHash int) {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	for _, e := range u.users {
+		switch {
+		case !e.WelcomePaid:
+		case e.WelcomeTxHash != "":
+			withHash++
+		default:
+			withoutHash++
+		}
+	}
+	return withHash, withoutHash
 }
 
 // PaidWithoutHash lists the accounts marked paid that name no transaction:
@@ -432,8 +600,11 @@ func (u *UserRegistry) Authenticate(username, password string) (*UserEntry, bool
 }
 
 // SetPendingPasswordHash records the hash of a rotation's new password, before
-// the wallet is re-encrypted under it (AUD-M3, step 1). Rolled back in memory
-// if the save fails.
+// the wallet is re-encrypted under it (AUD-M3, step 1). The re-encryption is
+// the act this record must be durable for (saveForAct): errNotDurable keeps
+// the pending hash - both hashes are accepted, and a login with the old one
+// abandons it - and the caller re-encrypts nothing. Rolled back in memory on
+// any other save error.
 func (u *UserRegistry) SetPendingPasswordHash(username, hash string) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -443,8 +614,10 @@ func (u *UserRegistry) SetPendingPasswordHash(username, hash string) error {
 	}
 	prev := e.PendingPasswordHash
 	e.PendingPasswordHash = hash
-	if err := u.save(); err != nil {
-		e.PendingPasswordHash = prev
+	if err := u.saveForAct(username); err != nil {
+		if !errors.Is(err, errNotDurable) {
+			e.PendingPasswordHash = prev
+		}
 		return err
 	}
 	return nil
@@ -462,7 +635,7 @@ func (u *UserRegistry) CommitPendingPassword(username, pending string) error {
 	}
 	prev := e.PasswordHash
 	e.PasswordHash, e.PendingPasswordHash = pending, ""
-	if err := u.save(); err != nil {
+	if err := u.save(username); err != nil {
 		e.PasswordHash, e.PendingPasswordHash = prev, pending
 		return err
 	}
@@ -479,7 +652,7 @@ func (u *UserRegistry) AbandonPendingPassword(username, pending string) error {
 		return nil
 	}
 	e.PendingPasswordHash = ""
-	if err := u.save(); err != nil {
+	if err := u.save(username); err != nil {
 		e.PendingPasswordHash = pending
 		return err
 	}
@@ -535,6 +708,47 @@ func (u *UserRegistry) IsKycApproved(username string) bool {
 	defer u.mu.RUnlock()
 	e, ok := u.users[username]
 	return ok && e.KycApproved
+}
+
+// SaleVoucherRefusal judges a voucher of maxUsd for username against budget
+// without charging it (voucherBudgetRefusal; "" when it fits).
+func (u *UserRegistry) SaleVoucherRefusal(username string, maxUsd, budget *big.Int) string {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	e, ok := u.users[username]
+	if !ok {
+		return "Your account is not KYC-approved for the QWD sale"
+	}
+	return voucherBudgetRefusal(e.SaleVoucherUsd, maxUsd, budget)
+}
+
+// ChargeSaleVoucher adds maxUsd to username's SaleVoucherUsd when
+// voucherBudgetRefusal allows it, and saves users.json before it returns. A
+// refusal (its text) or a failed save (the error) charges nothing; a save not
+// yet durable keeps the charge and returns errNotDurable: no voucher is signed
+// on it (RF-9).
+func (u *UserRegistry) ChargeSaleVoucher(username string, maxUsd, budget *big.Int) (string, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[username]
+	// KYC again, under the lock: the name may now be another entry's (a
+	// release and a new registration while the request ran).
+	if !ok || !e.KycApproved {
+		return "Your account is not KYC-approved for the QWD sale", nil
+	}
+	if msg := voucherBudgetRefusal(e.SaleVoucherUsd, maxUsd, budget); msg != "" {
+		return msg, nil
+	}
+	old := e.SaleVoucherUsd
+	spent, _ := saleSpend(old) // readable: the refusal above read it
+	e.SaleVoucherUsd = saleSpent(spent.Add(spent, maxUsd).String())
+	if err := u.saveForAct(username); err != nil {
+		if !errors.Is(err, errNotDurable) {
+			e.SaleVoucherUsd = old
+		}
+		return "", err
+	}
+	return "", nil
 }
 
 // GetEntry returns a copy of username's entry, or nil: callers read it without

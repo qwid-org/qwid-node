@@ -6,12 +6,15 @@
 //
 //	go run ./cmd/saleBot -eth-rpc URL -contract 0x... -confirmer-key FILE \
 //	    -store FILE -start-block N [-node IP] [-wallet N] [-poll 15s] \
-//	    [-accept-margin 4h] [-confirmations 6] [-delivery-fee 100000000]
+//	    [-accept-margin 4h] [-confirmations 6] [-delivery-fee 100000000] [-gas-price 10]
 //
 // The QWID wallet password is read from the terminal without echo.
 //
 // Offline store commands (admin.go): saleBot release, park-restored,
-// ack-hot-tx and hot-checked, each with -store FILE.
+// ack-hot-tx and hot-checked, each with -store FILE. saleBot void-status
+// -hash H [-node IP] (voidstatus.go) reads a delivery's void from the node.
+// saleBot attest (attest.go) is an attester's approval of one delivery in an
+// attested deployment.
 package main
 
 import (
@@ -28,6 +31,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/qwid-org/qwid-node/cmd/saleBot/engine"
@@ -49,10 +53,28 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "attest" {
+		if err := runAttest(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "saleBot attest:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "void-status" {
+		connect := func(node string) voidReader {
+			go clientrpc.ConnectRPC(node)
+			return qwid.NewRPCClient(nil)
+		}
+		if err := runVoidStatus(os.Args[2:], os.Stdout, connect); err != nil {
+			fmt.Fprintln(os.Stderr, "saleBot void-status:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	cfg, err := parseConfig(os.Args[1:], os.Getenv)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "saleBot:", err)
-		fmt.Fprintln(os.Stderr, "usage: saleBot -eth-rpc URL -contract 0x... -confirmer-key FILE -store FILE -start-block N [-node IP] [-wallet N] [-poll D] [-accept-margin D] [-confirmations N] [-delivery-fee N] [-block-range N]")
+		fmt.Fprintln(os.Stderr, "usage: saleBot -eth-rpc URL -contract 0x... -confirmer-key FILE -store FILE -start-block N [-node IP] [-wallet N] [-poll D] [-accept-margin D] [-confirmations N] [-delivery-fee N] [-gas-price N] [-block-range N]")
 		os.Exit(2)
 	}
 	if err := run(cfg); err != nil {
@@ -73,11 +95,9 @@ func run(cfg config) error {
 	if err := json.Unmarshal(spec, &deployment); err != nil {
 		return err
 	}
-	budget, err := deployment.Budget()
-	if err != nil {
+	if _, err := deployment.Budget(); err != nil {
 		return err
 	}
-	cfg.AcceptMargin = max(cfg.AcceptMargin, budget)
 	key, err := loadConfirmerKey(cfg.ConfirmerKey)
 	if err != nil {
 		return err
@@ -91,6 +111,12 @@ func run(cfg config) error {
 	if err != nil {
 		return fmt.Errorf("store %s: %w", cfg.Store, err)
 	}
+	// The store file holds every record while the bot is stopped.
+	defer func() {
+		if err := st.Close(); err != nil {
+			log.Printf("saleBot: WARNING: store %s: folding its journal failed, the journal keeps every change - start and stop the bot once before editing the store: %v", cfg.Store, err)
+		}
+	}()
 
 	// Stage 3E section 6: the version gate; the schemes the node's ENCR
 	// names are checked in RefreshEncryption (a failure stops the bot).
@@ -140,9 +166,16 @@ func run(cfg config) error {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	chainID, err := client.ChainID(ctx)
+	if err == nil {
+		if head, herr := client.HeaderByNumber(ctx, nil); herr != nil {
+			err = herr
+		} else {
+			err = clockRefusal(time.Now(), head.Time)
+		}
+	}
 	cancel()
 	if err != nil {
-		return fmt.Errorf("Ethereum chain id: %w", err)
+		return fmt.Errorf("Ethereum chain id and head: %w", err)
 	}
 	sale, err := eth.NewQwidSale(cfg.Contract, client)
 	if err != nil {
@@ -153,10 +186,6 @@ func run(cfg config) error {
 		return err
 	}
 	defer witness.Close()
-	witnessSale, err := eth.NewQwidSale(cfg.Contract, witness)
-	if err != nil {
-		return err
-	}
 	for _, backend := range []*ethclient.Client{client, witness} {
 		contract, err := eth.NewQwidSale(cfg.Contract, backend)
 		if err != nil {
@@ -198,56 +227,130 @@ func run(cfg config) error {
 		return err
 	}
 
-	// A delivery is signed with the wallet, at the QWID height and against
-	// the hot account as they are when it is built.
-	checkOrder := func(rec store.Record, confirm bool) error {
-		checkCtx, done := context.WithTimeout(context.Background(), time.Minute)
-		defer done()
-		intent, err := sale.AcceptIntent(&bind.CallOpts{Context: checkCtx, BlockNumber: big.NewInt(int64(rpc.FinalizedBlockNumber))}, new(big.Int).SetUint64(rec.ID))
-		if err != nil {
-			return err
-		}
-		if !rec.ReleasedByOperator && rec.AcceptIntent != intent {
-			return errors.New("finalized delivery intent changed")
-		}
-		if confirm {
-			return deployment.CheckConfirmation(checkCtx, witness, witnessSale, rec.ID, rec.Qwid, rec.QwdAmount, intent, rec.QwidTxHash, cfg.Contract, onChain)
-		}
-		return deployment.CheckDelivery(checkCtx, witness, witnessSale, rec.ID, rec.Qwid, rec.QwdAmount, intent)
+	build := deliveryBuilder(cfg, q, w, clientrpc.EnsureChainTag)
+	ec, err := engineConfig(cfg, deployment, sale, witness, onChain, hot)
+	if err != nil {
+		return err
 	}
-	build := func(id uint64, to common.Address, amount int64) ([32]byte, []byte, error) {
-		if err := clientrpc.EnsureChainTag(); err != nil {
+	eng := engine.New(ec, st, chain, q, build, engine.LogAlerter{})
+
+	log.Printf("saleBot: hot account %s, contract %s (chain %s), confirmer %s, polling every %v",
+		hot.GetHex(), cfg.Contract.Hex(), chainID, crypto.PubkeyToAddress(key.PublicKey).Hex(), cfg.Poll)
+	return loop(eng, cfg.Poll, clientrpc.EnsureChainTag)
+}
+
+// clockRefusal refuses a host clock more than 60 s behind the Ethereum head
+// block's timestamp: a block's time never runs ahead of real time, so the
+// clock is wrong - and the bot's clock decides the circuit breaker and the
+// deadline alerts (bot review R2-D).
+func clockRefusal(now time.Time, head uint64) error {
+	if behind := int64(head) - now.Unix(); behind > 60 {
+		return fmt.Errorf("refusing to start: the host clock (%s) is %d s behind the Ethereum head block's time (%s) - fix the host clock (NTP)",
+			now.UTC().Format(time.RFC3339), behind, time.Unix(int64(head), 0).UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// buildDelivery is qwid.BuildDelivery; TestDeliveryBuilderGasPrice replaces it.
+var buildDelivery = qwid.BuildDelivery
+
+// deliveryBuilder is the engine's builder: a delivery signed with w at the
+// QWID height and against the hot account as they are when it is built, at
+// -gas-price.
+func deliveryBuilder(cfg config, q interface {
+	Height() (int64, error)
+	Account(common.Address) ([]byte, error)
+}, w *wallet.Wallet, ensureTag func() error) engine.BuildFunc {
+	return func(id uint64, to common.Address, amount int64) ([32]byte, []byte, error) {
+		if err := ensureTag(); err != nil {
 			return [32]byte{}, nil, err
 		}
 		h, err := q.Height()
 		if err != nil {
 			return [32]byte{}, nil, err
 		}
-		acc, err := q.Account(hot)
+		acc, err := q.Account(w.MainAddress)
 		if err != nil {
 			return [32]byte{}, nil, err
 		}
-		return qwid.BuildDelivery(w, id, to, amount, h, acc)
+		return buildDelivery(w, id, to, amount, h, acc, cfg.GasPrice)
 	}
-	eng := engine.New(engine.Config{
+}
+
+// engineConfig is the engine's configuration over the primary's sale
+// binding and the witness: the witness's status reads (witnessReads) and the
+// pre-send checks, which read the delivery intent at the primary's finalized
+// block (finalizedIntent) and simulate at the witness. run() and
+// TestEngineConfigWiring call it, so neither wiring rests on review alone
+// (R2-SALE-06 R3). The accept margin is at least the deployment's delivery
+// budget: below it the bot would accept purchases CheckDelivery then
+// refuses to deliver (TestEngineConfigAcceptMarginFloor).
+func engineConfig(cfg config, d eth.Deployment, sale *eth.QwidSale, witness eth.Backend, confirmer ethcommon.Address, hot common.Address) (engine.Config, error) {
+	budget, err := d.Budget()
+	if err != nil {
+		return engine.Config{}, err
+	}
+	witnessSale, err := eth.NewQwidSale(cfg.Contract, witness)
+	if err != nil {
+		return engine.Config{}, err
+	}
+	witnessChain, err := eth.NewContract(witness, cfg.Contract, nil) // reads only
+	if err != nil {
+		return engine.Config{}, err
+	}
+	checkOrder := func(rec store.Record, confirm bool) error {
+		checkCtx, done := context.WithTimeout(context.Background(), time.Minute)
+		defer done()
+		intent, err := finalizedIntent(checkCtx, sale, rec)
+		if err != nil {
+			return err
+		}
+		if confirm {
+			return d.CheckConfirmation(checkCtx, witness, witnessSale, rec.ID, rec.Qwid, rec.QwdAmount, intent, rec.QwidTxHash, cfg.Contract, confirmer)
+		}
+		return d.CheckDelivery(checkCtx, witness, witnessSale, rec.ID, rec.Qwid, rec.QwdAmount, intent)
+	}
+	return witnessReads(engine.Config{
 		CheckProofClient: func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			return deployment.Live(ctx, witness)
+			return d.Live(ctx, witness)
 		},
 		CheckDelivery:       func(r store.Record) error { return checkOrder(r, false) },
 		CheckConfirmation:   func(r store.Record) error { return checkOrder(r, true) },
+		Attested:            d.Mode == eth.ModeAttested,
 		HotAddress:          hot,
-		AcceptMargin:        cfg.AcceptMargin,
+		AcceptMargin:        max(cfg.AcceptMargin, budget),
 		SettleConfirmations: cfg.Confirmations,
 		StartBlock:          cfg.StartBlock,
 		BlockRange:          cfg.BlockRange,
 		DeliveryFee:         cfg.DeliveryFee,
-	}, st, chain, q, build, engine.LogAlerter{})
+	}, witnessChain), nil
+}
 
-	log.Printf("saleBot: hot account %s, contract %s (chain %s), confirmer %s, polling every %v",
-		hot.GetHex(), cfg.Contract.Hex(), chainID, crypto.PubkeyToAddress(key.PublicKey).Hex(), cfg.Poll)
-	return loop(eng, cfg.Poll, clientrpc.EnsureChainTag)
+// finalizedIntent reads rec's delivery intent at the primary's finalized
+// block and checks it against the store's; a failure here is the primary's,
+// not the witness's (engine.ErrPrimaryCheck, R2-SALE-06 N7).
+func finalizedIntent(ctx context.Context, sale *eth.QwidSale, rec store.Record) ([32]byte, error) {
+	intent, err := sale.AcceptIntent(&bind.CallOpts{Context: ctx, BlockNumber: big.NewInt(int64(rpc.FinalizedBlockNumber))}, new(big.Int).SetUint64(rec.ID))
+	if err != nil {
+		return intent, fmt.Errorf("%w: finalized delivery intent: %v", engine.ErrPrimaryCheck, err)
+	}
+	if !rec.ReleasedByOperator && rec.AcceptIntent != intent {
+		return intent, fmt.Errorf("%w: finalized delivery intent changed", engine.ErrPrimaryCheck)
+	}
+	return intent, nil
+}
+
+// witnessReads gives the engine the witness's purchase status at its
+// finalized block and at its head (R2-SALE-06), each read bounded to a minute
+// as the other witness reads: a stalled witness must not hold up deliveries.
+// engineConfig and TestWitnessReadsWiring call it.
+func witnessReads(c engine.Config, w *eth.Contract) engine.Config {
+	w.Timeout = time.Minute
+	c.WitnessFinalizedStatus = w.FinalizedStatus
+	c.WitnessHeadStatus = w.Status
+	return c
 }
 
 // bindStoreToNode takes the ChainTag of the node's network (fetch sets it in
@@ -287,6 +390,7 @@ func loop(eng *engine.Engine, poll time.Duration, nodeCheck func() error) error 
 				return fmt.Errorf("fatal, stopping: %w", err)
 			}
 			log.Printf("saleBot: pass skipped, retrying in %v: %v", poll, err)
+			eng.AlertDeadlines() // reads no chain
 		} else if err := eng.Step(); err != nil {
 			if engine.IsFatal(err) || errors.Is(err, clientrpc.ErrNodeOnAnotherNetwork) {
 				return fmt.Errorf("fatal, stopping: %w", err)

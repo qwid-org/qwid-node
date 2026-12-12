@@ -192,10 +192,15 @@ func accountEstablished(e *UserEntry) bool {
 // EstablishedAccount refuses the session of an account that is not
 // established.
 func EstablishedAccount(next http.HandlerFunc) http.HandlerFunc {
+	return establishedOr("Confirm your email address first: this view opens once it is confirmed.", next)
+}
+
+// establishedOr is EstablishedAccount with its own refusal text.
+func establishedOr(refusal string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess := GetSession(r.Context())
 		if sess == nil || !accountEstablished(Users.GetEntry(sess.Username)) {
-			JsonError(w, "Confirm your email address first: this view opens once it is confirmed.", http.StatusForbidden)
+			JsonError(w, refusal, http.StatusForbidden)
 			return
 		}
 		next(w, r)
@@ -260,7 +265,7 @@ func loadDeviceKey(basePath string) error {
 		if _, err := rand.Read(k); err != nil {
 			return err
 		}
-		if err := writeFileAtomic(p, k, 0600); err != nil {
+		if err := written(writeFileAtomic(p, k, 0600)); err != nil {
 			return err
 		}
 	} else if err != nil {

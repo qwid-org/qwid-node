@@ -360,39 +360,41 @@
             <div id="panel-buy" class="panel">
                 <div class="card">
                     <h3>Buy QWD</h3>
-                    <p class="balance-label">Pay with ETH or USDC from your own Ethereum wallet (for example MetaMask). USDT is not supported: pay with ETH or USDC only, and never send USDT or any other token to the sale contract directly. This website never holds your Ethereum keys. Your payment stays in escrow for 14 days. During that time you can cancel for a full refund in the currency you paid. You pay Ethereum gas. The delivery window is the following 24 hours. If delivery has not been confirmed by the deadline, call refund with your purchase ID directly on Ethereum.</p>
+                    <p class="balance-label">Pay with ETH or USDC from your own Ethereum wallet (for example MetaMask). USDT is not supported: pay with ETH or USDC only, and never send USDT or any other token to the sale contract directly. This website never holds your Ethereum keys. Your payment stays in escrow for 14 days. During that time you can cancel for a full refund in the currency you paid. You pay Ethereum gas. <span id="sale-refund-terms"></span> To refund, call refund with your purchase ID directly on Ethereum. The quote names who confirms deliveries.</p>
                     <div id="sale-gate" class="balance-label"></div>
                     <div id="sale-alert"></div>
                     <div class="form-group">
-                        <label for="sale-qwid">Your external QWID delivery address</label>
-                        <input id="sale-qwid" type="text" placeholder="40 hexadecimal characters" autocomplete="off">
-                        <button class="btn-secondary" data-sale="sign">Sign in local QWID wallet</button>
-                        <span id="sale-sign-status" role="status"></span>
-                        <details><summary>Sign using a file</summary>
-                            <button class="btn-secondary" data-sale="challenge">Download signing challenge</button>
-                            <p><code>signSaleRecipient -wallet 0 -challenge qwid-sale-challenge.json</code> (use your local wallet number).</p>
-                            <label for="sale-proof">Choose the signed qwid-sale-proof.json</label>
-                            <input id="sale-proof" type="file" accept=".json">
-                        </details>
-                    </div>
-                    <div class="form-group">
-                        <button class="btn-secondary" data-sale="connect">Connect wallet</button>
+                        <button class="btn-secondary" data-sale="connect">Connect Ethereum wallet</button>
                         <div class="stat-label" id="sale-account"></div>
                     </div>
                     <div class="form-group">
-                        <label>Pay with</label>
+                        <label for="sale-asset">Pay with</label>
                         <select id="sale-asset">
                             <option value="ETH">ETH</option>
                             <option value="USDC">USDC</option>
                         </select>
                     </div>
                     <div class="form-group">
-                        <label>Amount</label>
+                        <label for="sale-amount">Payment amount</label>
                         <input type="text" inputmode="decimal" id="sale-amount" placeholder="0.0" autocomplete="off">
                     </div>
-                    <div class="stat-value" id="sale-quote"></div>
-                    <div class="login-btns">
+                    <div class="form-group">
                         <button class="btn-secondary" data-sale="quote">Get quote</button>
+                        <div class="stat-value" id="sale-quote" role="status"></div>
+                    </div>
+                    <div class="form-group">
+                        <label for="sale-qwid">Your external QWID delivery address</label>
+                        <input id="sale-qwid" type="text" placeholder="40 hexadecimal characters" autocomplete="off">
+                        <button class="btn-secondary" data-sale="sign">Sign delivery address in local QWID wallet</button>
+                        <span id="sale-sign-status" role="status"></span>
+                        <details><summary>Or sign using a file</summary>
+                            <button class="btn-secondary" data-sale="challenge">Download signing challenge</button>
+                            <p><code>signSaleRecipient -wallet 0 -challenge qwid-sale-challenge.json</code> (use your local wallet number).</p>
+                            <label for="sale-proof">Choose the signed qwid-sale-proof.json</label>
+                            <input id="sale-proof" type="file" accept=".json">
+                        </details>
+                    </div>
+                    <div class="login-btns">
                         <button class="btn-primary" id="sale-buy" data-sale="buy">Buy QWD</button>
                     </div>
                 </div>
@@ -541,7 +543,7 @@ async function register() {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({email, password})
         });
-        setAlert('auth-alert', data.message || ('Account created! Address: ' + data.address + '. Please login.'), false);
+        setAlert('auth-alert', data.message, false);
     } catch(e) {
         setAlert('auth-alert', e.message, true);
     }

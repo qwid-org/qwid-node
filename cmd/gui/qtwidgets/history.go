@@ -34,7 +34,7 @@ func ShowHistoryPage() *widgets.QTabWidget {
 
 	UpdateTextButton := widgets.NewQPushButton2("Update", nil)
 	UpdateTextButton.ConnectClicked(func(bool) {
-		WebHistory.SetText(textHistory)
+		WebHistory.SetPlainText(textHistory) // node text, never rich text
 		cursor := WebHistory.TextCursor()
 		cursor.MovePosition(11, 0, 0)
 	})

@@ -245,6 +245,13 @@ func TestDexStateRefusalIsPaidSkip(t *testing.T) {
 			if _, err := applyRealBlock(t, bl, c.parent); err != nil {
 				t.Fatal(err)
 			}
+			archived, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], tx.Hash.GetBytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status, reason := archived.ExecutionResult(); status != "failed" || reason == "" || !strings.Contains(reason, tc.reason) {
+				t.Fatalf("archived DEX outcome %q: %q, want failure containing %q", status, reason, tc.reason)
+			}
 			if balanceOf(t, c.x.addr) != before-feeOf(t, tx) || balanceOf(t, dex) != dexBalance || account.PoolCountForTest() != count || account.GetPool(token.ByteValue) != pool || account.GetShares(token.ByteValue, c.x.addr.ByteValue) != 0 {
 				t.Fatal("skipped order moved funds or altered the pool")
 			}
@@ -277,6 +284,13 @@ func TestDexAccountBalanceVsPools(t *testing.T) {
 	after, err := applyRealBlock(t, realBlock(t, c.opA, h+1, parent, seedOf(5), seedOf(6), withdraw), parent)
 	if err != nil {
 		t.Fatal(err)
+	}
+	archived, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], withdraw.Hash.GetBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, reason := archived.ExecutionResult(); status != "completed" || reason != "" {
+		t.Fatalf("withdrawal outcome %q: %q", status, reason)
 	}
 	reserve := account.GetPool(r.token.ByteValue).CoinPool
 	if reserve >= coins || balanceOf(t, dex) != reserve {

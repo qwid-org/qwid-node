@@ -225,7 +225,8 @@ func TestProvisionalSetFullStoresNothing(t *testing.T) {
 	}
 }
 
-// The bound: the run's reserved share, one batch of full blocks, plus the
+// The bound: the run's reserved share - one batch of full blocks per
+// delegated account, 3 in all plus the configured server's floor - plus the
 // slots' share, one header per fallback slot.
 func TestMaxProvisionalBodies(t *testing.T) {
 	if got := transactionsPool.ProvisionalRunShare(); got != common.MaxBatchBodies() || got != 105_000 {
@@ -234,8 +235,8 @@ func TestMaxProvisionalBodies(t *testing.T) {
 	if got := maxProvisionalSlotBodies(); got != maxFallbackClocks()*int(common.MaxTransactionsPerBlock) || got != 1_400_000 {
 		t.Fatalf("slot share %d, want 280 x 5000", got)
 	}
-	if got := maxProvisionalBodies(); got != 1_505_000 {
-		t.Fatalf("maxProvisionalBodies() = %d, want 1,505,000", got)
+	if got := maxProvisionalBodies(); got != 1_820_000 {
+		t.Fatalf("maxProvisionalBodies() = %d, want 1,820,000", got)
 	}
 }
 

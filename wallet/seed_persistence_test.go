@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -338,14 +339,15 @@ func TestChangePasswordInPlaceDropsUndecryptableMnemonic(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Account2 = acc2
-	// Not produced by SetMnemonic/encrypt on purpose: this must fail AES-GCM
-	// authentication, simulating a phrase blob that is already unrecoverable
-	// (e.g. via the corruption scenario TestCorruptedMnemonicDegradesGracefully
-	// covers on the load side).
-	w.EncryptedMnemonic = []byte("this is not a valid AES-GCM ciphertext at all, on purpose")
 	if err := w.StoreJSON(); err != nil {
 		t.Fatal(err)
 	}
+	// Not produced by SetMnemonic/encrypt on purpose: this must fail AES-GCM
+	// authentication, simulating a phrase blob that is already unrecoverable
+	// (e.g. via the corruption scenario TestCorruptedMnemonicDegradesGracefully
+	// covers on the load side). Set after the store: a wallet file of version 2
+	// is never written with a ciphertext the wallet key does not open.
+	w.EncryptedMnemonic = []byte("this is not a valid AES-GCM ciphertext at all, on purpose")
 
 	if err := w.ChangePasswordInPlace("test-password-123", "new-password-456"); err != nil {
 		t.Fatalf("ChangePasswordInPlace must degrade, not abort, on an undecryptable stored phrase: %v", err)
@@ -390,10 +392,11 @@ func TestChangePasswordDropsUndecryptableMnemonic(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Account2 = acc2
-	w.EncryptedMnemonic = []byte("this is not a valid AES-GCM ciphertext at all, on purpose")
 	if err := w.StoreJSON(); err != nil {
 		t.Fatal(err)
 	}
+	// After the store, as above.
+	w.EncryptedMnemonic = []byte("this is not a valid AES-GCM ciphertext at all, on purpose")
 
 	if err := w.ChangePassword("test-password-123", "new-password-456"); err != nil {
 		t.Fatalf("ChangePassword must degrade, not abort, on an undecryptable stored phrase: %v", err)
@@ -549,10 +552,12 @@ func TestLegacyWalletSchemeChangeFailsSafely(t *testing.T) {
 
 // --- Finding 4: a corrupted stored phrase must degrade, never abort ---
 
-// TestCorruptedMnemonicDegradesGracefully verifies that a wallet file whose
-// encrypted_mnemonic field has been corrupted (or was written under a key the
-// current password no longer matches) still loads and still signs; it simply
-// reports HasSeed() == false instead of failing to load altogether.
+// TestCorruptedMnemonicDegradesGracefully verifies that a wallet file of the
+// earlier format (v1) whose encrypted_mnemonic field has been corrupted (or was
+// written under a key the current password no longer matches) still loads and
+// still signs; it simply reports HasSeed() == false instead of failing to load
+// altogether, and the move to version 2 leaves the phrase out and says so. A
+// version 2 file with a damaged field is refused (field_binding_test.go).
 func TestCorruptedMnemonicDegradesGracefully(t *testing.T) {
 	mnemonic, err := NewMnemonic24()
 	if err != nil {
@@ -567,26 +572,9 @@ func TestCorruptedMnemonicDegradesGracefully(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	walletFile := filepath.Join(w.HomePath, "wallet215.json")
-	data, err := os.ReadFile(walletFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var onDisk Wallet
-	if err := json.Unmarshal(data, &onDisk); err != nil {
-		t.Fatal(err)
-	}
-	if len(onDisk.EncryptedMnemonic) == 0 {
-		t.Fatal("test setup: wallet file has no encrypted_mnemonic to corrupt")
-	}
-	onDisk.EncryptedMnemonic = []byte("this is not a valid AES-GCM ciphertext at all")
-	corrupted, err := json.MarshalIndent(&onDisk, "", "    ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(walletFile, corrupted, 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeV1File(t, w, func(f *Wallet) {
+		f.EncryptedMnemonic = []byte("this is not a valid AES-GCM ciphertext at all")
+	})
 
 	loaded, err := LoadJSONFromDir(w.HomePath, 215, "test-password-123", w.SigName, w.SigName2)
 	if err != nil {
@@ -594,6 +582,9 @@ func TestCorruptedMnemonicDegradesGracefully(t *testing.T) {
 	}
 	if loaded.HasSeed() {
 		t.Fatal("wallet reports HasSeed() true despite an undecryptable stored phrase")
+	}
+	if m := loaded.AddressMigration(); m == nil || !slices.Contains(m.LeftOut, "recovery phrase") {
+		t.Fatalf("the move to version 2 does not report the phrase it left out: %+v", m)
 	}
 	if _, err := loaded.Sign([]byte("qwid"), true); err != nil {
 		t.Fatalf("wallet with a corrupted recovery phrase failed to sign: %v", err)

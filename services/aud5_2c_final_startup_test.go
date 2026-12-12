@@ -34,13 +34,14 @@ func TestStartupRefusesATipWhoseSchemesCannotBeRead(t *testing.T) {
 
 	// The tip's slot config cannot be decoded.
 	withTempDB(t)
-	storeLinkedChain(t, 5, func(int64) bool { return true })
+	storeLinkedChain(t, 5, func(h int64) bool { return h < 5 })
 	tip, err := blocks.LoadBlock(5)
 	require.NoError(t, err)
 	tip.BaseBlock.BaseHeader.Encryption1 = []byte{1, 2, 3}
 	tip.BlockHash, err = tip.CalcBlockHash()
 	require.NoError(t, err)
 	require.NoError(t, tip.StoreBlock())
+	require.NoError(t, blocks.PersistState(5))
 	require.NoError(t, checkBlockConsistency(5), "setup: the tip is otherwise consistent")
 	require.True(t, errors.Is(installTipSchemes(5), errTipSchemesUnreadable))
 	_, err = checkMainChain()

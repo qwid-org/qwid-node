@@ -383,11 +383,17 @@ var ErrRevealKeyLimit = fmt.Errorf("identity already holds the maximum of %d act
 
 var ErrRevealNoAccount = errors.New("no account for")
 
+// ErrRevealBindOutsideEpoch: a commitment reveal's bind lies outside the
+// window of its commitment's bind epoch (KEYS-12) - made before the epoch
+// started, too late in it, or for a commitment with no epoch. Any epoch that
+// starts later starts above the bind, so the reveal can never apply.
+var ErrRevealBindOutsideEpoch = errors.New("recovery bind lies outside its commitment's bind window")
+
 // RevealCanNeverApply reports whether err, from RevealBindHeight, says the
 // reveal can never apply on this chain - its commitment consumed or changed,
-// its bind gone or expired, its account opened, its key registered to it or
-// bound to another identity - rather than not yet (bind immature, no
-// account).
+// its bind gone, expired or outside its commitment's bind window, its account
+// opened, its key registered to it or bound to another identity - rather than
+// not yet (bind immature, no account).
 //
 // A failed registry read never reaches it - RevealBindHeight raises it
 // (RaiseRegistryFault) - and would judge nothing: the reveal is kept.
@@ -407,6 +413,7 @@ func (tx *Transaction) revealBind(pkAddr common.Address, acc account.Account, as
 	// recovery commitment, or the key behind the address itself.
 	var secret []byte
 	var payload [32]byte
+	var commit [common.AddressLength]byte // the commitment a commitment reveal opens
 	if tx.IsAddressReveal() {
 		r, err := ParseAddressReveal(tx.TxData.OptData)
 		if err != nil {
@@ -443,15 +450,15 @@ func (tx *Transaction) revealBind(pkAddr common.Address, acc account.Account, as
 		if err != nil {
 			return account.RecoveryBind{}, err
 		}
-		want := acc.EffectiveRecoveryCommit(height)
-		if want == ([common.AddressLength]byte{}) {
+		commit = acc.EffectiveRecoveryCommit(height)
+		if commit == ([common.AddressLength]byte{}) {
 			return account.RecoveryBind{}, fmt.Errorf("%s has no effective recovery commitment", sender.GetHex())
 		}
 		c, err := common.RecoveryCommitment(secret)
 		if err != nil {
 			return account.RecoveryBind{}, err
 		}
-		if c.ByteValue != want {
+		if c.ByteValue != commit {
 			return account.RecoveryBind{}, fmt.Errorf("secret does not open the recovery commitment")
 		}
 		if payload, err = common.RecoveryPayload(sender, pkAddr, next, secret); err != nil {
@@ -468,6 +475,15 @@ func (tx *Transaction) revealBind(pkAddr common.Address, acc account.Account, as
 	bind, ok := account.GetRecoveryBind(common.RecoveryBindKey(sender, tag, payload))
 	if !ok || bind.Identity != sender.ByteValue || bind.Payload != payload {
 		return account.RecoveryBind{}, fmt.Errorf("no recovery bind for this secret, key and next commitment")
+	}
+	// KEYS-12: a commitment reveal counts only with a bind of its epoch's
+	// window. Checked before maturity: a bind outside it never counts, so
+	// such a reveal leaves the pool at once. Address reveals keep the old
+	// rule (their tag is a public key's hash; CLAUDE.md "Recovery
+	// commitment").
+	if !tx.IsAddressReveal() && !acc.InRecoveryEpoch(commit, bind.Height) {
+		return account.RecoveryBind{}, fmt.Errorf("%w: bind from height %d, epoch of the commitment from %d",
+			ErrRevealBindOutsideEpoch, bind.Height, acc.RecoveryEpochHeight)
 	}
 	if height < bind.Height+common.RecoveryBindDelayBlocks {
 		return account.RecoveryBind{}, fmt.Errorf("%w: bind from height %d matures at %d", ErrRevealBindImmature, bind.Height, bind.Height+common.RecoveryBindDelayBlocks)

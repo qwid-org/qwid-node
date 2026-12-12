@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -65,7 +66,10 @@ var (
 	ThirdPartyLockNote = "A lock into another address's stake records you as its sender. While locked it does not " +
 		"count toward that address's operatorship. If the signature scheme that signs it, or one vouching for its signing " +
 		"key, is marked as broken within " + BlocksText(common.RecoveryCommitMaturityBlocks) + " of the lock, the part " +
-		"still locked returns to you."
+		"still locked returns to you. " +
+		fmt.Sprintf("At most %d locks from other addresses per position (staker and delegated account), and at "+
+			"most %d locks in all, your own included; fully released locks do not count.",
+			common.MaxForeignLocks, common.MaxActiveLocks)
 	// PolicyMaturityNote explains when an escrow or multisig policy takes
 	// force.
 	PolicyMaturityNote = "A new escrow or multisig policy takes force " +
@@ -137,6 +141,19 @@ func PolicyRefusal(delay int64, number int, signers [][common.AddressLength]byte
 		return fmt.Errorf("multisig approvals must be between 0 and 255, not %d", number)
 	}
 	return account.PolicyShapeRefusal(delay, uint8(number), signers)
+}
+
+// ApprovalRefusal judges a multisig approval (a send naming a multisig
+// transaction) a front end is about to sign: one to a delegated or reward
+// account (1..511) or with a lock is a staking transaction, which may not
+// carry a multisig hash (blocks.ApprovalShapeRefusal, IsStakingTx).
+// An approval moves nothing and repeats its main transaction's recipient.
+func ApprovalRefusal(recipient common.Address, lockedAmount int64) error {
+	if n, err := account.IntDelegatedAccountFromAddress(recipient); lockedAmount > 0 || (err == nil && n < 512) {
+		return fmt.Errorf("a multisig approval cannot stake, lock, unstake or withdraw rewards: " +
+			"send it to the multisig transaction's recipient, with amount 0 and no lock")
+	}
+	return nil
 }
 
 // PolicyCancel is the hashed, unsigned transaction that cancels sender's
@@ -355,6 +372,24 @@ func displayUnits(value int64, decimals uint8) string {
 
 func RewardsLine(settled, accrued int64) string {
 	return fmt.Sprintf("Rewards: %s QWD settled + %s QWD accrued = %s QWD withdrawable", displayUnits(settled, 8), displayUnits(accrued, 8), displayUnits(settled+accrued, 8))
+}
+
+// PoolSpotPriceLine displays the node's reserve price in QWD per whole token.
+func PoolSpotPriceLine(view account.DexView, symbol string) string {
+	if view.CoinPool == 0 || view.TokenPool == 0 {
+		return "No liquidity"
+	}
+	if symbol == "" {
+		symbol = "token"
+	}
+	price := displayUnits(view.SpotPrice, common.Decimals)
+	switch view.SpotPrice {
+	case 0:
+		price = "< " + displayUnits(1, common.Decimals)
+	case math.MaxInt64:
+		price = "≥ " + price
+	}
+	return price + " QWD / " + symbol
 }
 
 // PoolShareLine receives the quoted value of the provider's shares in both assets.

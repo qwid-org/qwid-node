@@ -159,6 +159,7 @@ func writeOneKeyFile(t *testing.T, w *wallet.Wallet) {
 	w.Account1 = wallet.EmptyAccount()
 	w.Accounts = map[string]wallet.Account{w.SigName2: w.Account2}
 	w.MainAddress = w.Account2.Address
+	w.Version = 0 // of the file format of its time: ciphertexts bound to nothing
 	raw, err := json.Marshal(w)
 	if err != nil {
 		t.Fatal(err)

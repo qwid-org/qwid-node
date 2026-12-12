@@ -1,7 +1,7 @@
 name: CI
 
 # Builds the native dependencies (RocksDB v10.4.2 static, liboqs 0.13.0 shared)
-# and runs `go test` over the whole module EXCEPT the Qt-based commands
+# and runs `go test` over the whole module except legacy therecipe/qt packages
 # (github.com/therecipe/qt needs a full Qt build toolchain that is impractical in
 # CI). The native libs are cached, so only the first run pays the RocksDB compile.
 
@@ -16,6 +16,9 @@ env:
   DEPS_PREFIX: ${{ github.workspace }}/qwid-deps
   ROCKSDB_VERSION: v10.4.2
   LIBOQS_VERSION: "0.13.0"
+  # CRYPTOIMPL-04: the commit the 0.13.0 tag names; a tag can be moved, so the
+  # build stops unless the clone is this commit.
+  LIBOQS_COMMIT: "21b3f8b0fadbb19e2c6a5df0f165c953ead164e1"
 
 jobs:
   test:
@@ -33,7 +36,7 @@ jobs:
           # library does not need gflags.
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config git \
-            libssl-dev libzmq3-dev \
+            libssl-dev libzmq3-dev qtwebengine5-dev \
             libsnappy-dev liblz4-dev libzstd-dev libbz2-dev zlib1g-dev
 
       - name: Cache native deps (RocksDB + liboqs)
@@ -41,7 +44,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.DEPS_PREFIX }}
-          key: qwid-deps-${{ runner.os }}-rocksdb-${{ env.ROCKSDB_VERSION }}-liboqs-${{ env.LIBOQS_VERSION }}
+          key: qwid-deps-${{ runner.os }}-rocksdb-${{ env.ROCKSDB_VERSION }}-liboqs-${{ env.LIBOQS_VERSION }}-${{ env.LIBOQS_COMMIT }}
 
       - name: Build RocksDB (static) + liboqs (shared)
         if: steps.cache-deps.outputs.cache-hit != 'true'
@@ -64,6 +67,11 @@ jobs:
 
           # --- liboqs 0.13.0, shared. Installs liboqs.pc for `#cgo pkg-config: liboqs`. ---
           git clone --depth=1 --branch "$LIBOQS_VERSION" https://github.com/open-quantum-safe/liboqs.git
+          got=$(git -C liboqs rev-parse HEAD)
+          if [ "$got" != "$LIBOQS_COMMIT" ]; then
+            echo "liboqs tag $LIBOQS_VERSION is commit $got, not the pinned $LIBOQS_COMMIT" >&2
+            exit 1
+          fi
           cmake -S liboqs -B liboqs/build -GNinja \
             -DOQS_BUILD_ONLY_LIB=ON -DBUILD_SHARED_LIBS=ON \
             -DCMAKE_INSTALL_PREFIX="$DEPS_PREFIX"
@@ -73,7 +81,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: true
 
       - name: Install solc 0.8.24 (TestTokenSourceRefusesNegativeAmounts)
@@ -97,17 +105,17 @@ jobs:
         # logger.Fatal if absent, so the wallet/voting tests need it present.
         # The genesis copy is the unsigned stage-3E test fixture
         # (genesis/testdata/genesis-3e.json), not the shipped config: the
-        # shipped genesis.json is the owner's SIGNED testnet config, of the
-        # shape before stage 3E until the owner regenerates it, and is never
-        # edited by code changes. Tests that need a chain build their own
-        # configs.
+        # shipped genesis.json is the owner's SIGNED config of the same shape,
+        # which the owner signs again for each protocol version and each new
+        # genesis (docs/genesis-procedure.md); CI never copies or edits it.
+        # Tests that need a chain build their own configs.
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.qwid/genesis/config"
           cp .qwid/.env "$HOME/.qwid/.env"
           cp genesis/testdata/genesis-3e.json "$HOME/.qwid/genesis/config/genesis.json"
 
-      - name: Build and test (excluding Qt commands)
+      - name: Build and test (including the Qt WebEngine wallet)
         env:
           CGO_CFLAGS: "-isystem ${{ env.DEPS_PREFIX }}/include"
           CGO_LDFLAGS: "-L${{ env.DEPS_PREFIX }}/lib -lrocksdb -lstdc++ -lm -lz -lsnappy -llz4 -lzstd -lbz2 -lpthread -ldl"
@@ -118,7 +126,7 @@ jobs:
           go version
           go mod tidy -diff
           # Exclude every package whose (transitive) deps include therecipe/qt —
-          # those need the Qt toolchain, which CI does not provide.
+          # those need the generated legacy Qt bindings.
           go list -f '{{.ImportPath}}{{range .Deps}} {{.}}{{end}}' ./... \
             | grep -v 'github.com/therecipe/qt' \
             | awk '{print $1}' > ci-pkgs.txt
@@ -149,7 +157,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: false
       - name: Scan the pushed commits for secrets
         env:
@@ -185,5 +193,9 @@ jobs:
         with:
           version: v1.9.0
       - run: |
-          forge install --root "$PWD" --no-git OpenZeppelin/openzeppelin-contracts@v5.1.0 smartcontractkit/chainlink-brownie-contracts@c6c912f05acd9196a8fab05e50fbe4500d015af4
+          # Both libraries pinned by commit (OpenZeppelin 69c8def = v5.1.0); check-libs.sh compares their bytes
+          # with libs.sha256 and fails the job on any difference (R2-LEDGER-03).
+          forge install --root "$PWD" --no-git OpenZeppelin/openzeppelin-contracts@69c8def5f222ff96f2b5beff05dfba996368aa79 smartcontractkit/chainlink-brownie-contracts@c6c912f05acd9196a8fab05e50fbe4500d015af4
+          bash check-libs_test.sh
+          bash check-libs.sh
           forge test --root "$PWD"

@@ -98,7 +98,7 @@ contract QwidSaleSettlementTest is Test {
         feed.set(3000e8,block.timestamp);
         vm.prank(buyer);
         id = sale.buyWithETH{value: 1 ether}(qwid, 0, "");
-        bridge.record(address(sale),id,txh,qwid,30000e8,uint64(block.timestamp + 14 days));
+        bridge.record(address(sale),id,txh,qwid,30000e8,uint64(block.timestamp + 14 days),uint64(block.timestamp + 15 days));
     }
 
     function _buyUSDC() internal returns (uint256 id) {
@@ -107,7 +107,7 @@ contract QwidSaleSettlementTest is Test {
         usdc.approve(address(sale), 100e6);
         id = sale.buyWithUSDC(qwid, 100e6, 0, "");
         vm.stopPrank();
-        bridge.record(address(sale),id,txh,qwid,1000e8,uint64(block.timestamp + 14 days));
+        bridge.record(address(sale),id,txh,qwid,1000e8,uint64(block.timestamp + 14 days),uint64(block.timestamp + 15 days));
     }
 
     function _status(uint256 id) internal view returns (QwidSale.Status) {

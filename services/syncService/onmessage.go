@@ -54,7 +54,10 @@ func batchIndicesConsecutive(indices []int64) bool {
 }
 
 var (
-	connectingPeers      = make(map[[6]byte]bool)
+	// connectingPeers holds the discovery dials in flight, keyed by topic
+	// and address, each with the transport IP of the peer whose 'hi'
+	// advertised it. A dial keeps its entry until its connection ends.
+	connectingPeers      = make(map[[6]byte][4]byte)
 	connectingPeersMutex sync.Mutex
 	syncProcessMutex     sync.Mutex
 )
@@ -62,11 +65,38 @@ var (
 // maxPendingDials is the global budget of discovery dials in flight (NP-H12).
 func maxPendingDials() int { return 3 * common.MaxPeersConnected }
 
-// reserveDialSlot reports whether another discovery dial may start. The caller
-// holds connectingPeersMutex and adds the dial's key right after a true answer;
-// a dial over the budget is skipped (discovery repeats in every 'hi'), never
-// queued. The slot is freed when the dial's goroutine deletes its key.
-func reserveDialSlot() bool { return len(connectingPeers) < maxPendingDials() }
+// maxDialsPerAdvertiser is the part of that budget the 'hi' messages of one
+// advertiser hold together (NP-H12, LEDGER-09): what one 'hi' can start, its
+// MaxPeersSharedInHi addresses on the three topics. Without it one peer
+// listing new unreachable addresses in each 'hi' took every slot and stalled
+// discovery for every other peer.
+func maxDialsPerAdvertiser() int { return 3 * common.MaxPeersSharedInHi }
+
+// dialPending reports whether a discovery dial for key is in flight. The
+// caller holds connectingPeersMutex.
+func dialPending(key [6]byte) bool {
+	_, ok := connectingPeers[key]
+	return ok
+}
+
+// reserveDialSlot reports whether another discovery dial advertised by
+// advertiser (a transport IP) may start: within the budget and within the
+// advertiser's share. The caller holds connectingPeersMutex and adds the
+// dial's key right after a true answer; a dial over either is skipped
+// (discovery repeats in every 'hi'), never queued. The slot is freed when the
+// dial's goroutine deletes its key.
+func reserveDialSlot(advertiser [4]byte) bool {
+	if len(connectingPeers) >= maxPendingDials() {
+		return false
+	}
+	n := 0
+	for _, a := range connectingPeers {
+		if a == advertiser {
+			n++
+		}
+	}
+	return n < maxDialsPerAdvertiser()
+}
 
 // peerHeightClaim tracks a peer's claimed height with timestamp
 type peerHeightClaim struct {
@@ -545,6 +575,15 @@ var judgeBatchBlock = func(addr [4]byte, b, parent blocks.Block) bool {
 	return refusal == nil
 }
 
+// The body scans of the sh batch loop: the full list of what a header to be
+// fetched lacks, and whether a header that is not fetched lacks any
+// (R2-NETWORK-04: a refused header stops at the first missing body).
+// Variables so a test can count them.
+var (
+	missingBodies  = blocks.IsAllTransactions
+	anyBodyMissing = blocks.AnyTransactionMissing
+)
+
 // fallbackProducer gates a fallback slot (R2-NETWORK-04): the h+1 header's
 // producer must be one application admits on our live tip state, its parent
 // state - blocks.ProducerEligibleIn on account.LiveView(h+1), the operator,
@@ -573,8 +612,50 @@ func fallbackProducer(addr [4]byte, b blocks.Block, h int64) (id int, ok bool) {
 		}
 		return 0, false
 	}
-	id, _ = account.IntDelegatedAccountFromAddress(b.GetHeader().DelegatedAccount)
-	return id, true
+	return producerAccount(b), true
+}
+
+// runListing is a run header's missing bodies and the delegated account they
+// are charged to when bx stores them (NETWORK-02). head: the header is the
+// one right above our tip (block, on our tip's hash tip).
+type runListing struct {
+	payer  int
+	hashes [][]byte
+	head   bool
+	block  blocks.Block
+	tip    common.Hash
+}
+
+// runRoomShort reports whether the run's bytes have room for at most one
+// more maximal block (transactionsPool.RunRoomShort). A variable for tests.
+var runRoomShort = func(floor bool) bool { return transactionsPool.PoolsTx.RunRoomShort(floor) }
+
+// runHeadToSlot moves the run header right above our tip (l, at h+1) to its
+// server's fallback slot when the run cannot take its bodies - the
+// expectation set took fewer than it misses, or the run's bytes are
+// short: other producers' runs fill them (NETWORK-02). The slot charges
+// them to the fallback tally of the header's producer, one header per
+// source, as for a header outside the run; without it such runs could hold
+// our height for as long as they are served. False when the producer is
+// not eligible on our tip or the slot refuses the header.
+func runHeadToSlot(addr [4]byte, l runListing, h int64) bool {
+	payer, ok := fallbackProducer(addr, l.block, h)
+	if !ok {
+		return false
+	}
+	if transactionServices.RegisterFallbackBodies(addr, l.block.BlockHash, transactionServices.FallbackTip{Height: h, Hash: l.tip}, payer, l.block.TransactionsHashes) != transactionServices.FallbackTaken {
+		return false
+	}
+	logger.GetLogger().Printf("header %d from %s: no run room for its %d missing transaction(s) - fetching them through the fallback slot",
+		h+1, tcpip.PeerLabel(addr), len(l.hashes))
+	return true
+}
+
+// producerAccount is the delegated account b was produced for, -1 when its
+// header names none.
+func producerAccount(b blocks.Block) int {
+	id, _ := account.IntDelegatedAccountFromAddress(b.GetHeader().DelegatedAccount)
+	return id
 }
 
 // ineligibleFallbackLog bounds fallbackProducer's refusal line to one per
@@ -767,6 +848,12 @@ func OnMessage(addr [4]byte, m []byte) {
 
 		var topicip [6]byte
 		var ip4 [4]byte
+		// The advertiser's share is counted per transport IP: every node id
+		// behind one address shares it (NP-H12).
+		advertiser, ok := tcpip.RealIPForHandle(addr)
+		if !ok {
+			advertiser = addr
+		}
 		if tcpip.GetPeersCount() < common.MaxPeersConnected {
 			peers := txn[[2]byte{'P', 'P'}]
 			// S2-04: honest peers share at most MaxPeersSharedInHi addresses;
@@ -804,8 +891,8 @@ func OnMessage(addr [4]byte, m []byte) {
 				// already connected" must translate through the handle table.
 				connectingPeersMutex.Lock()
 				copy(topicip[:2], tcpip.NonceTopic[:])
-				if !tcpip.IsTransportConnected(tcpip.NonceTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] && reserveDialSlot() {
-					connectingPeers[topicip] = true
+				if !tcpip.IsTransportConnected(tcpip.NonceTopic, ip4) && !tcpip.IsIPBanned(ip4) && !dialPending(topicip) && reserveDialSlot(advertiser) {
+					connectingPeers[topicip] = advertiser
 					go func(pip [4]byte, key [6]byte) {
 						nonceServices.StartSubscribingNonceMsg(pip)
 						connectingPeersMutex.Lock()
@@ -814,8 +901,8 @@ func OnMessage(addr [4]byte, m []byte) {
 					}(ip4, topicip)
 				}
 				copy(topicip[:2], tcpip.SyncTopic[:])
-				if !tcpip.IsTransportConnected(tcpip.SyncTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] && reserveDialSlot() {
-					connectingPeers[topicip] = true
+				if !tcpip.IsTransportConnected(tcpip.SyncTopic, ip4) && !tcpip.IsIPBanned(ip4) && !dialPending(topicip) && reserveDialSlot(advertiser) {
+					connectingPeers[topicip] = advertiser
 					go func(pip [4]byte, key [6]byte) {
 						StartSubscribingSyncMsg(pip)
 						connectingPeersMutex.Lock()
@@ -824,8 +911,8 @@ func OnMessage(addr [4]byte, m []byte) {
 					}(ip4, topicip)
 				}
 				copy(topicip[:2], tcpip.TransactionTopic[:])
-				if !tcpip.IsTransportConnected(tcpip.TransactionTopic, ip4) && !tcpip.IsIPBanned(ip4) && !connectingPeers[topicip] && reserveDialSlot() {
-					connectingPeers[topicip] = true
+				if !tcpip.IsTransportConnected(tcpip.TransactionTopic, ip4) && !tcpip.IsIPBanned(ip4) && !dialPending(topicip) && reserveDialSlot(advertiser) {
+					connectingPeers[topicip] = advertiser
 					go func(pip [4]byte, key [6]byte) {
 						transactionServices.StartSubscribingTransactionMsg(pip)
 						connectingPeersMutex.Lock()
@@ -1030,6 +1117,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		// check blocks
 		was := false
 		hashesMissingAll := [][]byte{}
+		// The producing account of each run header with missing bodies,
+		// listed for those bodies when they are requested (NETWORK-02).
+		var runListings []runListing
 		lastGoodBlock := indices[0]
 		// timing accumulates per-phase durations for this batch, so a slow sync
 		// names the phase that eats the time instead of leaving it to guesswork.
@@ -1234,21 +1324,22 @@ func OnMessage(addr [4]byte, m []byte) {
 					listedAll = append(listedAll, th.GetBytes())
 				}
 			}
-			hashesMissing := blocks.IsAllTransactions(block)
-			if len(hashesMissing) > 0 {
-				if fallback && !eligible {
-					break // logged by fallbackProducer
-				}
-				if fallback && !slotted {
-					logger.GetLogger().Printf("header %d from %s: no fallback slot (%v) - not fetching its %d missing transaction(s)",
-						index, tcpip.PeerLabel(addr), slotRefusal, len(hashesMissing))
+			// A header whose bodies are not fetched only needs to know
+			// whether one is missing - then the batch stops here - so its
+			// scan stops at the first; a complete one still counts as
+			// complete (fix round 2).
+			if !mayFetch {
+				if anyBodyMissing(block) {
+					if fallback && eligible {
+						logger.GetLogger().Printf("header %d from %s: no fallback slot (%v) - not fetching its missing transactions",
+							index, tcpip.PeerLabel(addr), slotRefusal)
+					} else if !fallback {
+						logger.GetLogger().Printf("header %d from %s is not in the verified run above our tip %d - not fetching its missing transactions",
+							index, tcpip.PeerLabel(addr), h)
+					} // an ineligible producer: logged by fallbackProducer
 					break
 				}
-				if !mayFetch {
-					logger.GetLogger().Printf("header %d from %s is not in the verified run above our tip %d - not fetching its %d missing transaction(s)",
-						index, tcpip.PeerLabel(addr), h, len(hashesMissing))
-					break
-				}
+			} else if hashesMissing := missingBodies(block); len(hashesMissing) > 0 {
 				if fallback {
 					logger.GetLogger().Printf("Block %d (fallback, signature and link only) is missing %d transaction(s), first: %x",
 						index, len(hashesMissing), hashesMissing[0][:8])
@@ -1257,6 +1348,8 @@ func OnMessage(addr [4]byte, m []byte) {
 				}
 				logger.GetLogger().Printf("Block %d is missing %d transaction(s), first: %x",
 					index, len(hashesMissing), hashesMissing[0][:8])
+				runListings = append(runListings, runListing{payer: producerAccount(block), hashes: hashesMissing,
+					head: index == h+1, block: block, tip: parent.BlockHash})
 				hashesMissingAll = append(hashesMissingAll, hashesMissing...)
 				continue
 			}
@@ -1301,7 +1394,18 @@ func OnMessage(addr [4]byte, m []byte) {
 		// peers when the batch sender keeps not answering (missingtx.go).
 		if len(hashesMissingAll) > 0 || len(fallbackMissingHashes) > 0 {
 			if len(hashesMissingAll) > 0 {
-				requestMissingTxs(ref, hashesMissingAll, h)
+				floor := configuredServer(addr)
+				for _, l := range runListings {
+					taken := transactionServices.ListRunBodies(l.payer, floor, l.hashes)
+					if l.head && (len(taken) < len(l.hashes) || runRoomShort(floor)) && runHeadToSlot(addr, l, h) {
+						transactionServices.ForgetExpectedTxBodies(taken)
+						fallbackHeader, fallbackMissingHashes = l.block.BlockHash, l.hashes
+						hashesMissingAll = withoutHashes(hashesMissingAll, l.hashes)
+					}
+				}
+				if len(hashesMissingAll) > 0 {
+					requestMissingTxs(ref, hashesMissingAll, h)
+				}
 			}
 			if len(fallbackMissingHashes) > 0 {
 				requestFallbackTxs(ref, fallbackHeader, fallbackMissingHashes, h)
@@ -1582,12 +1686,13 @@ func OnMessage(addr [4]byte, m []byte) {
 				var sigErr *blocks.TxSignatureError
 				var reRequested [][]byte
 				if errors.As(fundsErr, &sigErr) {
-					reRequested = reRequestProvisional(ref, sigErr, h)
+					reRequested = reRequestProvisional(ref, sigErr, producerAccount(block), h)
 				}
 				hashesMissing := withoutHashes(blocks.IsAllTransactions(block), reRequested)
 				if len(hashesMissing) > 0 {
 					logger.GetLogger().Printf("Detected %d missing transaction(s) during fund transfer, first: %x",
 						len(hashesMissing), hashesMissing[0][:8])
+					transactionServices.ListRunBodies(producerAccount(block), configuredServer(addr), hashesMissing)
 					requestMissingTxs(ref, hashesMissing, h)
 				}
 				// Locked variant: common.BlockMutex is held for this whole apply loop.

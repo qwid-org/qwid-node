@@ -1,11 +1,12 @@
-package main
+package localui
 
 import (
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/qwid-org/qwid-node/cmd/webui/static"
 )
 
 // WEB-07 (adopted from TestResearchWeb07_OtherLoopbackPortPassesCrossSiteCheck,
@@ -69,18 +70,14 @@ func TestResearchWeb07_OtherLoopbackPortPassesCrossSiteCheck(t *testing.T) {
 
 // LEDGER-11: the web UI's page carries the security headers.
 func TestStaticPageSecurityHeaders(t *testing.T) {
-	sub, err := fs.Sub(staticFiles, "static")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := staticSecurityHeaders(http.FileServer(http.FS(sub)))
+	h := staticSecurityHeaders(http.FileServer(http.FS(static.Files)))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:8080/", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /: %d", w.Code)
 	}
 	for k, v := range map[string]string{
-		"Content-Security-Policy": "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+		"Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
 		"X-Frame-Options":         "DENY",
 		"X-Content-Type-Options":  "nosniff",
 		"Referrer-Policy":         "same-origin",

@@ -42,6 +42,7 @@ const (
 	TypeSchemeBreaks byte = 0x08 // key empty
 
 	TypeHistoryCounters        byte = 0x40 // key addr(20)
+	TypeEscrowCredit           byte = 0x41 // key tx hash(32), escrow_credit.go
 	TypePolicyDueIndex         byte = 0x80 // key pendingHeight(u64be) + addr(20)
 	TypeBindExpiryIndex        byte = 0x81 // key bindHeight(u64be) + bind key(32)
 	TypeYoungLockIndex         byte = 0x82 // key initBlock(u64be) + id(1) + staker(20)
@@ -74,14 +75,17 @@ func NativeTypeNames() map[byte]string {
 // W = common.MinNumberOfBlocksInStake = 36, so 37 (design 4.2).
 var maxMaturityItems = int(common.MinNumberOfBlocksInStake) + 1
 
-// Account record mask bits (design 2.2); bits 5-7 are zero.
+// Account record mask bits (design 2.2; bit 5, the recovery bind epoch,
+// KEYS-12); bits 6-7 are zero.
 const (
 	accountPolicy        byte = 1 << 0
 	accountRecovery      byte = 1 << 1
 	accountSpare         byte = 1 << 2
 	accountPendingCommit byte = 1 << 3
 	accountPendingPolicy byte = 1 << 4
-	accountKnownBits          = accountPolicy | accountRecovery | accountSpare | accountPendingCommit | accountPendingPolicy
+	accountRecoveryEpoch byte = 1 << 5
+	accountKnownBits          = accountPolicy | accountRecovery | accountSpare | accountPendingCommit | accountPendingPolicy |
+		accountRecoveryEpoch
 )
 
 // Staking entry flag bits; bits 1-7 are zero.
@@ -355,6 +359,9 @@ func accountMask(a Account) byte {
 		a.PolicyPendingHeight != 0 {
 		m |= accountPendingPolicy
 	}
+	if a.RecoveryEpochCommit != zeroAddr || a.RecoveryEpochHeight != 0 {
+		m |= accountRecoveryEpoch
+	}
 	return m
 }
 
@@ -365,11 +372,12 @@ func accountRefusal(a Account) error {
 	}
 	return nonNegative("balance", a.Balance, "transaction delay", a.TransactionDelay,
 		"recovery pending height", a.RecoveryPendingHeight, "pending transaction delay", a.PendingTransactionDelay,
-		"policy pending height", a.PolicyPendingHeight)
+		"policy pending height", a.PolicyPendingHeight, "recovery epoch height", a.RecoveryEpochHeight)
 }
 
 // EncodeAccount encodes record 0x01 (design 2.2): mask u8 || balance i64,
-// then the groups of the set bits in bit order. Address (the key), the
+// then the groups of the set bits in bit order; the recovery epoch group
+// (bit 5, KEYS-12) is commit(20) || height i64, absent while both are zero. Address (the key), the
 // transport slices and the history counters are not encoded. nil for the
 // default account (balance 0, mask 0).
 func EncodeAccount(a Account) []byte {
@@ -411,6 +419,10 @@ func EncodeAccount(a Account) []byte {
 		}
 		w.i64(a.PolicyPendingHeight)
 	}
+	if m&accountRecoveryEpoch != 0 {
+		w.raw(a.RecoveryEpochCommit[:])
+		w.i64(a.RecoveryEpochHeight)
+	}
 	return w.b
 }
 
@@ -444,6 +456,10 @@ func DecodeAccount(addr [common.AddressLength]byte, b []byte) (Account, error) {
 		a.PendingMultiSignNumber = r.u8()
 		a.PendingMultiSignAddresses = r.signers()
 		a.PolicyPendingHeight = r.i64()
+	}
+	if m&accountRecoveryEpoch != 0 {
+		a.RecoveryEpochCommit = r.addr()
+		a.RecoveryEpochHeight = r.i64()
 	}
 	if err := r.done(); err != nil {
 		return Account{}, decodeError("account", err)

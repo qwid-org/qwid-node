@@ -51,8 +51,9 @@ func keylessTx(t *testing.T, marker byte) transactionsDefinition.Transaction {
 		TxParam:   transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: sender, SendingTime: 1, Nonce: int64(marker)},
 		TxData:    transactionsDefinition.TxData{Recipient: recipient, Amount: 123456789},
 		Signature: sig,
-		Height:    5, GasPrice: 1, GasUsage: 1000,
+		Height:    5, GasPrice: 1,
 	}
+	tx.GasUsage = tx.MinGasUsage() // within Verify's bounds, as every listed body is
 	if err := tx.CalcHashAndSet(); err != nil {
 		t.Fatal(err)
 	}

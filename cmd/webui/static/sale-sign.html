@@ -1,11 +1,12 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Confirm QWD delivery address · Local QWID wallet</title><link rel="stylesheet" href="/sale-sign.css"><script defer src="/sale-sign.js"></script></head>
-<body><main><h1>Confirm QWD delivery address</h1>
+<title>Confirm QWD delivery address · Local QWID wallet</title><link rel="icon" href="/favicon.ico"><link rel="stylesheet" href="/brand.css"><link rel="stylesheet" href="/wallet.css"><link rel="stylesheet" href="/sale-sign.css"><script defer src="/sale-sign.js"></script></head>
+<body><header class="header"><div class="header-brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="nav-logo-text">QW<span>ID</span></span><span class="header-sub">Local wallet</span></div></header><main class="card signing-card"><h1>Confirm QWD delivery address</h1>
 <p id="status" role="status">Waiting for the Buy QWD form…</p>
 <section id="review" hidden>
 <dl><dt>Receive QWD at</dt><dd id="recipient"></dd><dt>Ethereum payer</dt><dd id="buyer"></dd><dt>Sale contract</dt><dd id="contract"></dd><dt>Ethereum chain ID</dt><dd id="chainId"></dd><dt>QWID network</dt><dd id="qwidNetwork"></dd><dt>Valid until</dt><dd id="expires"></dd></dl>
 <form id="approval">
 <fieldset id="unlock" hidden><legend>Unlock local wallet</legend><label>Wallet number <input type="number" id="number" min="0" max="255" value="0"></label>
 <label>Local wallet password <input type="password" id="password" autocomplete="current-password"></label></fieldset>
-<button type="submit" id="sign">Sign and return</button> <button type="button" id="cancel">Cancel</button></form></section></main></body></html>
+<p id="sign-result" role="status" aria-live="polite"></p>
+<button class="btn-primary" type="submit" id="sign">Sign and return</button> <button class="btn-secondary" type="button" id="cancel">Cancel</button></form></section></main></body></html>

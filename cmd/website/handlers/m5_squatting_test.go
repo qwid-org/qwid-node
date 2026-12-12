@@ -224,7 +224,7 @@ func TestM5UnconfirmedHeldAtAnyAge(t *testing.T) {
 	mustRegister(t, "vic@example.com", "squatter-pw1")
 	ageEntry(t, "vic@example.com", 10*verificationTTL)
 	rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "We sent a link") {
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "We sent a mail to") {
 		t.Fatalf("registration of a held address: %d %s", rr.Code, rr.Body.String())
 	}
 	if m := env.lastMail(t); m.to != "vic@example.com" || releaseInLink.FindStringSubmatch(m.body) == nil {
@@ -272,15 +272,12 @@ func TestM5TokenKeptWhenMarkVerifiedFails(t *testing.T) {
 	env := newEmailTestEnv(t)
 	mustRegister(t, "vic@example.com", "squatter-pw1")
 	tok := tokenOf(t, env)
-	// Make users.json unwritable: a non-empty directory in its place.
-	up := filepath.Join(WebsiteBasePath, "users.json")
-	data, err := os.ReadFile(up)
-	if err != nil {
+	// Make the registry unwritable: a non-empty directory where its next
+	// journal goes.
+	if err := Users.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(up); err != nil {
-		t.Fatal(err)
-	}
+	up := filepath.Join(WebsiteBasePath, "users.json.journal")
 	if err := os.MkdirAll(filepath.Join(up, "x"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -291,9 +288,6 @@ func TestM5TokenKeptWhenMarkVerifiedFails(t *testing.T) {
 		t.Fatal("verified in memory")
 	}
 	if err := os.RemoveAll(up); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(up, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if rr := verify(t, tok); rr.Code != 200 {
@@ -428,7 +422,7 @@ func TestAliasHolderDoesNotLockOutMailbox(t *testing.T) {
 	ageEntry(t, "vic+x@example.com", 10*verificationTTL)
 	before := len(env.mails)
 	rr := postRegister(t, `{"email":"vic@example.com","password":"owner-pw-22"}`)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "We sent a link to vic@example.com") {
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "We sent a mail to vic@example.com") {
 		t.Fatalf("registration of a held mailbox: %d %s", rr.Code, rr.Body.String())
 	}
 	tok := ""

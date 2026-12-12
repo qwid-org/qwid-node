@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -91,7 +92,8 @@ func TestLongPasswordRefusedBeforeAnyWork(t *testing.T) {
 // removes it.
 func TestFailedRegistrationRemovesItsDirectory(t *testing.T) {
 	newEmailTestEnv(t)
-	Users.filePath = filepath.Join(t.TempDir(), "missing", "users.json") // the save fails
+	atomicBeforeRename = func() error { return errors.New("disk full") } // the save fails
+	t.Cleanup(func() { atomicBeforeRename = nil })
 	w := postRegister(t, `{"email":"new@example.com","password":"password123"}`)
 	if w.Code == http.StatusOK {
 		t.Fatal("registration succeeded without a registry save")

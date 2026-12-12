@@ -2,6 +2,9 @@ package wallet
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -222,15 +225,21 @@ func TestChangePasswordInPlaceOnReloadedWalletOpensArchiveWithNewPassword(t *tes
 	}
 }
 
-// TestChangePasswordInPlaceKeepsUndecryptableArchiveEntry pins the policy chosen
-// for OB-55: an archived key that cannot be decrypted under the (already
-// verified) current password does NOT abort the password change, and is NOT
-// dropped — it is carried over untouched and logged. Aborting is what left
-// wallets damaged by this very bug unable to change their password at all;
-// dropping would be the one irreversible act in a routine operation, and the
-// blob may simply be under an older password.
-func TestChangePasswordInPlaceKeepsUndecryptableArchiveEntry(t *testing.T) {
+// TestChangePasswordInPlaceLeavesUndecryptableArchiveEntryInCopy pins the
+// policy chosen for OB-55, as a version 2 wallet file keeps it: an archived
+// key that cannot be decrypted under the (already verified) current password
+// does NOT abort the password change - aborting is what left wallets damaged
+// by this very bug unable to change their password at all. A version 2 file
+// cannot hold a ciphertext the wallet key does not open, so the entry leaves
+// the rewritten file, and the pre-replace copy of the file as it was keeps it:
+// dropping it is never the one irreversible act of a routine operation.
+func TestChangePasswordInPlaceLeavesUndecryptableArchiveEntryInCopy(t *testing.T) {
 	w := legacyArchiveWallet(t, 243)
+	retired, err := GenerateNewAccount(*w, "ML-DSA-44")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.setArchivedAccount("ML-DSA-44", retired)
 	if err := w.StoreJSON(); err != nil {
 		t.Fatal(err)
 	}
@@ -243,9 +252,9 @@ func TestChangePasswordInPlaceKeepsUndecryptableArchiveEntry(t *testing.T) {
 	// A blob that authenticates against nothing, standing in for an entry already
 	// wrecked by the pre-fix code, or one left under an older password.
 	junk := []byte("this is not a valid AES-GCM ciphertext at all, on purpose")
-	entry := loaded.Accounts[loaded.SigName2]
+	entry := loaded.Accounts["ML-DSA-44"]
 	entry.EncryptedSecretKey = append([]byte(nil), junk...)
-	loaded.Accounts[loaded.SigName2] = entry
+	loaded.Accounts["ML-DSA-44"] = entry
 
 	if err := loaded.ChangePasswordInPlace("test-password-123", "new-password-456"); err != nil {
 		t.Fatalf("password change must not abort on one undecryptable archive entry: %v", err)
@@ -255,17 +264,28 @@ func TestChangePasswordInPlaceKeepsUndecryptableArchiveEntry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("wallet did not open with the new password: %v", err)
 	}
-	kept, ok := reopened.Accounts[w.SigName2]
-	if !ok {
-		t.Fatal("the undecryptable archive entry was dropped; it must be kept untouched")
+	if _, ok := reopened.Accounts["ML-DSA-44"]; ok {
+		t.Fatal("the undecryptable archive entry is still in the rewritten file")
 	}
-	if !bytes.Equal(kept.EncryptedSecretKey, junk) {
-		t.Fatalf("the undecryptable archive entry was rewritten (%d bytes); it must be carried over byte for byte",
-			len(kept.EncryptedSecretKey))
+	copies, err := filepath.Glob(filepath.Join(w.HomePath, "wallet243.json.pre-replace-*"))
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("want one pre-replace copy of the file that held the entry, got %v %v", copies, err)
 	}
-	// The healthy entry still made the trip.
+	raw, err := os.ReadFile(copies[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept Wallet
+	if err := json.Unmarshal(raw, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(kept.Accounts["ML-DSA-44"].PublicKey.GetBytes(), retired.PublicKey.GetBytes()) {
+		t.Fatal("the pre-replace copy does not hold the archived ML-DSA-44 key")
+	}
+	// The healthy entries still made the trip.
 	assertArchiveMatches(t, reopened, map[string][]byte{
-		w.SigName: append([]byte(nil), w.Account1.secretKey.GetBytes()...),
+		w.SigName:  append([]byte(nil), w.Account1.secretKey.GetBytes()...),
+		w.SigName2: append([]byte(nil), w.Account2.secretKey.GetBytes()...),
 	})
 }
 

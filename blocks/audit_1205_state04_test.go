@@ -66,7 +66,7 @@ func TestEscrowSettlementOrderIndependentOfInsertion(t *testing.T) {
 				t.Fatalf("could not pool escrow transfer %x", tx.Hash.GetBytes()[:8])
 			}
 		}
-		_ = ProcessTransactionsEscrow(120, nil)
+		_ = ProcessTransactionsEscrow(120, 0, nil)
 		return canonicalState()
 	}
 
@@ -121,7 +121,7 @@ func TestEscrowSettlementSkipsUnpayableAndContinues(t *testing.T) {
 		}
 	}
 
-	_ = ProcessTransactionsEscrow(120, nil)
+	_ = ProcessTransactionsEscrow(120, 0, nil)
 
 	if got := balanceOf(t, payable.TxData.Recipient); got != amount {
 		t.Errorf("a payable transfer after an unpayable one did not settle: recipient = %d, want %d - "+
@@ -177,7 +177,7 @@ func TestEscrowSettlementOrderHeightBeforeHash(t *testing.T) {
 		}
 	}
 
-	_ = ProcessTransactionsEscrow(120, nil)
+	_ = ProcessTransactionsEscrow(120, 0, nil)
 
 	if got := balanceOf(t, earlier.TxData.Recipient); got != amount {
 		t.Errorf("the transfer of the earlier height (larger hash) paid %d, want %d: settlement did not order by Height first", got, amount)
@@ -216,7 +216,7 @@ func TestEscrowSettlementAfterInclusionCheck(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := ProcessTransactionsEscrow(120, nil); err != nil {
+		if err := ProcessTransactionsEscrow(120, 0, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := balanceOf(t, recipient); got != amount {

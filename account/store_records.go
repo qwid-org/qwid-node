@@ -52,7 +52,7 @@ func (s recordStore) page(typ byte, prefix, after []byte, limit int) ([][]byte, 
 		switch typ {
 		case TypeAccount, TypeDexPool, TypeHistoryCounters:
 			size = 20
-		case TypeRecoveryBind:
+		case TypeRecoveryBind, TypeEscrowCredit:
 			size = 32
 		case TypeDelegated:
 			size = 1

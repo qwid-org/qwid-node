@@ -366,7 +366,7 @@ func GetAccountDex(coin common.Address) (account.DexView, error) {
 	clientrpc.InRPC <- SignMessage(m)
 	v, err := account.DecodeDexView(<-clientrpc.OutRPC)
 	if err != nil {
-		widgets.QMessageBox_Information(nil, "DEX pool", err.Error(), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+		infoBox("DEX pool", err.Error())
 	}
 	return v, err
 }
@@ -477,7 +477,7 @@ func MakeTransaction(sender, coinAddr common.Address, primary bool) {
 		v := "Transaction sent"
 		info = &v
 		defer func(nfo *string) {
-			widgets.QMessageBox_Information(nil, "Info", *nfo, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			infoBox("Info", *nfo)
 		}(info)
 		if !MainWallet.Check() {
 			v = fmt.Sprint("Load wallet first")
@@ -609,7 +609,7 @@ func MakeTrade(sender, coinAddr common.Address, isBuy bool, primary bool) {
 		v := "Transaction sent"
 		info = &v
 		defer func(nfo *string) {
-			widgets.QMessageBox_Information(nil, "Info", *nfo, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			infoBox("Info", *nfo)
 		}(info)
 		if !MainWallet.Check() {
 			v = fmt.Sprint("Load wallet first")

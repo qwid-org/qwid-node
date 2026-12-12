@@ -123,7 +123,9 @@ func TestProductionHoldClearedWithKeptSuffix(t *testing.T) {
 		require.True(t, RewindForFork(r.P, ForkAdoption{Required: r.P + 1, ForkBlock: make([]byte, 32), ForkHeight: r.P + 1}))
 		// A hold that would still stand at the drop.
 		startProductionHold(r.P+100, time.Now())
-		common.SetHeight(r.P + 1)
+		// Past our old tip: dropped whatever the branch (no block of the
+		// adopted one is stored here, DEVNET-02).
+		common.SetHeight(r.Tip() + 1)
 		require.False(t, RestoreKeptSuffixIfDue(time.Now()))
 		require.False(t, HasKeptSuffix(), "the kept blocks were not dropped")
 		require.False(t, ProductionHeld(time.Now()), "the drop left the hold")

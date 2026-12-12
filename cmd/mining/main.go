@@ -137,10 +137,10 @@ func main() {
 	// must keep a main tx across the blocks that carry its confirmations
 	// ("no main transaction in multi signature pool").
 	if err := transactionsPool.LoadEscrowPoolFromDB(); err != nil {
-		logger.GetLogger().Println("could not load persisted escrow pool", err)
+		logger.GetLogger().Fatalf("FATAL: cannot reload the pending escrow pool: %v - the node stops: without it this node would settle held transfers differently from the network. Check the disk and start the node again; if it keeps failing, delete the blockchain database (not the wallets) and resync.", err)
 	}
 	if err := transactionsPool.LoadMultiSignPoolFromDB(); err != nil {
-		logger.GetLogger().Println("could not load persisted multisig pool", err)
+		logger.GetLogger().Fatalf("FATAL: cannot reload the pending multisig pool: %v - the node stops: without it this node would settle held transfers differently from the network. Check the disk and start the node again; if it keeps failing, delete the blockchain database (not the wallets) and resync.", err)
 	}
 	// Stage 2C task 9: D0 bodies nothing needs any more - released or
 	// solicited before the restart (those sets live in memory), or fetched
@@ -150,6 +150,13 @@ func main() {
 	// re-applies from, are not touched.
 	logger.GetLogger().Printf("start-up D0 sweep: deleted %d stored body(ies) no block, pool or confirmed record needs",
 		transactionsPool.SweepOrphanBodies())
+
+	// DEVNET-01: from here on services apply blocks. On every exit of main
+	// this runs before the deferred merkle-tree Destroy and CloseDB above: it
+	// waits for the block or sync batch being applied or persisted and keeps
+	// every later one out, so none is cut off by the close. Never released - the
+	// process ends; a second signal stops it at once.
+	defer common.BlockMutex.Lock()
 
 	// Initialize services
 	logger.GetLogger().Println("Initializing transaction service...")

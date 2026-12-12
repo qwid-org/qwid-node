@@ -7,8 +7,11 @@
 // could pay a buyer twice. Put enforces the state machine and that
 // immutability.
 //
-// Pure Go, no cgo. The whole store is one JSON file, replaced atomically
-// (write path.tmp, fsync, rename, fsync the directory).
+// Pure Go, no cgo. The store is one JSON file and a journal of the changes
+// since it, <path>.journal (internal/journal): a durable write appends one
+// record and returns once it is fsynced; the file is replaced atomically
+// (write path.tmp, fsync, rename, fsync the directory) when the journal is
+// folded - at its size, at Open after a stop that left changes, and at Close.
 package store
 
 import (
@@ -17,10 +20,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
+
+	"github.com/qwid-org/qwid-node/internal/journal"
 )
 
 // State is a purchase's position in the delivery state machine.
@@ -66,6 +73,12 @@ var allowed = map[State]map[State]bool{
 	StateSettled: {StateConfirmed: true, StateHalted: true},
 }
 
+// VoidBlockUnknown is Record.VoidedHeight for a delivery that read voided
+// (DETS) while the node did not say in which block (RPC VOID failed): nothing
+// is halted on it, but a settlement that follows is confirmed only as deep as
+// after a known void (R2-SALE-02 follow-up N1).
+const VoidBlockUnknown = -1
+
 // Record is one purchase.
 type Record struct {
 	ID                 uint64
@@ -79,7 +92,34 @@ type Record struct {
 	AcceptIntent       [32]byte
 	ReleasedByOperator bool
 	SettledHeight      int64
-	Note               string
+	// VoidedHeight is the height of the QWID block that voided the delivery,
+	// as the node last reported it (RPC VOID; 0: never read voided;
+	// VoidBlockUnknown: read voided while VOID gave no answer). A rewind
+	// can undo the void until it is final (qwid.VoidFinal); the field stays
+	// when it does, so a settlement that follows is confirmed only as deep as
+	// the void would have to be (R2-SALE-02).
+	VoidedHeight int64
+	// ConfirmSince is the bot's clock (Unix seconds) when the primary first
+	// reported this store's confirm() mined (again after a reorg, see
+	// ConfirmSeen), or when the witness first read confirm() at its head (0:
+	// neither); the witness alerts count from it (R2-SALE-06).
+	ConfirmSince int64
+	// ConfirmSeen: the witness read this store's last confirm() at its head.
+	// A confirm() sent again after that (a reorg dropped it on both RPCs)
+	// restarts ConfirmSince (R2-SALE-06 N4); one the witness never saw does
+	// not.
+	ConfirmSeen bool
+	// CheckFailSince is the bot's clock (Unix seconds) when confirm()'s
+	// pre-send check first failed in the current run of failures - the
+	// witness, its status reads working, refused or failed the simulation, or
+	// the primary failed its read (0: none, or the last check passed); the
+	// per-purchase check alert counts from it (R2-SALE-06, F4 residual, N7).
+	CheckFailSince int64
+	// HeldSettled: why a delivery the node last read settled on QWID stays
+	// signed (the VOID check or a refund only the primary reads; empty:
+	// not held so); the deadline alert says not to cancel it (R2-SALE-06).
+	HeldSettled string `json:",omitempty"`
+	Note        string
 }
 
 type fileFormat struct {
@@ -94,6 +134,40 @@ type fileFormat struct {
 	// that never ran with one.
 	ChainTag string `json:",omitempty"`
 	Campaign string `json:",omitempty"`
+	// Breaker is the circuit breaker's first format (purchase id ->
+	// acknowledged, no cause). Open moves it into Trips under CauseUnrecorded;
+	// nothing writes it.
+	Breaker map[uint64]bool `json:",omitempty"`
+	// Trips holds the circuit breaker's trips (R3-WEB-02): purchase id ->
+	// cause -> acknowledged (saleBot ack-breaker). Any unacknowledged trip
+	// stops accept() and new deliveries. An acknowledgement covers only the
+	// causes it saw: another cause of the same purchase trips again (bot
+	// review R3-A).
+	Trips map[uint64]map[string]bool `json:",omitempty"`
+}
+
+// The causes of a circuit-breaker trip.
+const (
+	CauseUnconfirmed = "unconfirmed at day 22"
+	CauseLateSettle  = "settled late"
+	CauseRefunded    = "refunded after settlement"
+	CauseUnrecorded  = "cause not recorded"
+)
+
+// Trip is one purchase's unacknowledged trip and its causes, sorted.
+type Trip struct {
+	ID     uint64
+	Causes []string
+}
+
+// FormatTrips names each purchase and its causes: "1: settled late; 3:
+// unconfirmed at day 22".
+func FormatTrips(trips []Trip) string {
+	parts := make([]string, len(trips))
+	for i, t := range trips {
+		parts[i] = fmt.Sprintf("%d: %s", t.ID, strings.Join(t.Causes, ", "))
+	}
+	return strings.Join(parts, "; ")
 }
 
 // HotSentState: every transaction the hot account sent on QWID below index
@@ -112,32 +186,242 @@ type HotSentState struct {
 	Acked      map[string]string `json:",omitempty"`
 }
 
+// change is one journal record: what one durable write changed. Records are
+// whole, Trips whole per purchase named, LastEthBlock and HotSent set when
+// they changed.
+type change struct {
+	Records      []Record                   `json:",omitempty"`
+	Trips        map[uint64]map[string]bool `json:",omitempty"`
+	LastEthBlock *uint64                    `json:",omitempty"`
+	HotSent      *HotSentState              `json:",omitempty"`
+	ChainTag     string                     `json:",omitempty"`
+	Campaign     string                     `json:",omitempty"`
+}
+
+func (s *Store) apply(c change) {
+	for _, r := range c.Records {
+		s.data.Records[r.ID] = r
+	}
+	for id, causes := range c.Trips {
+		if s.data.Trips == nil {
+			s.data.Trips = map[uint64]map[string]bool{}
+		}
+		s.data.Trips[id] = causes
+	}
+	if c.LastEthBlock != nil {
+		s.data.LastEthBlock = *c.LastEthBlock
+	}
+	if c.HotSent != nil {
+		s.data.HotSent = c.HotSent
+	}
+	if c.ChainTag != "" {
+		s.data.ChainTag = c.ChainTag
+	}
+	if c.Campaign != "" {
+		s.data.Campaign = c.Campaign
+	}
+}
+
+// tripsOf is the cause maps of the purchases ids, for a change.
+func (s *Store) tripsOf(ids ...uint64) map[uint64]map[string]bool {
+	m := map[uint64]map[string]bool{}
+	for _, id := range ids {
+		m[id] = s.data.Trips[id]
+	}
+	return m
+}
+
 // Store is safe for concurrent use.
 type Store struct {
 	mu   sync.Mutex
 	path string
 	data fileFormat
+	j    *journal.Journal
+	// writesLeft, when set, is how many more durable writes may succeed;
+	// every later one fails (LimitWrites).
+	writesLeft *int
 }
 
-// Open loads the store at path, creating an empty one if the file does not
-// exist. A leftover path.tmp (a crash before the rename) is ignored: the main
-// file is always the last complete write.
+// errWriteLimit is the failure LimitWrites injects.
+var errWriteLimit = errors.New("store write refused (write limit)")
+
+// LimitWrites lets the next n durable writes of s succeed and fails every
+// later one, as a stop after the n-th write leaves the file. Tests use it;
+// the bot never calls it.
+func (s *Store) LimitWrites(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writesLeft = &n
+}
+
+// Open loads the store at path and its journal, creating an empty store if
+// neither exists, and folds what a stop without Close left in the journal. A
+// leftover path.tmp (a crash before the rename) is ignored. A journal damaged
+// before its last record, or a store file changed while the journal holds
+// changes, is refused: restore the pair from one backup.
 func Open(path string) (*Store, error) {
 	s := &Store{path: path, data: fileFormat{Records: map[uint64]Record{}}}
-	b, err := os.ReadFile(path)
+	j, b, changes, err := journal.Open(path, journal.Options{
+		Snapshot:      func() ([]byte, error) { return json.Marshal(s.data) },
+		WriteSnapshot: writeFile,
+		SyncDir:       func(dir string) error { return syncDir(dir) },
+		Perm:          0o600,
+	})
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return s, nil
-		}
 		return nil, err
 	}
-	if err := json.Unmarshal(b, &s.data); err != nil {
-		return nil, fmt.Errorf("store %s: %w", path, err)
+	s.j = j
+	if b != nil {
+		if err := json.Unmarshal(b, &s.data); err != nil {
+			return nil, fmt.Errorf("store %s: %w", path, err)
+		}
 	}
 	if s.data.Records == nil {
 		s.data.Records = map[uint64]Record{}
 	}
+	for id, acked := range s.data.Breaker {
+		if s.data.Trips == nil {
+			s.data.Trips = map[uint64]map[string]bool{}
+		}
+		if s.data.Trips[id] == nil {
+			s.data.Trips[id] = map[string]bool{}
+		}
+		s.data.Trips[id][CauseUnrecorded] = acked
+	}
+	s.data.Breaker = nil
+	// After the migration: a journalled trip holds the whole cause map.
+	for _, raw := range changes {
+		var c change
+		if err := json.Unmarshal(raw, &c); err != nil {
+			return nil, fmt.Errorf("store %s journal: %w", path, err)
+		}
+		s.apply(c)
+	}
+	if err := j.Fold(); err != nil {
+		log.Printf("saleBot: WARNING: store %s: folding its journal failed, the journal keeps every change: %v", path, err)
+	}
 	return s, nil
+}
+
+// Close folds the journal into the store file, so the file holds the whole
+// store while the bot is stopped. The store stays usable.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.j.Fold()
+}
+
+// TripBreaker records that purchase id tripped the circuit breaker for cause
+// and reports whether it had not before: a purchase trips it once per cause,
+// so an acknowledged trip comes back only for another cause.
+func (s *Store) TripBreaker(id uint64, cause string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data.Trips[id][cause]; ok {
+		return false, nil
+	}
+	if s.data.Trips == nil {
+		s.data.Trips = map[uint64]map[string]bool{}
+	}
+	if s.data.Trips[id] == nil {
+		s.data.Trips[id] = map[string]bool{}
+	}
+	s.data.Trips[id][cause] = false
+	if err := s.flush(change{Trips: s.tripsOf(id)}); err != nil {
+		delete(s.data.Trips[id], cause) // an empty cause map is no trip
+		return false, err
+	}
+	return true, nil
+}
+
+// PutAndTrip stores r, validated as by Put, and trips the circuit breaker for
+// its purchase and cause (once per cause, as TripBreaker) in one durable
+// write: a stop can never leave the record without its trip. On error the
+// stored state is unchanged.
+func (s *Store) PutAndTrip(r Record, cause string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, exists := s.data.Records[r.ID]
+	if err := check(old, exists, r); err != nil {
+		return err
+	}
+	_, had := s.data.Trips[r.ID][cause]
+	if !had {
+		if s.data.Trips == nil {
+			s.data.Trips = map[uint64]map[string]bool{}
+		}
+		if s.data.Trips[r.ID] == nil {
+			s.data.Trips[r.ID] = map[string]bool{}
+		}
+		s.data.Trips[r.ID][cause] = false
+	}
+	if err := s.write(r, r.ID); err != nil {
+		if !had {
+			delete(s.data.Trips[r.ID], cause) // an empty cause map is no trip
+		}
+		return err
+	}
+	return nil
+}
+
+// BreakerTripped returns the purchases with an unacknowledged trip, in id
+// order; none means the breaker is closed.
+func (s *Store) BreakerTripped() []uint64 {
+	var ids []uint64
+	for _, t := range s.BreakerTrips() {
+		ids = append(ids, t.ID)
+	}
+	return ids
+}
+
+// BreakerTrips returns the unacknowledged trips, in id order.
+func (s *Store) BreakerTrips() []Trip {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tripped()
+}
+
+func (s *Store) tripped() []Trip {
+	var trips []Trip
+	for id, causes := range s.data.Trips {
+		t := Trip{ID: id}
+		for cause, acked := range causes {
+			if !acked {
+				t.Causes = append(t.Causes, cause)
+			}
+		}
+		if len(t.Causes) > 0 {
+			sort.Strings(t.Causes)
+			trips = append(trips, t)
+		}
+	}
+	sort.Slice(trips, func(i, j int) bool { return trips[i].ID < trips[j].ID })
+	return trips
+}
+
+// AckBreaker acknowledges every unacknowledged trip (saleBot ack-breaker) and
+// returns the purchases it acknowledged.
+func (s *Store) AckBreaker() ([]uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	trips := s.tripped()
+	set := func(acked bool) {
+		for _, t := range trips {
+			for _, cause := range t.Causes {
+				s.data.Trips[t.ID][cause] = acked
+			}
+		}
+	}
+	set(true)
+	var ids []uint64
+	for _, t := range trips {
+		ids = append(ids, t.ID)
+	}
+	if err := s.flush(change{Trips: s.tripsOf(ids...)}); err != nil {
+		set(false)
+		return nil, err
+	}
+	return ids, nil
 }
 
 // PinChainTag binds the store to the QWID network whose ChainTag its node
@@ -165,7 +449,7 @@ func (s *Store) PinChainTag(tag [32]byte) error {
 		return fmt.Errorf("store %s holds the hot account's sent-history state but no chain tag: it belongs to the chain before the new genesis; start this network with a new store", s.path)
 	}
 	s.data.ChainTag = want
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{ChainTag: want}); err != nil {
 		s.data.ChainTag = ""
 		return err
 	}
@@ -187,7 +471,7 @@ func (s *Store) PinCampaign(campaign string) error {
 		return fmt.Errorf("store %s contains another or unidentified sale campaign; use the original deployment and a separate store", s.path)
 	}
 	s.data.Campaign = campaign
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{Campaign: campaign}); err != nil {
 		s.data.Campaign = ""
 		return err
 	}
@@ -212,16 +496,60 @@ func (s *Store) Get(id uint64) (Record, bool) {
 
 // ByState returns copies of the records in state st, ordered by ID.
 func (s *Store) ByState(st State) []Record {
+	return s.byState(st, clone)
+}
+
+// ByStateWithoutTx is ByState with QwidTxBytes left nil: for a scan that
+// does not read them, without copying them (R2-SALE-06 R4).
+func (s *Store) ByStateWithoutTx(st State) []Record {
+	return s.byState(st, func(r Record) Record { r.QwidTxBytes = nil; return r })
+}
+
+func (s *Store) byState(st State, cp func(Record) Record) []Record {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []Record
 	for _, r := range s.data.Records {
 		if r.State == st {
-			out = append(out, clone(r))
+			out = append(out, cp(r))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// AddSeen stores the new purchases rs and sets the last ingested Ethereum
+// block to last in one durable write, so a stop keeps all of them with the
+// block or none. Each record must start Seen; one already stored, or repeated
+// in rs, is left as it is. On error the stored state is unchanged.
+func (s *Store) AddSeen(rs []Record, last uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var add []Record
+	ids := map[uint64]bool{}
+	for _, r := range rs {
+		if _, ok := s.data.Records[r.ID]; ok || ids[r.ID] {
+			continue
+		}
+		if err := check(Record{}, false, r); err != nil {
+			return err
+		}
+		ids[r.ID] = true
+		add = append(add, clone(r))
+	}
+	old := s.data.LastEthBlock
+	for _, r := range add {
+		s.data.Records[r.ID] = r
+	}
+	s.data.LastEthBlock = last
+	if err := s.flush(change{Records: add, LastEthBlock: &last}); err != nil {
+		for _, r := range add {
+			delete(s.data.Records, r.ID)
+		}
+		s.data.LastEthBlock = old
+		return err
+	}
+	return nil
 }
 
 func (s *Store) LastEthBlock() uint64 {
@@ -235,7 +563,7 @@ func (s *Store) SetLastEthBlock(n uint64) error {
 	defer s.mu.Unlock()
 	old := s.data.LastEthBlock
 	s.data.LastEthBlock = n
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{LastEthBlock: &n}); err != nil {
 		s.data.LastEthBlock = old
 		return err
 	}
@@ -267,7 +595,7 @@ func (s *Store) SetHotSentChecked(n int64) error {
 		next.Acked, next.HotAddress = old.Acked, old.HotAddress
 	}
 	s.data.HotSent = next
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{HotSent: next}); err != nil {
 		s.data.HotSent = old
 		return err
 	}
@@ -299,7 +627,7 @@ func (s *Store) ResetHotSent(hot string, n int64) error {
 		next.Acked = old.Acked
 	}
 	s.data.HotSent = next
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{HotSent: next}); err != nil {
 		s.data.HotSent = old
 		return err
 	}
@@ -323,7 +651,7 @@ func (s *Store) AckHotTx(hash [32]byte, note string) error {
 	}
 	next.Acked[hex.EncodeToString(hash[:])] = note
 	s.data.HotSent = next
-	if err := s.flush(); err != nil {
+	if err := s.flush(change{HotSent: next}); err != nil {
 		s.data.HotSent = old
 		return err
 	}
@@ -454,10 +782,15 @@ func (s *Store) putUnchecked(r Record) error {
 	return s.write(r)
 }
 
-func (s *Store) write(r Record) error {
+// write stores r and the trips of the purchases tripIDs in one durable write.
+func (s *Store) write(r Record, tripIDs ...uint64) error {
 	old, existed := s.data.Records[r.ID]
 	s.data.Records[r.ID] = clone(r)
-	if err := s.flush(); err != nil {
+	c := change{Records: []Record{s.data.Records[r.ID]}}
+	if len(tripIDs) > 0 {
+		c.Trips = s.tripsOf(tripIDs...)
+	}
+	if err := s.flush(c); err != nil {
 		if existed {
 			s.data.Records[r.ID] = old
 		} else {
@@ -468,12 +801,29 @@ func (s *Store) write(r Record) error {
 	return nil
 }
 
-func (s *Store) flush() error {
-	b, err := json.Marshal(s.data)
+// flush appends c to the journal and returns once it is fsynced. Any error is
+// a failed write and the caller undoes c in memory; after ErrNotDurable (a new
+// journal whose directory did not sync) the journal still holds c, as the
+// file held a write whose directory sync failed before: a crash before the
+// next fold reads it back, a record whose act was withheld.
+func (s *Store) flush(c change) error {
+	if s.writesLeft != nil {
+		if *s.writesLeft <= 0 {
+			return errWriteLimit
+		}
+		*s.writesLeft--
+	}
+	b, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
+	return s.j.Append(b)
+}
+
+// writeFile replaces path with b: path.tmp, fsync, rename, fsync the
+// directory.
+func writeFile(path string, b []byte) error {
+	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -489,10 +839,15 @@ func (s *Store) flush() error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	d, err := os.Open(filepath.Dir(s.path))
+	return syncDir(filepath.Dir(path))
+}
+
+// syncDir fsyncs a directory; a variable for the tests.
+var syncDir = func(dir string) error {
+	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}

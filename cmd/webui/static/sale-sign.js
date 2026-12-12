@@ -33,6 +33,9 @@
         const result = await res.json();
         if (!res.ok) {
             if (res.status === 401) el('unlock').hidden = false;
+            if (res.status === 409 && result.error?.startsWith('Another session has the wallet unlocked')) {
+                throw new Error('Click “Lock wallet” in the open QWID GUI or Web UI. Keep it running, then enter your password here and sign again.');
+            }
             throw new Error(result.error || 'Local wallet request failed.');
         }
         return result;
@@ -41,19 +44,29 @@
         e.preventDefault();
         if (!challenge || el('sign').disabled) return;
         el('sign').disabled = true;
+        el('sign-result').textContent = 'Signing with the local wallet…';
         try {
             if (challenge.expires * 1000 <= Date.now()) throw new Error('Request expired. Start again in Buy QWD.');
-            if (!el('unlock').hidden) {
-                try { await post('/api/wallet/load',{walletNumber:Number(el('number').value),password:el('password').value}); }
-                finally { el('password').value = ''; }
-                el('unlock').hidden = true;
+            let proof;
+            if (el('unlock').hidden) {
+                proof = await post('/api/sale/sign-recipient', challenge);
+            } else {
+                try {
+                    proof = await post('/api/sale/sign-recipient-once', {
+                        walletNumber: Number(el('number').value),
+                        password: el('password').value,
+                        challenge
+                    });
+                } finally { el('password').value = ''; }
             }
-            const proof = await post('/api/sale/sign-recipient',challenge);
             parent.postMessage({type:'qwid-sale-signed',nonce:challenge.nonce,proof},site);
             el('status').textContent = 'Signed. Return to Buy QWD.';
             el('review').hidden = true;
             // The opener closes this window after receiving the proof.
-        } catch (err) { el('status').textContent = err.message; }
+        } catch (err) {
+            el('sign-result').textContent = err.message;
+            el('sign-result').scrollIntoView({block:'nearest'});
+        }
         finally { el('sign').disabled = false; }
     });
     el('cancel').onclick = () => window.close();

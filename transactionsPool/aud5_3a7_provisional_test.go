@@ -87,6 +87,7 @@ func TestProvisionalBound(t *testing.T) {
 	if run, slot := PoolsTx.ProvisionalShares(); run != 2 || slot != 1 {
 		t.Fatalf("a run takeover with room left the mark in the slot share: run %d slot %d", run, slot)
 	}
+	wantRunMarksCounted(t)
 	if !PoolsTx.MarkProvisional(e, slotOrigin, 2) {
 		t.Fatal("the slot place freed by the takeover was not usable")
 	}
@@ -121,6 +122,7 @@ func TestProvisionalBound(t *testing.T) {
 	if run, slot := PoolsTx.ProvisionalShares(); run != 0 || slot != 1 { // e, never solicited here
 		t.Fatalf("shares run %d slot %d left, want 0 and 1", run, slot)
 	}
+	wantRunMarksCounted(t)
 	// The other pools keep none.
 	if PoolTxEscrow.MarkProvisional(a, runOrigin, 3) {
 		t.Fatal("the escrow pool took a provisional mark")

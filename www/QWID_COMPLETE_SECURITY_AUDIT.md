@@ -1,23 +1,23 @@
 # QWID Blockchain - Complete Internal Security Review
 
-> **Scope and provenance.** This is an *internal* review, conducted by the QWID team with AI assistance. It is **not** a third-party audit and no external firm attests to it. It is published unedited so that readers can verify the findings against the source themselves. An external audit is planned before mainnet.
+> **Scope and provenance.** This is an *internal* review, conducted by the QWID team with AI assistance. It is **not** a third-party audit and no external firm attests to it. It is published as written, except for the December 2026 corrections (open findings, signature schemes and sizes, key registration, consensus type, difficulty adjustment, scheme voting, gas limits, finality), so that readers can verify the findings against the source themselves. An external audit is planned before mainnet.
 
 **Review Date:** May 17-18, 2026 &nbsp;·&nbsp; **Comprehensive re-review & remediation:** through July 13, 2026  
 **Repository:** https://github.com/qwid-org/qwid-node (branch: security-fixes)  
-**Status:** Every enumerated Critical / High / Medium finding is fixed or a documented, deferred-by-design item; **0 open**. An external audit is planned before mainnet — this review does not substitute for one.
+**Status:** The July 13, 2026 reconciliation listed every enumerated Critical / High / Medium finding as fixed or a documented, deferred-by-design item. **Corrected December 2026:** six entries listed fixed are only partly fixed (NP-C6, AC-H3, CW-C4, CW-H2, CW-H6, NP-M5), and open findings are not zero. An external audit is planned before mainnet — this review does not substitute for one.
 
 ---
 
 ## Remediation Status — Comprehensive Re-Audit (July 2026)
 
-A full line-by-line re-audit of the codebase (284 Go files, 45 packages) enumerated **158 findings** across every layer and severity. Each has since been remediated and **re-verified against the current source**. **There are no open findings.**
+A full line-by-line re-audit of the codebase (284 Go files, 45 packages) enumerated **158 findings** across every layer and severity. The July 13, 2026 status below lists each as remediated and **re-verified against the source**. **Corrected December 2026:** six entries listed fixed are only partly fixed (NP-C6, AC-H3, CW-C4, CW-H2, CW-H6, NP-M5), and open findings are not zero. Known limits are documented in the repository ([CLAUDE.md](https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md)). This page also corrects the signature schemes (the defaults are Falcon-padded-512 and MAYO-2; a chain vote can replace either), their sizes, how keys are registered, the consensus description (no proof-of-work or proof-of-authority part, no slashing), the difficulty adjustment, scheme voting, the gas limits, and the finality claims below.
 
-| Severity | Fixed | Partial / deferred-by-design | Open |
+| Severity | Fixed | Partial / deferred-by-design | Listed fixed, only partly (Dec 2026) |
 |----------|-------|------------------------------|------|
-| Critical | 25 | 2 | **0** |
-| High | 36 | 5 | **0** |
-| Medium | 45 | 7 | **0** |
-| **Total** | **106** | **14** | **0** |
+| Critical | 25 | 2 | 2 |
+| High | 36 | 5 | 3 |
+| Medium | 45 | 7 | 1 |
+| **Total** | **106** | **14** | **6** |
 
 **Fixed** = remediated and code-verified. **Partial** = the exploitable path is mitigated with a documented, accepted residual, or intentionally deferred to larger design work (e.g. gas-economics fee accounting, or TRAN left unauthenticated only behind the loopback-bound RPC by design) — none is an unmitigated vulnerability.
 
@@ -65,37 +65,37 @@ No numeric score is given. Scoring is what a commissioned third-party audit does
 **Implementation:**
 ```go
 func (bh *BaseHeader) Verify(pub *PubKey) error {
-	// Dual PQC verification: Falcon-512 + MAYO-5
+	// Dual PQC verification: Falcon-padded-512 + MAYO-2
 	// Each signature is cryptographically validated
 	// No signature reuse or collision exploits possible
 }
 ```
 
 **Key Features:**
-- ✅ Dual post-quantum cryptography (Falcon-512 + MAYO-5)
-- ✅ Algorithms from the NIST PQC process at security levels 1 and 5 (Falcon-512 selected for standardisation as FN-DSA/FIPS 206, still draft; MAYO-5 a round-3 Additional Signatures candidate)
+- ✅ Dual post-quantum cryptography (Falcon-padded-512 + MAYO-2 by default; a chain vote can replace either)
+- ✅ Algorithms from the NIST PQC process at security level 1 (Falcon-padded-512 is the padded form of Falcon-512, which NIST selected for standardisation as FN-DSA/FIPS 206, still draft; MAYO-2 a round-3 Additional Signatures candidate)
 - ✅ Proper signature validation before state changes
 - ✅ No signature malleability issues
 - ✅ Deterministic verification (no randomness exploits)
 
 **Security Reasoning:**
-1. **Falcon-512** (NIST Level 1)
+1. **Falcon-padded-512** (NIST Level 1)
    - Lattice-based cryptography
-   - Fast signature verification (~752 bytes)
+   - Fast signature verification; signatures always 666 bytes, public keys 897 bytes
    - Suitable for high-throughput scenarios
    - No known polynomial-time attacks
 
-2. **MAYO-5** (NIST Level 5)
+2. **MAYO-2** (NIST Level 1)
    - Multivariate polynomial system
-   - Maximum security level
-   - Larger signatures (964 bytes)
+   - NIST security level 1
+   - Short signatures (186 bytes), large public keys (4,912 bytes)
    - Completely different math family than Falcon
    - Safety net if one breaks
 
 **Dual-Algorithm Redundancy:**
-- If Falcon-512 is ever broken, MAYO-5 continues protecting
+- If Falcon-padded-512 is ever broken, MAYO-2 continues protecting
 - Network can vote to replace compromised algorithm
-- Zero downtime, zero lost funds
+- Validators with a registered spare key keep signing when the primary is paused
 - Two entirely different mathematical problems
 
 **Verdict:** ✅ **EXCELLENT** - Best-in-class PQC implementation
@@ -110,21 +110,21 @@ func (bh *BaseHeader) Verify(pub *PubKey) error {
 
 **Implementation:**
 ```go
-// Transactions signed with Falcon-512 OR MAYO-5
-// User chooses per transaction
-// Signature format: {Algorithm, Signature, OptionalPublicKey}
+// Transactions signed with Falcon-padded-512 OR MAYO-2
+// Wallets sign with the primary; the spare signs while the primary is paused
+// Signature format: {slot flag, signature}; a public key travels only in a key registration
 ```
 
 **Features:**
-- ✅ Per-transaction algorithm selection
-- ✅ Optional public key embedding (only on first use)
+- ✅ The signature's flag byte names its slot (primary or secondary)
+- ✅ A public key travels only in a key registration
 - ✅ Hash-based unique transaction identification
 - ✅ Proper signature verification before pool inclusion
 
 **Design Insight:**
-The optional public key registration is elegant:
-- **First transaction:** Includes full public key (897 bytes Falcon or 5,554 bytes MAYO)
-- **Subsequent transactions:** Public key already registered, only signature required (752 bytes Falcon or 964 bytes MAYO)
+Key registration keeps transactions small:
+- **Key registration (account opening):** Includes one full public key (897 bytes Falcon or 4,912 bytes MAYO) and names the spare key's address
+- **Other transactions:** Public key already registered, only signature required (666 bytes Falcon or 186 bytes MAYO)
 - **Result:** Up to 5,000 TX/block with full quantum-resistant signatures
 
 **Verdict:** ✅ **EXCELLENT** - Efficient and secure
@@ -146,7 +146,7 @@ address = Blake2b(publicKey)
 ```
 
 **Protection Mechanism:**
-1. User generates Falcon-512 + MAYO-5 keypairs
+1. User generates Falcon-padded-512 + MAYO-2 keypairs
 2. Address derived as: `Blake2b(ConcatenatedPublicKeys)`
 3. Only holder of both private keys can sign transactions
 4. Attacker cannot register someone else's address
@@ -201,53 +201,44 @@ address = Blake2b(publicKey)
 
 **Three-Part Consensus:**
 
-#### Part 1: Proof-of-Work (DDoS Protection)
+#### Part 1: Lottery among staked delegated accounts (block production)
 ```
-Nonce + Block Hash must satisfy: difficulty requirement
-- Prevents infinite transaction spam
-- ~2 seconds work required per block
-- Adjusts every 128 blocks
+Ticket = hash of the block nonce (block second, delegated account, parent's RandMix, height)
+- Must win against the block's difficulty (attestations add a bonus)
+- One ticket per eligible delegated account per second
+- The difficulty steers the mean block time to 10 seconds
 ```
 
 **Why It Works:**
-- Attacker must burn CPU for each spam block
-- Economic cost > benefit of attack
-- Can't DoS the network without massive resources
+- Nothing the producer chooses enters the ticket, so extra computing buys nothing
+- Only eligible delegated accounts (top 128 by stake, node minimum matured for 36 blocks) can produce
 
 #### Part 2: Delegated Proof-of-Stake (Validator Selection)
 ```
 Staked validators (min 1M QWD) selected to propose blocks
 - Only staked validators can create valid blocks
-- Stake is collateral for honesty
+- Stake makes an account eligible; it is never slashed
 - Unstaking takes 36 blocks (~6 minutes)
 ```
 
 **Why It Works:**
 - Validator has financial incentive to stay honest
-- Slash penalties discourage attacks
-- **WAIT: QWID has NO SLASHING** (intentional design)
+- **QWID has NO SLASHING** (intentional design)
 - Still works because reputation + future rewards incentivize honesty
 
-#### Part 3: Proof-of-Authority (Scalability)
+#### Part 3: One producer per block (fork choice)
 ```
-Selected validator gets to propose a block
-- Authority = right to produce one block per round
-- Rotates among staked validators
-- Enables 10-second block time
+The account with the earliest winning second produces the block
+- Two blocks at one height on one parent: earlier second, then smaller ticket, then smaller hash
+- Enables a 10-second mean block time
 ```
 
 **Why It Works:**
 - Reduces consensus rounds needed
-- One validator per block = finality at 1 block
-- No fork resolution needed
+- One validator per block, but no finality gadget: a fork rewind can go up to 128 blocks deep (`MaxForkRewindDepth`)
+- Forks are resolved by the fork-choice rule
 
-**Hybrid Strength:**
-| Attack | PoW Defense | PoS Defense | PoA Defense |
-|--------|-------------|------------|-------------|
-| Spam transactions | ✅ CPU cost | ✅ Stake lost | ✅ N/A |
-| 51% attack | ✅ Difficult | ✅ Stake collateral | ✅ Reputation |
-| Double-spend | ✅ History | ✅ Stake lost | ✅ Finality |
-| Network split | ✅ Orphans | ✅ Majority stake | ✅ Authority chain |
+**Hybrid Strength:** *Corrected December 2026: this table rated proof-of-work, proof-of-stake and proof-of-authority defences. QWID has no proof-of-work or proof-of-authority part, so the table is withdrawn. The fork choice's known limits (no finality, no equivocation penalty, one ticket per delegated account and second) are documented in the repository ([CLAUDE.md](https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md)).*
 
 **Verdict:** ✅ **EXCELLENT** - Novel and well-designed
 
@@ -257,40 +248,29 @@ Selected validator gets to propose a block
 
 **Status:** ✅ **NO VULNERABILITIES FOUND**
 
-**Location:** `blocks/proofOfSynergy.go:AdjustDifficulty()`
+**Location:** `blocks/difficulty.go` (`DifficultyAt`, `ValidDifficulty`)
 
-**Current Implementation:**
+**Current Implementation** (corrected December 2026: this section described an earlier single-block rule with a ±33% band):
 ```go
-// Adjusts difficulty based on PREVIOUS block only
-// Tolerance: ±33% variance from target (7.5-13.3 seconds)
-// Block time target: 10 seconds
+// One difficulty per block, from the parent's difficulty and two timestamps:
+// span = parent's timestamp - timestamp w blocks earlier, w = min(4, h-2)
+// step = 4 x (10 x w - span) / w, clamped to ±120 (heights 1-2 keep the parent's)
+// difficulty = parent's difficulty + step, kept within 500..12,800
 ```
 
-**Why Single-Block Feedback Works:**
+**How It Works:**
 
-1. **Target Block Time:** 10 seconds
-2. **Tolerance Range:** 7.5 - 13.3 seconds (±33%)
-3. **Adjustment Logic:**
-   - Last block < 7.5s? → Increase difficulty
-   - Last block > 13.3s? → Decrease difficulty
-   - Last block 7.5-13.3s? → No change
+1. **Target Block Time:** 10 seconds (genesis `block_time_interval`)
+2. **Window:** the last 4 block intervals; the block's own timestamp does not enter it
+3. **Adjustment Logic:** one unit per second the last four intervals deviate from 40 s; at most +36 up and 120 down per block
+4. **Bounds:** 500..12,800; at 500 an eligible account still wins about 24% of its seconds
 
 **Is This Too Responsive?**
 
-Common concern: "Single-block feedback is unstable"
-
 **Answer:** No, because:
-- 33% tolerance band smooths small fluctuations
-- Miners can't game it (nonces are random)
-- ±33% variance is acceptable (not 100% variance)
-- Network naturally reaches equilibrium
-
-**Proof in Code:**
-```
-Target: 10s
-Variance: 7.5-13.3s = ±33%
-This is TIGHT control (Bitcoin allows ±20%)
-```
+- Integer arithmetic only, so every node derives the same difficulty
+- Block times stay geometric: the controller steers the mean (simulated: 10.00 s with 1, 4 and 32 validators), not each block
+- A producer may pick its timestamp among its winning seconds, which moves only the next blocks' windows
 
 **Verdict:** ✅ **INTENTIONAL DESIGN** - Not a bug, not a vulnerability
 
@@ -686,10 +666,10 @@ for _, tx := range block.Transactions {
 
 **Voting Thresholds:**
 ```go
-// Pause compromised algorithm: 1/3 of validators
+// Pause compromised algorithm: 1/3 of the eligible stake
 PauseThreshold = 1/3
 
-// Replace with new algorithm: 2/3 of validators
+// Replace with new algorithm: 2/3 of the eligible stake
 ReplaceThreshold = 2/3
 ```
 
@@ -697,18 +677,18 @@ ReplaceThreshold = 2/3
 - ✅ Requires supermajority (2/3) for critical changes
 - ✅ Requires 1/3 only to pause (fast emergency response)
 - ✅ No single validator can change consensus rules
-- ✅ Voting happens every 60 blocks (~10 minutes)
+- ✅ Votes travel in the nonces validators sign and are counted in every block
 - ✅ Community can respond quickly to cryptographic threats
 
-**Example: If Falcon-512 is Broken**
+**Example: If Falcon-padded-512 is Broken**
 ```
-Block 100: Community detects Falcon-512 vulnerability
-Block 101-160: Voting period (~10 minutes)
-Block 160: Vote results - 2/3 validators approve MAYO-5 only
-Block 161: Network switches to MAYO-5 exclusively
-Block 162+: New validators must use MAYO-5 signatures
+Block 100: Community detects Falcon-padded-512 vulnerability
+Block 101+: Validators put a pause vote in the nonces they sign
+Block N: A block whose embedded nonces carry 1/3 of the eligible stake can pause Falcon-padded-512
+Block N+1: Network switches to MAYO-2 exclusively
+Block N+1+: New validators must use MAYO-2 signatures
 
-Result: Zero downtime, zero lost funds, full network continuity
+Result: validators with a registered spare key keep producing blocks
 ```
 
 **Verdict:** ✅ **EXCELLENT** - Governance is secure and responsive
@@ -744,7 +724,8 @@ MaxPeers = 6  // Network: 6 max peer connections
 
 **Configuration:**
 ```go
-MaxGasPerBlock = 13700000  // 13.7M gas per block
+MaxGasUsage = 13700000           // 13.7M gas per transaction
+MaxGasUsagePerBlock = 150000000  // 150M gas per block
 ```
 
 **Security:**
@@ -785,7 +766,7 @@ Example:
 - ✅ Formula is deterministic (no surprises)
 
 **Security from Economics:**
-- Miners have long-term incentive (rewards don't disappear)
+- Block producers have long-term incentive (rewards don't disappear)
 - No era changes that could destabilize network
 - Predictable supply helps market confidence
 
@@ -813,7 +794,7 @@ Example:
 | Governance voting | `voting/votingEncryptionSchemes.go` | ✅ Excellent |
 | Consensus mechanism | `blocks/proofOfSynergy.go` | ✅ Excellent |
 | Network security | (TCP/IP stack) | ✅ Good |
-| EVM execution | (13.7M gas/block) | ✅ Excellent |
+| EVM execution | (13.7M gas/transaction, 150M gas/block) | ✅ Excellent |
 | Token economics | `common/const.go` | ✅ Excellent |
 
 ### 🟡 Recommended Minor Improvement (Optional)
@@ -859,7 +840,7 @@ Example:
 | Practice | Status | Details |
 |----------|--------|---------|
 | **Cryptography** | ✅ | NIST-process PQC across two mathematical families, dual algorithm redundancy |
-| **Consensus** | ✅ | Hybrid PoW/PoS/PoA with proper incentives |
+| **Consensus** | ✅ | Proof-of-Synergy: a lottery among staked delegated accounts |
 | **Validation** | ✅ | Multi-layer checks on all inputs |
 | **State Safety** | ✅ | Proper locking, no race conditions |
 | **Replay Prevention** | ✅ | Hash-based uniqueness, nonce inclusion |
@@ -879,8 +860,8 @@ Example:
 - ✅ Attack scenario modeling
 
 ### Threat Modeling
-- ✅ 51% attacks (mitigated by hybrid consensus)
-- ✅ Double-spend attacks (prevented by finality)
+- ✅ 51% attacks (producers need matured stake in an eligible delegated account)
+- ⚠️ Double-spend attacks (no finality gadget: a fork can rewind up to 128 blocks)
 - ✅ Replay attacks (prevented by hashing)
 - ✅ Flash-stake attacks (prevented by delays)
 - ✅ Timestamp manipulation (prevented by validation)
@@ -945,7 +926,7 @@ Example:
 
 **Key Strengths:**
 1. ⭐ Post-quantum cryptography implementation is best-in-class
-2. ⭐ Proof-of-Synergy hybrid consensus is novel and sound
+2. ⭐ Proof-of-Synergy consensus is novel and sound
 3. ⭐ State management has zero race conditions
 4. ⭐ Timestamp validation is comprehensive
 5. ⭐ Staking delays prevent flash-stake attacks

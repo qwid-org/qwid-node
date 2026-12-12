@@ -181,7 +181,7 @@ func TestEscrowPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 		r := escrowRun{held: poolContents(transactionsPool.PoolTxEscrow, nil)}
 		for _, height := range []int64{121, 123, 125} {
 			res := ""
-			if err := ProcessTransactionsEscrow(height, nil); err != nil {
+			if err := ProcessTransactionsEscrow(height, 0, nil); err != nil {
 				res = err.Error()
 			}
 			r.results = append(r.results, res)

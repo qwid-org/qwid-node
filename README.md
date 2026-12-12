@@ -2,8 +2,8 @@
 
 ![CI](https://github.com/qwid-org/qwid-node/actions/workflows/ci.yml/badge.svg)
 
-Builds on Ubuntu 24.04 use Go 1.26.11. The module requires Go 1.26.0 or later.
-With `GOTOOLCHAIN=auto`, Go selects the toolchain pinned in `go.mod` when needed.
+Builds on Ubuntu 24.04 use Go 1.26.12. The module requires Go 1.26.12 or later.
+With `GOTOOLCHAIN=auto` (the default), an older Go downloads Go 1.26.12 and builds with it; with `GOTOOLCHAIN=local` it stops.
 
 Only one network interface should be with external public IP
 
@@ -19,11 +19,18 @@ Reference measurements from the public testnet reset on 2026-11-27:
 | Disk | 100 GB SSD | 250 GB+ NVMe SSD |
 | Network | public IPv4, 10 Mbit/s | public IPv4, 100 Mbit/s |
 
+- **Worst-case blocks:** the table reflects the testnet's ordinary load. How
+  long a machine takes for a block filled with the most expensive EVM work is
+  measured, not read off this table: [docs/node-requirements.md](docs/node-requirements.md)
+  gives the measurements, the open owner decision on the criterion and a
+  proposed minimum (proposed; the owner decides), and
+  `scripts/check-node-machine.sh` checks a candidate machine.
 - **Disk growth:** the database reached about 27 GB in the first three days
   of this testnet (stress tests included). Plan for several GB a day and watch
   `~/.qwid/db`. Logs take at most 256 MiB in `~/.qwid/logs` (16 parts of
-  16 MiB, kept 7 days); every stop is recorded in `~/.qwid/logs/stops.log`
-  with the 200 lines before it.
+  16 MiB, kept 7 days), plus at most four state-root mismatch dumps
+  (`state-<height>-mismatch.txt`, 16 MiB each, kept 7 days); every stop is
+  recorded in `~/.qwid/logs/stops.log` with the 200 lines before it.
 - **Inbound TCP ports (open them):** 19023 (transactions), 18023 (nonce),
   17023 (self-nonce), 16023 (sync).
 - **Keep closed:** 19009 (wallet <-> node RPC), bound to 127.0.0.1 by
@@ -35,7 +42,11 @@ Reference measurements from the public testnet reset on 2026-11-27:
 - **Genesis:** obtain the signed `genesis.json` and expected ChainTag from the
   operators of the network you intend to join. Nodes synchronize only with
   peers on the same chain. To create a network, follow the
-  [genesis procedure](docs/genesis-procedure.md).
+  [genesis procedure](docs/genesis-procedure.md). This release (protocol
+  3F-4, multisig transactions settle once) changes the ChainTag of every `genesis.json`,
+  so every network - the live testnet included - restarts from a newly signed
+  genesis and a fresh database; this version refuses to start on a database
+  of an earlier genesis.
 - **Network binding:** every signature (transactions, nonces, block headers,
   signed wallet requests) and every recovery secret and RANDAO seed is bound to
   the network's *ChainTag*, a hash of the exact `genesis.json` (signature
@@ -61,7 +72,7 @@ Install prerequisites
     sudo apt install libzmq3-dev
     sudo apt install pkg-config
     sudo apt install build-essential
-    sudo apt install qtbase5-dev qtchooser qt5-qmake qtbase5-dev-tools
+    sudo apt install qtbase5-dev qtchooser qt5-qmake qtbase5-dev-tools qtwebengine5-dev
     sudo apt install astyle cmake gcc ninja-build libssl-dev python3-pytest python3-pytest-xdist unzip xsltproc doxygen graphviz python3-yaml valgrind
     sudo apt install nano git
     git config --global credential.helper store
@@ -91,6 +102,7 @@ up for its open pages without its paying wallet (no login or registration).
     git clone https://github.com/open-quantum-safe/liboqs.git
     cd liboqs/
     git checkout 0.13.0
+    git rev-parse HEAD    # must print 21b3f8b0fadbb19e2c6a5df0f165c953ead164e1
     
 Compile OQS with `-DBUILD_SHARED_LIBS=ON` and install
     
@@ -100,10 +112,10 @@ Compile OQS with `-DBUILD_SHARED_LIBS=ON` and install
     sudo ninja install
     cd ~/
 
-Install Go 1.26.11 if not installed (matches the toolchain pinned in `go.mod`):
+Install Go 1.26.12 if not installed (the minimum `go.mod` requires):
 
-    wget https://go.dev/dl/go1.26.11.linux-amd64.tar.gz
-    sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.26.11.linux-amd64.tar.gz
+    wget https://go.dev/dl/go1.26.12.linux-amd64.tar.gz
+    sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.26.12.linux-amd64.tar.gz
 
 Add on the end of ~/.bashrc
 
@@ -190,12 +202,13 @@ Edit ~/.qwid/.env
     DELEGATED_ACCOUNT= the delegated account this node produces for, an integer in 1..255 (1 for the genesis node); the node refuses to start otherwise
     REWARD_PERCENTAGE= an integer 0 <= x <= 500    500 ==> means 50% reward to operator; the node refuses to start otherwise
     NODE_IP= your external IP
-    WHITELIST_IP= (optional) an IP to EXEMPT from banning and rate-limiting (it is never banned) — e.g. a trusted peer or your own monitoring host. Leave unset to enforce the limits on every peer.
+    WHITELIST_IP= (optional) an IP to EXEMPT from banning and rate-limiting (it is never banned) — e.g. a trusted peer or your own monitoring host. Leave unset to enforce the limits on every peer. A trusted peer here or on the command line keeps the node working under load attacks (see "Configure at least one trusted peer" below).
     HEIGHT_OF_NETWORK= sync target while the local chain is below it. Set it at or above the true network height: a value that is too low lets the node declare itself synced early and fork
 
 Optional node settings (leave unset for the secure defaults):
 
     RPC_BIND_ADDRESS= host the internal wallet<->node RPC binds to. Defaults to 127.0.0.1 (loopback only). Only set this if you deliberately run the wallet/UI on a different host than the node, and understand it exposes unauthenticated RPC operations (e.g. TRAN) to that network.
+    RPC_ALLOWED_IPS= comma-separated non-loopback addresses the RPC serves (e.g. the wallet/UI host). Loopback is always served; any other source is closed at accept. A non-loopback RPC_BIND_ADDRESS without this list serves only local connections (the node logs a WARNING), so set both to reach the node from another host, and firewall the port to that host.
     NODE_IP_SELF_NONCE= IP the node uses to connect to itself on the self-nonce topic (port 17023). Unset does NOT mean loopback: it falls back to NODE_IP, which works only behind a router with hairpin NAT. Set 127.0.0.1 on any host that cannot reach its own public address (CGNAT, mobile internet), or the node never receives its own nonces and blocks.
 
 
@@ -226,7 +239,16 @@ In the case you are the first who run blockchain and generate genesis block you 
   permanent locks. A lock records who paid it. A lock made less than a week
   before a break of the signature scheme that signed it is undone: a lock paid
   by someone else returns its unreleased part to the payer (a genuine vesting
-  grant too), an own lock is simply unlocked.
+  grant too), an own lock is simply unlocked. A staking position (staker and
+  delegated account) holds at most 8 unreleased locks, at most 7 of them paid
+  by other addresses (`common.MaxActiveLocks`, `common.MaxForeignLocks`);
+  fully released locks do not count. An eighth grantor uses another delegated
+  account or waits until a lock releases. Holding a position's 7 foreign
+  slots for the longest time, 15,768,000 blocks (about five years), costs an
+  outsider 7 x max(`min_staking_user`, 15,768,000 base units) (7 x 1,000 QWD
+  on the shipped configs) plus fees, paid into the owner's stake: the part
+  not locked is the owner's at once, and the locked part is released into
+  the owner's stake over time.
 - **One own staking operation per delegated account per block:** a second
   stake, unstake or own lock of the same sender on the same delegated account
   waits for the next block (a lock paid into someone else's stake is not
@@ -259,6 +281,22 @@ In the case you are the first who run blockchain and generate genesis block you 
   any peer your node dialled keep a flat 60 s, and `WHITELIST_IP` is never
   banned. A ban for opening connections too fast is always 60 s (two nodes
   behind one address can trip it).
+- **Configure at least one trusted peer.** Give an honest node you trust as
+  the peer argument of `cmd/mining` or as `WHITELIST_IP`. The node keeps part
+  of its budgets for such configured peers (and its own addresses), never for
+  a peer it merely found: 10,000 of the 30,000 gossiped transactions it
+  verifies per 10 s, and room for one sync batch of transaction bodies beside
+  the three batches other peers may fill. Without one: (1) a few peers
+  flooding new transactions can keep other peers' new transactions out of the
+  pool, 10 s at a time (`gossip verification budget: ... dropped unverified`;
+  they still come with their block); (2) nothing changes for what the node
+  asks for - each peer it serves is answered at most 1.49 GB of bodies a
+  minute; (3) eligible producers serving runs of their own (one fills the
+  hashes the node waits for, three its room for bodies) can slow its sync to
+  about one block per 15 seconds per peer serving it (`no run room for its N
+  missing transaction(s) - fetching them through the fallback slot`) for as
+  long as they keep serving them. A trusted peer serving the real chain gets
+  past all three.
 - **Port 17023 (self-nonce) accepts only your own node.** Nothing to
   configure. It carries your node's own nonces and blocks back to it: while the link is down the node neither receives its
   own nonces nor applies its own blocks (it learns them only through sync). The node re-dials its own link every 15 s
@@ -295,7 +333,7 @@ Ports TCP needed to be opened:
 
 Internal port — bound to loopback (127.0.0.1) by default and must NOT be exposed to the public network:
 
-    19009 - wallet <-> node RPC. Loopback-only unless you override RPC_BIND_ADDRESS (see above). Keep it firewalled.
+    19009 - wallet <-> node RPC. Loopback-only unless you override RPC_BIND_ADDRESS, and then served only to loopback and the addresses RPC_ALLOWED_IPS lists (see above). Keep it firewalled.
 
 To create account and manage wallet:
 
@@ -314,9 +352,15 @@ The unit reads it from `/etc/qwid/wallet-password`, owned by the node's user
 anyway. The node writes no core file and is not
 dumpable (Linux), and the unit keeps it out of swap (`MemorySwapMax=0`).
  
-Run GUI (requires Qt5):
+Run the desktop wallet (Qt 5 WebEngine):
 
-    go run cmd/gui/main.go
+    go run ./cmd/gui [node_ip]
+
+The desktop window has the same wallet tabs as the local Web UI. Use the native
+**Recovery words** menu to create a wallet with a 24-word phrase, view its words
+with its password, or restore the phrase into an unused wallet number. After
+restoration, check the address before using it. The **Create New Wallet** button
+in the Wallet tab creates a wallet backed up by its encrypted file.
 
 Run Web UI (alternative to Qt GUI):
 
@@ -333,6 +377,7 @@ Then open http://localhost:8080 (or your custom port) in a web browser.
 Web UI Features:
 - **Wallet**: Load wallet, change password, create a new wallet — note that a wallet created here has **no** 24-word recovery phrase (the phrase never travels over HTTP); its encrypted file is the only backup. See "Wallet backup & recovery" below.
 - **Account**: View balances, staking details, network stats
+- **Session**: the loaded wallet locks, and is wiped from memory, after 30 minutes without use. The page's own refreshes (account, DEX view, a sent transaction's status) do not count as use; a bind or reveal waiting on the Recovery tab does, since an idle-out would stop the recovery.
 - **Send**: Send QWD with locked amounts, multi-sig, smart contract data
 - **Staking**: Stake, unstake, withdraw rewards
 - **History**: View sent and received transactions
@@ -378,7 +423,7 @@ When running `cmd/website` on a public host, terminate TLS at a reverse proxy an
     COOKIE_INSECURE=true                    # ONLY for local HTTP development. Leave unset in production so the session cookie is marked Secure.
     SMTP_USER=... SMTP_PASS=...             # optional, for email features.
 
-The read-only `cmd/explorer` also honours `BIND_ADDRESS` (defaults to all interfaces); restrict it the same way behind a proxy.
+The read-only `cmd/explorer` also honours `BIND_ADDRESS` and, like the website, listens on 127.0.0.1 by default (OPS-11): behind a reverse proxy on the same host nothing needs setting. The host that serves the explorer directly must set `BIND_ADDRESS=0.0.0.0` before running this build - a public port forwarded straight to it, or a container that publishes its port - otherwise the explorer is unreachable. Its start-up banner names the address it listens on.
 
 Wallet backup & recovery
 
@@ -501,8 +546,11 @@ scheme's signature length; any other encoding is invalid. Producers require a kn
 
 ## Oracles in smart contracts
 
-Every QWID block seals two consensus oracle values: the price, a median of
-staked-node submissions verified by oracle proofs, and RAND, the block's RANDAO
+Every QWID block seals two consensus oracle values: the price, which a majority
+of the eligible validator stake must support among the staked-node
+submissions verified by oracle proofs (more than half of that stake reports it
+or lower and more than half reports it or higher; a block without such a
+majority carries its parent's price), and RAND, the block's RANDAO
 value built from the producers' committed-then-revealed seeds
 (`docs/oracle-randomness-limitation.md`). Smart contracts read them through two
 precompiled contracts:
@@ -515,9 +563,13 @@ precompiled contracts:
 For now every node submits a fixed QWD/USD price of 0.1 USD per QWD (`oracles.FixedQWDUSDPrice` = 10000000 in 8-decimal fixed point), so the oracle reads 0.1 until a market feed replaces it.
 
 Calling convention: input is ignored; the return value is one 32-byte word
-holding the value sealed in the block that contains YOUR transaction
-(deterministic on every node). A value of 0 means the oracle is not
-established yet (e.g. the first blocks after genesis). Each read costs a
+(deterministic on every node). The price oracle returns the price established
+by the PARENT of the block that contains YOUR transaction (that block's own
+price takes effect for the next one); the RAND oracle returns the value sealed
+in the block that contains your transaction. A value of 0 means the oracle is not
+established yet (e.g. the first blocks after genesis). A carried price looks
+the same as a fresh one: the precompile returns only the value, so a contract
+cannot tell how many blocks ago it was established. Each read costs a
 fixed 100 gas.
 
 Solidity example:
@@ -566,6 +618,14 @@ static solc release and the `paris` EVM target, exactly as the web UI does:
   the iteration count - msb of the exponent's first 32 bytes, plus 16 x
   (exponent length - 32) when the exponent is longer than 32 bytes, at least
   1; no divisor. Operands longer than 1,024 bytes fail.
+- **Unused gas is not refunded** (owner decision, 2026-12-12). A transaction
+  pays its gas price on all the gas it declares, whatever the EVM uses - a
+  failed execution included; Ethereum refunds the unused part. Wallets
+  declare ten times the EVM part of a contract call's or deployment's floor
+  (capped at 13,700,000), so such a transaction pays for about ten times the
+  EVM gas of its floor even when it executes less. Tooling that declares
+  less must declare what the call needs: the EVM runs on exactly the
+  declared gas, and a run that exceeds it fails with its fee paid.
 
 ## Tests and CI
 
@@ -582,7 +642,7 @@ Continuous integration (`.github/workflows/ci.yml`) runs `go build`, `go vet`
 and `go test` on every push and pull request to `main` and `dev`. It builds
 RocksDB v10.4.2 (static) and liboqs 0.13.0 (shared) from source into a cached
 prefix, sets the matching `CGO_CFLAGS`/`CGO_LDFLAGS`/`PKG_CONFIG_PATH`, and
-excludes the Qt commands. It installs solc 0.8.24, so the test that compiles
+builds the desktop wallet with Qt WebEngine and skips packages using the legacy therecipe/qt bindings. It installs solc 0.8.24, so the test that compiles
 `smartContracts/contract.sol` runs there (under `CI` a missing solc fails it;
 locally it skips). A second job scans every pushed range of commits for
 secrets with gitleaks (`.gitleaks.toml`: the default rules, less the public
@@ -687,32 +747,72 @@ phrase.
 you whether your account needs recovering and by which route, then walks you
 through both steps: **Send bind** (paid by another wallet on the same
 machine, whose number and password you enter there; it is opened only to sign)
-and, once the bind is old enough, **Send reveal**. Your phrase and the
-recovery secret never leave the machine running the web UI.
+and, once the bind is old enough, **Send reveal**. It also shows where your
+bind window (step 3 below) stands. Keep the tab open while the bind is sent:
+it raises the bind's gas price until a block includes it. When the window has
+closed and a new bind must wait for the next one (about 14 days), the web UI
+sends nothing and gives you the `recoverKey bind` command that waits for it.
+Your phrase and the recovery secret never leave the machine running the web UI.
 
 **From the command line**, the same steps are:
 
 1. **Prepare.** The tool derives your new key and the recovery secret from the
-   phrase and prints the bind data:
+   phrase, says where your bind window (step 3) stands and prints the bind
+   data:
 
        go run cmd/recoverKey/main.go prepare -wallet <N>
+
+   It refuses while your recovery commitment is still maturing and names the
+   block from which recovery is possible.
 
 2. **Bind.** Send the printed data from any funded wallet `<P>` that can
    send under the current schemes: yours if it still can, or a friend's or
    operator's wallet on the same machine. The bind reveals nothing about your
    secret:
 
-       go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from step 1>
+       go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from step 1> -max-bind-spend <QWD> [-max-gas-price M]
+
+   It signs the bind in advance at gas prices doubling from 10 up to `M`
+   (default 100,000) while all copies of this run together cost at most
+   `-max-bind-spend` QWD and `<P>`'s balance pays them: each copy is its own
+   transaction, and every copy a block includes pays its fee - copies of an
+   earlier run still waiting in the pool too. Without `-max-bind-spend` it
+   signs nothing and prints what the copies could cost (up to about 63 QWD).
+   It prints what they cost within your limit and the last block by which the
+   bind must be included, and sends it until a block includes it: at double
+   the price after every 3 blocks. The web UI asks for the same limit and shows
+   that cost before it sends anything. **Keep it
+   running until it says the bind is on chain.** When the window of your
+   commitment has closed, it holds the signed bind and sends it at the block
+   the next window can open (it prints that block: up to about 14 days later)
+   - keep it running and online until then, or run it again before that
+   block. It refuses a bind that could no longer count.
 
 3. **Wait** at least 360 blocks (about one hour) after the bind is included
-   in a block.
+   in a block. The bind must also lie in your commitment's **bind window**:
+   the first bind for your commitment in force opens a window of 231 blocks
+   (about 38 minutes), and only a bind included inside it can be revealed.
+   A bind included after the window closed is not stored (its fee is paid)
+   and can never be revealed: every node refuses the reveal, and your secret
+   stays private. Bind again once that window has run its course (231 +
+   120,960 blocks, about 14 days after it opened) - the same bind data counts
+   then; `bind` waits for that block. A bind of a commitment that is not in
+   force yet (still maturing, or a change still waiting in escrow or for its
+   approvals) is not stored (its fee is paid) and counts for nothing: bind
+   once the commitment is in force (`prepare`, `bind` and the web UI refuse
+   to plan it before then). One case slips through: if you recover again right after
+   an address opening and a reorganisation places your new bind before that
+   opening, the bind is stored but can never be revealed, and its bind data
+   is held for about 14 days or more; a bind for another new key still
+   works.
 
 4. **Reveal.** This registers the new key under your account, even while its
    scheme is still paused, and sets your next recovery commitment:
 
        go run cmd/recoverKey/main.go reveal -wallet <N> [-gas-price P] [-max-gas-price M]
 
-   Keep it running until it reports the key registered. While the reveal
+   It signs nothing for a bind outside its window. Keep it running until it
+   reports the key registered. While the reveal
    waits, the tool signs it again at double the gas price every 3 blocks, from
    `P` (default 100) up to `M` (default 100,000) and what your account's
    balance pays - your account pays the fee, so fund it first with the amount
@@ -740,7 +840,7 @@ account would hold only a key that cannot sign - and points here. Run the
 same three steps:
 
     go run cmd/recoverKey/main.go prepare -wallet <N>
-    go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from prepare>
+    go run cmd/recoverKey/main.go bind -wallet <P> -data <hex from prepare> -max-bind-spend <QWD>
     # wait at least 360 blocks
     go run cmd/recoverKey/main.go reveal -wallet <N>
 
@@ -755,10 +855,18 @@ password. Someone who copies your revealed secret from the network cannot
 redirect the recovery to a key of theirs: your bind names your new key and
 next commitment, and a reveal counts only with a bind of exactly its own
 content. They can bind their own content beside yours - binds are kept per
-account, secret and content, not "first one wins" - but theirs is 360 blocks
-from usable, and nodes prefer the reveal with the older bind, so your reveal
-goes first as long as you send it once your bind has matured and keep the
-tool running.
+account, secret and content, not "first one wins" - but a bind made after
+your secret became public lies outside your bind window (your reveal is
+possible 360 blocks after your bind at the earliest, the window closes 231
+blocks after it opened, and a node never rewinds more than 128 blocks), so
+every node refuses their reveal. This narrows the race, it does not close it:
+someone who has seen your bind's tag can open the next window when a window
+has run its course, at a moment you are offline, so your new bind misses it
+and you wait another two weeks - `recoverKey bind`, left running with the
+bind signed in advance, sends it at the first block of the next window; an address reveal (Case 3) still relies on
+nodes preferring the reveal with the older bind; the known limits of the bind
+epoch in CLAUDE.md list the other cases. Send your reveal once your bind has
+matured and keep the tool running.
 
 ### Restoring a wallet from its phrase
 
@@ -774,8 +882,9 @@ identity.
 
 ### Who can attach a key to your account
 
-**Your recovery commitment.** The commitment is `C = H(S)`, where the
-one-time secret `S` is derived from your phrase and your address. `S` is never
+**Your recovery commitment.** The commitment is `C = H(tag(S))`, a hash of
+the tag your bind carries, where the one-time secret `S` is derived from your
+phrase and your address. `S` is never
 stored anywhere: it is recomputed from the phrase when needed, and only the
 hash `C` is on chain. A recovery reveals `S` once, and the same transaction
 sets your next commitment, made from the next secret.
@@ -832,6 +941,42 @@ an existing wallet file that cannot be read blocks the write. Website users
 keep their wallets; their addresses are recomputed at start-up, and a
 one-key website wallet is completed only on a login that carries the user's
 consent.
+
+### Wallet file version 2
+
+Every encrypted field of a wallet file - the secret keys, the archived keys,
+the phrase and the recovery root - is sealed to its place: its AES-GCM
+associated data names the field, the key's scheme and public key, and the
+wallet's address. A ciphertext moved to another field, another key or another
+wallet file, even one under the same password, makes the wallet refuse to
+load ("the file was edited or damaged - restore it from a backup or its
+recovery phrase"). Files written by this version carry `"version": 2`.
+
+A file of the earlier format moves to version 2 the first time it is opened
+with its password (with the identity move above, in the same load). A copy of
+the file as it was is kept next to it as `wallet<N>.json.pre-v2-<time>` (never
+overwritten; a second move adds a suffix). Whatever does not open with the
+password or does not belong to the wallet - an archived key of another
+password, a phrase that derives none of the wallet's keys, a recovery root that
+is not one - is left out of the new file, said once when the wallet is opened,
+and kept only in that copy. A failed copy or write leaves the file untouched.
+Readers that need no password (the address of a file, its stored schemes, the
+node's local wallet keys) read both versions.
+
+The Qt wallet shows a stored phrase only when it derives both keys the wallet
+uses now. A phrase wallet whose keys were replaced by new ones beside its
+phrase (`resetWallet recreate` did that until it refused phrase wallets) still
+holds the earlier keys in its archive, and the phrase restores those: the move
+keeps it, but the phrase view says instead that it restores an earlier key set
+and that the wallet file is the only backup of the current keys. While liboqs
+is refused the view shows no phrase.
+
+Older programs cannot open a version 2 file: they report a wrong password
+("Account1 init failed: wrong password"). Upgrade the node, the website, the
+web UI, the Qt wallet and the command-line tools together. To go back to an
+older program, restore the `pre-v2` copy; keys made since the move are not in
+it. `resetWallet file-recovery` needs a version 2 file: open the wallet once
+with this version first.
 
 ### Limits
 

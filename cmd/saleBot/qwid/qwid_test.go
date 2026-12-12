@@ -46,7 +46,7 @@ func TestParseDETSLocation(t *testing.T) {
 			t.Errorf("%q: got %v, want %v", c.reply, got, c.want)
 		}
 	}
-	for _, bad := range [][]byte{nil, []byte("Timeout"), []byte("T"), []byte("TX\x09pool"), []byte("NO"), []byte("TX\x00")} {
+	for _, bad := range [][]byte{nil, []byte("Timeout"), []byte("T"), []byte("TX\x09pool"), []byte("NO"), []byte("TX\x00"), []byte("the node could not read its transaction index - try again")} {
 		if _, err := ParseDETSLocation(bad); err == nil {
 			t.Errorf("%q: expected an error", bad)
 		}
@@ -184,7 +184,7 @@ func TestBuildDeliveryHasNoOptDataAndHoldFee(t *testing.T) {
 	withKeys(t, ownKeys(t, w, openKeys), nil)
 	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
 
-	hash, txBytes, err := BuildDelivery(w, 42, to, 123456789, 1000, escrowAccount(w))
+	hash, txBytes, err := BuildDelivery(w, 42, to, 123456789, 1000, escrowAccount(w), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +214,14 @@ func TestBuildDeliveryHasNoOptDataAndHoldFee(t *testing.T) {
 	if !bytes.Equal(tx.Hash.GetBytes(), hash[:]) || !tx.HashMatchesBody() {
 		t.Error("returned hash does not match the bytes")
 	}
+	// saleBot attest approves exactly this transaction as the node shows it.
+	loc, shown, err := ParseDETSTx(detsReply("confirmed_db", txBytes))
+	if err != nil || loc != LocSettled {
+		t.Fatalf("DETS of the delivery: %v %v", loc, err)
+	}
+	if r := DeliveryRefusal(shown, hash, w.MainAddress.ByteValue, 42, to.ByteValue, 123456789); r != "" {
+		t.Errorf("an attester refuses the bot's own delivery: %s", r)
+	}
 	fee, err := tx.CalcFee()
 	if err != nil {
 		t.Fatal(err)
@@ -231,27 +239,59 @@ func TestBuildDeliveryHasNoOptDataAndHoldFee(t *testing.T) {
 	}
 }
 
+// The delivery signs at -gas-price at least (R3-WEB-02, bot review finding
+// 3: it signed at 1), the hold fee raising it, and its fee is what
+// DeliveryFeeAt reserves.
+func TestBuildDeliveryGasPrice(t *testing.T) {
+	w := newTestWallet(t)
+	withKeys(t, ownKeys(t, w, openKeys), nil)
+	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
+	for _, price := range []int64{1, 10, 1000, common.MaxGasPrice} {
+		_, txBytes, err := BuildDelivery(w, 42, to, 100, 10, escrowAccount(w), price)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tx transactionsDefinition.Transaction
+		if tx, _, err = tx.GetFromBytes(txBytes); err != nil {
+			t.Fatal(err)
+		}
+		fee, _ := tx.CalcFee()
+		want, err := DeliveryFeeAt(price)
+		if err != nil || tx.GasPrice < price || fee != want {
+			t.Errorf("price %d: signed at %d, fee %d, DeliveryFeeAt %d (%v)", price, tx.GasPrice, fee, want, err)
+		}
+		if price == 1000 && tx.GasPrice != 1000 {
+			t.Errorf("signed at %d, want the -gas-price 1000", tx.GasPrice)
+		}
+	}
+	for _, price := range []int64{0, common.MaxGasPrice + 1} {
+		if _, _, err := BuildDelivery(w, 42, to, 100, 10, escrowAccount(w), price); err == nil {
+			t.Errorf("gas price %d accepted", price)
+		}
+	}
+}
+
 func TestBuildDeliveryRefusals(t *testing.T) {
 	w := newTestWallet(t)
 	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
 
 	withKeys(t, ownKeys(t, w, wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true}), nil)
-	if _, _, err := BuildDelivery(w, 42, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "spare") {
+	if _, _, err := BuildDelivery(w, 42, to, 1, 1, escrowAccount(w), 10); err == nil || !strings.Contains(err.Error(), "spare") {
 		t.Errorf("unopened account: got %v, want spare-rule refusal", err)
 	}
 
 	withKeys(t, ownKeys(t, w, openKeys), nil)
-	if _, _, err := BuildDelivery(w, 42, common.GetDexAccountAddress(), 1, 1, escrowAccount(w)); err == nil {
+	if _, _, err := BuildDelivery(w, 42, common.GetDexAccountAddress(), 1, 1, escrowAccount(w), 10); err == nil {
 		t.Error("special recipient accepted")
 	}
-	if _, _, err := BuildDelivery(w, 42, to, 0, 1, escrowAccount(w)); err == nil {
+	if _, _, err := BuildDelivery(w, 42, to, 0, 1, escrowAccount(w), 10); err == nil {
 		t.Error("zero amount accepted")
 	}
-	if _, _, err := BuildDelivery(w, 42, to, 1, 1, []byte("junk")); err == nil {
+	if _, _, err := BuildDelivery(w, 42, to, 1, 1, []byte("junk"), 10); err == nil {
 		t.Error("unreadable sender account accepted (hold fee would be skipped)")
 	}
 	other := account.Account{Address: [20]byte{9}, TransactionDelay: 720}.ReplyBytes()
-	if _, _, err := BuildDelivery(w, 42, to, 1, 1, other); err == nil {
+	if _, _, err := BuildDelivery(w, 42, to, 1, 1, other, 10); err == nil {
 		t.Error("another account's bytes accepted")
 	}
 }
@@ -306,7 +346,7 @@ func TestRPCClientReads(t *testing.T) {
 	if err != nil || len(p) != 1 {
 		t.Fatalf("PendingFrom = %v %v", p, err)
 	}
-	if p[0].Amount != 123456789 || p[0].Pool != "escrow" || p[0].Hash[0] != 0xab ||
+	if p[0].Amount != 123456789 || p[0].Pool != "escrow" || p[0].MaturesAt != 17285 || p[0].Hash[0] != 0xab ||
 		!bytes.Equal(p[0].Recipient.GetBytes(), bytes.Repeat([]byte{2}, 20)) {
 		t.Errorf("PendingTx = %+v", p[0])
 	}
@@ -374,7 +414,7 @@ func TestBroadcastRoundTrip(t *testing.T) {
 	w := newTestWallet(t)
 	withKeys(t, ownKeys(t, w, openKeys), nil)
 	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
-	_, txBytes, err := BuildDelivery(w, 42, to, 100, 10, escrowAccount(w))
+	_, txBytes, err := BuildDelivery(w, 42, to, 100, 10, escrowAccount(w), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +497,7 @@ func TestStampHeight(t *testing.T) {
 	w := newTestWallet(t)
 	withKeys(t, ownKeys(t, w, openKeys), nil)
 	to := addr(t, append([]byte{0xab, 0xcd}, bytes.Repeat([]byte{0x11}, 18)...))
-	_, txBytes, err := BuildDelivery(w, 42, to, 100, 4321, escrowAccount(w))
+	_, txBytes, err := BuildDelivery(w, 42, to, 100, 4321, escrowAccount(w), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -606,7 +646,7 @@ func TestBuildDeliveryRefusesWithoutKeyOfLiveScheme(t *testing.T) {
 		keys.HasSecondary, keys.AnySecondary = true, true
 	}
 	withKeys(t, ownKeys(t, w, keys), nil)
-	if _, _, err := BuildDelivery(w, 42, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "no registered key") {
+	if _, _, err := BuildDelivery(w, 42, to, 1, 1, escrowAccount(w), 10); err == nil || !strings.Contains(err.Error(), "no registered key") {
 		t.Fatalf("got %v, want a missing-key refusal", err)
 	}
 	// A key of the scheme in force is registered, but it is not the wallet's
@@ -614,7 +654,7 @@ func TestBuildDeliveryRefusesWithoutKeyOfLiveScheme(t *testing.T) {
 	other := wallet.RegisteredKeys{HasPrimary: true, HasSecondary: true, AnyPrimary: true, AnySecondary: true, SpareCommit: common.RecoveryBindAddress,
 		Keys: []wallet.RegisteredKey{{Address: [20]byte{9}, Primary: true}, {Address: [20]byte{8}, Primary: false}}}
 	withKeys(t, other, nil)
-	if _, _, err := BuildDelivery(w, 42, to, 1, 1, escrowAccount(w)); err == nil || !strings.Contains(err.Error(), "no registered key") {
+	if _, _, err := BuildDelivery(w, 42, to, 1, 1, escrowAccount(w), 10); err == nil || !strings.Contains(err.Error(), "no registered key") {
 		t.Fatalf("got %v, want a missing-key refusal", err)
 	}
 }
@@ -687,5 +727,32 @@ func TestRPCClientSentHistory(t *testing.T) {
 	f.replies["DETS"] = []byte("Timeout")
 	if _, _, err := c.SentHistory(addr(t, acc.Address[:])); err == nil {
 		t.Fatal("timeout read as an empty history")
+	}
+}
+
+func TestVoidFinalBoundary(t *testing.T) {
+	const seen = 1000
+	if VoidFinal(seen, seen+common.MaxForkRewindDepth) {
+		t.Fatal("a void a rewind can still undo counted as final")
+	}
+	if !VoidFinal(seen, seen+common.MaxForkRewindDepth+1) {
+		t.Fatal("a void past the rewind depth not final")
+	}
+}
+
+// R2-SALE-02 review F1: the void's block comes from the node's record; any
+// reply but the two VOID shapes is an error, never "not voided".
+func TestParseVOID(t *testing.T) {
+	rec := append([]byte("CX"), common.VoidedRecord(1040, common.VoidedCancelled)...)
+	if h, v, err := ParseVOID(rec); err != nil || !v || h != 1040 {
+		t.Fatalf("voided: %d %v %v", h, v, err)
+	}
+	if h, v, err := ParseVOID([]byte("CX")); err != nil || v || h != 0 {
+		t.Fatalf("not voided: %d %v %v", h, v, err)
+	}
+	for _, r := range [][]byte{[]byte("Invalid operation"), []byte("VOID: needs a 32-byte transaction hash"), []byte("VOID: cannot read the void record: x"), []byte("Timeout"), nil, rec[:10], append([]byte("CX"), make([]byte, 9)...)} {
+		if _, _, err := ParseVOID(r); err == nil {
+			t.Fatalf("%q read as an answer", r)
+		}
 	}
 }

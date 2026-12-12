@@ -109,6 +109,15 @@ func isConfiguredSource(ip [4]byte) bool {
 	return operatorPeers[ip]
 }
 
+// IsConfiguredSource is isConfiguredSource or one of this node's own
+// addresses (IsSelfIP): the sources the node-wide budgets keep their floors
+// for - the gossip verification reserve (LEDGER-08) and the sync run bodies'
+// floor (NETWORK-02). Not the peers we merely dialled, which peer discovery
+// can make us dial on a remote party's say-so (ruling R15).
+func IsConfiguredSource(ip [4]byte) bool {
+	return isConfiguredSource(ip) || IsSelfIP(ip)
+}
+
 // IsOperatorChosenSource reports whether source IP ip is one the operator
 // chose rather than one that reached us: a WHITELIST_IP address, a CLI peer
 // argument (AddOperatorPeer), or a peer this node holds an outbound

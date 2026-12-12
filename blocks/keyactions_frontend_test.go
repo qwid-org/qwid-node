@@ -163,3 +163,27 @@ func TestFrontEndCommittedSpareRegistrationIsNotVoidable(t *testing.T) {
 		t.Fatalf("the committed spare's registration is voidable by slot %d", got)
 	}
 }
+
+// The front ends refuse to sign a multisig approval exactly when the block
+// check refuses it for its staking target or lock.
+func TestFrontEndApprovalRefusalMatchesPoolRule(t *testing.T) {
+	ordinary := common.Address{}
+	ordinary.Init(append([]byte{9}, make([]byte, common.AddressLength-1)...))
+	for _, c := range []struct {
+		recipient common.Address
+		locked    int64
+	}{
+		{common.GetDelegatedAccountAddress(1), 0}, {common.GetDelegatedAccountAddress(255), 0},
+		{common.GetDelegatedAccountAddress(256), 0}, {common.GetDelegatedAccountAddress(511), 0},
+		{common.GetDelegatedAccountAddress(512), 0}, {common.GetDelegatedAccountAddress(7), 5},
+		{ordinary, 0}, {ordinary, 5},
+	} {
+		tx := transactionsDefinition.Transaction{}
+		tx.TxData.Recipient, tx.TxData.LockedAmount = c.recipient, c.locked
+		tx.TxParam.MultiSignTx = common.Hash{1}
+		pool, front := ApprovalShapeRefusal(tx) != nil, keyactions.ApprovalRefusal(c.recipient, c.locked) != nil
+		if pool != front {
+			t.Errorf("recipient %x lock %d: pool refuses %v, front ends %v", c.recipient.GetBytes(), c.locked, pool, front)
+		}
+	}
+}

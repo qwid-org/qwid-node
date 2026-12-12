@@ -36,6 +36,9 @@ func checkBlockConsistencyWith(height int64, targets *blocks.StateRewindTargets)
 	// its undo chain); its evmRoot comes from EM or the journal record above
 	// it - O(1) reads, no EVM state is loaded.
 	if err := targets.Check(height); err != nil {
+		if errors.Is(err, blocks.ErrLocalStorage) { // the block index (HOSTSUPPLY-08)
+			return fmt.Errorf("%w: %w", errBlockStoreUnreadable, err)
+		}
 		if !errors.Is(err, stateDB.ErrRewindRefused) {
 			return fmt.Errorf("%w: height %d: %w", errEVMStoreUnusable, height, err)
 		}
@@ -150,6 +153,10 @@ var errChainHeightUnreadable = errors.New("cannot read the chain height")
 // no rewind is proposed and the database is never offered for deletion.
 var errEVMStoreUnusable = errors.New("cannot use the state store")
 
+// errGenesisBlockMissing: block 0 is missing from a database that still holds
+// a chain (HOSTSUPPLY-09). Never genesis over it, never the wipe prompt.
+var errGenesisBlockMissing = errors.New("no block is stored at height 0, but the database holds a chain")
+
 // errBlockStoreUnreadable: start-up could not read a stored block it checks
 // (HOSTSUPPLY-10). Like errEVMStoreUnusable it says nothing about the chain:
 // no rewind, no offer to delete the database.
@@ -172,6 +179,9 @@ func startupStopMessage(err error) (msg string, ok bool) {
 	case errors.Is(err, errEVMStoreUnusable):
 		return fmt.Sprint(err, " - the node stops; the database may be sound, only unreadable right now. Check the disk and start the node again; ",
 			"if it keeps failing, run `go run ./cmd/checkState` with the node stopped."), true
+	case errors.Is(err, errGenesisBlockMissing):
+		return fmt.Sprint(err, " - the node stops and creates no genesis over it. Restore the database from a backup, ",
+			"or delete the blockchain database (not the wallets) and resync."), true
 	case errors.Is(err, errBlockStoreUnreadable):
 		return fmt.Sprint(err, " - the node stops; the database may be sound, only unreadable right now. Check the disk and start the node again."), true
 	case errors.Is(err, errChainHeightUnreadable):
@@ -192,6 +202,37 @@ func startupStopMessage(err error) (msg string, ok bool) {
 		return fmt.Sprint(err, " - the tip block is unreadable; the node will not run under stale signature schemes. Restore the database or resync."), true
 	}
 	return "", false
+}
+
+// survivingChain names what of a chain the database still holds without its
+// block 0: a persist point of the state store, a state commit marker, or a
+// stored block. An interrupted first genesis writes none of them before it
+// stores block 0 (only transaction bodies and key-registry records), so it
+// still reruns.
+func survivingChain() (string, error) {
+	blocks.StateMutex.Lock()
+	e := blocks.State.Height()
+	blocks.StateMutex.Unlock()
+	if e >= 0 {
+		return fmt.Sprintf("the state is persisted at height %d", e), nil
+	}
+	for _, p := range []struct {
+		prefix [2]byte
+		what   string
+	}{
+		{common.StateCommitDBPrefix, "state commit markers"},
+		{common.BlockByHeightDBPrefix, "blocks indexed by height"},
+		{common.BlocksDBPrefix, "stored blocks"},
+	} {
+		keys, err := database.MainDB.KeysAfter(p.prefix[:], nil, 1)
+		if err != nil {
+			return "", err
+		}
+		if len(keys) > 0 {
+			return "it holds " + p.what, nil
+		}
+	}
+	return "", nil
 }
 
 // lastStoredHeight reads the stored chain's height; a variable only so a test
@@ -221,6 +262,16 @@ func checkMainChain() (int64, error) {
 		return -1, fmt.Errorf("%w: reading the genesis block: %v", errChainHeightUnreadable, err)
 	}
 	if !found {
+		// HOSTSUPPLY-09: no block 0 over a store that holds a chain is not a
+		// fresh node - genesis would only stop later on a FATAL that blames
+		// the genesis supply. Stop here and say what was found.
+		what, err := survivingChain()
+		if err != nil {
+			return -1, fmt.Errorf("%w: looking for a stored chain: %v", errChainHeightUnreadable, err)
+		}
+		if what != "" {
+			return -1, fmt.Errorf("%w (%s)", errGenesisBlockMissing, what)
+		}
 		return -1, errors.New("cannot load genesis block: no block stored at height 0")
 	}
 	if _, err := blocks.LoadBlock(0); err != nil {
@@ -309,8 +360,11 @@ func checkMainChain() (int64, error) {
 		} else {
 			// A block cut short by a crash may have changed the escrow and
 			// multisig pools without being stored (F3-07); a rewind does
-			// this itself.
-			transactionsPool.UndoPendingPoolsAbove(good)
+			// this itself. A failed undo stops the start: its entries stay
+			// journalled for the next one (R2-SALE-02).
+			if err := transactionsPool.UndoPendingPoolsAbove(good); err != nil {
+				return good, fmt.Errorf("%w: %v", errEVMStoreUnusable, err)
+			}
 		}
 		if err := undoRegistryAbove(good); err != nil {
 			return good, err

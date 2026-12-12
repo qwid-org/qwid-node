@@ -33,10 +33,10 @@ func userWalletFile(walletDir string) string {
 
 // recomputeAddresses sets every entry's address to the identity address of
 // its wallet file and marks the entries whose file holds one key. It logs
-// each change (old -> new) and saves the registry once when anything changed.
+// each change (old -> new) and saves the entries it changed in one record.
 // The caller holds no lock (load, before the registry is shared).
 func (u *UserRegistry) recomputeAddresses() error {
-	changed := false
+	var changed []string
 	for name, e := range u.users {
 		if e.WalletDir == "" {
 			continue
@@ -47,7 +47,7 @@ func (u *UserRegistry) recomputeAddresses() error {
 		case errors.Is(err, wallet.ErrWalletMissingKey):
 			if !e.KeysIncomplete {
 				e.KeysIncomplete = true
-				changed = true
+				changed = append(changed, name)
 				logger.GetLogger().Printf("stage 2B: the wallet of %s holds one key; its address %s stays until the user completes "+
 					"the wallet at login (nothing is paid or sold to it until then)", name, e.Address)
 			}
@@ -59,7 +59,7 @@ func (u *UserRegistry) recomputeAddresses() error {
 			// the address (SetIdentityAddress); nothing is paid before.
 			if !e.KeysIncomplete {
 				e.KeysIncomplete = true
-				changed = true
+				changed = append(changed, name)
 				logger.GetLogger().Printf("stage 2C: the wallet of %s is stored under %s/%s, not the chain's %s/%s; its address %s "+
 					"stays until the user's next login sets it (nothing is paid or sold to it until then)",
 					name, id.SigName, id.SigName2, SigName, SigName2, e.Address)
@@ -74,18 +74,18 @@ func (u *UserRegistry) recomputeAddresses() error {
 		if e.KeysIncomplete {
 			// Completed by the operator (resetWallet complete) meanwhile.
 			e.KeysIncomplete = false
-			changed = true
+			changed = append(changed, name)
 		}
 		if newAddr := addr.GetHex(); e.Address != newAddr {
 			logger.GetLogger().Printf("stage 2B: address of %s changed to its identity address: %s -> %s", name, e.Address, newAddr)
 			e.Address = newAddr
-			changed = true
+			changed = append(changed, name)
 		}
 	}
-	if !changed {
+	if len(changed) == 0 {
 		return nil
 	}
-	return u.save()
+	return u.save(changed...)
 }
 
 // SetIdentityAddress records the address of username's wallet after a login
@@ -102,7 +102,7 @@ func (u *UserRegistry) SetIdentityAddress(username, address string) error {
 	}
 	prevAddr, prevIncomplete := e.Address, e.KeysIncomplete
 	e.Address, e.KeysIncomplete = address, false
-	if err := u.save(); err != nil {
+	if err := u.save(username); err != nil {
 		e.Address, e.KeysIncomplete = prevAddr, prevIncomplete
 		return err
 	}
@@ -118,13 +118,20 @@ func websiteMigrationNotice(m *wallet.AddressMigration) string {
 	if m == nil {
 		return ""
 	}
-	old := "(none)"
-	var zero [20]byte
-	if m.Old.ByteValue != zero {
-		old = m.Old.GetHex()
+	var parts []string
+	if m.Old.ByteValue != m.New.ByteValue {
+		old := "(none)"
+		var zero [20]byte
+		if m.Old.ByteValue != zero {
+			old = m.Old.GetHex()
+		}
+		parts = append(parts, "Your wallet's address changed: addresses are now the identity of a wallet's two keys. Old address: "+old+
+			". New address: "+m.New.GetHex()+". Your previous wallet file is kept on the server. Use the new address from now on.")
 	}
-	return "Your wallet's address changed: addresses are now the identity of a wallet's two keys. Old address: " + old +
-		". New address: " + m.New.GetHex() + ". Your previous wallet file is kept on the server. Use the new address from now on."
+	if n := m.LeftOutNotice(); n != "" {
+		parts = append(parts, n+" Your previous wallet file is kept on the server.")
+	}
+	return strings.Join(parts, " ")
 }
 
 // keyCompletionConsent is what a user whose wallet holds one key agrees to

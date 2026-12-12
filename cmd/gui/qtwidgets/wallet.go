@@ -164,7 +164,7 @@ func ShowWalletPage() *widgets.QTabWidget {
 		// Once: the load that moved a file from before identity addresses
 		// says so, with the path of the copy kept of the file.
 		if m := MainWallet.AddressMigration(); m != nil {
-			widgets.QMessageBox_Information(nil, "Address changed", m.Notice(), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			widgets.QMessageBox_Information(nil, "Wallet file changed", m.Notice(), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 		}
 
 		if MainWallet.GetSigName(true) != common.SigName() {
@@ -351,7 +351,7 @@ func ShowWalletPage() *widgets.QTabWidget {
 			"Re-enter the wallet password to display the recovery phrase.\nThe phrase alone gives full control of this wallet.") {
 			return
 		}
-		mnemonic, err := MainWallet.GetMnemonicWords(true)
+		mnemonic, err := MainWallet.BackupMnemonicWords()
 		if err != nil {
 			widgets.QMessageBox_Information(nil, "OK", err.Error(), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 			return

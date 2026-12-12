@@ -60,11 +60,25 @@ var (
 // read or in flight and was never used within rpcEvictUnusedAfter of accept
 // (twice the client's 5 s probe) or has been idle rpcEvictIdleAfter since its
 // last reply (the client's own idleRedialAfter: no client sends on a
-// connection idle that long). Vars so tests need not wait.
+// connection idle that long). Tests shorten rpcEvictUnusedAfter while the
+// shared listener reads it, so it is atomic.
 var (
-	rpcEvictUnusedAfter = 10 * time.Second
+	rpcEvictUnusedAfter = newAtomicDuration(10 * time.Second)
 	rpcEvictIdleAfter   = 5 * time.Minute
 )
+
+// atomicDuration is a timing tests set while the listener's goroutines read
+// it (go test -race).
+type atomicDuration struct{ ns atomic.Int64 }
+
+func newAtomicDuration(d time.Duration) *atomicDuration {
+	a := &atomicDuration{}
+	a.set(d)
+	return a
+}
+
+func (a *atomicDuration) get() time.Duration  { return time.Duration(a.ns.Load()) }
+func (a *atomicDuration) set(d time.Duration) { a.ns.Store(int64(d)) }
 
 // admitRPCConn takes a slot for c. At the cap it evicts the longest-idle
 // evictable connection, handing its slot to c under the table lock;
@@ -102,8 +116,8 @@ func releaseRPCSlot(c *limitedCodec) {
 // rpcReadIdleTimeout (AUD-M8): how long a connection may sit without sending a
 // byte before the server closes it and frees its slot. Idle clients would
 // otherwise hold every global slot forever. Not a first-request deadline: a
-// client may connect long before it first calls. A var so tests need not wait.
-var rpcReadIdleTimeout = 10 * time.Minute
+// client may connect long before it first calls. Atomic: tests shorten it.
+var rpcReadIdleTimeout = newAtomicDuration(10 * time.Minute)
 
 // idleDeadlineConn arms a read deadline before every Read: the request's
 // own deadline while one is being read (until, set by the codec; R4-RPC-02),
@@ -166,14 +180,15 @@ func rpcAllowedIPs() map[string]bool {
 func acceptRPC(conn net.Conn, allowed map[string]bool) {
 	remoteIP := extractRemoteIP(conn.RemoteAddr().String())
 	if ip := net.ParseIP(remoteIP); ip == nil || !(ip.IsLoopback() || allowed[ip.String()]) {
-		logger.GetLogger().Printf("RPC connection from %s refused: not loopback and not in RPC_ALLOWED_IPS", conn.RemoteAddr())
+		// HOSTSUPPLY-14: a remote source can cause one line per connection.
+		logger.Limited().Printf("RPC connection from %s refused: not loopback and not in RPC_ALLOWED_IPS", conn.RemoteAddr())
 		conn.Close()
 		return
 	}
 	// NP-H6, HOSTSUPPLY-04: bound concurrent RPC connections.
-	cc := newLimitedCodec(&idleDeadlineConn{Conn: conn, idle: rpcReadIdleTimeout})
+	cc := newLimitedCodec(&idleDeadlineConn{Conn: conn, idle: rpcReadIdleTimeout.get()})
 	if !admitRPCConn(cc, time.Now()) {
-		logger.GetLogger().Printf("RPC connection cap (%d) reached; rejecting %s", common.MaxConcurrentRPCConnections, conn.RemoteAddr())
+		logger.Limited().Printf("RPC connection cap (%d) reached; rejecting %s", common.MaxConcurrentRPCConnections, conn.RemoteAddr())
 		conn.Close()
 		return
 	}
@@ -580,6 +595,10 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleHELO(byt, reply)
 	case "BHAT":
 		handleBHAT(byt, reply)
+	case "VOID":
+		handleVOID(byt, reply)
+	case "CRED":
+		handleCRED(byt, reply)
 	case "VALS":
 		handleVALS(byt, reply)
 	default:
@@ -588,7 +607,8 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 }
 
 func handleWALL(line []byte, reply *[]byte) {
-	logger.GetLogger().Println(string(line))
+	// HOSTSUPPLY-14: the size and digest of the request, never its bytes.
+	logger.GetLogger().Printf("WALL request bytes=%d sha256=%x", len(line), sha256.Sum256(line))
 	w := wallet.GetActiveWallet()
 	// NP-C5: return a redacted public projection — never the KdfSalt, the
 	// EncryptedSecretKey, the Iv, or HomePath (the offline-attack material).
@@ -686,6 +706,64 @@ func handleBHAT(line []byte, reply *[]byte) {
 	}
 }
 
+// handleVOID answers the void record of a transaction (payload: its 32-byte
+// hash): "CX" followed by the 9 bytes common.VoidedRecord stored - the height
+// of the block that voided it, 8 bytes little-endian, then the reason - or
+// "CX" alone when none is stored, or a text starting "VOID:" for a malformed
+// request or a failed read. The saleBot counts a cancellation's depth from
+// that block (R2-SALE-02).
+func handleVOID(line []byte, reply *[]byte) {
+	if len(line) != common.HashLength {
+		*reply = []byte("VOID: needs a 32-byte transaction hash")
+		return
+	}
+	if database.MainDB == nil {
+		*reply = []byte("VOID: the node has no block database open")
+		return
+	}
+	record, found, err := database.MainDB.GetOptional(append(common.VoidedTxDBPrefix[:], line...))
+	switch {
+	case err != nil:
+		*reply = []byte(fmt.Sprintf("VOID: cannot read the void record: %v", err))
+	case !found:
+		*reply = []byte("CX")
+	case len(record) != 9:
+		*reply = []byte(fmt.Sprintf("VOID: the void record has %d bytes", len(record)))
+	default:
+		*reply = append([]byte("CX"), record...)
+	}
+}
+
+// handleCRED answers the node-local escrow record of a held transfer
+// (payload: its 32-byte hash; account.EscrowCredit, R3-WEB-02) as of the last
+// persist point: "CR" and 32 bytes - the height of the block that credited
+// its recipient, that block's time, the height of the block that included it
+// and that block's time, 8 bytes little-endian each - once it is credited;
+// "CR" alone when the node holds no record or only the inclusion; any other
+// reply is a non-answer: a text starting "CRED:", always longer than a record
+// reply, for a payload that is not 32 bytes or a failed read, or safeDispatch's
+// generic "internal error in CRED" after a panic. It reads the persisted backend under no
+// block or state mutex. An attester approves a delivery only from this reply
+// (saleBot attest); no reply is a refusal.
+func handleCRED(line []byte, reply *[]byte) {
+	if len(line) != common.HashLength {
+		*reply = []byte("CRED: needs a 32-byte transaction hash")
+		return
+	}
+	c, found, err := blocks.PersistedEscrowCredit([32]byte(line))
+	switch {
+	case err != nil:
+		*reply = []byte(fmt.Sprintf("CRED: cannot read the escrow record: %v", err))
+	case !found || !c.IsSettled():
+		*reply = []byte("CR")
+	default:
+		r := append([]byte("CR"), common.GetByteInt64(c.Settled)...)
+		r = append(r, common.GetByteInt64(c.SettledTime)...)
+		r = append(r, common.GetByteInt64(c.Included)...)
+		*reply = append(r, common.GetByteInt64(c.IncludedTime)...)
+	}
+}
+
 func handleHELO(line []byte, reply *[]byte) {
 	if common.IsPaused() {
 		*reply = []byte("Hi1")
@@ -779,6 +857,17 @@ func handleGTBL(byt []byte, reply *[]byte) {
 		addr.Init(byt[:common.AddressLength])
 		coin := common.Address{}
 		coin.Init(byt[common.AddressLength : 2*common.AddressLength])
+		// WEB-05: balanceOf runs only on a registered token, read from the
+		// last persist point without a mutex (as LTKN), before the view takes
+		// a slot. Every refusal is longer than 32 bytes: the wallets show
+		// "token balance unavailable".
+		if _, ok, err := blocks.PersistedToken(coin); err != nil {
+			*reply = []byte("GTBL: the node could not read its token registry - try again")
+			return
+		} else if !ok {
+			*reply = []byte("GTBL: " + coin.GetHex() + " is not a registered token")
+			return
+		}
 		inputs := append(append([]byte{}, common.SelectorBalanceOf...), common.LeftPadBytes(addr.GetBytes(), 32)...)
 
 		output, err := blocks.RPCViewAt(coin, inputs, nil)
@@ -914,13 +1003,16 @@ func handleVIEW(line []byte, reply *[]byte) {
 //	confirmed_db+multisig   on chain, awaiting signatures
 //
 // Transactions that never reached a block keep their previous single values.
-// voidedState reports why a transaction's value never moved, or "" if it did.
-func voidedState(hash []byte) string {
-	record, err := database.MainDB.Get(append(common.VoidedTxDBPrefix[:], hash...))
-	if err != nil {
-		return ""
+// voidedState reports why a transaction's value never moved, or "" if it
+// did. A failed read of its void record (CX) is an error, as in VOID, never
+// "no void", which made DETS answer a voided transfer confirmed_db
+// (R2-SALE-01).
+func voidedState(hash []byte) (string, error) {
+	record, found, err := database.MainDB.GetOptional(append(common.VoidedTxDBPrefix[:], hash...))
+	if err != nil || !found {
+		return "", err
 	}
-	return common.VoidedReason(record)
+	return common.VoidedReason(record), nil
 }
 
 // genesisTransaction: block 0 lists h. Genesis stores its transactions'
@@ -998,10 +1090,15 @@ func handleDETS(line []byte, reply *[]byte) {
 		if err == nil && !inConfirmed && ttErr == nil {
 			inConfirmed, err = genesisTransaction(line)
 		}
+		voided := ""
+		if err == nil {
+			voided, err = voidedState(line)
+		}
 		if err != nil {
 			// Never a "TX" reply: a bare one reads as "unknown", which
-			// would make the website and the saleBot pay again.
-			logger.GetLogger().Println("DETS: cannot read the transaction index:", err)
+			// would make the website and the saleBot pay again, and one
+			// without the void record could read confirmed_db.
+			logger.GetLogger().Println("DETS: cannot read the transaction index or void record:", err)
 			*reply = []byte("the node could not read its transaction index - try again")
 			return
 		}
@@ -1022,7 +1119,7 @@ func handleDETS(line []byte, reply *[]byte) {
 			transactionsPool.PoolsTx.HasTransaction(line),
 			transactionsPool.PoolTxEscrow.HasTransaction(line),
 			transactionsPool.PoolTxMultiSign.HasTransaction(line),
-			voidedState(line),
+			voided,
 		)
 
 		if location == "" {
@@ -1630,6 +1727,16 @@ func handlePUBA(line []byte, reply *[]byte) {
 // 32-byte key (common.RecoveryBindKey), from which height, and when its reveal
 // becomes possible - so a wallet can tell the owner where the recovery stands.
 // The key is a hash; it reveals nothing about the secret.
+//
+// KEYS-12: it also reports the identity's recovery state at the next block -
+// the bind's identity, or the 20 bytes after the key when no bind is stored -
+// so a wallet decides whether a bind can still count: the commitment in force
+// (commit), the block a pending one replaces it (pendingAt), and the bind epoch
+// (epochCommit, epochStart, windowEnd = start+W, nextEpochAt = start+W+expiry,
+// the first block a bind can start a new epoch of that commitment). inWindow:
+// the bind lies in [epochStart, windowEnd). The node cannot tell which
+// commitment a bind is for (the record holds no tag): the wallet compares
+// epochCommit with RecoveryCommitmentOfTag of its bind's tag.
 func handleRBND(line []byte, reply *[]byte) {
 	if len(line) < 32 {
 		*reply = []byte("{\"error\":\"invalid bind key length\"}")
@@ -1638,15 +1745,48 @@ func handleRBND(line []byte, reply *[]byte) {
 	var key [32]byte
 	copy(key[:], line[:32])
 	resp := struct {
-		Exists    bool  `json:"exists"`
-		Height    int64 `json:"height,omitempty"`
-		ReadyAt   int64 `json:"readyAt,omitempty"`
-		ExpiresAt int64 `json:"expiresAt,omitempty"`
+		Exists      bool   `json:"exists"`
+		Height      int64  `json:"height,omitempty"`
+		ReadyAt     int64  `json:"readyAt,omitempty"`
+		ExpiresAt   int64  `json:"expiresAt,omitempty"`
+		Identity    string `json:"identity,omitempty"`
+		Commit      string `json:"commit,omitempty"`
+		PendingAt   int64  `json:"pendingAt,omitempty"`
+		EpochCommit string `json:"epochCommit,omitempty"`
+		EpochStart  int64  `json:"epochStart,omitempty"`
+		WindowEnd   int64  `json:"windowEnd,omitempty"`
+		NextEpochAt int64  `json:"nextEpochAt,omitempty"`
+		InWindow    bool   `json:"inWindow,omitempty"`
 	}{}
+	var identity [common.AddressLength]byte
+	known := false
 	if b, ok := account.GetRecoveryBind(key); ok {
 		resp.Exists, resp.Height = true, b.Height
 		resp.ReadyAt = b.Height + common.RecoveryBindDelayBlocks
 		resp.ExpiresAt = b.Height + common.RecoveryBindExpiryBlocks
+		identity, known = b.Identity, true
+	} else if len(line) >= 32+common.AddressLength {
+		copy(identity[:], line[32:32+common.AddressLength])
+		known = true
+	}
+	if known {
+		next := common.GetHeight() + 1
+		acc := account.GetAccount(identity, next)
+		var zero [common.AddressLength]byte
+		resp.Identity = hex.EncodeToString(identity[:])
+		if c := acc.EffectiveRecoveryCommit(next); c != zero {
+			resp.Commit = hex.EncodeToString(c[:])
+		}
+		if acc.RecoveryPendingCommit != zero && acc.EffectiveRecoveryCommit(next) != acc.RecoveryPendingCommit {
+			resp.PendingAt = acc.RecoveryPendingHeight + common.RecoveryCommitMaturityBlocks
+		}
+		if acc.RecoveryEpochCommit != zero {
+			resp.EpochCommit = hex.EncodeToString(acc.RecoveryEpochCommit[:])
+			resp.EpochStart = acc.RecoveryEpochHeight
+			resp.WindowEnd = acc.RecoveryEpochHeight + common.RecoveryBindWindowBlocks
+			resp.NextEpochAt = resp.WindowEnd + common.RecoveryBindExpiryBlocks
+			resp.InWindow = resp.Exists && resp.EpochStart <= resp.Height && resp.Height < resp.WindowEnd
+		}
 	}
 	out, _ := json.Marshal(resp)
 	*reply = out

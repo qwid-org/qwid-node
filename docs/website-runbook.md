@@ -35,14 +35,52 @@ Under `~/.qwid/website/`:
 
 | File | What it is |
 |---|---|
-| `users.json` | the account registry (login name, password hash, wallet directory, address, email state) |
+| `users.json` | the account registry (login name, password hash, wallet directory, address, email state, the welcome claim and the account opening it sent) |
+| `users.json.journal` | the registry changes not yet written into `users.json`: each change is appended here and synced before the site acts on it; `users.json` is rewritten whole, and this file removed, at start, at a clean stop and whenever the journal grows to the size of `users.json` (at least 1 MiB). Absent after a clean stop. It belongs to the `users.json` beside it |
+| `users.json.journal.lock` | empty; the website's lock on this directory (below). It stays after a stop and is harmless; a backup need not hold it |
 | `users/<address>#g<unix>/wallet0.json` | one user's wallet file, encrypted with the user's password |
 | `email_verifications.json` | pending confirmation and release links (SHA-256 of each token) |
-| `faucet.json` | the lifetime welcome budget spent so far |
+| `faucet.json` | the lifetime welcome budget spent so far; at start it is set from the welcome claims in `users.json` (a `WARNING:` names any difference), so restore the two together |
 | `device_key` | the trusted-device key (below) |
 
-Back up the whole directory. The wallet files are encrypted with their users' passwords; the server
-cannot open them and holds no recovery phrase for them.
+Back up the whole directory, with the website stopped: a copy taken while it runs can pair `users.json`
+with a journal that does not belong to it, and a start on such a pair is refused (below). After a clean
+stop the directory holds no `users.json.journal`. To restore, stop the website, put the backup in place
+and delete a `users.json.journal` the backup does not hold - the only time that file may be deleted; a
+journal left beside a restored `users.json` either replays changes into it or refuses the start. The
+wallet files are encrypted with their users' passwords; the server cannot open them and holds no
+recovery phrase for them.
+
+Run one website per directory: two processes appending to one journal would damage it, so the website
+locks the directory (`users.json.journal.lock`, released with the process), and a second website started
+on it stops at once with `Failed to initialize user registry: another process holds .../users.json - run
+one website per directory`.
+
+Editing `users.json` by hand (`kyc_approved`, `sale_voucher_usd`): stop the website and check that
+`users.json.journal` is absent. If it is there (a kill, a crash, or a stop that logged `WARNING:
+users.json: folding its journal failed`), start the website and stop it once first, then edit. A start
+after an edit while the journal held changes is refused with `users.json changed while its journal holds
+N changes not in it - restore the pair, start and stop once, then edit`: put back the `users.json` the
+journal belongs to (undo the edit byte for byte, or restore the backup pair), start and stop once, then
+make the edit again. A damaged record in the middle of the journal refuses the start too (`journal
+.../users.json.journal: the record at offset N is damaged - restore users.json and its journal together
+from a backup`); a record a stop cut short at its end is dropped with a `WARNING:` naming its size.
+
+Registry changes are appended to `users.json.journal` and synced; `users.json` itself (when the journal
+is folded into it) and the other files are written to a temporary file, synced and renamed into place.
+When the directory cannot be synced after creating the journal or after a rename (a failing disk, a
+filesystem that refuses a directory sync), the log shows `WARNING: written, but not yet durable: <file>:
+<error> - kept; a power cut before the next save may lose it`. The new content is in place and the site
+goes on, except for the three acts it records before doing them, which it withholds:
+
+- a KYC voucher is not signed ("Voucher signing is unavailable"), and its amount stays charged to the
+  user's budget;
+- a welcome payment is not sent ("The welcome payment could not be recorded"); the claim stays and is
+  released, with its budget, about a day later, once the payment can no longer land;
+- an account opening is not sent; the account cannot send for about a day, and its pages say the
+  registration was sent.
+
+Check the disk. On a filesystem whose directory sync always fails these three never happen.
 
 ## Trusted-device cookies (`device_key`)
 
@@ -72,6 +110,13 @@ Website accounts are created without a 24-word recovery phrase (the phrase would
 network). The wallet file and its password are the backup. Each website wallet file also holds an
 encrypted file recovery root, from which the account's recovery commitment was derived when the account
 opened on chain; it opens only with the user's password.
+
+Wallet files are of version 2 (README, "Wallet file version 2"): a user's file moves at the user's
+first login with this version, and a copy of it as it was stays next to it as
+`wallet0.json.pre-v2-<time>`. The user is told once if the move left something out (it is then only
+in that copy). An older website cannot open a version 2 file: every login of a moved account answers
+"Your wallet could not be opened" and the server log says "Account1 init failed: wrong password".
+Rolling back the website means restoring each moved user's `pre-v2` copy; keys made since are not in it.
 
 The website itself has no recovery flow: when a user's keys must be replaced (a signature scheme of the
 chain is broken) or the user wants the account outside the website, the user does it with the web UI

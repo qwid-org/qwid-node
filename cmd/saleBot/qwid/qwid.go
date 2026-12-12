@@ -69,6 +69,46 @@ func SettledNotBefore(loc Location, stamped, height int64) Location {
 	return loc
 }
 
+// VoidFinal reports whether the block at voidBlock that voided a delivery
+// (VoidHeight) is out of reach of a rewind at height: one fork rewind or one
+// start-up rewind to a consistent tip removes at most
+// common.MaxForkRewindDepth blocks below the tip (R2-SALE-02). It is no bound
+// on chained fork rewinds or on start-up's fallback below that depth, and it
+// trusts this one node's chain (docs/sale-runbook.md). Written as a
+// difference: a void block near MaxInt64 cannot wrap it (follow-up N2).
+func VoidFinal(voidBlock, height int64) bool {
+	return height-voidBlock > common.MaxForkRewindDepth
+}
+
+// VoidBlockRefusal refuses a void block above the node's height + 1, read
+// before it (a block being applied can show its void record before it is
+// stored): a sane node never reports one, so it is no answer (R2-SALE-02
+// follow-up N2).
+func VoidBlockRefusal(voidBlock, height int64) error {
+	if voidBlock-1 > height {
+		return fmt.Errorf("VOID names block %d, above the node's tip %d", voidBlock, height)
+	}
+	return nil
+}
+
+// ParseVOID reads the node's VOID reply (rpc/server handleVOID): "CX" alone
+// when no void record is stored, "CX" and the 9-byte record (the voiding
+// block's height, 8 bytes little-endian, then the reason) when one is.
+// Anything else - an older node's "Invalid signature with length 0" (from
+// loopback; "Private operations only allowed from localhost" from another
+// host), a "VOID:" text, a timeout - is an error, never "not voided".
+func ParseVOID(reply []byte) (height int64, voided bool, err error) {
+	switch {
+	case string(reply) == "CX":
+		return 0, false, nil
+	case len(reply) == 11 && string(reply[:2]) == "CX":
+		if h := common.GetInt64FromByte(reply[2:10]); h > 0 {
+			return h, true, nil
+		}
+	}
+	return 0, false, fmt.Errorf("unexpected VOID reply %.60q (a node older than this bot does not answer VOID)", reply)
+}
+
 // ParseDETSLocation reads the node's DETS reply for a 32-byte hash:
 // "TX" + 1 byte length + location + transaction bytes, or a bare "TX" when the
 // node has no such transaction (rpc/server/server.go handleDETS, txLocation).
@@ -164,17 +204,33 @@ var registeredKeys = func(a common.Address) (wallet.RegisteredKeys, error) {
 	return wallet.ParsePUBA(reply)
 }
 
+// DeliveryFeeAt is the fee of a delivery signed at gasPrice from the hot
+// account (escrow delay EscrowDelayBlocks): the price times the gas, raised to
+// cover the hold as BuildDelivery raises it. The bot's -delivery-fee reserve
+// must cover it.
+func DeliveryFeeAt(gasPrice int64) (int64, error) {
+	tx := transactionsDefinition.Transaction{GasPrice: gasPrice}
+	tx.GasUsage = tx.GasUsageEstimate()
+	if err := transactionsDefinition.ApplyHoldFee(&tx, common.HoldFee(EscrowDelayBlocks)); err != nil {
+		return 0, err
+	}
+	return tx.CalcFee()
+}
+
 // BuildDelivery builds and signs the plain transfer of amount base units from
 // w's main address to `to`: no OptData (OptData to a non-delegated recipient
 // runs the EVM), no key, no lock; signed with the live scheme; the escrow hold
 // fee included. senderAccount is the sale account's bare account encoding (the
 // DETS "AC" reply without its prefix); it must be that account, so the hold fee
 // can never be skipped silently. The returned hash identifies txBytes.
+// gasPrice (the bot's -gas-price, keyactions.GasPrice) is the least price it
+// signs at; the hold fee may raise it (ApplyHoldFee: about 41 for the hot
+// account's 720-block hold).
 //
 // The dedicated campaign account uses the purchase ID as its signed nonce.
 // Signing can yield distinct transactions: the caller must store the
 // result before broadcasting and never call this twice for one purchase.
-func BuildDelivery(w *wallet.Wallet, id uint64, to common.Address, amount int64, height int64, senderAccount []byte) (hash [32]byte, txBytes []byte, err error) {
+func BuildDelivery(w *wallet.Wallet, id uint64, to common.Address, amount int64, height int64, senderAccount []byte, gasPrice int64) (hash [32]byte, txBytes []byte, err error) {
 	if id == 0 || id > 1<<63-1 {
 		return hash, nil, errors.New("purchase id does not fit a QWID nonce")
 	}
@@ -183,6 +239,9 @@ func BuildDelivery(w *wallet.Wallet, id uint64, to common.Address, amount int64,
 	}
 	if amount <= 0 {
 		return hash, nil, fmt.Errorf("amount must be positive, got %d", amount)
+	}
+	if gasPrice < 1 || gasPrice > common.MaxGasPrice {
+		return hash, nil, fmt.Errorf("gas price %d outside 1..%d", gasPrice, common.MaxGasPrice)
 	}
 	sender := w.MainAddress
 	if r := RecipientRefusal(to, sender, false); r != "" {
@@ -214,7 +273,7 @@ func BuildDelivery(w *wallet.Wallet, id uint64, to common.Address, amount int64,
 			Nonce:       int64(id),
 		},
 		Height:   height,
-		GasPrice: 1,
+		GasPrice: gasPrice,
 	}
 	tx.GasUsage = tx.GasUsageEstimate()
 	if err := transactionsDefinition.ApplyHoldFee(&tx, transactionsDefinition.RequiredHoldFee(tx, acc)); err != nil {
@@ -294,6 +353,9 @@ type PendingTx struct {
 	Recipient common.Address
 	Amount    int64 // base units
 	Pool      string
+	// MaturesAt: for an escrow entry, the height its escrow settles at
+	// (inclusion + the sender's delay); 0 otherwise.
+	MaturesAt int64
 }
 
 // Client is what the sale engine needs from a QWID node.
@@ -315,6 +377,14 @@ type Client interface {
 	// at most 50.
 	SentHistory(a common.Address) (count int64, recent [][32]byte, err error)
 	Location(hash [32]byte) (Location, error)
+	// VoidHeight returns the height of the block that voided hash, as the
+	// node holds it now (RPC VOID), and false when it holds no void record.
+	// An error - an older node, a read fault - is no answer.
+	VoidHeight(hash [32]byte) (height int64, voided bool, err error)
+	// Credit reads the node's settled escrow credit for hash (RPC CRED) and
+	// false when it holds none. An error - an older node, a read fault - is
+	// no answer.
+	Credit(hash [32]byte) (Credit, bool, error)
 	Broadcast(txBytes []byte) error
 	PendingFrom(common.Address) ([]PendingTx, error)
 	// IsToken says whether a is a registered DEX token (RPC LTKN ‖ a). An
@@ -462,6 +532,14 @@ func (c *RPCClient) Location(hash [32]byte) (Location, error) {
 	return ParseDETSLocation(reply)
 }
 
+func (c *RPCClient) VoidHeight(hash [32]byte) (int64, bool, error) {
+	reply, err := c.request(append([]byte("VOID"), hash[:]...))
+	if err != nil {
+		return 0, false, fmt.Errorf("VOID: %w", err)
+	}
+	return ParseVOID(reply)
+}
+
 // Broadcast submits signed transaction bytes (from BuildDelivery) unchanged.
 func (c *RPCClient) Broadcast(txBytes []byte) error {
 	var tx transactionsDefinition.Transaction
@@ -557,6 +635,7 @@ func (c *RPCClient) PendingFrom(a common.Address) ([]PendingTx, error) {
 		Recipient string      `json:"recipient"`
 		Amount    json.Number `json:"amount"`
 		Pool      string      `json:"pool"`
+		MaturesAt int64       `json:"maturesAt"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(reply))
 	dec.UseNumber()
@@ -588,7 +667,7 @@ func (c *RPCClient) PendingFrom(a common.Address) ([]PendingTx, error) {
 		if p.Amount, err = qwdToBaseUnits(r.Amount); err != nil {
 			return nil, fmt.Errorf("PEND: amount %q: %w", r.Amount, err)
 		}
-		p.Pool = r.Pool
+		p.Pool, p.MaturesAt = r.Pool, r.MaturesAt
 		if p.Sender.ByteValue != a.ByteValue {
 			continue
 		}

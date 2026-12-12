@@ -453,9 +453,18 @@ func validateGenesisStakePositions(g Genesis) error {
 // lock breaks the schedule rule (stage 2C: every lock releases in full
 // within common.MaxLockBlocks), naming the entry and the minimum release
 // rate. 0/0 - no lock - is valid. A lock never names the DEX pool account
-// as its staker (Task 11 fix round 1).
+// as its staker (Task 11 fix round 1). A staking position - staker and
+// delegated id, over staked_balances and transactions alike - holds at most
+// common.MaxActiveLocks genesis locks (R4-STATE-01): every genesis lock is
+// the staker's own and unreleased at height 0, so the block that would add
+// one more is refused at creation (account.LockCounts.CanAdd).
 func validateGenesisLocks(g Genesis) error {
-	check := func(entry, acc string, locked, release int64) error {
+	type position struct {
+		addr [common.AddressLength]byte
+		id   int16
+	}
+	locks := map[position]account.LockCounts{}
+	check := func(entry, acc string, id int16, locked, release int64) error {
 		if locked != 0 && isDexAccountHex(acc) {
 			return fmt.Errorf("%s (account %s): a genesis lock cannot name the DEX account as its staker", entry, acc)
 		}
@@ -464,15 +473,31 @@ func validateGenesisLocks(g Genesis) error {
 				"(minimum release rate %d per block, ~5 years at most): %w", entry, acc, locked, release,
 				account.MinLockRelease(locked), err)
 		}
+		if locked == 0 {
+			return nil
+		}
+		addr, err := hex.DecodeString(acc)
+		if err != nil {
+			return fmt.Errorf("%s: invalid account: %w", entry, err)
+		}
+		key := position{id: id}
+		copy(key.addr[:], addr) // as SetGenesisStake and genesisRecipient read it
+		c := locks[key]
+		if !c.CanAdd(false) {
+			return fmt.Errorf("%s (account %s): more than %d genesis locks in delegated account %d",
+				entry, acc, common.MaxActiveLocks, id)
+		}
+		c.Total++
+		locks[key] = c
 		return nil
 	}
 	for i, s := range g.StakedBalances {
-		if err := check(fmt.Sprintf("staked_balances[%d]", i), s.Account, s.LockedAmount, s.ReleasedPerBlock); err != nil {
+		if err := check(fmt.Sprintf("staked_balances[%d]", i), s.Account, s.DelegatedAccount, s.LockedAmount, s.ReleasedPerBlock); err != nil {
 			return err
 		}
 	}
 	for i, tx := range g.Transactions {
-		if err := check(fmt.Sprintf("transactions[%d]", i), tx.Account, tx.LockedAmount, tx.ReleasedPerBlock); err != nil {
+		if err := check(fmt.Sprintf("transactions[%d]", i), tx.Account, tx.DelegatedAccount, tx.LockedAmount, tx.ReleasedPerBlock); err != nil {
 			return err
 		}
 	}
@@ -933,7 +958,13 @@ func SignConfig(g *Genesis, w *wallet.Wallet) ([32]byte, error) {
 // signing tool) or a test. The header is checked only when signed; the
 // consensus parameters (applyGenesisParams) must be set, and for the header
 // the ChainTag too.
-func verifyAsNode(g Genesis, op genesisIdentity) (err error) {
+func verifyAsNode(g Genesis, op genesisIdentity) error {
+	return withScratchState(func() error { return verifyOnScratchState(g, op) })
+}
+
+// withScratchState runs fn on a temporary database, key registry and native
+// state of its own, empty at the start, and puts the process's back after.
+func withScratchState(fn func() error) error {
 	dir, err := os.MkdirTemp("", "qwid-genesis-check-*")
 	if err != nil {
 		return err
@@ -955,6 +986,10 @@ func verifyAsNode(g Genesis, op genesisIdentity) (err error) {
 	}
 	defer account.BindTemporaryStore(store.Native())()
 	pubkeys.InitPermanentTrie()
+	return fn()
+}
+
+func verifyOnScratchState(g Genesis, op genesisIdentity) (err error) {
 	if err := registerGenesisIdentity(op); err != nil {
 		return err
 	}
@@ -1008,6 +1043,97 @@ func verifyAsNode(g Genesis, op genesisIdentity) (err error) {
 		return fmt.Errorf("the genesis header signature does not verify as the node verifies it")
 	}
 	return nil
+}
+
+// ProducerRefusal reports why no delegated account of config g could
+// produce block 1, or nil when one can (R4-CONSENSUS-05): a chain started
+// from such a config never makes its second block. It builds, on a scratch
+// state, the staking state genesis leaves - the staking allocation, the
+// genesis operators, the genesis transactions (their locks stake at height
+// 0) and the operator step, through the functions genesis creation calls -
+// and judges every delegated account with the producer rules of block
+// application at height 1 (blocks.ProducerEligibleIn: an operator, the node
+// minimum staked and matured - genesis stake matures at once - and a place
+// in the top 128). It applies g's consensus parameters. The caller holds
+// common.BlockMutex, as genesis creation does. A signing preflight only:
+// the node does not refuse such a config.
+func ProducerRefusal(g Genesis) error {
+	if err := applyGenesisParams(g); err != nil {
+		return err
+	}
+	op, stakers, err := deriveGenesisIdentities(g)
+	if err != nil {
+		return err
+	}
+	return withScratchState(func() error {
+		if err := registerGenesisIdentity(op); err != nil {
+			return err
+		}
+		free := common.InitSupply
+		for i, st := range g.StakedBalances {
+			free -= st.Amount
+			if id, ok := stakers[i]; ok {
+				if err := registerGenesisIdentity(id); err != nil {
+					return err
+				}
+			}
+			ab, err := hex.DecodeString(st.Account)
+			if err != nil {
+				return fmt.Errorf("staked_balances[%d]: %w", i, err)
+			}
+			var addr [common.AddressLength]byte
+			copy(addr[:], ab)
+			if err := account.SetGenesisStake(addr, int(st.DelegatedAccount), st.Amount, st.LockedAmount, st.ReleasedPerBlock, g.Timestamp, st.OperationalAccount); err != nil {
+				return fmt.Errorf("staked_balances[%d]: %w", i, err)
+			}
+		}
+		account.SetBalance(op.address.ByteValue, free)
+		initGenesisOperators()
+		for i, genTx := range g.Transactions {
+			recipient, err := genesisRecipient(genTx)
+			if err != nil {
+				return fmt.Errorf("transactions[%d]: %w", i, err)
+			}
+			tx, err := buildGenesisTransaction(op.address, recipient, genTx, int64(i), g.Timestamp)
+			if err != nil {
+				return fmt.Errorf("transactions[%d]: %w", i, err)
+			}
+			if err := blocks.ProcessTransaction(tx, 0, g.Timestamp); err != nil {
+				return fmt.Errorf("transactions[%d]: %w", i, err)
+			}
+		}
+		blocks.ApplyGenesisOperatorChanges()
+		return firstBlockProducerRefusal(account.LiveView(1))
+	})
+}
+
+// firstBlockProducerRefusal is nil when a delegated account of view, the
+// staking view for block 1, may produce that block, else a refusal naming
+// what each staked account lacks.
+func firstBlockProducerRefusal(view *account.DelegatedView) error {
+	var why []string
+	for n := 1; n < 256; n++ {
+		if view.Total(n) <= 0 {
+			continue
+		}
+		op := view.Operator(n)
+		if op.ByteValue == ([common.AddressLength]byte{}) {
+			why = append(why, fmt.Sprintf("delegated account %d: %d staked, no operational staker (no operator)", n, view.Total(n)))
+			continue
+		}
+		header := blocks.BaseHeader{Height: 1, DelegatedAccount: common.GetDelegatedAccountAddress(int16(n)), OperatorAccount: op}
+		err := blocks.ProducerEligibleIn(view, blocks.Block{BaseBlock: blocks.BaseBlock{BaseHeader: header}})
+		if err == nil {
+			return nil
+		}
+		why = append(why, fmt.Sprintf("delegated account %d: %d staked, %d matured: %v", n, view.Total(n), view.Matured(n), err))
+	}
+	if len(why) == 0 {
+		why = append(why, "nothing is staked")
+	}
+	return fmt.Errorf("no delegated account could produce block 1 under this config, so the chain would never grow "+
+		"(a producer's delegated account needs an operational staker and min_staking_for_node = %d staked, "+
+		"among the top %d): %s", common.MinStakingForNode, account.MaxActiveStakingNodes, strings.Join(why, "; "))
 }
 
 // genesisMerkleRoot is the root BuildMerkleTree gives the genesis

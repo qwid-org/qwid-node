@@ -513,6 +513,7 @@ func TestPolicyVoidRewindsAndReapplies(t *testing.T) {
 
 	const brk = int64(100_000)
 	_, young, _ := policyAccounts(t, brk)
+	indexTestBlock(t, brk-1)
 	if err := PersistState(brk - 1); err != nil {
 		t.Fatal(err)
 	}

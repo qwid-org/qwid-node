@@ -174,3 +174,31 @@ func TestAdminAckHotTxRefusesUnparked(t *testing.T) {
 		t.Fatalf("ack after park-restored: %v", err)
 	}
 }
+
+// R3-WEB-02: ack-breaker acknowledges every trip, and says so when none.
+func TestAdminAckBreaker(t *testing.T) {
+	p := adminStore(t)
+	var out bytes.Buffer
+	if err := runAdmin([]string{"ack-breaker", "-store", p}, &out); err != nil || !strings.Contains(out.String(), "not tripped") {
+		t.Fatalf("closed breaker: %v %q", err, out.String())
+	}
+	st, err := store.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uint64{4, 2} {
+		if _, err := st.TripBreaker(id, store.CauseUnconfirmed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out.Reset()
+	if err := runAdmin([]string{"ack-breaker", "-store", p}, &out); err != nil || !strings.Contains(out.String(), "purchase(s) [2 4] (2: unconfirmed at day 22; 4: unconfirmed at day 22)") {
+		t.Fatalf("ack-breaker: %v %q", err, out.String())
+	}
+	if st, err = store.Open(p); err != nil || len(st.BreakerTripped()) != 0 {
+		t.Fatalf("still tripped after ack-breaker: %v %v", st.BreakerTripped(), err)
+	}
+	if !isAdminCommand([]string{"ack-breaker"}) {
+		t.Error("ack-breaker is not an admin command")
+	}
+}

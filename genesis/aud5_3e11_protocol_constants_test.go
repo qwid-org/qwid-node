@@ -79,8 +79,8 @@ func TestProtocolConstantsValues(t *testing.T) {
 		return hex.EncodeToString(b)
 	}
 	want := map[string]string{
-		"ProtocolVersion":                "3F-2",
-		"EVMRules":                       "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails",
+		"ProtocolVersion":                "3F-4",
+		"EVMRules":                       "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails+bn256-geth-1.17.11",
 		"MaxBlockTimeInterval":           "2000",
 		"MaxBlockForwardInTime":          "15",
 		"MinNumberOfBlocksInStake":       "36",
@@ -118,8 +118,8 @@ func TestProtocolConstantsValues(t *testing.T) {
 		"HeldTxFeePerWeek":               "100000000",
 		"MaxTransactionAgeBlocks":        "8640",
 		"RandaoCommitExpiry":             "8640",
-		"MaxActiveLocks":                 "64",
-		"MaxForeignLocks":                "63",
+		"MaxActiveLocks":                 "8",
+		"MaxForeignLocks":                "7",
 		"LockExpiryCleanupPerBlock":      "64",
 		"MaxLockBlocks":                  "15768000",
 		"OperatorChangeDelayBlocks":      "8640",
@@ -130,6 +130,7 @@ func TestProtocolConstantsValues(t *testing.T) {
 		"SecondFactorKeyAgeBlocks":       "60480",
 		"RecoveryBindDelayBlocks":        "360",
 		"RecoveryBindExpiryBlocks":       "120960",
+		"RecoveryBindWindowBlocks":       "231",
 		"SchemeChangeSpacingBlocks":      "60480",
 		"MaxPrimaryPubKeyHandshakeBytes": "15131",
 		"MaxPrimarySchemeHandshakeBytes": "15251",
@@ -201,6 +202,10 @@ func TestGenesisDigestChangesWithAConstant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The seam replaces the base (legacy) list; the v2 list is that list plus
+	// its own lines (TestKeys12ConstantsInBothRuleSets), so judge the
+	// fixture's legacy form.
+	g.ConsensusRules = ""
 	before, err := GenesisConfigDigest(g)
 	if err != nil {
 		t.Fatal(err)

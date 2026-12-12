@@ -85,7 +85,7 @@ func ShowSendPage() *widgets.QTabWidget {
 		v := "Transaction sent"
 		info = &v
 		defer func(nfo *string) {
-			widgets.QMessageBox_Information(nil, "Info", *nfo, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			infoBox("Info", *nfo)
 		}(info)
 
 		if !MainWallet.Check() {
@@ -226,6 +226,11 @@ func ShowSendPage() *widgets.QTabWidget {
 				return
 			}
 			hashms.Set(har)
+			if err := keyactions.ApprovalRefusal(ar, lam); err != nil {
+				v = fmt.Sprint("Multisig: ", err)
+				info = &v
+				return
+			}
 		}
 		optData := SmartContractData.ToPlainText()
 
@@ -349,7 +354,7 @@ func ShowSendPage() *widgets.QTabWidget {
 		v := "Transaction sent"
 		info = &v
 		defer func(nfo *string) {
-			widgets.QMessageBox_Information(nil, "Info", *nfo, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			infoBox("Info", *nfo)
 		}(info)
 
 		if !MainWallet.Check() {
@@ -383,7 +388,7 @@ func ShowSendPage() *widgets.QTabWidget {
 func sendKeyActionGUI(build func(*wallet.Wallet, func([]byte) []byte, bool, bool) (keyactions.Action, transactionsDefinition.Transaction, error)) {
 	v := "Not sent"
 	defer func() {
-		widgets.QMessageBox_Information(nil, "Info", v, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+		infoBox("Info", v)
 	}()
 	if MainWallet == nil || (!MainWallet.Check() && !MainWallet.Check2()) {
 		v = "Load wallet first"

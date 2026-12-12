@@ -16,10 +16,16 @@ contract MockDeliveryBridge is IQwidDeliveryBridge {
     }
     mapping(bytes32 => bool) private receipts;
 
-    function record(address sale, uint256 id, bytes32 txHash, bytes20 recipient, uint64 amount, uint64 earliestDelivery)
-        external
-    {
-        receipts[keccak256(abi.encode(sale, id, txHash, recipient, amount, earliestDelivery))] = true;
+    function record(
+        address sale,
+        uint256 id,
+        bytes32 txHash,
+        bytes20 recipient,
+        uint64 amount,
+        uint64 earliestDelivery,
+        uint64 settleDeadline
+    ) external {
+        receipts[keccak256(abi.encode(sale, id, txHash, recipient, amount, earliestDelivery, settleDeadline))] = true;
     }
 
     function isSettled(
@@ -28,8 +34,9 @@ contract MockDeliveryBridge is IQwidDeliveryBridge {
         bytes32 txHash,
         bytes20 recipient,
         uint64 amount,
-        uint64 earliestDelivery
+        uint64 earliestDelivery,
+        uint64 settleDeadline
     ) external view returns (bool) {
-        return receipts[keccak256(abi.encode(sale, id, txHash, recipient, amount, earliestDelivery))];
+        return receipts[keccak256(abi.encode(sale, id, txHash, recipient, amount, earliestDelivery, settleDeadline))];
     }
 }

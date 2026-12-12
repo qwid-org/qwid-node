@@ -230,44 +230,36 @@ func GetWalletInfo(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, resp)
 }
 
-func LoadWallet(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" {
-		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
+type walletCredentials struct {
+	WalletNumber int    `json:"walletNumber"`
+	Password     string `json:"password"`
+}
 
-	var req struct {
-		WalletNumber int    `json:"walletNumber"`
-		Password     string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, "Invalid request body", http.StatusBadRequest)
-		return
-	}
-
+// The caller either publishes this wallet as a session or wipes it after use.
+func unlockLocalWallet(w http.ResponseWriter, r *http.Request, req walletCredentials) *wallet.Wallet {
 	if req.WalletNumber < 0 || req.WalletNumber > 255 {
 		jsonError(w, "Wallet number should be between 0 and 255", http.StatusBadRequest)
-		return
+		return nil
 	}
 
 	if refuseIfAnotherSession(w, r) {
-		return
+		return nil
 	}
 	// Throttle load attempts to defeat a localhost password brute-force
 	// (QWID-2026-28); past the cap attempts are delayed, not refused (S8-03).
 	if !loadWalletGate(r.Context(), time.Now()) {
 		jsonError(w, "Wallet-load attempt cancelled", http.StatusTooManyRequests)
-		return
+		return nil
 	}
 
 	sigName, sigName2, err := SetCurrentEncryptions()
 	if err != nil {
 		if r := oqs.KnownAnswerRefusal(); r != nil {
 			jsonError(w, r.Error(), http.StatusServiceUnavailable)
-			return
+			return nil
 		}
 		jsonError(w, "Error retrieving encryption", http.StatusInternalServerError)
-		return
+		return nil
 	}
 
 	loadedWallet, err := wallet.LoadJSON(uint8(req.WalletNumber), req.Password, sigName, sigName2)
@@ -279,14 +271,33 @@ func LoadWallet(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, fmt.Sprintf("Failed to load wallet: %v. Run `go run ./cmd/resetWallet complete %d` "+
 				"(it derives the missing key from the recovery phrase, or generates one after a typed confirmation), then load it again.",
 				err, req.WalletNumber), http.StatusConflict)
-			return
+			return nil
 		}
 		jsonError(w, fmt.Sprintf("Failed to load wallet: %v", err), http.StatusBadRequest)
-		return
+		return nil
 	}
 
 	loadWalletThrottleReset() // correct password: clear the brute-force counter
 	TestAndSetEncryption()
+	return loadedWallet
+}
+
+func LoadWallet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req walletCredentials
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonError(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	loadedWallet := unlockLocalWallet(w, r, req)
+	if loadedWallet == nil {
+		return
+	}
 	// Publish the wallet with its session and wipe the one it replaces, after
 	// any request using that one finishes (AUD-H4, WH-M9).
 	if !publishWallet(w, r, loadedWallet) { // WH-C3: authenticate this browser session
@@ -393,7 +404,7 @@ func CreateWallet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = wl.StoreJSON()
+	err = wl.StoreNewJSON()
 	if err != nil {
 		wl.Wipe()
 		jsonError(w, fmt.Sprintf("Failed to store wallet: %v", err), http.StatusInternalServerError)
@@ -609,9 +620,15 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.MultiSigTxHash != "" {
+		if err := keyactions.ApprovalRefusal(ar, lam); err != nil {
+			jsonError(w, "Multisig: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 	// Reject regular transfers to delegated accounts — use staking operations instead
 	if n, err := account.IntDelegatedAccountFromAddress(ar); err == nil && n > 0 {
-		isStakingOp := lam > 0 || len(req.SmartContractData) > 0 || req.MultiSigTxHash != ""
+		isStakingOp := lam > 0 || len(req.SmartContractData) > 0
 		if !isStakingOp {
 			jsonError(w, "Cannot send regular transfer to delegated account. Use staking operations instead.", http.StatusBadRequest)
 			return
@@ -1097,20 +1114,30 @@ func GetPendingTransactions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse the response - it contains transaction data
-	transactions := []map[string]interface{}{}
+	transactions := []pendingView{}
 
 	if len(reply) > 0 {
-		// Try to parse as JSON first
-		var txList []map[string]interface{}
-		if err := json.Unmarshal(reply, &txList); err == nil {
-			transactions = txList
-		} else {
+		if !json.Valid(reply) {
 			// Return raw data if not JSON
 			jsonResponse(w, map[string]interface{}{
 				"raw":   hex.EncodeToString(reply),
 				"count": 0,
 			})
 			return
+		}
+		var txList []pendingView
+		if err := json.Unmarshal(reply, &txList); err != nil {
+			jsonError(w, "The node sent an invalid pending list", http.StatusBadGateway)
+			return
+		}
+		for i := range txList {
+			if !txList[i].canonical() {
+				jsonError(w, "The node sent an invalid pending list", http.StatusBadGateway)
+				return
+			}
+		}
+		if txList != nil {
+			transactions = txList
 		}
 	}
 
@@ -1170,7 +1197,7 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 						// DETS already reports where the transaction lives; the
 						// history discarded it and listed everything alike, so a
 						// transfer still sitting in escrow looked settled.
-						"location": string(reply[3 : 3+locLen]),
+						"location": knownLocation(reply[3 : 3+locLen]),
 					})
 				}
 			}
@@ -1198,7 +1225,7 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 						"amount":   account.Int64toFloat64(tx.TxData.Amount),
 						"height":   tx.Height,
 						"time":     tx.TxParam.SendingTime,
-						"location": string(reply[3 : 3+locLen]),
+						"location": knownLocation(reply[3 : 3+locLen]),
 					})
 				}
 			}
@@ -1269,18 +1296,21 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Invalid response format", http.StatusInternalServerError)
 			return
 		}
-		location := string(reply[3 : 3+locLen])
+		location := knownLocation(reply[3 : 3+locLen])
 		tx := transactionsDefinition.Transaction{}
 		tx, _, err := tx.GetFromBytes(reply[3+locLen:])
 		if err != nil {
 			jsonError(w, "Failed to parse transaction", http.StatusInternalServerError)
 			return
 		}
-		jsonResponse(w, map[string]interface{}{
-			"type":     "transaction",
-			"data":     tx.GetString(),
-			"location": location,
-		})
+		result := map[string]string{"type": "transaction", "location": location}
+		if location == "confirmed_db" {
+			result["execution"], result["reason"] = tx.ExecutionResult()
+		}
+		if r.URL.Query().Get("summary") != "1" {
+			result["data"] = tx.GetString()
+		}
+		jsonResponse(w, result)
 	case "AC":
 		var acc account.Account
 		if err := acc.ReadReply(reply[2:]); err != nil {
@@ -1625,12 +1655,12 @@ func GetPubKeyInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var resp map[string]interface{}
+	var resp *pubKeyView
 	if _, err := wallet.ParsePUBA(reply); err != nil {
 		jsonError(w, "The node did not return registered key information. Try again.", http.StatusBadGateway)
 		return
 	}
-	if err := json.Unmarshal(reply, &resp); err != nil || resp == nil {
+	if err := json.Unmarshal(reply, &resp); err != nil || resp == nil || !resp.canonical() {
 		jsonError(w, "Failed to parse pubkey info", http.StatusBadGateway)
 		return
 	}
@@ -2248,8 +2278,9 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 
 	resp := map[string]interface{}{
 		"addLiquidityNote": keyactions.AddLiquidityNote, "firstDepositNote": keyactions.FirstDepositNote,
-		"pool":     poolInfo,
-		"holdings": holdings,
+		"spotPriceLine": keyactions.PoolSpotPriceLine(dexAcc, symbol),
+		"pool":          poolInfo,
+		"holdings":      holdings,
 	}
 	if decErr == nil {
 		resp["tokenDecimals"] = decimals
@@ -2257,6 +2288,40 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 		resp["tokenError"] = decErr.Error()
 	}
 	jsonResponse(w, resp)
+}
+
+// dexSigningKey chooses the slot from the node for both the fee quote and
+// the signed order. A spare commitment permits spending with the primary
+// even when the spare public key has never been published.
+func dexSigningKey(w http.ResponseWriter, wl *wallet.Wallet) (bool, bool) {
+	first, second, err := SetCurrentEncryptions()
+	if err != nil {
+		jsonError(w, "Cannot read the node's signing schemes: "+err.Error(), http.StatusServiceUnavailable)
+		return false, false
+	}
+	primary := !common.IsPaused()
+	scheme, key := first, wl.Account1.Address
+	if !primary {
+		if common.IsPaused2() {
+			jsonError(w, "Both signing schemes are paused.", http.StatusBadRequest)
+			return false, false
+		}
+		scheme, key = second, wl.Account2.Address
+	}
+	if wl.GetSigName(primary) != scheme {
+		jsonError(w, "The signing scheme has changed. Reload the wallet before placing a DEX order.", http.StatusConflict)
+		return false, false
+	}
+	keys, err := nodeKeys(wl)
+	if err != nil {
+		jsonError(w, "Cannot check this wallet's registered keys: "+err.Error(), http.StatusServiceUnavailable)
+		return false, false
+	}
+	if !keys.HasKey(key.ByteValue, primary) || !keys.HasSpareCover() {
+		jsonError(w, "DEX order requires a registered active signing key and a registered or committed spare. Open Send → Register Key to check this wallet.", http.StatusBadRequest)
+		return false, false
+	}
+	return primary, true
 }
 
 func ExecuteDex(w http.ResponseWriter, r *http.Request) {
@@ -2275,14 +2340,13 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		GasPrice             string             `json:"gasPrice"`
-		Quote                bool               `json:"quote"`
-		TokenAddress         string             `json:"tokenAddress"`
-		Operation            string             `json:"operation"`
-		Shares               json.Number        `json:"shares"`
-		TokenAmount          common.DecimalText `json:"tokenAmount"`
-		QwdAmount            common.DecimalText `json:"qwdAmount"`
-		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
+		GasPrice     string             `json:"gasPrice"`
+		Quote        bool               `json:"quote"`
+		TokenAddress string             `json:"tokenAddress"`
+		Operation    string             `json:"operation"`
+		Shares       json.Number        `json:"shares"`
+		TokenAmount  common.DecimalText `json:"tokenAmount"`
+		QwdAmount    common.DecimalText `json:"qwdAmount"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -2349,8 +2413,10 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sender := common.Address{}
-	sender.Init(append([]byte{0}, wl.MainAddress.GetBytes()...))
+	signPrimary, ok := dexSigningKey(w, wl)
+	if !ok {
+		return
+	}
 
 	ar := common.GetDelegatedAccountAddress(int16(512 + operation))
 	txd := transactionsDefinition.TxData{
@@ -2364,8 +2430,8 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	par := transactionsDefinition.TxParam{
-		ChainID:     int16(23),
-		Sender:      sender,
+		ChainID:     common.GetChainID(),
+		Sender:      wl.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),
 	}
@@ -2408,7 +2474,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, keyactions.Quote(tx))
 		return
 	}
-	if err := tx.SignTx(wl, req.UsePrimaryEncryption); err != nil {
+	if err := tx.SignTx(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -2428,7 +2494,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]string{
 		"success": "true",
 		"txHash":  tx.Hash.GetHex(),
-		"message": "DEX operation completed",
+		"message": "DEX order submitted",
 	})
 }
 
@@ -2448,12 +2514,11 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		GasPrice             string             `json:"gasPrice"`
-		Quote                bool               `json:"quote"`
-		TokenAddress         string             `json:"tokenAddress"`
-		Action               string             `json:"action"` // buy or sell
-		Amount               common.DecimalText `json:"amount"`
-		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
+		GasPrice     string             `json:"gasPrice"`
+		Quote        bool               `json:"quote"`
+		TokenAddress string             `json:"tokenAddress"`
+		Action       string             `json:"action"` // buy or sell
+		Amount       common.DecimalText `json:"amount"`
 		// Limit (QWD, optional, S7-07): most to pay for a buy, least to
 		// receive for a sell. The order is not executed beyond it.
 		Limit common.DecimalText `json:"limit"`
@@ -2503,8 +2568,10 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sender := common.Address{}
-	sender.Init(append([]byte{0}, wl.MainAddress.GetBytes()...))
+	signPrimary, ok := dexSigningKey(w, wl)
+	if !ok {
+		return
+	}
 
 	ar := common.GetDelegatedAccountAddress(int16(512 + operation))
 	txd := transactionsDefinition.TxData{
@@ -2518,8 +2585,8 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	par := transactionsDefinition.TxParam{
-		ChainID:     int16(23),
-		Sender:      sender,
+		ChainID:     common.GetChainID(),
+		Sender:      wl.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),
 	}
@@ -2556,7 +2623,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, keyactions.Quote(tx))
 		return
 	}
-	if err := tx.SignTx(wl, req.UsePrimaryEncryption); err != nil {
+	if err := tx.SignTx(wl, signPrimary); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to sign transaction: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -2576,7 +2643,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]string{
 		"success": "true",
 		"txHash":  tx.Hash.GetHex(),
-		"message": fmt.Sprintf("%s order completed", req.Action),
+		"message": fmt.Sprintf("%s order submitted", req.Action),
 	})
 }
 
@@ -2592,8 +2659,8 @@ func GetPeers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var resp map[string]interface{}
-	if err := json.Unmarshal(reply, &resp); err != nil {
+	var resp peersView
+	if err := json.Unmarshal(reply, &resp); err != nil || !resp.canonical() {
 		jsonError(w, "Failed to parse peer info", http.StatusInternalServerError)
 		return
 	}

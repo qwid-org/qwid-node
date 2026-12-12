@@ -41,6 +41,9 @@ const (
 	saleMaxUsdDigits = 32
 )
 
+// saleUnconfirmed refuses the sale routes to an account that is not established.
+const saleUnconfirmed = "Confirm your email address before buying QWD."
+
 var (
 	voucherTypeHash = crypto.Keccak256([]byte("Voucher(address buyer,bytes20 qwid,uint256 maxUsd,uint64 expiry,uint256 nonce)"))
 	domainTypeHash  = crypto.Keccak256([]byte("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"))
@@ -49,12 +52,19 @@ var (
 )
 
 // SaleRoutes are the sale endpoints with their middleware, for main to mount.
+// The challenge, checkout and voucher routes open only for an established
+// account (accountEstablished, as the node views), with the KYC gate on or
+// off: a KYC approval never applies to an unconfirmed sign-up, whose name a
+// release can hand to someone else.
 func SaleRoutes() map[string]http.HandlerFunc {
+	gated := func(h http.HandlerFunc) http.HandlerFunc {
+		return CorsMiddleware(AuthMiddleware(establishedOr(saleUnconfirmed, FinancialRateLimit(h))))
+	}
 	return map[string]http.HandlerFunc{
-		"/api/sale/challenge": CorsMiddleware(AuthMiddleware(FinancialRateLimit(issueSaleChallenge))),
-		"/api/sale/checkout":  CorsMiddleware(AuthMiddleware(FinancialRateLimit(IssueSaleVoucher))),
+		"/api/sale/challenge": gated(issueSaleChallenge),
+		"/api/sale/checkout":  gated(IssueSaleVoucher),
 		"/api/sale/config":    CorsMiddleware(AuthMiddleware(GetSaleConfig)),
-		"/api/sale/voucher":   CorsMiddleware(AuthMiddleware(FinancialRateLimit(IssueSaleVoucher))),
+		"/api/sale/voucher":   gated(IssueSaleVoucher),
 	}
 }
 
@@ -63,10 +73,15 @@ type saleConfig struct {
 	chainID  *big.Int
 	usdc     ethcommon.Address
 	keyFile  string // gate on when set
+	// budget is SALE_USER_BUDGET_USD: what the vouchers of one account may
+	// add up to (USD base units, 8 decimals; R3-WEB-03). Nil when unset,
+	// zero or malformed: then no voucher is signed.
+	budget *big.Int
 }
 
-// loadSaleConfig reads SALE_CONTRACT, SALE_CHAIN_ID, SALE_USDC and
-// SALE_VOUCHER_KEY_FILE; it fails when the sale is not (validly) configured.
+// loadSaleConfig reads SALE_CONTRACT, SALE_CHAIN_ID, SALE_USDC,
+// SALE_VOUCHER_KEY_FILE and SALE_USER_BUDGET_USD; it fails when the sale is
+// not (validly) configured.
 func loadSaleConfig() (*saleConfig, error) {
 	contract := strings.TrimSpace(os.Getenv("SALE_CONTRACT"))
 	chain := strings.TrimSpace(os.Getenv("SALE_CHAIN_ID"))
@@ -81,12 +96,70 @@ func loadSaleConfig() (*saleConfig, error) {
 	if err != nil || id == 0 {
 		return nil, fmt.Errorf("sale misconfigured: bad chain id")
 	}
+	budget, _ := parseSaleUsd(os.Getenv("SALE_USER_BUDGET_USD"))
 	return &saleConfig{
 		contract: ethcommon.HexToAddress(contract),
 		chainID:  new(big.Int).SetUint64(id),
 		usdc:     ethcommon.HexToAddress(usdc),
 		keyFile:  strings.TrimSpace(os.Getenv("SALE_VOUCHER_KEY_FILE")),
+		budget:   budget,
 	}, nil
+}
+
+// voucherBudgetRefusal is the one judgement of a sale voucher against an
+// account's budget (R3-WEB-03), for both voucher routes: spent is the
+// account's SaleVoucherUsd, the maxUsd of every voucher signed for it. It
+// returns the refusal text, or "" when maxUsd fits what is left. A spend that
+// does not read as a whole number refuses (the field is edited by hand).
+func voucherBudgetRefusal(spent saleSpent, maxUsd, budget *big.Int) string {
+	s, ok := saleSpend(spent)
+	if !ok {
+		return "Your QWD sale budget record is unreadable - contact support"
+	}
+	left := new(big.Int).Sub(budget, s)
+	if left.Sign() <= 0 {
+		return "Your QWD sale budget of " + saleUsdText(budget) + " is used up by the vouchers already issued (used or not) - contact support"
+	}
+	if maxUsd.Cmp(left) > 0 {
+		return "This purchase needs a voucher for up to " + saleUsdText(maxUsd) + ", but your QWD sale budget has " + saleUsdText(left) + " left - buy less"
+	}
+	return ""
+}
+
+// saleSpend reads an account's SaleVoucherUsd: "" is 0, else digits only.
+func saleSpend(s saleSpent) (*big.Int, bool) {
+	if s == "" {
+		return new(big.Int), true
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return nil, false
+		}
+	}
+	return new(big.Int).SetString(string(s), 10)
+}
+
+// saleSpent is UserEntry.SaleVoucherUsd. An admin edits it by hand, so it
+// reads from a quoted string or a bare JSON number: a number of digits is
+// that spend, any other value is kept as written and saleSpend refuses it -
+// that account's vouchers stop, never the whole registry (R3-WEB-03 Low-3).
+// null reads as no spend, like an absent key.
+type saleSpent string
+
+func (s *saleSpent) UnmarshalJSON(b []byte) error {
+	var text string
+	if json.Unmarshal(b, &text) != nil {
+		text = string(b)
+	}
+	*s = saleSpent(text)
+	return nil
+}
+
+// saleUsdText shows USD base units (8 decimals) as dollars and cents, the
+// cents rounded down.
+func saleUsdText(v *big.Int) string {
+	q, r := new(big.Int).QuoRem(v, big.NewInt(1e8), new(big.Int))
+	return fmt.Sprintf("$%s.%02d", q, r.Int64()/1e6)
 }
 
 func externalRecipient(raw string) (string, bool) {
@@ -223,6 +296,10 @@ func IssueSaleVoucher(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "Vouchers are not used: the sale needs no KYC", http.StatusNotFound)
 		return
 	}
+	if cfg.keyFile != "" && cfg.budget == nil {
+		JsonError(w, "Voucher signing is unavailable: no per-account budget is configured", http.StatusServiceUnavailable)
+		return
+	}
 	sess := GetSession(r.Context())
 	if sess == nil || (cfg.keyFile != "" && !Users.IsKycApproved(sess.Username)) {
 		JsonError(w, "Your account is not KYC-approved for the QWD sale", http.StatusForbidden)
@@ -247,6 +324,13 @@ func IssueSaleVoucher(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		JsonError(w, "maxUsd must be a positive whole number of USD base units (8 decimals)", http.StatusBadRequest)
 		return
+	}
+	if cfg.keyFile != "" {
+		// Early, so a refused request keeps its challenge; the charge below decides.
+		if msg := Users.SaleVoucherRefusal(sess.Username, maxUsd, cfg.budget); msg != "" {
+			JsonError(w, msg, http.StatusForbidden)
+			return
+		}
 	}
 	recipient, ok := externalRecipient(req.Qwid)
 	sess.saleMu.Lock()
@@ -300,6 +384,14 @@ func IssueSaleVoucher(w http.ResponseWriter, r *http.Request) {
 		MaxUsd:   maxUsd,
 		Expiry:   uint64(time.Now().Add(saleVoucherLifetime).Unix()),
 		Nonce:    nonce,
+	}
+	// Charged and saved before the voucher is signed; never given back.
+	if msg, err := Users.ChargeSaleVoucher(sess.Username, maxUsd, cfg.budget); err != nil {
+		JsonError(w, "Voucher signing is unavailable", http.StatusServiceUnavailable)
+		return
+	} else if msg != "" {
+		JsonError(w, msg, http.StatusForbidden)
+		return
 	}
 	sig, err := v.sign(key)
 	if err != nil {

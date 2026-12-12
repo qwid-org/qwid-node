@@ -197,26 +197,19 @@ func ParsePriceData(priceData []byte) (map[uint8]PriceOracle, []int64, int64, er
 	return parsedData, prices, allStaked, nil
 }
 
-// VerifyPriceOracle checks a block's price against its oracle data. When the
-// data does not carry more than 2/3 of the stake the price cannot be
-// established and the block must carry fallback - the parent's price (S4-06).
-// Accepting 0 there let any producer zero the price by embedding too few
-// proofs; carried forward, it can at most hold the price for one block.
-// Stake comes from the current snapshot, which block application keeps at the
-// parent's.
+// VerifyPriceOracle checks a block's price against its oracle data with the
+// rule the producer computes it by (PriceFromData). Data that does not parse
+// refuses the block. When no price is established the block must carry
+// fallback - the parent's price (S4-06): accepting 0 there let any producer
+// zero the price by embedding too few proofs; carried forward, it can at most
+// hold the price for one block. Stake comes from the current snapshot, which
+// block application keeps at the parent's.
 func VerifyPriceOracle(height int64, totalStaked int64, priceBlock int64, priceData []byte, fallback int64) bool {
-	parsed, _, staked, err := ParsePriceData(priceData)
-	if err != nil {
-		return false
-	}
-	if staked <= 2*totalStaked/3 {
+	price, err := PriceFromData(priceData, totalStaked)
+	if errors.Is(err, ErrPriceNotEstablished) {
 		return priceBlock == fallback
 	}
-	price, err := stakeWeightedMedian(parsed)
-	if err != nil {
-		return false
-	}
-	return price == priceBlock
+	return err == nil && price == priceBlock
 }
 
 // CalculatePriceOracle is the price of the submissions this node holds for
@@ -238,70 +231,62 @@ func Median(prices []int64) int64 {
 	return prices[mid]
 }
 
-// PriceFromData computes a block's price from its oracle data exactly as
-// VerifyPriceOracle checks it: stake from the current (parent) snapshot, the
-// stake-weighted median of the submissions. An error means the price cannot
-// be established and the block carries the parent's forward.
+// ErrPriceNotEstablished is PriceFromData's answer when the data sets no
+// price: the block carries its parent's price forward.
+var ErrPriceNotEstablished = errors.New("price not established: the embedded submissions carry at most 2/3 of the eligible stake, or no price has more than half of it on each side")
+
+// PriceFromData computes a block's price from its oracle data, the one rule
+// VerifyPriceOracle checks and the producer applies: stake from the current
+// (parent) snapshot, totalStaked the eligible stake T. ErrPriceNotEstablished
+// means the block carries the parent's price forward; any other error is
+// data that does not parse.
 func PriceFromData(priceData []byte, totalStaked int64) (int64, error) {
 	parsed, _, staked, err := ParsePriceData(priceData)
 	if err != nil {
 		return 0, err
 	}
 	if staked <= 2*totalStaked/3 {
-		return 0, errors.New("in price, there is not enough staked value for 2/3")
+		return 0, ErrPriceNotEstablished
 	}
-	return stakeWeightedMedian(parsed)
+	return majorityPrice(parsed, staked, totalStaked)
 }
 
-// stakeWeightedMedian is the chain price (audit 2026-11-12 F-CONS-02): the
-// submissions ordered by price, the price at which the stake behind them
-// passes half. Where exactly half the stake lies at or below one price, it is
-// the midpoint of that price and the next.
+// majorityPrice is the chain price (R2-SALE-07; audit 2026-11-12 F-CONS-02
+// weighed the submissions by stake): with the submissions ordered by price, L
+// is the lowest price with more than half of the eligible stake T at or below
+// it, and it is the price only when more than half of T also lies at or above
+// it. Otherwise - an exact half split included - no price is established.
 //
-// Each delegated account used to count once - drop the lowest and the
-// highest, take the median of the rest - so a few minimum-stake accounts
-// outvoted the stake: four accounts with 1.3% of it set the price against
-// three holding the rest. Weighted, moving the price outside what honest stake
-// reported takes about half of the embedded stake. That also bounds what a
-// producer gains by leaving out proofs (up to a third of the stake may be
-// missing): the price stays among the honest reports. With equal stakes the
-// result is the former one - trimming one value at each end never moved a
-// median.
-func stakeWeightedMedian(subs map[uint8]PriceOracle) (int64, error) {
-	type entry struct {
-		id           uint8
-		price, stake int64
-	}
+// The producer chooses which proofs to embed (it alone knows which nonces it
+// received), up to a third of T may be missing, and the median of what was
+// embedded let a producer holding just over a third of T set the price: it
+// embedded its own submissions and only as much honest stake as the 2/3 bar
+// needed. Measured against T, moving the price outside every honest report
+// takes more than half of T. Freezing it takes less, as before: a third of T
+// withheld keeps every block below the 2/3 bar, and half of T reporting
+// another price leaves no majority. Every term is at most the supply (below
+// 2^58), so the doubled sums fit an int64.
+func majorityPrice(subs map[uint8]PriceOracle, embedded, total int64) (int64, error) {
+	type entry struct{ price, stake int64 }
 	entries := make([]entry, 0, len(subs))
-	total := int64(0)
-	for id, po := range subs {
-		if po.Staked <= 0 {
-			continue
-		}
-		entries = append(entries, entry{id, po.Price, po.Staked})
-		total += po.Staked
+	for _, po := range subs {
+		entries = append(entries, entry{po.Price, po.Staked})
 	}
-	if total <= 0 {
-		return 0, errors.New("no staked price submissions")
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].price != entries[j].price {
-			return entries[i].price < entries[j].price
-		}
-		return entries[i].id < entries[j].id
-	})
-	cum := int64(0)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].price < entries[j].price })
+	below, cum := int64(0), int64(0) // below: the stake at prices under the current one
 	for i, e := range entries {
-		cum += e.stake
-		if cum > total-cum {
-			return e.price, nil
+		if i > 0 && e.price != entries[i-1].price {
+			below = cum
 		}
-		if cum == total-cum {
-			next := entries[i+1].price
-			return e.price + (next-e.price)/2, nil
+		cum += e.stake
+		if 2*cum > total {
+			if 2*(embedded-below) > total {
+				return e.price, nil
+			}
+			return 0, ErrPriceNotEstablished
 		}
 	}
-	return entries[len(entries)-1].price, nil
+	return 0, ErrPriceNotEstablished
 }
 
 // DropSubmissionsAbove forgets price submissions and their proofs from heights

@@ -67,8 +67,7 @@ func protocolExclusions() map[string]string {
 		RootHashMerkleTreeDBPrefix TransactionDBPrefix IncludedTxDBPrefix PubKeyRegistrationJournalDBPrefix
 		PubKeyRegistrationHeightDBPrefix SchemeBreaksDBPrefix RetiredSchemesDBPrefix SchemeChangesDBPrefix
 		TransactionPoolHashesDBPrefix TransactionToSendHashesDBPrefix TransactionSyncingHashesDBPrefix
-		OutputLogsHashesDBPrefix OutputLogDBPrefix
-		OutputAddressesHashesDBPrefix EVMSlotDBPrefix EVMRecordDBPrefix EVMCodeDBPrefix EVMStorageNodeDBPrefix
+		OutputLogDBPrefix EVMSlotDBPrefix EVMRecordDBPrefix EVMCodeDBPrefix EVMStorageNodeDBPrefix
 		EVMContractNodeDBPrefix EVMTokenIndexDBPrefix EVMUndoDBPrefix EVMMetaDBPrefix TokenDetailsDBPrefix
 		StateCommitDBPrefix BadTransactionDBPrefix EscrowPoolDBPrefix MultiSignPoolDBPrefix
 		PendingPoolJournalDBPrefix TxHistorySentDBPrefix TxHistoryReceivedDBPrefix KeptSuffixDBPrefix
@@ -90,7 +89,7 @@ func protocolExclusions() map[string]string {
 
 	// account
 
-	add(whyNodeLocal, "account", `TypeHistoryCounters TypePolicyDueIndex TypeBindExpiryIndex TypeYoungLockIndex
+	add(whyNodeLocal, "account", `TypeHistoryCounters TypeEscrowCredit TypePolicyDueIndex TypeBindExpiryIndex TypeYoungLockIndex
 		TypeOperatorCandidateIndex TypePacingExpiryIndex TypeLockExpiryIndex EventStake EventUnstake EventLockReceived
  EventLockPaid EventRewardWithdrawal EventLockReturned EventLockUnlocked`)
 	// transactionsDefinition

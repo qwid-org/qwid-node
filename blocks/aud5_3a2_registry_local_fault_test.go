@@ -161,7 +161,7 @@ type faultChain struct {
 	parent Block
 }
 
-func newFaultChain(t *testing.T) *faultChain {
+func newFaultChain(t *testing.T, setup ...func(op, x stageBKey)) *faultChain {
 	defer account.TakeWriterForTest()()
 
 	t.Helper()
@@ -182,6 +182,9 @@ func newFaultChain(t *testing.T) *faultChain {
 	}
 	applyOperatorChanges(40)
 	account.ResetOperatorTriggers()
+	for _, f := range setup {
+		f(op, x)
+	}
 
 	const base = int64(1000)
 	totals := account.Totals()

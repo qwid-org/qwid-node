@@ -38,11 +38,11 @@ func legacyUserWallet(t *testing.T, name string, oneKey bool) (dir string, old, 
 	}
 	identity = w.MainAddress
 	old = w.Account1.Address
-	if err := w.StoreJSON(); err != nil {
-		t.Fatal(err)
-	}
 	path := userWalletFile(dir)
-	raw, err := os.ReadFile(path)
+	// Of the file format of its time: no version, ciphertexts bound to
+	// nothing (the wallet's in-memory form).
+	w.Version = 0
+	raw, err := json.Marshal(&w)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,5 +347,20 @@ func TestStartupKeepsTheAddressOfALegacyWalletUnderOtherSchemes(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(userWalletFile(dir)); !bytes.Equal(after, before) {
 		t.Fatal("start-up rewrote the wallet file")
+	}
+}
+
+// What the move of a wallet file to version 2 left out reaches the user
+// through the login's notice, without the server path of the kept copy.
+func TestWebsiteNoticeSaysWhatTheFileMoveLeftOut(t *testing.T) {
+	var a common.Address
+	a.ByteValue[0] = 1
+	m := &wallet.AddressMigration{Old: a, New: a, LeftOut: []string{"recovery root"}, V2Backup: "/srv/qwid/users/x/wallet0.json.pre-v2-20261212T000000Z"}
+	n := websiteMigrationNotice(m)
+	if !strings.Contains(n, "recovery root") || !strings.Contains(n, "kept on the server") {
+		t.Fatalf("notice does not say what was left out: %q", n)
+	}
+	if strings.Contains(n, "address changed") || strings.Contains(n, "/srv") {
+		t.Fatalf("notice: %q", n)
 	}
 }

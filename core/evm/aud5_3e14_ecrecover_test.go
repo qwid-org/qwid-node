@@ -124,3 +124,55 @@ func TestCallRequiresTransferableBalance(t *testing.T) {
 		t.Fatalf("gas %d, error %v", left, err)
 	}
 }
+
+// LEDGER-04: the value checks of CALLCODE and CREATE, at the top level and
+// nested in a running contract. The caller holds no balance: a value
+// transfer is refused before anything moves - the gas comes back, no value
+// is transferred, a nested CALLCODE or CREATE pushes 0 and the caller goes on,
+// and a refused CREATE does not bump the creator's nonce.
+func TestCallCodeAndCreateRequireTransferableBalance(t *testing.T) {
+	evm, sa := eip3860EVM(t)
+	evm.Context.CanTransfer = func(_ StateDB, _ common.Address, v *big.Int) bool { return v.Sign() == 0 }
+	evm.Context.Transfer = func(_ StateDB, _, _ common.Address, v *big.Int) {
+		if v.Sign() != 0 {
+			t.Fatal("a value moved after the balance check refused it")
+		}
+	}
+	var caller, contract, target common.Address
+	caller.ByteValue[19] = 0x01
+	contract.ByteValue[19] = 0xCC
+	target.ByteValue[19] = 0xAA
+
+	if _, left, err := evm.CallCode(AccountRef(caller), target, nil, 50_000, big.NewInt(1)); err != ErrInsufficientBalance || left != 50_000 {
+		t.Fatalf("CALLCODE: gas %d, error %v", left, err)
+	}
+	if _, _, left, err := evm.Create(AccountRef(caller), nil, 50_000, big.NewInt(1), 0); err != ErrInsufficientBalance || left != 50_000 {
+		t.Fatalf("CREATE: gas %d, error %v", left, err)
+	}
+
+	sa.SetCode(contract, []byte{
+		0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, // retSize, retOffset, argsSize, argsOffset 0
+		0x60, 0x01, 0x60, 0xaa, 0x61, 0x27, 0x10, // value 1, address 0xaa, gas 10,000
+		0xf2,             // CALLCODE -> flag
+		0x60, 0x00, 0x55, // slot 0 = flag
+		0x60, 0x00, 0x60, 0x00, 0x60, 0x01, // size 0, offset 0, value 1
+		0xf0,             // CREATE -> address or 0
+		0x60, 0x01, 0x55, // slot 1 = it
+		0x00,
+	})
+	slotKey := func(n byte) common.Hash { return common.BytesToHash([]byte{n}) }
+	sa.SetState(contract, slotKey(0), common.BytesToHash([]byte{0xff}))
+	sa.SetState(contract, slotKey(1), common.BytesToHash([]byte{0xff}))
+	sa.PrepareAccessList(caller, &contract, ActivePrecompiles(evm.chainRules), nil)
+	if _, _, err := evm.Call(AccountRef(caller), contract, nil, 1_000_000, big.NewInt(0)); err != nil {
+		t.Fatalf("the calling contract failed: %v", err)
+	}
+	for n, what := range map[byte]string{0: "CALLCODE", 1: "CREATE"} {
+		if v := new(big.Int).SetBytes(sa.GetState(contract, slotKey(n)).GetBytes()); v.Sign() != 0 {
+			t.Errorf("nested %s with value from an empty balance pushed %v, want 0", what, v)
+		}
+	}
+	if n := sa.GetNonce(contract); n != 0 {
+		t.Fatalf("a refused nested CREATE left the creator's nonce at %d", n)
+	}
+}
