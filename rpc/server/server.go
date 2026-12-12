@@ -976,13 +976,16 @@ func handleVIEW(line []byte, reply *[]byte) {
 //	confirmed_db+multisig   on chain, awaiting signatures
 //
 // Transactions that never reached a block keep their previous single values.
-// voidedState reports why a transaction's value never moved, or "" if it did.
-func voidedState(hash []byte) string {
-	record, err := database.MainDB.Get(append(common.VoidedTxDBPrefix[:], hash...))
-	if err != nil {
-		return ""
+// voidedState reports why a transaction's value never moved, or "" if it
+// did. A failed read of its void record (CX) is an error, as in VOID, never
+// "no void", which made DETS answer a voided transfer confirmed_db
+// (R2-SALE-01).
+func voidedState(hash []byte) (string, error) {
+	record, found, err := database.MainDB.GetOptional(append(common.VoidedTxDBPrefix[:], hash...))
+	if err != nil || !found {
+		return "", err
 	}
-	return common.VoidedReason(record)
+	return common.VoidedReason(record), nil
 }
 
 // genesisTransaction: block 0 lists h. Genesis stores its transactions'
@@ -1060,10 +1063,15 @@ func handleDETS(line []byte, reply *[]byte) {
 		if err == nil && !inConfirmed && ttErr == nil {
 			inConfirmed, err = genesisTransaction(line)
 		}
+		voided := ""
+		if err == nil {
+			voided, err = voidedState(line)
+		}
 		if err != nil {
 			// Never a "TX" reply: a bare one reads as "unknown", which
-			// would make the website and the saleBot pay again.
-			logger.GetLogger().Println("DETS: cannot read the transaction index:", err)
+			// would make the website and the saleBot pay again, and one
+			// without the void record could read confirmed_db.
+			logger.GetLogger().Println("DETS: cannot read the transaction index or void record:", err)
 			*reply = []byte("the node could not read its transaction index - try again")
 			return
 		}
@@ -1084,7 +1092,7 @@ func handleDETS(line []byte, reply *[]byte) {
 			transactionsPool.PoolsTx.HasTransaction(line),
 			transactionsPool.PoolTxEscrow.HasTransaction(line),
 			transactionsPool.PoolTxMultiSign.HasTransaction(line),
-			voidedState(line),
+			voided,
 		)
 
 		if location == "" {
