@@ -233,6 +233,9 @@ func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, hei
 func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, reveals map[common.Hash]int64) []transactionsDefinition.Transaction {
 	held := newHeldBlockState()
 	room := map[int]int{heldEscrow: transactionsPool.PoolTxEscrow.FreeSlots(), heldMultiSig: transactionsPool.PoolTxMultiSign.FreeSlots()}
+	// RF-1: approvals of one multisig transaction are included up to its
+	// account's threshold; the rest wait pooled.
+	tally := newApprovalTally()
 	// CheckBlockTransfers refuses a block whose withdrawals overdraw a
 	// staker's rewards or that cancels one escrow transfer twice (audit
 	// 2026-12-05 STATE-02/03). The later one is held back, not evicted: a
@@ -347,6 +350,11 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 					transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 					return
 				}
+				if tx.IsApproval() {
+					if main, ok := pendingMultiSigMain(tx.TxParam.MultiSignTx, held, false); ok && tally.complete(main) {
+						return
+					}
+				}
 			}
 			// A lock outside the schedule never verifies again (stage 2C).
 			if err := transactionsDefinition.LockScheduleRefusal(tx.GetLockedAmount(), tx.GetReleasePerBlock()); err != nil {
@@ -459,6 +467,9 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				if pool != heldNone {
 					held.note(tx, pool)
 					room[pool]--
+					if tx.IsApproval() {
+						tally.keep(tx)
+					}
 				}
 				keep[i] = true
 				return
@@ -731,6 +742,54 @@ func heldTxRefusal(tx transactionsDefinition.Transaction, st *heldBlockState) er
 		return fmt.Errorf("%s already approved %x", sender.GetHex(), main.Hash.GetBytes()[:8])
 	}
 	return nil
+}
+
+// approvalTally is what the producer filter knows of the approvals of each
+// multisig transaction: its group in the multisig pool, read as
+// ProcessTransactionsMultiSign reads it (by the pool's key, the first 8 bytes
+// of the transaction's hash) once per key and filter call, and the approvals
+// the candidate keeps.
+type approvalTally struct {
+	groups map[int64][]transactionsDefinition.Transaction
+	kept   map[int64]bool
+}
+
+func newApprovalTally() *approvalTally {
+	return &approvalTally{groups: map[int64][]transactionsDefinition.Transaction{}, kept: map[int64]bool{}}
+}
+
+func (a *approvalTally) group(key int64) []transactionsDefinition.Transaction {
+	g, read := a.groups[key]
+	if !read {
+		g = transactionsPool.PoolTxMultiSign.PeekTransactions(common.MaxTransactionInPool, key)
+		a.groups[key] = g
+	}
+	return g
+}
+
+// complete reports whether a further approval of main waits (RF-1): the
+// producer includes approvals of a multisig transaction up to its account's
+// threshold, counted as settlement counts them (CountMultiSignApprovals over
+// the pooled group, the transaction itself - pooled by the time it settles,
+// even when it is earlier in this candidate - and the candidate's approvals;
+// a pooled entry that does not count holds nothing back). The candidate
+// always takes one approval, so a transaction whose pooled approvals alone
+// reach the threshold still settles.
+func (a *approvalTally) complete(main transactionsDefinition.Transaction) bool {
+	key := common.GetInt64FromByte(main.Hash.GetBytes())
+	if !a.kept[key] {
+		return false
+	}
+	g := a.group(key)
+	approvals, required := CountMultiSignApprovals(main, append(g[:len(g):len(g)], main))
+	return approvals >= required
+}
+
+// keep records an approval the candidate keeps.
+func (a *approvalTally) keep(approval transactionsDefinition.Transaction) {
+	key := common.GetInt64FromByte(approval.TxParam.MultiSignTx.GetBytes())
+	a.groups[key] = append(a.group(key), approval)
+	a.kept[key] = true
 }
 
 // note records an accepted held transaction in the block state.
