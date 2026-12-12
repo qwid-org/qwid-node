@@ -208,8 +208,10 @@ func Open(path string, o Options) (*Journal, []byte, [][]byte, error) {
 		return nil, nil, nil, err
 	}
 	if int64(len(data)) > good {
-		if err := f.Truncate(good); err == nil {
-			err = f.Sync()
+		// Appends resume at good only once the cut is on disk; otherwise the
+		// open fails and a later start cuts again.
+		if err = f.Truncate(good); err == nil {
+			err = o.SyncFile(f)
 		}
 		if err != nil {
 			f.Close()
