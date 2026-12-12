@@ -1,9 +1,8 @@
 module github.com/qwid-org/qwid-node
 
-go 1.26.0
-
-// Pin the patched standard library used in CI and release builds.
-toolchain go1.26.12
+// The patched standard library is the floor: an older compiler refuses to
+// build (under GOTOOLCHAIN=local too) instead of building without the fixes.
+go 1.26.12
 
 require (
 	github.com/davecgh/go-spew v1.1.1
