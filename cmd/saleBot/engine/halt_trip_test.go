@@ -57,8 +57,8 @@ func TestRefundHaltTripsInTheSameWrite(t *testing.T) {
 	}
 }
 
-// A store an older version left with a refund halt and no trip (a stop
-// between its two writes) trips the breaker at the next pass, alerting once;
+// A store an earlier version left with a refund halt and no trip trips the
+// breaker at the next pass, alerting once;
 // an acknowledged trip does not come back, and a first-format breaker flag
 // gets the refund cause once (RF-3).
 func TestHaltedRefundWithoutTripReTrips(t *testing.T) {
@@ -83,7 +83,7 @@ func TestHaltedRefundWithoutTripReTrips(t *testing.T) {
 	if len(trips) != 2 || trips[0].ID != 1 || trips[1].ID != 2 || !slices.Equal(trips[0].Causes, []string{store.CauseRefunded}) || !slices.Equal(trips[1].Causes, []string{store.CauseRefunded}) {
 		t.Fatalf("trips %v, want purchases 1 and 2 for %q", trips, store.CauseRefunded)
 	}
-	if slices.Contains(h.chain.accepted, 4) || h.al.count("its circuit breaker trip was not stored") != 2 {
+	if slices.Contains(h.chain.accepted, 4) || h.al.count("with no circuit breaker trip in the store") != 2 {
 		t.Fatalf("accepted %v, alerts %q", h.chain.accepted, h.al.msgs)
 	}
 	if _, err := h.st.AckBreaker(); err != nil {

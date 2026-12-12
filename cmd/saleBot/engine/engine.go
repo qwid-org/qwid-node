@@ -974,8 +974,9 @@ func (e *Engine) AlertDeadlines() {
 // before. Store only, so a QWID or Ethereum fault never holds it back; a
 // failed write is fatal.
 func (e *Engine) breaker() error {
-	// A version before RF-3 halted such a purchase and tripped the breaker
-	// in two writes: a stop between them left the record without its trip.
+	// An earlier version may have left such a purchase halted without its
+	// trip: the oldest wrote none, a later one wrote it in a second store
+	// write that a stop could lose.
 	for _, r := range e.st.ByStateWithoutTx(store.StateHalted) {
 		if r.Note != noteRefundedSigned && r.Note != noteRefundedSettled {
 			continue
@@ -985,7 +986,7 @@ func (e *Engine) breaker() error {
 			return fmt.Errorf("%w: purchase %d: circuit breaker: %v", errStore, r.ID, err)
 		}
 		if added {
-			e.alertOnce(fmt.Sprintf("refund-trip:%d", r.ID), fmt.Sprintf("purchase %d: halted (%s) but its circuit breaker trip was not stored (a stop between two writes of an earlier version); tripped now (runbook)", r.ID, r.Note))
+			e.alertOnce(fmt.Sprintf("refund-trip:%d", r.ID), fmt.Sprintf("purchase %d: halted (%s) with no circuit breaker trip in the store (written by an earlier version); tripped now (runbook)", r.ID, r.Note))
 		}
 	}
 	clock := e.cfg.Clock().Unix()
