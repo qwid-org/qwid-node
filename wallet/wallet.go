@@ -1777,6 +1777,10 @@ func (w *Wallet) ChangePassword(password, newPassword string) error {
 	w.Iv = loaded.Iv
 	w.KdfSalt = loaded.KdfSalt
 	w.Accounts = loaded.Accounts
+	// The live keys' ciphertexts too: kept under the old password, a second
+	// change in this session could not open them.
+	w.Account1.EncryptedSecretKey = loaded.Account1.EncryptedSecretKey
+	w.Account2.EncryptedSecretKey = loaded.Account2.EncryptedSecretKey
 	w.EncryptedRecoveryRoot = loaded.EncryptedRecoveryRoot
 	w.EncryptedMnemonic = loaded.EncryptedMnemonic
 	ZeroBytes(w.seed) // the old seed (if any) is superseded by loaded.seed below
