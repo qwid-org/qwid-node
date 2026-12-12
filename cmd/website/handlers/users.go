@@ -166,6 +166,9 @@ func (u *UserRegistry) journalOptions() journal.Options {
 
 func (u *UserRegistry) load() error {
 	j, data, changes, err := journal.Open(u.filePath, u.journalOptions())
+	if errors.Is(err, journal.ErrLocked) {
+		return fmt.Errorf("%w - run one website per directory", err)
+	}
 	if err != nil {
 		return err
 	}

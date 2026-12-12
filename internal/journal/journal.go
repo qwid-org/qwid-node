@@ -15,6 +15,10 @@
 // starts a new one. At open the snapshot's hash names where replay starts:
 // after the base or after the last marker equal to it; a snapshot equal to
 // neither is a hand edit, accepted only while the log holds no change.
+//
+// Open takes an exclusive flock on <snapshot>.journal.lock and the process
+// keeps it until it exits: a second process opening the same snapshot is
+// refused (ErrLocked) - two writers would damage the log.
 package journal
 
 import (
@@ -28,6 +32,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 )
 
 // ErrNotDurable: the change is in the log, but the log was created and its
@@ -35,6 +41,44 @@ import (
 // is kept; a caller withholds any act on it. The sync is retried at the next
 // append.
 var ErrNotDurable = errors.New("written, but not yet durable")
+
+// ErrLocked: another process has the snapshot's journal open.
+var ErrLocked = errors.New("another process holds")
+
+// held: the journal locks this process took, by lock path. A lock is taken
+// once and kept until the process exits; the same process may open a path
+// again (tests reopen one to model a kill, whose lock the kill releases).
+var (
+	heldMu sync.Mutex
+	held   = map[string]*os.File{}
+)
+
+// lock takes the exclusive, non-blocking flock on <path>.journal.lock, as
+// the sale bot's store lock does.
+func lock(path string) error {
+	lp, err := filepath.Abs(path + ".journal.lock")
+	if err != nil {
+		return err
+	}
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	if held[lp] != nil {
+		return nil
+	}
+	f, err := os.OpenFile(lp, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return fmt.Errorf("journal lock %s: %w", lp, err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return fmt.Errorf("%w %s", ErrLocked, path)
+		}
+		return fmt.Errorf("journal lock %s: %w", lp, err)
+	}
+	held[lp] = f
+	return nil
+}
 
 const (
 	headerLen  = 12
@@ -97,6 +141,9 @@ func Open(path string, o Options) (*Journal, []byte, [][]byte, error) {
 		o.Logf = log.Printf
 	}
 	j := &Journal{path: path, logPath: path + ".journal", o: o}
+	if err := lock(path); err != nil {
+		return nil, nil, nil, err
+	}
 	snap, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil, err

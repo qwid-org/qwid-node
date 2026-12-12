@@ -210,6 +210,10 @@ func TestRefusingStateWritesNoWalletOrUserFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(base, "users.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
+	// The (empty) journal lock a website that ran on this directory left.
+	if err := os.WriteFile(filepath.Join(base, "users.json.journal.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(home, ".qwid", "wallet"), 0700); err != nil {
 		t.Fatal(err)
 	}

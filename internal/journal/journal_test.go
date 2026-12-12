@@ -159,7 +159,7 @@ func TestStopFoldsAndStartWritesNothing(t *testing.T) {
 	r := mustOpen(t, p)
 	after, _ := os.Stat(p)
 	ents, _ := os.ReadDir(dir)
-	if !after.ModTime().Equal(before.ModTime()) || len(ents) != 1 {
+	if !after.ModTime().Equal(before.ModTime()) || len(ents) != 2 || ents[1].Name() != "state.json.journal.lock" {
 		t.Fatalf("a start with nothing to fold wrote: %v", ents)
 	}
 	sameState(t, r.m, map[string]string{"a": "1"})

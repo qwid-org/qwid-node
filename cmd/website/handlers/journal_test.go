@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -321,5 +322,41 @@ func TestRegistryAfterAKillEqualsTheRegistryBeforeIt(t *testing.T) {
 				t.Fatalf("after %s and a kill, start %d reads\n%s\nwant\n%s", step.name, i+1, got, want)
 			}
 		}
+	}
+}
+
+// TestRegistryLockHelperProcess is the second website of
+// TestSecondWebsiteOnADirectoryIsRefused.
+func TestRegistryLockHelperProcess(t *testing.T) {
+	dir := os.Getenv("REGISTRY_LOCK_HELPER")
+	if dir == "" {
+		t.Skip("run by TestSecondWebsiteOnADirectoryIsRefused")
+	}
+	logger.InitLogger()
+	if err := InitUserRegistry(dir); err != nil {
+		os.Stdout.WriteString("refused: " + err.Error() + "\n")
+		os.Exit(3)
+	}
+	os.Stdout.WriteString("opened\n")
+}
+
+// A second website on the directory of a running one is refused at once,
+// and the running one goes on.
+func TestSecondWebsiteOnADirectoryIsRefused(t *testing.T) {
+	dir := journalRegistry(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRegistryLockHelperProcess$")
+	cmd.Env = append(os.Environ(), "REGISTRY_LOCK_HELPER="+dir)
+	out, err := cmd.CombinedOutput()
+	want := "refused: another process holds " + filepath.Join(dir, "users.json") + " - run one website per directory"
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 || !strings.Contains(string(out), want) {
+		t.Fatalf("a second website on the directory: %v\n%s", err, out)
+	}
+	if _, err := Users.ClaimWelcome(jUser, jHash, 10); err != nil {
+		t.Fatal(err)
+	}
+	restartRegistry(t, dir)
+	if e := Users.GetEntry(jUser); e.WelcomeTxHash != jHash {
+		t.Fatalf("the running website's claim after a restart: %q", e.WelcomeTxHash)
 	}
 }
