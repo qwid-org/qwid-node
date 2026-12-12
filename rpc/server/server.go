@@ -857,6 +857,17 @@ func handleGTBL(byt []byte, reply *[]byte) {
 		addr.Init(byt[:common.AddressLength])
 		coin := common.Address{}
 		coin.Init(byt[common.AddressLength : 2*common.AddressLength])
+		// WEB-05: balanceOf runs only on a registered token, read from the
+		// last persist point without a mutex (as LTKN), before the view takes
+		// a slot. Every refusal is longer than 32 bytes: the wallets show
+		// "token balance unavailable".
+		if _, ok, err := blocks.PersistedToken(coin); err != nil {
+			*reply = []byte("GTBL: the node could not read its token registry - try again")
+			return
+		} else if !ok {
+			*reply = []byte("GTBL: " + coin.GetHex() + " is not a registered token")
+			return
+		}
 		inputs := append(append([]byte{}, common.SelectorBalanceOf...), common.LeftPadBytes(addr.GetBytes(), 32)...)
 
 		output, err := blocks.RPCViewAt(coin, inputs, nil)

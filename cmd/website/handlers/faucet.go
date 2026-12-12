@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -123,4 +124,32 @@ func (f *FaucetLedger) refund(amountQWD int64) {
 	if err := f.saveLocked(); err != nil {
 		logger.GetLogger().Println("faucet: failed to persist refund:", err)
 	}
+}
+
+// MatchClaims sets the running total from the welcome claims of u (M2). A stop
+// between reserve and the claim, or between a claim's release and its refund,
+// leaves the total out of step with users.json; run it at start, after both
+// are loaded and before any payment. A claim naming its transaction is
+// welcomeAmountQWD (every such claim is younger than that amount); a claim
+// from before hashes were stored may have been more (once 5000), so beside one
+// the total is only ever raised. The claims are not touched: nothing is paid
+// twice. faucet.json therefore follows users.json: restore them together.
+func (f *FaucetLedger) MatchClaims(u *UserRegistry) error {
+	withHash, withoutHash := u.WelcomeClaims()
+	want := int64(withHash+withoutHash) * welcomeAmountQWD
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.totalPaid == want || (withoutHash > 0 && f.totalPaid > want) {
+		return nil
+	}
+	logger.GetLogger().Printf("WARNING: faucet: %d QWD recorded as paid, the welcome claims in users.json "+
+		"account for %d QWD - setting the total to %d (a stop between a reservation and its claim, or a "+
+		"release and its refund)", f.totalPaid, want, want)
+	prev := f.totalPaid
+	f.totalPaid = want
+	if err := f.saveLocked(); err != nil {
+		f.totalPaid = prev
+		return fmt.Errorf("faucet: cannot persist the total the claims give: %w", err)
+	}
+	return nil
 }

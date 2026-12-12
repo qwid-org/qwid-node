@@ -48,6 +48,16 @@ func txToJSON(tx transactionsDefinition.Transaction, location string) map[string
 	return resp
 }
 
+// txLookupUnanswered reports a DETS reply for a hash that is no answer: not
+// "TX" (unknown) and not a "TX" record, but the node's "try again" text when
+// it cannot read its transaction index (R2-SALE-01), or another error text.
+// The transaction may well exist: never "not found".
+func txLookupUnanswered(reply []byte) bool {
+	return !bytes.HasPrefix(reply, []byte("TX"))
+}
+
+const txLookupRetry = "The node could not look this transaction up now - try again"
+
 func GetTransaction(w http.ResponseWriter, r *http.Request) {
 	hashStr := r.URL.Query().Get("hash")
 	if hashStr == "" {
@@ -67,7 +77,11 @@ func GetTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(reply) < 3 || string(reply[:2]) != "TX" {
+	if txLookupUnanswered(reply) {
+		jsonError(w, txLookupRetry, http.StatusServiceUnavailable)
+		return
+	}
+	if len(reply) < 3 {
 		jsonError(w, "Transaction not found", http.StatusNotFound)
 		return
 	}

@@ -243,7 +243,7 @@ func ValidatePasswordStrength(password string) error {
 }
 
 // argon2Key derives a 32-byte key from a password and an explicit salt.
-func argon2Key(password []byte, salt []byte) []byte {
+var argon2Key = func(password []byte, salt []byte) []byte {
 	return argon2.IDKey(password, salt, argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
 }
 
@@ -519,6 +519,12 @@ func (w *Wallet) AddNewEncryptionToActiveWallet(sigName string, primary bool) er
 	if err != nil {
 		return err
 	}
+	installed := false
+	defer func() { // (d): a key that did not become the wallet's is freed and cleansed
+		if !installed {
+			releaseSigner(&signer)
+		}
+	}()
 	var pubKey []byte
 	if w.HasSeed() {
 		keySeed := DeriveKeySeed(w.seed, sigName, primary)
@@ -564,6 +570,7 @@ func (w *Wallet) AddNewEncryptionToActiveWallet(sigName string, primary bool) er
 		}
 		previous := w.Account1.signer
 		(*w).Account1.signer = signer
+		installed = true
 		releaseSigner(&previous) // S5-03
 		(*w).HomePath = ew.HomePath
 		// Record WHICH scheme this key belongs to, and archive it. Without this
@@ -587,6 +594,7 @@ func (w *Wallet) AddNewEncryptionToActiveWallet(sigName string, primary bool) er
 		}
 		previous := w.Account2.signer
 		(*w).Account2.signer = signer
+		installed = true
 		releaseSigner(&previous) // S5-03
 		// See the primary branch: name and archive the spare's scheme too.
 		(*w).SigName2 = sigName
@@ -1547,6 +1555,12 @@ func (w *Wallet) ChangePassword(password, newPassword string) error {
 	// Fresh Argon2id salt + key for the new password (KdfSalt left nil so
 	// SetPassword generates one).
 	w2.SetPassword(newPassword)
+	// (d): w2 shares w's live accounts, so it is never wiped whole; its own
+	// password and key are zeroed on every exit (w takes the reloaded copy's).
+	defer func() {
+		ZeroBytes(w2.password)
+		ZeroBytes(w2.passwordBytes)
+	}()
 	root, rootErr := w.reencryptRecoveryRoot(w2.passwordBytes)
 	if rootErr != nil {
 		return rootErr
@@ -1697,6 +1711,11 @@ func (w *Wallet) ChangePassword(password, newPassword string) error {
 	w.EncryptedMnemonic = loaded.EncryptedMnemonic
 	ZeroBytes(w.seed) // the old seed (if any) is superseded by loaded.seed below
 	w.seed = loaded.seed
+	// (d): w keeps its own signers; the reloaded copy's are freed and cleansed.
+	releaseSigner(&loaded.Account1.signer)
+	releaseSigner(&loaded.Account2.signer)
+	loaded.Account1.secretKey.Cleanse()
+	loaded.Account2.secretKey.Cleanse()
 	return nil
 }
 
@@ -1721,6 +1740,12 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 	// blobs are re-encrypted (below), so decryption of old blobs still works.
 	newSalt := newKdfSalt()
 	newPasswordBytes := argon2Key([]byte(newPassword), newSalt)
+	swapped := false
+	defer func() { // (d): a new key that did not become the wallet's is zeroed
+		if !swapped {
+			ZeroBytes(newPasswordBytes)
+		}
+	}()
 	root, rootErr := w.reencryptRecoveryRoot(newPasswordBytes)
 	if rootErr != nil {
 		return rootErr
@@ -1839,6 +1864,7 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 	w.password = []byte(newPassword)
 	w.EncryptedRecoveryRoot = root
 	w.passwordBytes = newPasswordBytes
+	swapped = true
 	w.KdfSalt = newSalt
 
 	err := w.StoreJSON()
