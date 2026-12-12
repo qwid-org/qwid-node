@@ -400,6 +400,23 @@ func (u *UserRegistry) ReleaseWelcomeIf(username, expectedHash string) (bool, er
 	return true, u.save()
 }
 
+// WelcomeClaims counts the accounts marked paid: those naming their welcome
+// transaction and those from before the hash was stored (M2).
+func (u *UserRegistry) WelcomeClaims() (withHash, withoutHash int) {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	for _, e := range u.users {
+		switch {
+		case !e.WelcomePaid:
+		case e.WelcomeTxHash != "":
+			withHash++
+		default:
+			withoutHash++
+		}
+	}
+	return withHash, withoutHash
+}
+
 // PaidWithoutHash lists the accounts marked paid that name no transaction:
 // claims from before WelcomeTxHash. If the process stopped before sending,
 // nothing can tell; the operator checks them by hand.

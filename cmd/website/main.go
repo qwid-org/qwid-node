@@ -170,6 +170,12 @@ func main() {
 		fmt.Println("Failed to initialize faucet ledger:", err)
 		os.Exit(1)
 	}
+	// M2: the total follows the durable claims (a stop mid-payment strands
+	// a reservation no claim names).
+	if err := handlers.Faucet.MatchClaims(handlers.Users); err != nil {
+		fmt.Println("Failed to reconcile the faucet ledger:", err)
+		os.Exit(1)
+	}
 
 	// Email verification: the welcome QWD is paid once the address is confirmed.
 	if err := handlers.InitEmailVerifications(basePath); err != nil {

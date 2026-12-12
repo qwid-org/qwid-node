@@ -38,7 +38,7 @@ Under `~/.qwid/website/`:
 | `users.json` | the account registry (login name, password hash, wallet directory, address, email state) |
 | `users/<address>#g<unix>/wallet0.json` | one user's wallet file, encrypted with the user's password |
 | `email_verifications.json` | pending confirmation and release links (SHA-256 of each token) |
-| `faucet.json` | the lifetime welcome budget spent so far |
+| `faucet.json` | the lifetime welcome budget spent so far; at start it is set from the welcome claims in `users.json` (a `WARNING:` names any difference), so restore the two together |
 | `device_key` | the trusted-device key (below) |
 
 Back up the whole directory. The wallet files are encrypted with their users' passwords; the server
