@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -188,46 +189,69 @@ func TestStoreFileReplacedAfterAKillIsRefused(t *testing.T) {
 	}
 }
 
-// Every kind of write, then a kill: the store read back from the file and
-// its journal is the store the killed process held, and so is the store
-// read from the file alone once that Open folded it.
-func TestStoreAfterAKillEqualsTheStoreBeforeIt(t *testing.T) {
-	s, p := open(t)
-	must := func(err error) {
-		t.Helper()
+// killedCopy opens a copy of the store at p - its file and its journal, as
+// a kill leaves them - and then that copy again, from the file its first
+// Open folded.
+func killedCopy(t *testing.T, p string) (replayed, folded *Store) {
+	t.Helper()
+	q := filepath.Join(t.TempDir(), "bot.json")
+	for _, suffix := range []string{"", ".journal"} {
+		b, err := os.ReadFile(p + suffix)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(q+suffix, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	must(s.PinChainTag([32]byte{1}))
-	must(s.PinCampaign("campaign"))
-	must(s.AddSeen([]Record{rec(1, StateSeen), rec(2, StateSeen), rec(3, StateSeen), rec(4, StateSeen)}, 40))
-	must(s.SetLastEthBlock(41))
-	must(s.Put(rec(1, StateAcceptSent)))
-	must(s.Put(rec(1, StateAccepted)))
-	must(s.Put(signed(1)))
-	must(s.Put(rec(2, StateForeign)))
-	must(s.Release(2))
-	must(s.Put(rec(3, StateAcceptSent)))
-	_, err := s.ParkUnsigned("parked")
-	must(err)
+	return reopen(t, q), reopen(t, q)
+}
+
+// After every kind of write a kill leaves a store that reads back as the
+// store the killed process held - from the file and its journal, and from
+// the file once that Open folded it.
+func TestStoreAfterAKillEqualsTheStoreBeforeIt(t *testing.T) {
+	s, p := open(t)
 	halted := signed(1)
 	halted.State = StateHalted
-	must(s.PutAndTrip(halted, CauseRefunded))
-	_, err = s.TripBreaker(4, CauseUnconfirmed)
-	must(err)
-	_, err = s.AckBreaker()
-	must(err)
-	_, err = s.TripBreaker(4, CauseLateSettle)
-	must(err)
-	must(s.ResetHotSent("hot", 5))
-	must(s.SetHotSentChecked(7))
-	must(s.AckHotTx([32]byte{5}, "known"))
-	want, _ := json.Marshal(s.data)
-	for i := 0; i < 2; i++ {
-		got, _ := json.Marshal(reopen(t, p).data)
-		if string(got) != string(want) {
-			t.Fatalf("store after the kill (open %d):\n%s\nwant\n%s", i+1, got, want)
+	steps := []struct {
+		name string
+		do   func() error
+	}{
+		{"PinChainTag", func() error { return s.PinChainTag([32]byte{1}) }},
+		{"PinCampaign", func() error { return s.PinCampaign("campaign") }},
+		{"SetLastEthBlock", func() error { return s.SetLastEthBlock(39) }},
+		{"AddSeen", func() error {
+			return s.AddSeen([]Record{rec(1, StateSeen), rec(2, StateSeen), rec(3, StateSeen), rec(4, StateSeen)}, 40)
+		}},
+		{"Put accept-sent", func() error { return s.Put(rec(1, StateAcceptSent)) }},
+		{"Put accepted", func() error { return s.Put(rec(1, StateAccepted)) }},
+		{"Put signed", func() error { return s.Put(signed(1)) }},
+		{"Put foreign", func() error { return s.Put(rec(2, StateForeign)) }},
+		{"Release", func() error { return s.Release(2) }},
+		{"Put accept-sent 3", func() error { return s.Put(rec(3, StateAcceptSent)) }},
+		{"ParkUnsigned", func() error { _, err := s.ParkUnsigned("parked"); return err }},
+		{"PutAndTrip", func() error { return s.PutAndTrip(halted, CauseRefunded) }},
+		{"TripBreaker", func() error { _, err := s.TripBreaker(4, CauseUnconfirmed); return err }},
+		{"AckBreaker", func() error { _, err := s.AckBreaker(); return err }},
+		{"TripBreaker again", func() error { _, err := s.TripBreaker(4, CauseLateSettle); return err }},
+		{"ResetHotSent", func() error { return s.ResetHotSent("hot", 5) }},
+		{"SetHotSentChecked", func() error { return s.SetHotSentChecked(7) }},
+		{"AckHotTx", func() error { return s.AckHotTx([32]byte{5}, "known") }},
+	}
+	for _, step := range steps {
+		if err := step.do(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		want, _ := json.Marshal(s.data)
+		replayed, folded := killedCopy(t, p)
+		for i, c := range []*Store{replayed, folded} {
+			if got, _ := json.Marshal(c.data); string(got) != string(want) {
+				t.Fatalf("after %s and a kill, open %d reads\n%s\nwant\n%s", step.name, i+1, got, want)
+			}
 		}
 	}
 }

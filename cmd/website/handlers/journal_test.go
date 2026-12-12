@@ -243,43 +243,83 @@ func TestDamagedJournalRecordRefusesTheRegistry(t *testing.T) {
 	}
 }
 
-// Every registry write, then a kill: the registry read back from users.json
-// and its journal is the one the killed process held, and so is the one read
-// from users.json alone once that start folded it.
-func TestRegistryAfterAKillEqualsTheRegistryBeforeIt(t *testing.T) {
-	dir := journalRegistry(t)
-	must := func(err error) {
-		t.Helper()
+// killedCopy starts a registry on a copy of dir's users.json and its
+// journal, as a kill leaves them, and then on that copy again, from the
+// users.json its first start folded; it gives back both registries' entries
+// and leaves Users as it was.
+func killedCopy(t *testing.T, dir string) (replayed, folded []byte) {
+	t.Helper()
+	cp := t.TempDir()
+	for _, name := range []string{"users.json", "users.json.journal"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(cp, name), b, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
+	running := Users
+	defer func() { Users = running }()
+	restartRegistry(t, cp)
+	replayed, _ = json.Marshal(Users.users)
+	restartRegistry(t, cp)
+	folded, _ = json.Marshal(Users.users)
+	return replayed, folded
+}
+
+// After every registry write a kill leaves a users.json and journal that
+// read back as the registry the killed process held - and so does the
+// users.json the next start folded them into.
+func TestRegistryAfterAKillEqualsTheRegistryBeforeIt(t *testing.T) {
+	dir := journalRegistry(t)
 	const n, sq = "new@example.com", "sq@example.com"
-	must(Users.Create(n, "password123", filepath.Join(dir, "users", n), strings.Repeat("cd", 20), n))
-	_, err := Users.MarkEmailVerifiedIfGen(n, Users.GetEntry(n).CreatedAt)
-	must(err)
-	_, err = Users.ClaimWelcome(n, jHash, 10)
-	must(err)
-	_, err = Users.ReleaseWelcomeIf(n, jHash)
-	must(err)
-	must(Users.RecordOpening(jUser, jHash, 12))
-	must(Users.SetPendingPasswordHash(jUser, "p1"))
-	must(Users.CommitPendingPassword(jUser, "p1"))
-	must(Users.SetPendingPasswordHash(jUser, "p2"))
-	must(Users.AbandonPendingPassword(jUser, "p2"))
-	_, err = Users.ChargeSaleVoucher(jUser, big.NewInt(100), big.NewInt(150))
-	must(err)
-	must(Users.SetIdentityAddress(jUser, strings.Repeat("ef", 20)))
-	must(Users.Create(sq, "password123", filepath.Join(dir, "users", sq), strings.Repeat("12", 20), sq))
-	e := Users.GetEntry(sq)
-	if ok, err := Users.ReleaseUnconfirmed(sq, e.Email, e.CreatedAt); !ok || err != nil {
-		t.Fatalf("release: %v %v", ok, err)
+	ok := func(_ bool, err error) error { return err }
+	steps := []struct {
+		name string
+		do   func() error
+	}{
+		{"Create", func() error {
+			return Users.Create(n, "password123", filepath.Join(dir, "users", n), strings.Repeat("cd", 20), n)
+		}},
+		{"MarkEmailVerifiedIfGen", func() error { return ok(Users.MarkEmailVerifiedIfGen(n, Users.GetEntry(n).CreatedAt)) }},
+		{"ClaimWelcome", func() error { return ok(Users.ClaimWelcome(n, jHash, 10)) }},
+		{"ReleaseWelcomeIf", func() error { return ok(Users.ReleaseWelcomeIf(n, jHash)) }},
+		{"RecordOpening", func() error { return Users.RecordOpening(jUser, jHash, 12) }},
+		{"SetPendingPasswordHash", func() error { return Users.SetPendingPasswordHash(jUser, "p1") }},
+		{"CommitPendingPassword", func() error { return Users.CommitPendingPassword(jUser, "p1") }},
+		{"SetPendingPasswordHash again", func() error { return Users.SetPendingPasswordHash(jUser, "p2") }},
+		{"AbandonPendingPassword", func() error { return Users.AbandonPendingPassword(jUser, "p2") }},
+		{"ChargeSaleVoucher", func() error {
+			_, err := Users.ChargeSaleVoucher(jUser, big.NewInt(100), big.NewInt(150))
+			return err
+		}},
+		{"SetIdentityAddress", func() error { return Users.SetIdentityAddress(jUser, strings.Repeat("ef", 20)) }},
+		{"Create a sign-up", func() error {
+			return Users.Create(sq, "password123", filepath.Join(dir, "users", sq), strings.Repeat("12", 20), sq)
+		}},
+		{"ReleaseUnconfirmed", func() error {
+			e := Users.GetEntry(sq)
+			released, err := Users.ReleaseUnconfirmed(sq, e.Email, e.CreatedAt)
+			if err == nil && !released {
+				err = errors.New("not released")
+			}
+			return err
+		}},
 	}
-	want, _ := json.Marshal(Users.users)
-	for i := 0; i < 2; i++ {
-		restartRegistry(t, dir)
-		if got, _ := json.Marshal(Users.users); string(got) != string(want) {
-			t.Fatalf("registry after the kill (start %d):\n%s\nwant\n%s", i+1, got, want)
+	for _, step := range steps {
+		if err := step.do(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		want, _ := json.Marshal(Users.users)
+		replayed, folded := killedCopy(t, dir)
+		for i, got := range [][]byte{replayed, folded} {
+			if string(got) != string(want) {
+				t.Fatalf("after %s and a kill, start %d reads\n%s\nwant\n%s", step.name, i+1, got, want)
+			}
 		}
 	}
 }
