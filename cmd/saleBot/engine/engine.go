@@ -329,10 +329,6 @@ func (e *Engine) seen() error {
 	if len(recs) == 0 {
 		return nil
 	}
-	now, err := e.chain.Now()
-	if err != nil {
-		return fmt.Errorf("ethereum time: %w", err)
-	}
 	balance, err := e.q.Balance(e.cfg.HotAddress)
 	if err != nil {
 		return fmt.Errorf("hot balance: %w", err)
@@ -394,6 +390,13 @@ func (e *Engine) seen() error {
 		}
 		if !e.mayDeliver() {
 			continue // alerted once in Step / hotGuard
+		}
+		// Read for each purchase: an earlier accept() of this pass may have
+		// waited minutes for its receipt (RF-7).
+		now, err := e.chain.Now()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d: ethereum time: %w", r.ID, err))
+			continue
 		}
 		if now < r.CreatedAt+int64(WithdrawalPeriod/time.Second) {
 			continue
@@ -466,10 +469,6 @@ func (e *Engine) acceptSent() error {
 	if len(recs) == 0 {
 		return nil
 	}
-	now, err := e.chain.Now()
-	if err != nil {
-		return fmt.Errorf("ethereum time: %w", err)
-	}
 	var errs []error
 	for _, r := range recs {
 		e.AlertDeadlines() // a slow pass must not hold the deadline alert back (R1)
@@ -497,6 +496,12 @@ func (e *Engine) acceptSent() error {
 			// accept() never mined: send it again, only while still before
 			// the deadline margin and while a delivery could be signed.
 			if !e.mayDeliver() {
+				continue
+			}
+			// Read for each purchase, as in seen (RF-7).
+			now, err := e.chain.Now()
+			if err != nil {
+				errs = append(errs, fmt.Errorf("purchase %d: ethereum time: %w", r.ID, err))
 				continue
 			}
 			if now < r.CreatedAt+int64(WithdrawalPeriod/time.Second) {
