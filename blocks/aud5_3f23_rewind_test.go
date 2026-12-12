@@ -21,6 +21,7 @@ func TestStateRewindRestoresAllRecordsAndMirrors(t *testing.T) {
 		account.RecordSchemeBreak(h + 1)
 		account.SetLiquidity(token, a, account.Pool{CoinPool: 5000 + h, TokenPool: 5000 + h, TotalShares: 5000 + h}, 4000+h)
 		account.SetStakingEntryForTest(6, account.StakingEntry{Staker: a, Stake: 100 + h})
+		indexTestBlock(t, h)
 		if err := PersistState(h); err != nil {
 			t.Fatal(err)
 		}
@@ -76,6 +77,7 @@ func TestFailedLiveBlockDiscardsStateWithoutBatch(t *testing.T) {
 	defer account.BindStoreForTest(State.Native())()
 	provider := [20]byte{3}
 	account.SetBalance(provider, 31)
+	indexTestBlock(t, 0)
 	if err := PersistState(0); err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +102,7 @@ func TestConflictingMarkerPreservesDirtyOverlay(t *testing.T) {
 	a := [20]byte{1}
 	for h := int64(0); h <= 1; h++ {
 		account.SetBalance(a, h+7)
+		indexTestBlock(t, h)
 		if err := PersistState(h); err != nil {
 			t.Fatal(err)
 		}

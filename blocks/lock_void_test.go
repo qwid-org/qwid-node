@@ -108,6 +108,7 @@ func TestSchemeBreakLockVoidRewindsAndReapplies(t *testing.T) {
 
 	const brk = int64(1000)
 	lockVoidChain(t, brk)
+	indexTestBlock(t, brk-1)
 	if err := PersistState(brk - 1); err != nil {
 		t.Fatal(err)
 	}
