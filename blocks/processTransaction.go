@@ -323,6 +323,11 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
+			if err := NamedMultiSigTargetRefusal(tx); err != nil {
+				logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
 			// A held transaction that does not pay for its slot is refused by every
 			// block check, and the account's delay cannot change: evict it. An
 			// approval whose transaction is not pending yet but still in the
@@ -935,6 +940,16 @@ func ApprovalShapeRefusal(tx transactionsDefinition.Transaction) error {
 	}
 	if tx.TxData.Amount > 0 || len(tx.TxData.OptData) > 0 || tx.TxData.LockedAmount > 0 || tx.TxData.MultiSignNumber > 0 {
 		return fmt.Errorf("transaction which confirms in multi signature account should have amount == 0, OptData = nil, LockedAmount = 0, MultiSignNumber = 0")
+	}
+	return nil
+}
+
+// NamedMultiSigTargetRefusal refuses, at pool admission and in the producer
+// filter, a staking or reward transaction (IsStakingTx) that names a multisig
+// transaction (RF-1b, node-local; the block check does not apply it).
+func NamedMultiSigTargetRefusal(tx transactionsDefinition.Transaction) error {
+	if tx.IsApproval() && IsStakingTx(tx) {
+		return fmt.Errorf("staking or reward transaction %x names multisig transaction %x", tx.Hash.GetBytes()[:8], tx.TxParam.MultiSignTx.GetBytes()[:8])
 	}
 	return nil
 }
