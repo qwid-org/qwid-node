@@ -143,6 +143,19 @@ func PolicyRefusal(delay int64, number int, signers [][common.AddressLength]byte
 	return account.PolicyShapeRefusal(delay, uint8(number), signers)
 }
 
+// ApprovalRefusal judges a multisig approval (a send naming a multisig
+// transaction) a front end is about to sign: one to a delegated or reward
+// account (1..511) or with a lock is a staking transaction, which nodes refuse
+// to carry a multisig hash (blocks.NamedMultiSigTargetRefusal, IsStakingTx).
+// An approval moves nothing and repeats its main transaction's recipient.
+func ApprovalRefusal(recipient common.Address, lockedAmount int64) error {
+	if n, err := account.IntDelegatedAccountFromAddress(recipient); lockedAmount > 0 || (err == nil && n < 512) {
+		return fmt.Errorf("a multisig approval cannot stake, lock, unstake or withdraw rewards: " +
+			"send it to the multisig transaction's recipient, with amount 0 and no lock")
+	}
+	return nil
+}
+
 // PolicyCancel is the hashed, unsigned transaction that cancels sender's
 // pending policy (transactionsDefinition.IsPolicyCancel), for a block after
 // height, at gas price price (0: DefaultGasPrice).
