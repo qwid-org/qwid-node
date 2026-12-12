@@ -226,6 +226,11 @@ func ShowSendPage() *widgets.QTabWidget {
 				return
 			}
 			hashms.Set(har)
+			if err := keyactions.ApprovalRefusal(ar, lam); err != nil {
+				v = fmt.Sprint("Multisig: ", err)
+				info = &v
+				return
+			}
 		}
 		optData := SmartContractData.ToPlainText()
 

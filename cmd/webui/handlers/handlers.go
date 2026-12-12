@@ -620,9 +620,15 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.MultiSigTxHash != "" {
+		if err := keyactions.ApprovalRefusal(ar, lam); err != nil {
+			jsonError(w, "Multisig: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 	// Reject regular transfers to delegated accounts — use staking operations instead
 	if n, err := account.IntDelegatedAccountFromAddress(ar); err == nil && n > 0 {
-		isStakingOp := lam > 0 || len(req.SmartContractData) > 0 || req.MultiSigTxHash != ""
+		isStakingOp := lam > 0 || len(req.SmartContractData) > 0
 		if !isStakingOp {
 			jsonError(w, "Cannot send regular transfer to delegated account. Use staking operations instead.", http.StatusBadRequest)
 			return
