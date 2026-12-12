@@ -64,6 +64,9 @@
     let cfg = null;          // /api/sale/config
     let account = null;      // connected Ethereum address
     let pollTimer = null;
+    let refreshRunning = false;
+    let purchaseExtraKey = '';
+    let purchaseExtra = {};
     let voucherKept = null;  // { key, maxUsd, voucher, expiry }: the last KYC voucher issued
     const withdrawalPeriod = 14n * 86400n;
     const refundTimeout = withdrawalPeriod + 86400n;
@@ -147,10 +150,73 @@
         }
     }
 
-    function rememberId(c, id) {
+    function rememberId(c, id, block) {
         const ids = storedIds(c);
         if (!ids.includes(id)) ids.push(id);
-        localStorage.setItem(storageKey(c), JSON.stringify(ids));
+        try {
+            localStorage.setItem(storageKey(c), JSON.stringify(ids));
+        } catch (e) {
+            return false;
+        }
+        if (block != null) rememberPurchaseBlock(c, id, block);
+        return true;
+    }
+
+    // The id list stays a JSON array of decimal ids. The purchase block and
+    // the Confirmed transaction hash sit under their own key, so a page that
+    // only knows the list still reads it.
+    function extraKey(c) {
+        return storageKey(c) + ':extra';
+    }
+
+    function purchaseExtraOf(c) {
+        const k = extraKey(c);
+        if (k !== purchaseExtraKey) {
+            purchaseExtraKey = k;
+            purchaseExtra = {};
+            try {
+                const v = JSON.parse(localStorage.getItem(k) || '{}');
+                if (v && typeof v === 'object' && !Array.isArray(v)) purchaseExtra = v;
+            } catch (e) { /* an unreadable record is an empty cache */ }
+        }
+        return purchaseExtra;
+    }
+
+    function storePurchaseExtra(c) {
+        try {
+            localStorage.setItem(extraKey(c), JSON.stringify(purchaseExtraOf(c)));
+        } catch (e) { /* the id list is the record the page must keep */ }
+    }
+
+    function rememberPurchaseBlock(c, id, block) {
+        const n = Number(block);
+        if (!Number.isInteger(n) || n < 0) return;
+        const extra = purchaseExtraOf(c);
+        const cur = extra[id] && typeof extra[id] === 'object' ? extra[id] : {};
+        cur.block = n;
+        extra[id] = cur;
+        storePurchaseExtra(c);
+    }
+
+    function rememberConfirmedHash(c, id, hash) {
+        if (typeof hash !== 'string' || !/^[0-9a-fA-F]{64}$/.test(hash)) return;
+        const extra = purchaseExtraOf(c);
+        const cur = extra[id] && typeof extra[id] === 'object' ? extra[id] : {};
+        cur.hash = hash.toLowerCase();
+        extra[id] = cur;
+        storePurchaseExtra(c);
+    }
+
+    function confirmedHashOf(c, id) {
+        const cur = purchaseExtraOf(c)[id];
+        const hash = cur && cur.hash;
+        return typeof hash === 'string' && /^[0-9a-fA-F]{64}$/.test(hash) ? hash : '';
+    }
+
+    function confirmedFromBlock(c, id) {
+        const cur = purchaseExtraOf(c)[id];
+        const block = cur && cur.block;
+        return Number.isInteger(block) && block >= 0 ? block : 0;
     }
 
     // loadConfig asks the server again, every time: the logged-in user can
@@ -405,6 +471,21 @@
         } catch (e) { setSaleAlert(errorText(e), true); }
     }
 
+    // purchaseIdOf reads the Purchased id from a mined receipt. tx.wait()
+    // and a speed-up's replacement receipt both go through it.
+    function purchaseIdOf(saleW, contract, receipt) {
+        let id = null;
+        if (!receipt || !receipt.logs) return null;
+        for (const log of receipt.logs) {
+            if (log.address.toLowerCase() !== contract.toLowerCase()) continue;
+            try {
+                const ev = saleW.interface.parseLog(log);
+                if (ev && ev.name === 'Purchased') id = ev.args.id.toString();
+            } catch (e) { /* another event */ }
+        }
+        return id;
+    }
+
     async function buy() {
         setSaleAlert('');
         const btn = $('sale-buy');
@@ -457,19 +538,27 @@
                 tx = await saleW.buyWithETH(qwid, minQwd, voucher, { value: amount });
             }
             setSaleAlert('Waiting for the Ethereum transaction ' + tx.hash + '...', false);
-            const receipt = await tx.wait(); // a revert throws: the voucher was not used, a retry reuses it
-            let id = null;
-            for (const log of receipt.logs) {
-                if (log.address.toLowerCase() !== c.contract.toLowerCase()) continue;
-                try {
-                    const ev = saleW.interface.parseLog(log);
-                    if (ev && ev.name === 'Purchased') id = ev.args.id.toString();
-                } catch (e) { /* another event */ }
+            let receipt;
+            try {
+                receipt = await tx.wait(); // a revert throws: the voucher was not used, a retry reuses it
+            } catch (e) {
+                // A speed-up (same call, higher fee) rejects with the replacement's
+                // mined receipt. A cancel or another transaction has no Purchased
+                // log, so purchaseIdOf leaves it on the error path below.
+                if (e && e.code === 'TRANSACTION_REPLACED' && e.receipt && e.receipt.status === 1) {
+                    receipt = e.receipt;
+                } else {
+                    throw e;
+                }
             }
+            const id = purchaseIdOf(saleW, c.contract, receipt);
             if (id === null) throw new Error('Purchase sent (' + tx.hash + ') but its id was not found - check the status by id below.');
             voucherKept = null; // the purchase used it
-            rememberId(c, id);
-            setSaleAlert('Purchase #' + id + ' is pending. You can cancel directly on Ethereum during the next 14 days.', false);
+            const pendingText = 'Purchase #' + id + ' is pending. You can cancel directly on Ethereum during the next 14 days.';
+            setSaleAlert(pendingText, false);
+            if (!rememberId(c, id, receipt.blockNumber)) {
+                setSaleAlert(pendingText + ' Note the purchase number: this browser could not save it.', false);
+            }
             refreshAll();
         } catch (e) {
             if (/Voucher/.test(revertOf(e)?.name || '')) voucherKept = null;
@@ -499,6 +588,14 @@
         showTab('explorer');
         $('explorer-query').value = hash;
         searchExplorer();
+    }
+
+    function qwidTxLink(row, hash) {
+        const a = document.createElement('a');
+        a.href = '#';
+        a.textContent = 'QWID transaction ' + hash;
+        a.addEventListener('click', (e) => { e.preventDefault(); showQwidTx(hash); });
+        row.appendChild(a);
     }
 
     function line(parent, text, cls) {
@@ -565,23 +662,26 @@
                 line(row, 'Awaiting delivery proof. Refund available from ' + new Date(Number(deadline) * 1000).toLocaleString() + '.');
             }
         } else if (status === 3) {
-            // A log query from block 0: many public RPCs refuse such a range.
-            // Without it, show the status without the transaction link.
-            let evs = [];
-            try {
-                evs = await sale.queryFilter(sale.filters.Confirmed(id), 0, 'latest');
-            } catch (e) {
-                evs = [];
-            }
-            if (evs.length > 0) {
-                const hash = evs[evs.length - 1].args.qwidTxHash.slice(2);
-                const a = document.createElement('a');
-                a.href = '#';
-                a.textContent = 'QWID transaction ' + hash;
-                a.addEventListener('click', (e) => { e.preventDefault(); showQwidTx(hash); });
-                row.appendChild(a);
+            // The QWID transaction hash is kept once found. A purchase this
+            // page sent is queried from its own block; any other id starts at
+            // block 0. A refused range still shows the status without the link.
+            const known = confirmedHashOf(cfg, id);
+            if (known) {
+                qwidTxLink(row, known);
             } else {
-                line(row, 'Delivered on the QWID chain.');
+                let evs = [];
+                try {
+                    evs = await sale.queryFilter(sale.filters.Confirmed(id), confirmedFromBlock(cfg, id), 'latest');
+                } catch (e) {
+                    evs = [];
+                }
+                if (evs.length > 0) {
+                    const hash = evs[evs.length - 1].args.qwidTxHash.slice(2);
+                    rememberConfirmedHash(cfg, id, hash);
+                    qwidTxLink(row, hash);
+                } else {
+                    line(row, 'Delivered on the QWID chain.');
+                }
             }
         } else if (status === 4) {
             if ((await sale.refundDue(id)) === 0n) {
@@ -612,37 +712,43 @@
     }
 
     async function refreshAll() {
-        const list = $('sale-purchases');
+        if (refreshRunning) return;
+        refreshRunning = true;
         try {
-            await loadConfig();
-        } catch (e) {
-            return;
-        }
-        const ids = storedIds(cfg);
-        list.textContent = '';
-        if (ids.length === 0) {
-            line(list, 'No purchases from this browser yet.', 'stat-label');
-            return;
-        }
-        if (!window.ethereum) {
-            line(list, 'Connect your Ethereum wallet to see the status of your purchases.', 'stat-label');
-            return;
-        }
-        try {
-            const have = await window.ethereum.request({ method: 'eth_chainId' });
-            if (BigInt(have) !== BigInt(cfg.chainId)) {
-                line(list, 'Switch your wallet to chain ' + cfg.chainId + ' (Connect wallet) to see the status of your purchases.', 'stat-label');
+            const list = $('sale-purchases');
+            try {
+                await loadConfig();
+            } catch (e) {
                 return;
             }
-        } catch (e) {
-            line(list, errorText(e), 'stat-label');
-            return;
-        }
-        for (const id of ids.slice().reverse()) {
-            const row = document.createElement('div');
-            row.className = 'stat-item';
-            list.appendChild(row);
-            try { await renderPurchase(id, row); } catch (e) { row.textContent = 'Purchase #' + id + ': ' + errorText(e); }
+            const ids = storedIds(cfg);
+            list.textContent = '';
+            if (ids.length === 0) {
+                line(list, 'No purchases from this browser yet.', 'stat-label');
+                return;
+            }
+            if (!window.ethereum) {
+                line(list, 'Connect your Ethereum wallet to see the status of your purchases.', 'stat-label');
+                return;
+            }
+            try {
+                const have = await window.ethereum.request({ method: 'eth_chainId' });
+                if (BigInt(have) !== BigInt(cfg.chainId)) {
+                    line(list, 'Switch your wallet to chain ' + cfg.chainId + ' (Connect wallet) to see the status of your purchases.', 'stat-label');
+                    return;
+                }
+            } catch (e) {
+                line(list, errorText(e), 'stat-label');
+                return;
+            }
+            for (const id of ids.slice().reverse()) {
+                const row = document.createElement('div');
+                row.className = 'stat-item';
+                list.appendChild(row);
+                try { await renderPurchase(id, row); } catch (e) { row.textContent = 'Purchase #' + id + ': ' + errorText(e); }
+            }
+        } finally {
+            refreshRunning = false;
         }
     }
 
@@ -652,7 +758,10 @@
         if (!/^[1-9][0-9]*$/.test(v)) { setSaleAlert('Enter a purchase id', true); return; }
         let c;
         try { c = await loadConfig(); } catch (e) { setSaleAlert(e.message, true); return; }
-        rememberId(c, v);
+        if (!rememberId(c, v)) {
+            setSaleAlert('Note the purchase number: this browser could not save it.', true);
+            return;
+        }
         $('sale-track-id').value = '';
         refreshAll();
     }

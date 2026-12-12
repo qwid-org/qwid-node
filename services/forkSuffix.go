@@ -466,8 +466,20 @@ func saveKeptMeta(m keptSuffixMeta) {
 }
 
 func restoreKeptSuffixLocked(m keptSuffixMeta, now time.Time) bool {
-	ourParent, err := blocks.LoadHashOfBlock(m.ForkParent)
-	if err != nil || !bytes.Equal(ourParent, m.ParentHash) {
+	ourParent, found, err := database.MainDB.GetOptional(append(common.BlockByHeightDBPrefix[:], common.GetByteInt64(m.ForkParent)...))
+	if err != nil {
+		// This node's storage failed, not the blocks: the record is the only
+		// local copy of them, so it stays, and the retry waits one window,
+		// as a refused rewind does below.
+		if r, ok := loadKeptMetaOrLog(); ok {
+			r.ProgressAt, r.LocalFault = now.Unix(), true
+			saveKeptMeta(r)
+		}
+		logger.GetLogger().Printf("WARNING: cannot read the kept blocks' parent %d: %v - keeping them, retrying in %v; check this node's disk and database",
+			m.ForkParent, err, ForkAdoptionWindow)
+		return false
+	}
+	if !found || !bytes.Equal(ourParent, m.ParentHash) {
 		logger.GetLogger().Println("our chain no longer holds the kept blocks' parent", m.ForkParent, "- dropping them")
 		clearKeptSuffix()
 		return false
@@ -553,16 +565,22 @@ var applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error {
 // snapshots every NumberOfHashesInBucket blocks and at the end, like sync. A block that fails stops it: the
 // state goes back to the last stored one and sync takes over from there.
 func reapplyKept(base, top int64) (applied int, localFault bool) {
-	parent, err := blocks.LoadBlock(base)
-	if err != nil {
+	parent, found, err := blocks.LoadBlockOptional(base)
+	if err != nil || !found {
 		logger.GetLogger().Println("cannot load block", base, "to re-apply the kept blocks:", err)
-		return 0, false
+		// A read fault wraps ErrLocalStorage. A confirmed absence, or a
+		// block that does not decode, stops the re-application as before.
+		return 0, errors.Is(err, blocks.ErrLocalStorage)
 	}
 	stored := int64(-1) // a height is a persist point at most once
 	for h := base + 1; h <= top; h++ {
-		raw, err := database.MainDB.Get(keptBlockKey(h))
-		if err != nil || len(raw) == 0 {
-			logger.GetLogger().Println("kept block", h, "is missing:", err)
+		raw, ok, err := database.MainDB.GetOptional(keptBlockKey(h))
+		if err != nil {
+			logger.GetLogger().Println("cannot read kept block", h, ":", err)
+			return applied, true
+		}
+		if !ok || len(raw) == 0 {
+			logger.GetLogger().Println("kept block", h, "is missing")
 			break
 		}
 		bl, err := (&blocks.Block{}).GetFromBytes(raw)

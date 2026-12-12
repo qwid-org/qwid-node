@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -210,6 +211,18 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	if err := wl.StoreJSON(); err != nil {
 		logger.GetLogger().Println("registration: cannot store the wallet:", err)
 		JsonError(w, "Failed to store wallet", http.StatusInternalServerError)
+		return
+	}
+	// StoreJSON counts a directory that did not sync as written. The account
+	// is recorded only once the wallet directory and its parent both synced.
+	if err := wallet.SyncDir(walletDir); err != nil {
+		logger.GetLogger().Println("registration: wallet directory not durable:", err)
+		JsonError(w, "Registration failed - please try again", http.StatusInternalServerError)
+		return
+	}
+	if err := wallet.SyncDir(filepath.Dir(walletDir)); err != nil {
+		logger.GetLogger().Println("registration: wallet parent directory not durable:", err)
+		JsonError(w, "Registration failed - please try again", http.StatusInternalServerError)
 		return
 	}
 
@@ -446,16 +459,18 @@ func Login(w http.ResponseWriter, r *http.Request) {
 
 	// Settle an interrupted rotation by the password that opened the wallet:
 	// the pending one means the wallet was re-encrypted (finish it), the old
-	// one that it never was (abandon it). A save error keeps both hashes,
-	// which is still consistent; the next login retries.
+	// one that it never was (abandon it). The load rewrites the file and
+	// counts a directory that did not sync as written, so settle only after
+	// this directory sync succeeds. A failed sync or a failed save keeps both
+	// hashes; the login still succeeds and the next one retries.
 	if entry.PendingPasswordHash != "" {
-		var serr error
-		if viaPending {
-			serr = Users.CommitPendingPassword(req.Username, entry.PendingPasswordHash)
-		} else {
-			serr = Users.AbandonPendingPassword(req.Username, entry.PendingPasswordHash)
-		}
-		if serr != nil {
+		if serr := wallet.SyncDir(userWallet.HomePath); serr != nil {
+			logger.GetLogger().Printf("login of %s: wallet directory not synced, password change stays pending: %v", req.Username, serr)
+		} else if viaPending {
+			if serr := Users.CommitPendingPassword(req.Username, entry.PendingPasswordHash); serr != nil {
+				logger.GetLogger().Println("login: settling the interrupted password change of", req.Username, "not persisted:", serr)
+			}
+		} else if serr := Users.AbandonPendingPassword(req.Username, entry.PendingPasswordHash); serr != nil {
 			logger.GetLogger().Println("login: settling the interrupted password change of", req.Username, "not persisted:", serr)
 		}
 	}
