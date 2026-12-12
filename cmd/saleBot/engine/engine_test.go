@@ -35,6 +35,9 @@ type fakeChain struct {
 	acceptErr error
 	// acceptPanic: accept() is mined, then the bot crashes before storing it.
 	acceptPanic bool
+	// acceptDelay: seconds Ethereum time moves on while accept() waits for
+	// its receipt.
+	acceptDelay int64
 }
 
 func newChain() *fakeChain {
@@ -77,6 +80,7 @@ func (c *fakeChain) Now() (int64, error) { return c.now, nil }
 
 func (c *fakeChain) FinalizedIntent(id uint64) ([32]byte, error) { return c.intents[id], nil }
 func (c *fakeChain) Accept(id uint64, intent [32]byte) error {
+	c.now += c.acceptDelay
 	if c.acceptErr != nil {
 		return c.acceptErr
 	}

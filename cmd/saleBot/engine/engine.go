@@ -277,6 +277,7 @@ func (e *Engine) ingest() error {
 		if err != nil {
 			return fmt.Errorf("purchases %d..%d: %w", from, to, err)
 		}
+		var rs []store.Record
 		for _, p := range ps {
 			if _, ok := e.st.Get(p.ID); ok {
 				continue
@@ -289,17 +290,20 @@ func (e *Engine) ingest() error {
 			} else {
 				r.QwdAmount = int64(p.QwdAmount)
 			}
-			if err := e.put(r); err != nil {
-				return err
+			rs = append(rs, r)
+		}
+		cursor := e.st.LastEthBlock()
+		if last >= from {
+			cursor = last
+		}
+		// The range's purchases and its last block in one write (RF-11): a
+		// write per purchase rewrote the whole store for each.
+		if len(rs) > 0 || cursor != e.st.LastEthBlock() {
+			if err := e.st.AddSeen(rs, cursor); err != nil {
+				return fmt.Errorf("%w: purchases %d..%d: %v", errStore, from, last, err)
 			}
 		}
-		if last < from {
-			return nil
-		}
-		if err := e.st.SetLastEthBlock(last); err != nil {
-			return fmt.Errorf("%w: last Ethereum block: %v", errStore, err)
-		}
-		if last < to {
+		if last < from || last < to {
 			return nil
 		}
 	}
@@ -328,10 +332,6 @@ func (e *Engine) seen() error {
 	recs := e.st.ByState(store.StateSeen)
 	if len(recs) == 0 {
 		return nil
-	}
-	now, err := e.chain.Now()
-	if err != nil {
-		return fmt.Errorf("ethereum time: %w", err)
 	}
 	balance, err := e.q.Balance(e.cfg.HotAddress)
 	if err != nil {
@@ -394,6 +394,13 @@ func (e *Engine) seen() error {
 		}
 		if !e.mayDeliver() {
 			continue // alerted once in Step / hotGuard
+		}
+		// Read for each purchase: an earlier accept() of this pass may have
+		// waited minutes for its receipt (RF-7).
+		now, err := e.chain.Now()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d: ethereum time: %w", r.ID, err))
+			continue
 		}
 		if now < r.CreatedAt+int64(WithdrawalPeriod/time.Second) {
 			continue
@@ -466,10 +473,6 @@ func (e *Engine) acceptSent() error {
 	if len(recs) == 0 {
 		return nil
 	}
-	now, err := e.chain.Now()
-	if err != nil {
-		return fmt.Errorf("ethereum time: %w", err)
-	}
 	var errs []error
 	for _, r := range recs {
 		e.AlertDeadlines() // a slow pass must not hold the deadline alert back (R1)
@@ -497,6 +500,12 @@ func (e *Engine) acceptSent() error {
 			// accept() never mined: send it again, only while still before
 			// the deadline margin and while a delivery could be signed.
 			if !e.mayDeliver() {
+				continue
+			}
+			// Read for each purchase, as in seen (RF-7).
+			now, err := e.chain.Now()
+			if err != nil {
+				errs = append(errs, fmt.Errorf("purchase %d: ethereum time: %w", r.ID, err))
 				continue
 			}
 			if now < r.CreatedAt+int64(WithdrawalPeriod/time.Second) {
@@ -791,11 +800,8 @@ func (e *Engine) signed() error {
 					}
 					continue
 				}
-				r.State, r.Note = store.StateHalted, "delivery settled but the purchase was refunded on Ethereum"
-				if err := e.put(r); err != nil {
-					return err
-				}
-				if err := e.trip(r.ID, store.CauseRefunded); err != nil { // the QWD delivered, the payment refunded (R2-D)
+				r.State, r.Note = store.StateHalted, noteRefundedSigned
+				if err := e.haltAndTrip(r); err != nil { // the QWD delivered, the payment refunded (R2-D)
 					return err
 				}
 				e.al.Alert(fmt.Sprintf("purchase %d: delivery %s settled but the purchase was refunded on Ethereum; halted", r.ID, h))
@@ -968,6 +974,21 @@ func (e *Engine) AlertDeadlines() {
 // before. Store only, so a QWID or Ethereum fault never holds it back; a
 // failed write is fatal.
 func (e *Engine) breaker() error {
+	// An earlier version may have left such a purchase halted without its
+	// trip: the oldest wrote none, a later one wrote it in a second store
+	// write that a stop could lose.
+	for _, r := range e.st.ByStateWithoutTx(store.StateHalted) {
+		if r.Note != noteRefundedSigned && r.Note != noteRefundedSettled {
+			continue
+		}
+		added, err := e.st.TripBreaker(r.ID, store.CauseRefunded)
+		if err != nil {
+			return fmt.Errorf("%w: purchase %d: circuit breaker: %v", errStore, r.ID, err)
+		}
+		if added {
+			e.alertOnce(fmt.Sprintf("refund-trip:%d", r.ID), fmt.Sprintf("purchase %d: halted (%s) with no circuit breaker trip in the store (written by an earlier version); tripped now (runbook)", r.ID, r.Note))
+		}
+	}
 	clock := e.cfg.Clock().Unix()
 	for _, st := range []store.State{store.StateSigned, store.StateSettled} {
 		for _, r := range e.st.ByStateWithoutTx(st) {
@@ -986,6 +1007,25 @@ func (e *Engine) breaker() error {
 		}
 		causes := store.FormatTrips(trips)
 		e.alertOnce("breaker:"+causes, fmt.Sprintf("circuit breaker tripped by purchase(s) %v (%s): the QWD possibly delivered for a purchase that will not be confirmed; not accepting purchases, not building deliveries until an operator runs saleBot ack-breaker (runbook)", ids, causes))
+	}
+	return nil
+}
+
+// The notes of a purchase halted because its refund became final after its
+// delivery settled: read settled for the first time (signed) and stored
+// settled. Such a record always carries a store.CauseRefunded trip.
+const (
+	noteRefundedSigned  = "delivery settled but the purchase was refunded on Ethereum"
+	noteRefundedSettled = "payment refunded after native delivery settled"
+)
+
+// haltAndTrip stores r, halted on a final refund after its delivery settled,
+// and its store.CauseRefunded trip in one write (RF-3): written one after the
+// other, a stop between them left a halted record that no pass trips again,
+// and sales resumed unacknowledged. A failed write is fatal.
+func (e *Engine) haltAndTrip(r store.Record) error {
+	if err := e.st.PutAndTrip(r, store.CauseRefunded); err != nil {
+		return fmt.Errorf("%w: purchase %d: halt and circuit breaker: %v", errStore, r.ID, err)
 	}
 	return nil
 }
@@ -1140,11 +1180,8 @@ func (e *Engine) settled() error {
 				}
 				continue
 			}
-			r.State, r.Note = store.StateHalted, "payment refunded after native delivery settled"
-			if err := e.put(r); err != nil {
-				return err
-			}
-			if err := e.trip(r.ID, store.CauseRefunded); err != nil { // the QWD delivered, the payment refunded (R2-D)
+			r.State, r.Note = store.StateHalted, noteRefundedSettled
+			if err := e.haltAndTrip(r); err != nil { // the QWD delivered, the payment refunded (R2-D)
 				return err
 			}
 			e.al.Alert(fmt.Sprintf("purchase %d: %s; QWID transaction %x", r.ID, r.Note, r.QwidTxHash))
