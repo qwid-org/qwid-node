@@ -19,9 +19,10 @@ import (
 // requests of one connection are read or handled at once - the next one
 // waits unread, so a client that pipelines requests is held by TCP, not by
 // goroutines; a reply must be written within rpcReplyWriteDeadline, or the
-// connection is closed. Vars so tests need not wait.
+// connection is closed. Tests shorten them; rpcRequestDeadline, which they
+// set while the shared listener reads it, is atomic.
 var (
-	rpcRequestDeadline    = 30 * time.Second
+	rpcRequestDeadline    = newAtomicDuration(30 * time.Second)
 	rpcReplyWriteDeadline = 30 * time.Second
 )
 
@@ -84,7 +85,7 @@ func (c *limitedCodec) evictableSince(accepted, now time.Time) (time.Time, bool)
 		t := time.Unix(0, r)
 		return t, now.Sub(t) >= rpcEvictIdleAfter
 	}
-	return accepted, now.Sub(accepted) >= rpcEvictUnusedAfter
+	return accepted, now.Sub(accepted) >= rpcEvictUnusedAfter.get()
 }
 
 func newLimitedCodec(conn net.Conn) *limitedCodec {
@@ -115,7 +116,7 @@ func (c *limitedCodec) ReadRequestHeader(h *rpc.Request) error {
 		return err
 	}
 	c.slots <- struct{}{}
-	c.setUntil(time.Now().Add(rpcRequestDeadline))
+	c.setUntil(time.Now().Add(rpcRequestDeadline.get()))
 	c.input.left = int64(common.MaxMsgSizeRPC) + 65536
 	if err := c.dec.Decode(h); err != nil {
 		// net/rpc sends no reply for a header it could not read.

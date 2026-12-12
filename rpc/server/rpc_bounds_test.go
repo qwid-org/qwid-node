@@ -132,10 +132,11 @@ func TestRPCRequestAboveMaxMsgSizeRPCRefused(t *testing.T) {
 // pins its slot and its buffer for as long as the trickle goes.
 func TestRPCTrickledRequestLosesItsSlot(t *testing.T) {
 	startTestRPC(t)
-	saved := rpcReadIdleTimeout
-	savedRequest := rpcRequestDeadline
-	rpcReadIdleTimeout, rpcRequestDeadline = time.Second, 2*time.Second
-	defer func() { rpcReadIdleTimeout, rpcRequestDeadline = saved, savedRequest }()
+	saved := rpcReadIdleTimeout.get()
+	savedRequest := rpcRequestDeadline.get()
+	rpcReadIdleTimeout.set(time.Second)
+	rpcRequestDeadline.set(2 * time.Second)
+	defer func() { rpcReadIdleTimeout.set(saved); rpcRequestDeadline.set(savedRequest) }()
 
 	const conns = 4
 	const body = 1<<20 - 1024 // under the bound: the server must take it
