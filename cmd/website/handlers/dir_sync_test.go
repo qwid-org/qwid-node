@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/qwid-org/qwid-node/logger"
 )
 
 // RF-9: the directory sync after the rename was ignored, so a save the disk
@@ -94,5 +97,38 @@ func TestDirSyncFailureWithholdsTheOpening(t *testing.T) {
 	}
 	if e := Users.GetEntry("alice"); e.OpeningTxHash == "" {
 		t.Fatal("the visible opening record was undone")
+	}
+}
+
+type syncedLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *syncedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *syncedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func TestDirSyncFailureCountsOtherSavesAsWritten(t *testing.T) {
+	newEmailTestEnv(t)
+	var out syncedLog
+	defer logger.CaptureForTest(&out)()
+	failDirSync(t)
+	if err := Users.Create("bob", "password123", "wd-bob", strings.Repeat("cd", 20), "bob@example.com"); err != nil {
+		t.Fatalf("registration refused on a visible save: %v", err)
+	}
+	if Users.GetEntry("bob") == nil {
+		t.Fatal("the visible registration was undone")
+	}
+	if !strings.Contains(out.String(), "WARNING: written, but not yet durable") {
+		t.Fatalf("no WARNING for a save not yet durable: %q", out.String())
 	}
 }
