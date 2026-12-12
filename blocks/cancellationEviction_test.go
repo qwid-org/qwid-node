@@ -94,20 +94,43 @@ func TestFilterUnbuildableEvictsMaturedOne(t *testing.T) {
 	}
 }
 
-// A cancellation whose target is not in the escrow pool yet is a different
-// case: the target's block may simply not have been processed here yet, so the
-// transaction must be held back from this block WITHOUT being destroyed.
-func TestFilterUnbuildableKeepsUnknownTargetInPool(t *testing.T) {
+// A cancellation whose target is no longer in the escrow pool can never
+// apply again: admission took it only with the target pending, and the
+// target left (settled, cancelled) for good but by a rewind. Held back, it
+// sat in the pool uncharged until it aged out, a day later; one owner could
+// fill the pool with cancellations of one target (R2-CONSENSUS-03).
+func TestFilterUnbuildableEvictsCancellationOfAbsentTarget(t *testing.T) {
 	cancel, _ := cancellationFixture(t, 100, 20)
 	transactionsPool.PoolTxEscrow = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)
 
 	kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{cancel}, 110)
 
 	if len(kept) != 0 {
-		t.Fatalf("an unverifiable cancellation was offered to the block: got %d", len(kept))
+		t.Fatalf("a cancellation of an absent target was offered to the block: got %d", len(kept))
 	}
-	if !transactionsPool.PoolsTx.HasTransaction(cancel.Hash.GetBytes()) {
-		t.Error("a cancellation whose target may still arrive was evicted")
+	if transactionsPool.PoolsTx.HasTransaction(cancel.Hash.GetBytes()) {
+		t.Error("a cancellation whose target left the escrow pool was held in the pool")
+	}
+}
+
+// Two cancellations of one pending target in a candidate: the first is
+// taken, the second waits pooled - the first may still not land.
+func TestFilterUnbuildableHoldsSecondCancellationOfOneTarget(t *testing.T) {
+	cancel, _ := cancellationFixture(t, 100, 20)
+	second := cancel
+	second.Hash[1] = 0x78
+	second.TxParam.Nonce = 2
+	if !transactionsPool.PoolsTx.AddTransaction(second, second.Hash) {
+		t.Fatal("failed to add the second cancellation")
+	}
+
+	kept := FilterUnbuildableTransactions([]transactionsDefinition.Transaction{cancel, second}, 110)
+
+	if len(kept) != 1 || kept[0].Hash != cancel.Hash {
+		t.Fatalf("want the first cancellation alone, got %d", len(kept))
+	}
+	if !transactionsPool.PoolsTx.HasTransaction(second.Hash.GetBytes()) {
+		t.Error("the second cancellation of a pending target was evicted, not held")
 	}
 }
 
