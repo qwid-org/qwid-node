@@ -229,6 +229,7 @@ func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) error {
 		if adopt != nil {
 			return fmt.Errorf("cannot read block %d's hash: %w", target, err)
 		}
+		logger.GetLogger().Printf("WARNING: cannot read the hash of block %d: %v - rewinding without extending a kept suffix", target, err)
 		return nil
 	}
 	now := time.Now().Unix()
