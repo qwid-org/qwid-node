@@ -40,7 +40,8 @@ type UserEntry struct {
 	// transaction is signed and about to be, or has been, sent. Set before
 	// sending so a double click cannot pay twice. Cleared only on an explicit
 	// node rejection, or by a resend that finds the transaction unknown to
-	// the node after its height window plus margin (see WelcomeTxHash).
+	// the node once no fork rewind can bring back a block including it
+	// (common.NeverIncludable; see WelcomeTxHash).
 	WelcomePaid bool `json:"welcome_paid,omitempty"`
 	// WelcomeTxHash / WelcomeTxHeight (AUD-M2): the signed welcome transaction
 	// (hex hash) and the height it was stamped with, saved in the same write as

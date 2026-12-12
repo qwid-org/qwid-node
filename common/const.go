@@ -675,11 +675,23 @@ func ApplyChainParams(b []byte) error {
 	return nil
 }
 
-// ExpiryMarginBlocks is added to MaxTransactionAgeBlocks before an unincluded
-// transaction is declared expired (a block applied at the edge of the window,
-// a rewind or an equal-height replacement can still include it). Shared by the
-// sale bot and the website welcome payment.
+// ExpiryMarginBlocks was the margin the website added to
+// MaxTransactionAgeBlocks before it sent an unincluded transaction again. It
+// was too small - a fork rewind brings back up to MaxForkRewindDepth blocks -
+// and no program uses it now: the website and the sale bot wait for
+// NeverIncludable. Only a sale bot test still names it, as a wait that is too
+// short to expire a delivery.
 const ExpiryMarginBlocks int64 = 10
+
+// NeverIncludable reports whether a transaction stamped at stamp
+// (Transaction.Height) that is not on our chain at height can never be: no
+// block above stamp + MaxTransactionAgeBlocks includes it, and a fork rewind
+// removes at most MaxForkRewindDepth blocks, so none can bring back a block
+// that does. Only then may a sender build a second transaction in its place.
+// Written as a difference, so a stamp near MaxInt64 cannot wrap it.
+func NeverIncludable(stamp, height int64) bool {
+	return height-stamp > MaxTransactionAgeBlocks+MaxForkRewindDepth
+}
 
 // MaxLockBlocks is the longest a stake lock may take to release in full
 // (stage 2C, owner's decision): 15 768 000 blocks, ~5 years at 10 s. A lock

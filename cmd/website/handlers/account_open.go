@@ -174,7 +174,7 @@ func pendingOpening(wl *wallet.Wallet) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot check the key registration sent before: %w", err)
 	}
-	if (loc == "" || loc == "pool_db") && now > height+common.MaxTransactionAgeBlocks+common.ExpiryMarginBlocks {
+	if (loc == "" || loc == "pool_db") && common.NeverIncludable(height, now) {
 		return "", nil
 	}
 	return hash, nil

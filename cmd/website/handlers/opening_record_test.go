@@ -55,7 +55,7 @@ func TestOpeningNotResentWhileTheFirstCanLand(t *testing.T) {
 		t.Fatalf("%d openings sent while the first could still land", n)
 	}
 
-	height = first.Height + common.MaxTransactionAgeBlocks + common.ExpiryMarginBlocks + 1
+	height = first.Height + common.MaxTransactionAgeBlocks + common.MaxForkRewindDepth + 1
 	restart()
 	send() // it can no longer land: a new one
 	if n := len(node.sent()); n != 2 {

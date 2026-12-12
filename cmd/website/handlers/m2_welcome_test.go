@@ -153,7 +153,7 @@ func TestM2ResendUnknownExpiredRetries(t *testing.T) {
 	tryPayWelcome("eve")
 	first := Users.GetEntry("eve").WelcomeTxHash
 	e.known = false
-	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + common.ExpiryMarginBlocks + 1
+	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + common.MaxForkRewindDepth + 1
 	e.submitErr = nil
 	tryPayWelcome("eve")
 	if e.builds != 2 || e.submits != 2 {
@@ -174,7 +174,7 @@ func TestM2ResendUnknownInsideWindowDoesNotRetry(t *testing.T) {
 	e.submitErr = errors.New("Timeout")
 	tryPayWelcome("eve")
 	e.known = false
-	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + common.ExpiryMarginBlocks // boundary: still inside
+	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + common.MaxForkRewindDepth // boundary: still inside
 	tryPayWelcome("eve")
 	if e.builds != 1 || e.submits != 1 {
 		t.Fatalf("retried inside the window: builds=%d submits=%d", e.builds, e.submits)
@@ -220,7 +220,7 @@ func TestM2CrashAfterClaimIsReconciled(t *testing.T) {
 	}
 	// never reached the node, window over: the resend pays
 	e.known = false
-	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + common.ExpiryMarginBlocks + 10
+	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + common.MaxForkRewindDepth + 10
 	payWelcomeFunc = func(username string, tx transactionsDefinition.Transaction) { submitWelcomeTransaction(username, tx) }
 	tryPayWelcome("eve")
 	if e.submits != 1 {
@@ -293,7 +293,7 @@ func TestM2ConcurrentResendsPayOnce(t *testing.T) {
 	m2Verified(t, "eve")
 	e.submitErr = errors.New("Timeout")
 	tryPayWelcome("eve")
-	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + common.ExpiryMarginBlocks + 1
+	e.nodeHeight = m2TxHeight + common.MaxTransactionAgeBlocks + common.MaxForkRewindDepth + 1
 	e.submitErr = nil
 	release := make(chan struct{})
 	e.lookupGate = func() { <-release }

@@ -84,7 +84,7 @@ func TestWelcomeReconcileRefusedOffNetwork(t *testing.T) {
 			claimed := Users.GetEntry("eve").WelcomeTxHash
 
 			welcomeLookupFunc = lookupWelcomeTx // the real lookup, over the stub node
-			ops := welcomeNode(t, m2TxHeight+common.MaxTransactionAgeBlocks+common.ExpiryMarginBlocks+1000)
+			ops := welcomeNode(t, m2TxHeight+common.MaxTransactionAgeBlocks+common.MaxForkRewindDepth+1000)
 			calls := 0
 			saved := welcomeChainGuard
 			welcomeChainGuard = func() error {
