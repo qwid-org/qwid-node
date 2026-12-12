@@ -401,7 +401,7 @@ func TestLateSettleCreditDecides(t *testing.T) {
 		{"credited at the deadline", ptr(0), false, 600, "credited on QWID at"},
 		{"credited after, read by a slow clock before", ptr(60), false, -600, "credited on QWID at"},
 		{"no credit, read late", nil, false, 600, "the node holds no credit for it (CRED): unless its credit is earlier"},
-		{"no credit, read at the deadline second", nil, false, 0, "the node holds no credit for it (CRED)"},
+		{"no credit, read at the deadline second", nil, false, 0, "the node holds no credit for it (CRED): unless"},
 		{"CRED fails, read late", nil, true, 600, "the node did not answer for its credit (CRED: timeout): unless its credit is earlier"},
 		{"no credit, read before", nil, false, -600, ""},
 		{"CRED fails, read before", nil, true, -1, ""},
@@ -420,6 +420,14 @@ func TestLateSettleCreditDecides(t *testing.T) {
 			h.q.height = 50 + qwid.EscrowDelayBlocks
 			h.chain.now = deadline + c.clock
 			_ = h.e.Step()
+			if c.credit == nil && c.clock >= 0 {
+				// No credit time: waits credWait before the clock decides.
+				if h.rec(1).State != store.StateSigned || len(h.st.BreakerTripped()) != 0 {
+					t.Fatalf("no credit time: state %s, tripped %v, want signed and waiting", h.rec(1).State, h.st.BreakerTripped())
+				}
+				h.chain.now += int64(credWait / time.Second)
+				_ = h.e.Step()
+			}
 			if h.rec(1).State != store.StateSettled {
 				t.Fatalf("state %s", h.rec(1).State)
 			}
@@ -462,6 +470,8 @@ func TestLateSettleAckKeepsDay22(t *testing.T) {
 	h.q.height = 50 + qwid.EscrowDelayBlocks
 	h.chain.now = r.CreatedAt + int64(RefundTimeout/time.Second) + 600 // no credit: the clock decides
 	_ = h.e.Step()
+	h.chain.now += int64(credWait / time.Second)
+	_ = h.e.Step()
 	if trips := h.st.BreakerTrips(); len(trips) != 1 || !slices.Equal(trips[0].Causes, []string{store.CauseLateSettle}) {
 		t.Fatalf("late settlement: trips %v", trips)
 	}
@@ -490,5 +500,110 @@ func TestLateSettleAckKeepsDay22(t *testing.T) {
 	_ = h.e.Step()
 	if ids := h.st.BreakerTripped(); len(ids) != 0 {
 		t.Fatalf("acknowledged day-22 trip came back: %v", ids)
+	}
+}
+
+// While CRED gives no credit time for a delivery read settled after the
+// settlement deadline, the bot neither trips nor moves the record: it stays
+// signed (not held), nothing is confirmed, one alert says it is waiting. A
+// credit time then decides at once; after credWait without one the bot's
+// clock does.
+func TestLateSettleWaitsForCred(t *testing.T) {
+	waiting := func(t *testing.T) (*harness, int64) {
+		t.Helper()
+		h := newHarness(t)
+		r := settleOne(t, h, 1)
+		deadline := r.CreatedAt + int64(RefundTimeout/time.Second)
+		h.q.loc[r.QwidTxHash] = qwid.LocSettled
+		h.q.height = 50 + qwid.EscrowDelayBlocks
+		h.q.creditErr = errors.New("CRED: timeout")
+		h.chain.now = deadline + 600
+		for i := 0; i < 2; i++ {
+			_ = h.e.Step()
+			if got := h.rec(1); got.State != store.StateSigned || got.HeldSettled != "" || len(h.chain.confirmed) != 0 || len(h.st.BreakerTripped()) != 0 {
+				t.Fatalf("pass %d while CRED fails: state %s held %q confirmed %v tripped %v", i, got.State, got.HeldSettled, h.chain.confirmed, h.st.BreakerTripped())
+			}
+			h.q.height += 10 // a settled record would be confirmed by now
+			h.chain.now += 60
+		}
+		if h.al.count("did not answer for its credit (CRED: timeout): the bot cannot tell whether it settled before the deadline (it is settled: do not cancel or refund on it). Retrying each poll; the circuit breaker trips on the bot's clock after 1 h without a credit time, and in any case at day 22 if the purchase is unconfirmed") != 1 || h.al.count("a loss") != 0 {
+			t.Fatalf("waiting alert: %q", h.al.msgs)
+		}
+		return h, deadline
+	}
+	t.Run("transient fault, early credit", func(t *testing.T) {
+		h, deadline := waiting(t)
+		h.q.creditErr = nil
+		h.q.credit = map[[32]byte]qwid.Credit{h.rec(1).QwidTxHash: {Settled: 770, SettledTime: deadline - 60}}
+		_ = h.e.Step()
+		h.chain.now += 60
+		_ = h.e.Step()
+		if h.rec(1).State != store.StateSettled || len(h.st.BreakerTripped()) != 0 || h.al.count("a loss") != 0 {
+			t.Fatalf("early credit after a fault: state %s tripped %v alerts %q", h.rec(1).State, h.st.BreakerTripped(), h.al.msgs)
+		}
+		if h.al.count(`no longer at risk of the settlement deadline; disregard the earlier "signed but not settled" alert`) != 1 {
+			t.Fatalf("no correction: %q", h.al.msgs)
+		}
+	})
+	t.Run("an hour of faults", func(t *testing.T) {
+		h, deadline := waiting(t)
+		h.chain.now = deadline + 600 + 3600 - 1 // credWait is one hour
+		_ = h.e.Step()
+		if h.rec(1).State != store.StateSigned || len(h.st.BreakerTripped()) != 0 {
+			t.Fatalf("a second before the hour: state %s tripped %v", h.rec(1).State, h.st.BreakerTripped())
+		}
+		h.chain.now++
+		_ = h.e.Step()
+		if h.rec(1).State != store.StateSettled || !slices.Equal(h.st.BreakerTripped(), []uint64{1}) || h.al.count("first read settled on QWID after the settlement deadline (creation + 15 days) and the node did not answer for its credit (CRED: timeout): unless its credit is earlier") != 1 {
+			t.Fatalf("after the hour: state %s tripped %v alerts %q", h.rec(1).State, h.st.BreakerTripped(), h.al.msgs)
+		}
+	})
+	t.Run("late credit", func(t *testing.T) {
+		h, deadline := waiting(t)
+		h.q.creditErr = nil
+		h.q.credit = map[[32]byte]qwid.Credit{h.rec(1).QwidTxHash: {Settled: 790, SettledTime: deadline + 30}}
+		_ = h.e.Step()
+		if h.rec(1).State != store.StateSettled || !slices.Equal(h.st.BreakerTripped(), []uint64{1}) || h.al.count("credited on QWID at") != 1 {
+			t.Fatalf("late credit: state %s tripped %v alerts %q", h.rec(1).State, h.st.BreakerTripped(), h.al.msgs)
+		}
+	})
+}
+
+// A refunded purchase does not wait for CRED: read settled late with no
+// credit time, a final refund halts it and trips the breaker (refunded after
+// settlement) on the first pass; the waiting alert is raised before it. A
+// refund not final yet keeps the wait: signed, not held, then the clock trip.
+func TestLateSettleWaitRefunded(t *testing.T) {
+	for _, final := range []bool{true, false} {
+		h := newHarness(t)
+		h.cfg.WitnessFinalizedStatus = func(uint64) (uint8, error) {
+			if final {
+				return eth.StatusRefunded, nil
+			}
+			return eth.StatusAccepted, nil
+		}
+		h.reopen()
+		r := settleOne(t, h, 1)
+		h.q.loc[r.QwidTxHash] = qwid.LocSettled
+		h.q.height = 50 + qwid.EscrowDelayBlocks
+		h.q.creditErr = errors.New("CRED: timeout")
+		h.chain.status[1] = eth.StatusRefunded
+		h.chain.now = r.CreatedAt + int64(RefundTimeout/time.Second) + 600
+		_ = h.e.Step()
+		got, trips := h.rec(1), h.st.BreakerTrips()
+		if final {
+			if got.State != store.StateHalted || len(trips) != 1 || !slices.Equal(trips[0].Causes, []string{store.CauseRefunded}) || h.al.count("the bot cannot tell whether it settled before the deadline") != 1 {
+				t.Fatalf("final refund: state %s trips %v alerts %q", got.State, trips, h.al.msgs)
+			}
+			continue
+		}
+		if got.State != store.StateSigned || got.HeldSettled != "" || len(trips) != 0 {
+			t.Fatalf("refund not final: state %s held %q trips %v", got.State, got.HeldSettled, trips)
+		}
+		h.chain.now += 3600
+		_ = h.e.Step()
+		if trips := h.st.BreakerTrips(); len(trips) != 1 || !slices.Equal(trips[0].Causes, []string{store.CauseLateSettle}) {
+			t.Fatalf("refund not final, after the hour: state %s trips %v", h.rec(1).State, trips)
+		}
 	}
 }

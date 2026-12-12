@@ -274,12 +274,48 @@ func (tp *TransactionPool) AddTransaction(tx transactionsDefinition.Transaction,
 	return ok
 }
 
+// Why AdmitTransaction pooled nothing (besides transactionsDefinition.
+// ErrRevealKeyLimit).
+var (
+	// ErrAlreadyPooled: a transaction of this hash is pooled.
+	ErrAlreadyPooled = errors.New("transaction already pooled")
+	// ErrTxBanned: this node banned the hash (BanTransactionByHash).
+	ErrTxBanned = errors.New("transaction banned by this node")
+	// ErrApprovalPooled: the signer's approval of this main transaction is pooled.
+	ErrApprovalPooled = errors.New("the signer's approval of this transaction is already pooled")
+	// ErrPositionHeld: another operation on this staking position is pooled.
+	ErrPositionHeld = errors.New("another operation on this staking position is pooled")
+	// ErrUnaffordable: the sender's pooled spend and this transaction's
+	// exceed its balance.
+	ErrUnaffordable = errors.New("the sender's pooled transactions and this one exceed its balance")
+	errHeldPoolFull = errors.New("escrow/multisig pool full")
+	errUnknownPool  = errors.New("unknown pool type")
+)
+
 // AddTransactionEvicting is AddTransaction that also reports the hash of the
 // entry a full main pool evicted to make room, or nil. The evicted entry can
 // be tx itself, when it pays least: then tx is NOT in the pool although ok is
 // true, and the caller must not store its body (audit 2026-12-04, D0 leak).
-// An evicted entry's D0 body is released for SweepReleasedBodies.
+// An evicted entry's D0 body is released for SweepReleasedBodies. A hash
+// already pooled is ok.
 func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Transaction, hash2check common.Hash) (bool, []byte) {
+	evicted, err := tp.add(tx, hash2check, nil)
+	return err == nil || errors.Is(err, ErrAlreadyPooled), evicted
+}
+
+// AdmitTransaction is main-pool admission's insertion: AddTransactionEvicting
+// that also refuses tx when its sender's pooled spend plus TxSpend(tx) would
+// exceed balance - judged under the pool lock together with the insertion, so
+// two admissions of one sender cannot both pass on the same pooled spend. A
+// recovery reveal replacing its identity's pooled reveal does not count that
+// one's spend (R4-KEYS-01). A non-nil error says why nothing was pooled; a nil
+// error with evicted equal to tx's hash means tx paid least or was superseded.
+func (tp *TransactionPool) AdmitTransaction(tx transactionsDefinition.Transaction, balance int64) (evicted []byte, err error) {
+	return tp.add(tx, tx.Hash, &balance)
+}
+
+// add is AddTransactionEvicting, with the balance check when balance is set.
+func (tp *TransactionPool) add(tx transactionsDefinition.Transaction, hash2check common.Hash, balance *int64) ([]byte, error) {
 	var hash [common.HashLength]byte
 	var evicted []byte
 	copy(hash[:], tx.GetHash().GetBytes())
@@ -288,7 +324,7 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 	if tp.typePool == 0 && tx.IsRecoveryReveal() {
 		bh, err := RevealBindHeightOf(tx, pubkeys.NoHeightLimit)
 		if errors.Is(err, transactionsDefinition.ErrRevealKeyLimit) {
-			return false, nil
+			return nil, err
 		}
 		if err == nil {
 			reveal = revealItem(tx, bh)
@@ -310,94 +346,109 @@ func (tp *TransactionPool) AddTransactionEvicting(tx transactionsDefinition.Tran
 			tp.rwmutex.Unlock()
 			logger.GetLogger().Println("transaction not added. banned")
 			tp.BanTransactionByHash(hash[:])
-			return false, nil
+			return nil, ErrTxBanned
 		}
 	}
-	if _, exists := tp.transactions[hash]; !exists {
-		if tp.typePool == 0 && tx.IsApproval() {
-			if _, occupied := tp.approvals[approvalSlot{tx.TxParam.MultiSignTx, tx.TxParam.Sender.ByteValue}]; occupied {
-				tp.rwmutex.Unlock()
-				return false, nil
-			}
-		}
-		// One transaction per staking position (fix plan 01 C2): the next
-		// one is admitted once this one is included or leaves the pool.
-		if n, ok := tx.StakePosition(); ok && tp.typePool == 0 {
-			if _, occupied := tp.positions[positionSlot{tx.GetSenderAddress().ByteValue, n}]; occupied {
-				tp.rwmutex.Unlock()
-				return false, nil
-			}
-		}
-		protect := false
-		if reveal != nil {
-			// One reveal per identity, the preferred one (KEYS-12, fix plan
-			// 02): a replacement drops the identity's pooled reveal first.
-			if errors.Is(tp.revealRoomLocked(reveal), ErrRevealSuperseded) {
-				tp.rwmutex.Unlock()
-				return true, hash[:] // superseded: not pooled
-			}
-			if cur := tp.revealOf[tx.GetSenderAddress().ByteValue]; cur != nil {
-				evicted = append([]byte(nil), cur.value[:]...)
-				tp.dropItemLocked(cur)
-			}
-			// A protected place, demoting the worst holder to a priced entry.
-			if protect = tp.wouldProtect(reveal); protect && len(tp.protectedQ) == tp.protectCap() {
-				tp.demoteLocked()
-			}
-		}
-		tp.transactions[hash] = tx
-		tp.addPendingLocked(tx)
-		item := &Item{}
-		if tp.typePool == uint8(0) {
-			item = NewItem(tx, tx.GetGasPrice())
-			if reveal != nil {
-				item = reveal
-				tp.addRevealLocked(item, protect)
-			}
-		} else if tp.typePool == uint8(1) {
-			item = NewItem(tx, tx.GetHeight()+tx.TxData.EscrowTransactionsDelay)
-		} else if tp.typePool == uint8(2) {
-			item = NewItem(tx, common.GetInt64FromByte(hash2check.GetBytes()))
-		} else {
-			// Unlock before returning: this branch used to return while still
-			// holding the write lock, which left the pool permanently locked
-			// and froze every later pool operation — including the block
-			// producer's PeekTransactions.
+	if _, exists := tp.transactions[hash]; exists {
+		tp.rwmutex.Unlock()
+		return nil, ErrAlreadyPooled
+	}
+	if tp.typePool == 0 && tx.IsApproval() {
+		if _, occupied := tp.approvals[approvalSlot{tx.TxParam.MultiSignTx, tx.TxParam.Sender.ByteValue}]; occupied {
 			tp.rwmutex.Unlock()
-			logger.GetLogger().Println("not implemented, AddTransaction")
-			return false, nil
+			return nil, ErrApprovalPooled
 		}
+	}
+	// One transaction per staking position (fix plan 01 C2): the next
+	// one is admitted once this one is included or leaves the pool.
+	if n, ok := tx.StakePosition(); ok && tp.typePool == 0 {
+		if _, occupied := tp.positions[positionSlot{tx.GetSenderAddress().ByteValue, n}]; occupied {
+			tp.rwmutex.Unlock()
+			return nil, ErrPositionHeld
+		}
+	}
+	if reveal != nil && errors.Is(tp.revealRoomLocked(reveal), ErrRevealSuperseded) {
+		tp.rwmutex.Unlock()
+		return hash[:], nil // superseded: not pooled
+	}
+	// The sender's affordability, before anything is dropped below: the
+	// reveal this one replaces does not count.
+	if balance != nil {
+		sender := tx.GetSenderAddress().ByteValue
+		pending := tp.pendingBySender[sender]
+		if cur := tp.revealOf[sender]; reveal != nil && cur != nil {
+			pending -= txSpend(cur.Transaction)
+		}
+		if total, ok := common.AddInt64Checked(pending, txSpend(tx)); !ok || total > *balance {
+			tp.rwmutex.Unlock()
+			return nil, ErrUnaffordable
+		}
+	}
+	protect := false
+	if reveal != nil {
+		// One reveal per identity, the preferred one (KEYS-12, fix plan
+		// 02): a replacement drops the identity's pooled reveal first.
+		if cur := tp.revealOf[tx.GetSenderAddress().ByteValue]; cur != nil {
+			evicted = append([]byte(nil), cur.value[:]...)
+			tp.dropItemLocked(cur)
+		}
+		// A protected place, demoting the worst holder to a priced entry.
+		if protect = tp.wouldProtect(reveal); protect && len(tp.protectedQ) == tp.protectCap() {
+			tp.demoteLocked()
+		}
+	}
+	tp.transactions[hash] = tx
+	tp.addPendingLocked(tx)
+	item := &Item{}
+	if tp.typePool == uint8(0) {
+		item = NewItem(tx, tx.GetGasPrice())
+		if reveal != nil {
+			item = reveal
+			tp.addRevealLocked(item, protect)
+		}
+	} else if tp.typePool == uint8(1) {
+		item = NewItem(tx, tx.GetHeight()+tx.TxData.EscrowTransactionsDelay)
+	} else if tp.typePool == uint8(2) {
+		item = NewItem(tx, common.GetInt64FromByte(hash2check.GetBytes()))
+	} else {
+		// Unlock before returning: this branch used to return while still
+		// holding the write lock, which left the pool permanently locked
+		// and froze every later pool operation — including the block
+		// producer's PeekTransactions.
+		tp.rwmutex.Unlock()
+		logger.GetLogger().Println("not implemented, AddTransaction")
+		return nil, errUnknownPool
+	}
 
-		heap.Push(&tp.priorityQueue, item)
-		heap.Push(&tp.minQueue, item)
-		tp.items[hash] = item
-		if tp.priorityQueue.Len() > tp.maxTransactions {
-			// The queue is a MAX-heap (basePool.Less), so heap.Pop removes the
-			// HIGHEST-priority item — exactly the one PeekTransactions would
-			// serve first for block inclusion. Evicting it handed an attacker
-			// free censorship of all paying traffic and, for the escrow/multisig
-			// pools, silently dropped consensus-critical pending settlements
-			// (QWID-2026-20). Fix: evict the LOWEST-priority entry instead; and
-			// for the escrow/multisig pools never evict at all — refuse the new
-			// entry so no pending settlement is ever lost.
-			if tp.typePool != 0 {
-				tp.subPendingLocked(tx) // undo the add above; this entry is refused
-				tp.removeItemLocked(item)
-				delete(tp.transactions, hash)
-				delete(tp.items, hash)
-				tp.rwmutex.Unlock()
-				logger.GetLogger().Println("escrow/multisign pool full: refusing new entry rather than evicting a pending settlement")
-				return false, nil
-			}
-			// The cheapest entry not protected: protectCap leaves at least
-			// half the capacity to priced competition.
-			removed := tp.minQueue[0]
-			tp.dropItemLocked(removed)
-			evicted = append([]byte(nil), removed.value[:]...)
+	heap.Push(&tp.priorityQueue, item)
+	heap.Push(&tp.minQueue, item)
+	tp.items[hash] = item
+	if tp.priorityQueue.Len() > tp.maxTransactions {
+		// The queue is a MAX-heap (basePool.Less), so heap.Pop removes the
+		// HIGHEST-priority item — exactly the one PeekTransactions would
+		// serve first for block inclusion. Evicting it handed an attacker
+		// free censorship of all paying traffic and, for the escrow/multisig
+		// pools, silently dropped consensus-critical pending settlements
+		// (QWID-2026-20). Fix: evict the LOWEST-priority entry instead; and
+		// for the escrow/multisig pools never evict at all — refuse the new
+		// entry so no pending settlement is ever lost.
+		if tp.typePool != 0 {
+			tp.subPendingLocked(tx) // undo the add above; this entry is refused
+			tp.removeItemLocked(item)
+			delete(tp.transactions, hash)
+			delete(tp.items, hash)
+			tp.rwmutex.Unlock()
+			logger.GetLogger().Println("escrow/multisign pool full: refusing new entry rather than evicting a pending settlement")
+			return nil, errHeldPoolFull
 		}
+		// The cheapest entry not protected: protectCap leaves at least
+		// half the capacity to priced competition.
+		removed := tp.minQueue[0]
+		tp.dropItemLocked(removed)
+		evicted = append([]byte(nil), removed.value[:]...)
 	}
 	tp.rwmutex.Unlock()
-	return true, evicted
+	return evicted, nil
 }
 
 // Clear drops every pending transaction and the per-sender spend accounting,
