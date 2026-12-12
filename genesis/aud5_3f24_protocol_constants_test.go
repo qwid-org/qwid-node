@@ -7,7 +7,7 @@ import (
 
 func TestProtocolConstants3F(t *testing.T) {
 	lines := ProtocolConstants()
-	for _, line := range []string{"ProtocolVersion=3F-3", "NativeTreeTags=06,07", "NativeRecordTag=08",
+	for _, line := range []string{"ProtocolVersion=3F-4", "NativeTreeTags=06,07", "NativeRecordTag=08",
 		"NativeType.account=01", "NativeType.recovery-bind=02", "NativeType.delegated-account=03", "NativeType.staking-entry=04",
 		"NativeType.dex-pool=05", "NativeType.dex-share=06", "NativeType.supply-totals=07", "NativeType.scheme-breaks=08",
 		"StateRootNativeSection=native", "StateRootEVMSection=evm", "RewardAccumulatorScaleBits=64", "DexMinimumLiquidity=1000"} {

@@ -79,7 +79,7 @@ func TestProtocolConstantsValues(t *testing.T) {
 		return hex.EncodeToString(b)
 	}
 	want := map[string]string{
-		"ProtocolVersion":                "3F-3",
+		"ProtocolVersion":                "3F-4",
 		"EVMRules":                       "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails+bn256-geth-1.17.11",
 		"MaxBlockTimeInterval":           "2000",
 		"MaxBlockForwardInTime":          "15",
