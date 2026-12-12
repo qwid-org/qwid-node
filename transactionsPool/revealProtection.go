@@ -257,11 +257,9 @@ func (tp *TransactionPool) RevealAdmission(tx transactionsDefinition.Transaction
 
 // PendingSpendReplacingReveal is PendingSpend(sender of t) less the spend of
 // the identity's pooled reveal t would replace (R4-KEYS-01: a copier's reveal
-// priced to the victim's balance made the owner's unpayable). It is read
-// before the add path takes the lock (review F9): if the pooled reveal is
-// replaced in between by one that spends less, the pool over-commits the
-// sender by the difference - no block risk, the block check refuses an
-// unpayable transaction and PruneDeadReveals drops it (R4-KEYS-03).
+// priced to the victim's balance made the owner's unpayable). Admission reads
+// it for an early refusal only; AdmitTransaction judges the same sum again
+// under the pool lock with the insertion.
 func (tp *TransactionPool) PendingSpendReplacingReveal(t transactionsDefinition.Transaction) int64 {
 	sender := t.GetSenderAddress().ByteValue
 	tp.rwmutex.RLock()
