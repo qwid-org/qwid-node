@@ -43,4 +43,27 @@ func TestIngestOneWritePerRange(t *testing.T) {
 		}
 		h.reopen()
 	}
+
+	// A stop between two ranges keeps the first whole and nothing of the
+	// second; the next run goes on from the first's last block.
+	h = newHarness(t)
+	h.cfg.BlockRange = 50
+	h.reopen()
+	for id := uint64(1); id <= 100; id++ {
+		h.purchase(id, 1e8) // blocks 11..110: ranges 1..50, 51..100, 101..150
+	}
+	h.st.LimitWritesForTest(1)
+	if err := h.e.ingest(); !IsFatal(err) {
+		t.Fatalf("ingest stopped after the first range = %v, want a fatal store error", err)
+	}
+	h.reopen()
+	if n := len(h.st.ByState(store.StateSeen)); n != 40 || h.st.LastEthBlock() != 50 {
+		t.Fatalf("after a stop between two ranges: %d purchases, last block %d (want 40, 50)", n, h.st.LastEthBlock())
+	}
+	if err := h.e.ingest(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.st.ByState(store.StateSeen)); n != 100 || h.st.LastEthBlock() != h.chain.finalized {
+		t.Fatalf("after the restart: %d purchases, last block %d", n, h.st.LastEthBlock())
+	}
 }
