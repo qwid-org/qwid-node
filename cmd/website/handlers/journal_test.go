@@ -242,3 +242,44 @@ func TestDamagedJournalRecordRefusesTheRegistry(t *testing.T) {
 		t.Fatalf("a damaged journal record loaded: %v", err)
 	}
 }
+
+// Every registry write, then a kill: the registry read back from users.json
+// and its journal is the one the killed process held, and so is the one read
+// from users.json alone once that start folded it.
+func TestRegistryAfterAKillEqualsTheRegistryBeforeIt(t *testing.T) {
+	dir := journalRegistry(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const n, sq = "new@example.com", "sq@example.com"
+	must(Users.Create(n, "password123", filepath.Join(dir, "users", n), strings.Repeat("cd", 20), n))
+	_, err := Users.MarkEmailVerifiedIfGen(n, Users.GetEntry(n).CreatedAt)
+	must(err)
+	_, err = Users.ClaimWelcome(n, jHash, 10)
+	must(err)
+	_, err = Users.ReleaseWelcomeIf(n, jHash)
+	must(err)
+	must(Users.RecordOpening(jUser, jHash, 12))
+	must(Users.SetPendingPasswordHash(jUser, "p1"))
+	must(Users.CommitPendingPassword(jUser, "p1"))
+	must(Users.SetPendingPasswordHash(jUser, "p2"))
+	must(Users.AbandonPendingPassword(jUser, "p2"))
+	_, err = Users.ChargeSaleVoucher(jUser, big.NewInt(100), big.NewInt(150))
+	must(err)
+	must(Users.SetIdentityAddress(jUser, strings.Repeat("ef", 20)))
+	must(Users.Create(sq, "password123", filepath.Join(dir, "users", sq), strings.Repeat("12", 20), sq))
+	e := Users.GetEntry(sq)
+	if ok, err := Users.ReleaseUnconfirmed(sq, e.Email, e.CreatedAt); !ok || err != nil {
+		t.Fatalf("release: %v %v", ok, err)
+	}
+	want, _ := json.Marshal(Users.users)
+	for i := 0; i < 2; i++ {
+		restartRegistry(t, dir)
+		if got, _ := json.Marshal(Users.users); string(got) != string(want) {
+			t.Fatalf("registry after the kill (start %d):\n%s\nwant\n%s", i+1, got, want)
+		}
+	}
+}

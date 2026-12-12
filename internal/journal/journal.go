@@ -319,10 +319,14 @@ func (j *Journal) Fold() error {
 	j.f, j.size, j.pending, j.retryAt = nil, 0, 0, 0
 	j.base, j.snapSize = h, int64(len(snap))
 	j.folds++
-	// Not synced: a log that comes back ends with this fold's marker, which
-	// names the snapshot now on disk.
+	// A log that stays, or comes back after a power cut, ends with this
+	// fold's marker, which names the snapshot now on disk: it is read as
+	// folded - but a hand edit made meanwhile is refused, so the removal is
+	// synced too.
 	if err := os.Remove(j.logPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		j.o.Logf("WARNING: journal %s: %v - the next change starts it again", j.logPath, err)
+	} else if err := j.o.SyncDir(filepath.Dir(j.logPath)); err != nil {
+		j.o.Logf("WARNING: journal %s: removed, but its directory did not sync (%v) - after a power cut, start and stop once before a hand edit", j.logPath, err)
 	}
 	return nil
 }

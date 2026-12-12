@@ -406,3 +406,23 @@ func TestLogFoldsAtItsSize(t *testing.T) {
 	}
 	sameState(t, snapshotState(t, p), s.m)
 }
+
+// The fold's removal of the log is synced: a log a power cut brings back
+// would refuse a hand edit made after the stop.
+func TestFoldSyncsTheLogsRemoval(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.json")
+	s := mustOpen(t, p)
+	s.mustSet("a", "1")
+	syncedWithoutLog := false
+	s.syncDir = func(d string) error {
+		_, err := os.Stat(p + ".journal")
+		syncedWithoutLog = syncedWithoutLog || errors.Is(err, os.ErrNotExist)
+		return dirSync(d)
+	}
+	if err := s.j.Fold(); err != nil {
+		t.Fatal(err)
+	}
+	if !syncedWithoutLog {
+		t.Fatal("the fold removed the log without syncing its directory")
+	}
+}

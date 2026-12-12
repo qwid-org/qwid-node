@@ -187,3 +187,47 @@ func TestStoreFileReplacedAfterAKillIsRefused(t *testing.T) {
 		t.Fatalf("a replaced store file opened: %v", err)
 	}
 }
+
+// Every kind of write, then a kill: the store read back from the file and
+// its journal is the store the killed process held, and so is the store
+// read from the file alone once that Open folded it.
+func TestStoreAfterAKillEqualsTheStoreBeforeIt(t *testing.T) {
+	s, p := open(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.PinChainTag([32]byte{1}))
+	must(s.PinCampaign("campaign"))
+	must(s.AddSeen([]Record{rec(1, StateSeen), rec(2, StateSeen), rec(3, StateSeen), rec(4, StateSeen)}, 40))
+	must(s.SetLastEthBlock(41))
+	must(s.Put(rec(1, StateAcceptSent)))
+	must(s.Put(rec(1, StateAccepted)))
+	must(s.Put(signed(1)))
+	must(s.Put(rec(2, StateForeign)))
+	must(s.Release(2))
+	must(s.Put(rec(3, StateAcceptSent)))
+	_, err := s.ParkUnsigned("parked")
+	must(err)
+	halted := signed(1)
+	halted.State = StateHalted
+	must(s.PutAndTrip(halted, CauseRefunded))
+	_, err = s.TripBreaker(4, CauseUnconfirmed)
+	must(err)
+	_, err = s.AckBreaker()
+	must(err)
+	_, err = s.TripBreaker(4, CauseLateSettle)
+	must(err)
+	must(s.ResetHotSent("hot", 5))
+	must(s.SetHotSentChecked(7))
+	must(s.AckHotTx([32]byte{5}, "known"))
+	want, _ := json.Marshal(s.data)
+	for i := 0; i < 2; i++ {
+		got, _ := json.Marshal(reopen(t, p).data)
+		if string(got) != string(want) {
+			t.Fatalf("store after the kill (open %d):\n%s\nwant\n%s", i+1, got, want)
+		}
+	}
+}

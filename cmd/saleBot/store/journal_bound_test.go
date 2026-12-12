@@ -95,17 +95,20 @@ func TestAChangeWritesIndependentOfStoreSize(t *testing.T) {
 	}
 }
 
-// Over many changes the folds they trigger at most double what the records
-// themselves write: every byte written, folds included, stays within twice
-// the changes times the largest change that did not fold, plus 64 KiB.
+// Over many changes that update existing purchases, the folds they trigger at
+// most double what the records themselves write: every byte written, folds
+// included, stays within twice the bytes of the changes' records (the mean of
+// the changes that did not fold, for every change), plus 64 KiB. Changes that
+// add entries to a snapshot above 1 MiB write up to three times their
+// records (internal/journal TestAddingChangesWriteAtMostThriceTheirRecords).
 func TestManyChangesWriteAtMostTwiceTheirRecords(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes changes until the journal folded twice")
 	}
 	s := openStore(t, 1_000)
 	start := s.j.Folds()
-	var total, record int64
-	k := 0
+	var total, plain int64 // every byte; the bytes of the changes that did not fold
+	k, plainN := 0, 0
 	for ; s.j.Folds()-start < 2; k++ {
 		if k == 100_000 {
 			t.Fatal("10^5 changes did not fold the journal twice")
@@ -119,12 +122,13 @@ func TestManyChangesWriteAtMostTwiceTheirRecords(t *testing.T) {
 		})
 		total += b
 		if !folded {
-			record = max(record, b)
+			plain, plainN = plain+b, plainN+1
 		}
 	}
-	limit := 2*int64(k)*record + 64<<10
-	t.Logf("%d changes (records of at most %d bytes) and %d folds wrote %d bytes, limit %d", k, record, s.j.Folds()-start, total, limit)
+	records := plain * int64(k) / int64(plainN)
+	limit := 2*records + 64<<10
+	t.Logf("%d changes (records %d bytes) and %d folds wrote %d bytes, %.2f times their records", k, records, s.j.Folds()-start, total, float64(total)/float64(records))
 	if total > limit {
-		t.Fatalf("%d changes wrote %d bytes, more than twice their records (%d)", k, total, limit)
+		t.Fatalf("%d changes wrote %d bytes, more than twice their records (%d) plus 64 KiB", k, total, records)
 	}
 }
