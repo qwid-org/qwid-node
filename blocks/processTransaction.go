@@ -18,11 +18,10 @@ import (
 
 var ZerosHash = make([]byte, common.HashLength)
 
-// ErrEscrowAlreadyMatured marks the one cancellation failure that can never
-// reverse: once the chain passes the escrow's maturity height it never goes
-// back, so such a cancellation is permanently unusable and must be evicted
-// from the pool rather than retried. Every other failure may be transient —
-// the target's block might simply not have been processed here yet.
+// ErrEscrowAlreadyMatured marks a cancellation that comes too late: once the
+// chain passes the escrow's maturity height it never goes back. The producer
+// filter evicts it like every other cancellation the check refuses
+// (R2-CONSENSUS-03).
 var ErrEscrowAlreadyMatured = errors.New("escrow transaction has already matured")
 
 // markVoided records that a transaction is on the chain but its value never
@@ -323,7 +322,11 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 			// A held transaction that does not pay for its slot is refused by every
 			// block check, and the account's delay cannot change: evict it. An
-			// approval whose transaction is not pending yet waits in the pool.
+			// approval whose transaction is not pending yet but still in the
+			// main pool waits there (its main may land first); one whose
+			// transaction is in neither pool nor this candidate can never
+			// apply again - settled, expired, or gone with a rewind - and is
+			// evicted (R2-CONSENSUS-04), as admission would refuse it.
 			pool := heldPoolOf(tx)
 			if pool != heldNone {
 				if room[pool] == 0 {
@@ -335,7 +338,9 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 							return
 						}
 						if _, ok := pendingMultiSigMain(tx.TxParam.MultiSignTx, held, false); !ok {
-							return
+							if _, pooled := pendingMultiSigMain(tx.TxParam.MultiSignTx, held, true); pooled {
+								return
+							}
 						}
 					}
 					logger.GetLogger().Printf("dropping held transaction %s from pool: %v", tx.Hash.GetHex(), err)
@@ -460,6 +465,8 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 			_, err := validateEscrowCancellation(tx, height)
 			if err == nil {
+				// A second cancellation of one target in this candidate
+				// waits: the first may still not land.
 				if cancelled[target] {
 					return
 				}
@@ -468,18 +475,15 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				keep[i] = true
 				return
 			}
-			if errors.Is(err, ErrEscrowAlreadyMatured) {
-				// Unusable at every future height; keeping it would re-poison
-				// every subsequent block.
-				logger.GetLogger().Printf("dropping cancellation %s from pool: %v",
-					tx.Hash.GetHex(), err)
-				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-				return
-			}
-			// Possibly transient (e.g. the target's block has not been processed
-			// here yet): hold it back from this block, but leave it pooled.
-			logger.GetLogger().Printf("holding back cancellation %s: %v",
+			// Admission took it only with its target pending in the escrow
+			// pool (PoolStateRefusal), so a refusal now is for good: the
+			// target matured, settled or was cancelled - it left the pool
+			// and never comes back but by a rewind - or the cancellation's
+			// shape or sender is wrong. Evicted (R2-CONSENSUS-03): held back,
+			// it sat in the pool, uncharged, until it aged out.
+			logger.GetLogger().Printf("dropping cancellation %s from pool: %v",
 				tx.Hash.GetHex(), err)
+			transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 		}
 		if err := GuardLocalFault(judge); err != nil {
 			heldBack++

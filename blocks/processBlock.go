@@ -1274,8 +1274,11 @@ func processBlockTransfers(block Block, lastBlock Block, s AttestationSettlement
 	// step means a settlement only happens when the block genuinely commits.
 
 	// Every escrow/multisig pool change below is journalled under this
-	// block's height, so a rewind can revert it (F3-07).
-	transactionsPool.BeginPendingPoolJournal(block.GetHeader().Height)
+	// block's height, so a rewind can revert it (F3-07). Undoing an earlier
+	// apply of this height that cannot be read or written is a local fault.
+	if err := transactionsPool.BeginPendingPoolJournal(block.GetHeader().Height); err != nil {
+		return fmt.Errorf("%w: %w", ErrLocalStorage, err)
+	}
 	defer transactionsPool.EndPendingPoolJournal()
 	// The accounts this block stakes into are marked as its transactions
 	// apply (stage 2C): none from an earlier, failed application.
@@ -1389,29 +1392,12 @@ func RemoveAllTransactionsRelatedToBlock(newBlock Block) {
 }
 
 // EvaluateSmartContracts executes bl's contract and DEX transactions on top of
-// lastBlock; contracts read the price lastBlock established (F-CONS-02).
+// lastBlock; contracts read the price lastBlock established (F-CONS-02). It
+// writes nothing beside the state (EVM-05: the per-transaction output-log and
+// code records it used to write before the block was known valid had no
+// reader).
 func EvaluateSmartContracts(bl *Block, lastBlock Block) bool {
-	if ok, logs, addresses, codes, _ := EvaluateSCForBlock(bl.withContractPrice(lastBlock)); ok {
-		for th, a := range addresses {
-
-			prefix := common.OutputLogsHashesDBPrefix[:]
-			err := database.MainDB.Put(append(prefix, th[:]...), []byte(logs[th]))
-			if err != nil {
-				logger.GetLogger().Println("Cannot store output logs")
-				return false
-			}
-
-			aa := [common.AddressLength]byte{}
-			copy(aa[:], a.GetBytes())
-			prefix = common.OutputAddressesHashesDBPrefix[:]
-			err = database.MainDB.Put(append(prefix, th[:]...), codes[aa])
-			if err != nil {
-				logger.GetLogger().Println("Cannot store address codes")
-				return false
-			}
-		}
-
-	} else {
+	if ok, _, _, _, _ := EvaluateSCForBlock(bl.withContractPrice(lastBlock)); !ok {
 		logger.GetLogger().Println("Evaluating Smart Contract fails")
 		return false
 	}

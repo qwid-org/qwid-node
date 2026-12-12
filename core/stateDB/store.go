@@ -808,9 +808,12 @@ func PersistedToken(b Backend, a [20]byte) (TokenRecord, bool, error) {
 }
 
 // PersistedTokensAfter returns up to limit (1..256) persisted tokens whose
-// addresses sort after *after (from the first when nil), ascending: one ET
-// listing and one ER read per key. An index key whose record holds no token
-// - a rewind landing between the two reads - is skipped.
+// addresses sort after *after (from the first when nil), ascending: ET
+// listings and one ER read per key. An index key whose record holds no token
+// - a rewind landing between the listing and the read - is skipped, and the
+// listing goes on after it until the page is full or the index ends, so a
+// page shorter than limit means the end of the list: LTKN readers stop on it
+// (token pagination: a short page used to end their walk early).
 func PersistedTokensAfter(b Backend, after *[20]byte, limit int) ([]AddrToken, error) {
 	if limit < 1 || limit > maxPersistedTokenPage {
 		return nil, fmt.Errorf("evm store: token page of %d, want 1..%d", limit, maxPersistedTokenPage)
@@ -819,23 +822,30 @@ func PersistedTokensAfter(b Backend, after *[20]byte, limit int) ([]AddrToken, e
 	if after != nil {
 		from = tokenKey(*after)
 	}
-	keys, err := b.KeysAfter(common.EVMTokenIndexDBPrefix[:], from, limit)
-	if err != nil {
-		return nil, fmt.Errorf("evm store: listing %x: %w", common.EVMTokenIndexDBPrefix[:], err)
-	}
-	out := make([]AddrToken, 0, len(keys))
-	for _, k := range keys {
-		if len(k) != 22 {
-			return nil, fmt.Errorf("evm store: malformed token index key %x", k)
-		}
-		a := [20]byte(k[2:])
-		t, found, err := PersistedToken(b, a)
+	out := make([]AddrToken, 0, limit)
+	for len(out) < limit {
+		want := limit - len(out)
+		keys, err := b.KeysAfter(common.EVMTokenIndexDBPrefix[:], from, want)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("evm store: listing %x: %w", common.EVMTokenIndexDBPrefix[:], err)
 		}
-		if found {
-			out = append(out, AddrToken{Address: a, Token: t})
+		for _, k := range keys {
+			if len(k) != 22 {
+				return nil, fmt.Errorf("evm store: malformed token index key %x", k)
+			}
+			a := [20]byte(k[2:])
+			t, found, err := PersistedToken(b, a)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				out = append(out, AddrToken{Address: a, Token: t})
+			}
 		}
+		if len(keys) < want {
+			break
+		}
+		from = keys[len(keys)-1]
 	}
 	return out, nil
 }
