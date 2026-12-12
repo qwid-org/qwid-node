@@ -968,16 +968,12 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	if total, ok := common.AddInt64Checked(pending, cost); !ok || total > sacc.Balance {
 		return refusedUnpayable
 	}
-	// The block check's shape rule for an approval (P01-2, fix plan 01 C3).
+	// The block check's shape rule for a transaction naming a multisig
+	// transaction (P01-2, fix plan 01 C3), a staking, lock or reward
+	// transaction naming one included (RF-1).
 	if err := blocks.ApprovalShapeRefusal(t); err != nil {
 		logger.Limited().Println("pool admission:", err)
 		return refusedHeld
-	}
-	// A staking or reward transaction that names a multisig transaction is
-	// refused too (RF-1b); the producer filter evicts it.
-	if err := blocks.NamedMultiSigTargetRefusal(t); err != nil {
-		logger.Limited().Println("pool admission:", err)
-		return refusedState
 	}
 	// The block check's rules for held transactions (F-POOL-01), so the pool
 	// holds nothing a block must refuse.

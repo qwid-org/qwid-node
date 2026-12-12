@@ -42,13 +42,13 @@ func msTestTx(t *testing.T, nonce int64, mainHash common.Hash) transactionsDefin
 	return tx
 }
 
-// TestProcessTransactionsMultiSignRecoversMainFromDB reproduces the stuck
-// chain from production: block 140080 carried a multisig confirmation, the
-// in-memory multisig pool was empty after restarts, and the block failed with
-// "no main transaction in multi signature pool" on every retry, forever. The
-// main tx sits in the confirmed transaction DB (its block was applied long
-// ago), so it must be recovered from there and the block must apply.
-func TestProcessTransactionsMultiSignRecoversMainFromDB(t *testing.T) {
+// An approval naming a transaction that is not pending - only the
+// transaction archive (TT) holds it, as for one that settled - has no effect
+// and is not a block error. The transaction is not reloaded into the pool
+// (RF-1, protocol 3F-4): that fallback once rescued a node whose restart lost
+// the pool, which persistence and the pending-pool journal now cover, and it
+// put a settled transaction back pending to settle again.
+func TestApprovalOfATransactionOnlyInTheArchiveDoesNothing(t *testing.T) {
 	logger.InitLogger()
 	defer logger.CloseLogger()
 
@@ -68,8 +68,6 @@ func TestProcessTransactionsMultiSignRecoversMainFromDB(t *testing.T) {
 	transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)
 	t.Cleanup(func() { transactionsPool.PoolTxMultiSign = savedPool })
 
-	// The multisig account: 2 required signatures, so a single recovered
-	// confirmation must NOT settle - just accumulate and let the block apply.
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
 	var sender [common.AddressLength]byte
@@ -80,7 +78,6 @@ func TestProcessTransactionsMultiSignRecoversMainFromDB(t *testing.T) {
 		MultiSignAddresses: [][common.AddressLength]byte{{1}, {2}},
 	})
 
-	// The main tx lives ONLY in the confirmed DB - the pool is empty.
 	main := msTestTx(t, 1, common.EmptyHash())
 	if err := main.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
 		t.Fatalf("StoreToDBPoolTx: %v", err)
@@ -88,14 +85,13 @@ func TestProcessTransactionsMultiSignRecoversMainFromDB(t *testing.T) {
 
 	conf := msTestTx(t, 2, main.GetHash())
 	if err := ProcessTransactionsMultiSign(conf, 120, nil); err != nil {
-		t.Fatalf("ProcessTransactionsMultiSign = %v; a block carrying a multisig confirmation "+
-			"must apply once the main tx is recovered from the database", err)
+		t.Fatalf("ProcessTransactionsMultiSign = %v; an approval of nothing pending is no block error", err)
 	}
-
-	// The recovered main tx is back in the pool (and persisted), so the next
-	// confirmations can count toward settlement.
-	if !transactionsPool.PoolTxMultiSign.HasTransaction(main.GetHash().GetBytes()) {
-		t.Fatal("the recovered main tx did not go back into the multisig pool")
+	if transactionsPool.PoolTxMultiSign.HasTransaction(main.GetHash().GetBytes()) {
+		t.Fatal("the transaction was reloaded from the archive into the multisig pool")
+	}
+	if got := account.GetAccount(sender, 0).Balance; got != 1000 {
+		t.Fatalf("the sender's balance moved: %d", got)
 	}
 }
 
