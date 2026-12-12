@@ -277,6 +277,7 @@ func (e *Engine) ingest() error {
 		if err != nil {
 			return fmt.Errorf("purchases %d..%d: %w", from, to, err)
 		}
+		var rs []store.Record
 		for _, p := range ps {
 			if _, ok := e.st.Get(p.ID); ok {
 				continue
@@ -289,17 +290,20 @@ func (e *Engine) ingest() error {
 			} else {
 				r.QwdAmount = int64(p.QwdAmount)
 			}
-			if err := e.put(r); err != nil {
-				return err
+			rs = append(rs, r)
+		}
+		cursor := e.st.LastEthBlock()
+		if last >= from {
+			cursor = last
+		}
+		// The range's purchases and its last block in one write (RF-11): a
+		// write per purchase rewrote the whole store for each.
+		if len(rs) > 0 || cursor != e.st.LastEthBlock() {
+			if err := e.st.AddSeen(rs, cursor); err != nil {
+				return fmt.Errorf("%w: purchases %d..%d: %v", errStore, from, last, err)
 			}
 		}
-		if last < from {
-			return nil
-		}
-		if err := e.st.SetLastEthBlock(last); err != nil {
-			return fmt.Errorf("%w: last Ethereum block: %v", errStore, err)
-		}
-		if last < to {
+		if last < from || last < to {
 			return nil
 		}
 	}

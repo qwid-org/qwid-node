@@ -440,6 +440,40 @@ func (s *Store) byState(st State, cp func(Record) Record) []Record {
 	return out
 }
 
+// AddSeen stores the new purchases rs and sets the last ingested Ethereum
+// block to last in one durable write, so a stop keeps all of them with the
+// block or none. Each record must start Seen; one already stored, or repeated
+// in rs, is left as it is. On error the stored state is unchanged.
+func (s *Store) AddSeen(rs []Record, last uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var add []Record
+	ids := map[uint64]bool{}
+	for _, r := range rs {
+		if _, ok := s.data.Records[r.ID]; ok || ids[r.ID] {
+			continue
+		}
+		if err := check(Record{}, false, r); err != nil {
+			return err
+		}
+		ids[r.ID] = true
+		add = append(add, clone(r))
+	}
+	old := s.data.LastEthBlock
+	for _, r := range add {
+		s.data.Records[r.ID] = r
+	}
+	s.data.LastEthBlock = last
+	if err := s.flush(); err != nil {
+		for _, r := range add {
+			delete(s.data.Records, r.ID)
+		}
+		s.data.LastEthBlock = old
+		return err
+	}
+	return nil
+}
+
 func (s *Store) LastEthBlock() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
