@@ -106,3 +106,17 @@ func TestExpiredExpectationsStillLeave(t *testing.T) {
 		t.Fatalf("a hash listed again after its expectation expired lists payers %v, want [7]", got)
 	}
 }
+
+// A clock stepped back by more than the expiry does not stop the walks:
+// entries listed after the step still leave when they expire.
+func TestExpiryWalkAfterClockStepsBack(t *testing.T) {
+	now := withExpectClock(t)
+	ListRunBodies(3, false, expectHashes(0, 10, 0x21)) // a walk at T
+	*now = now.Add(-time.Hour)
+	ListRunBodies(3, false, expectHashes(100, 10, 0x22))
+	*now = now.Add(expectedBodyForget + 2*time.Second) // still before T
+	ListRunBodies(4, false, nil)
+	if got := expectedCount(); got != 10 {
+		t.Fatalf("%d expectations left, want the 10 listed before the step (the 10 after it expired)", got)
+	}
+}
