@@ -660,7 +660,7 @@ the node holds no void record for it, `CX` and the 9-byte `common.VoidedRecord`
 then the reason) when it does, or a text starting `VOID:` - always longer than
 a record reply - for a payload that is not 32 bytes or a failed read, which the
 bot takes as no answer; it reads the `CX` record alone, under no block or state
-mutex. A rewind restores a cancelled or expired transfer and deletes its void record in one batch with its pending-pool journal entry; a failed read or write keeps the entry and stops the rewind (fatal) or start-up. Node and saleBot upgrade together: the bot moves a delivery to settled, and confirms it, only after VOID's clean `CX`, so beside an older node it confirms nothing. RPC `CRED` (no wallet, in
+mutex. A rewind restores a cancelled or expired transfer and deletes its void record in one batch with its pending-pool journal entry; a failed read or write keeps the entry and stops the rewind (fatal) or start-up. A journal entry above the target whose key is the wrong length, or whose body does not decode, stops that rewind or start-up the same way, with a message naming the key, and the entry stays, so the next start stops on it again. `go run ./cmd/checkState` does not read this journal: a clean report leaves the stop in place. Delete the blockchain database (not the wallets) and resync, or restore a sound backup. Node and saleBot upgrade together: the bot moves a delivery to settled, and confirms it, only after VOID's clean `CX`, so beside an older node it confirms nothing. RPC `CRED` (no wallet, in
 `ConnectionsWithoutVerification`; R3-WEB-02, `saleBot attest`): payload a 32-byte
 transaction hash, reply `CR` alone when the node's last persist point holds no
 settled escrow credit for it, `CR` and four 8-byte little-endian values - the
@@ -1375,8 +1375,8 @@ DEX operation 2 deposits liquidity. The first mint reserves `DexMinimumLiquidity
 13. The undo window grows by up to ~4 GB under a sustained account-creation attack, on top of 2D's
     ~13 GB for the EVM workload. A touch of a staking position at the lock cap journals 457 B (`TestJournalPerTouchAtLockCap`, 2,944 B at the former 64), about 9.9 GB raw per retention window at 5,000 touches a block; a rewind costs the hashes of what it undoes; no rewind below F (manual resync).
 14. The pools, the key registry and the history indexes are outside the root and the atomic batch.
-    `checkState` does not read the escrow or multisig pools. A failed write of one stops the block
-    (a local fault) and a failed reload of either pool stops start-up; resync repairs it. A damaged
+    `checkState` does not read the escrow or multisig pools, or the pending-pool journal. A failed write of one stops the block
+    (a local fault) and a failed reload of either pool stops start-up; resync repairs it. A journal entry above a rewind target that does not decode, or whose key is the wrong length, stops the rewind or start-up with a message naming the key and is left in place; a clean `checkState` does not clear that stop, so delete the blockchain database (not the wallets) and resync, or restore a sound backup. A damaged
     key-registry or history index can still make that node compute a wrong root and stop following;
     `checkState` finds that; resync repairs it.
 15. `checkState` is O(state): at 10^6 accounts about 2x10^6 hashes for the reference root plus the node
