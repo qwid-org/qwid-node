@@ -10,8 +10,9 @@ import (
 // (testnet values, the shipped config's keys and allocations, empty
 // signatures). The shipped config/genesis.json is the owner's SIGNED config
 // of the same shape, which the owner signs again for each protocol version and
-// each new genesis (docs/genesis-procedure.md); these tests do not read it and
-// no test edits it.
+// each new genesis (docs/genesis-procedure.md). Tests that need a config use
+// this fixture, a few read the shipped file only to check it, and no test or
+// CI step edits it.
 const fixture3E = "testdata/genesis-3e.json"
 
 // The genesis fixture switches attestations on with parameters the node
