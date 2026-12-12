@@ -426,3 +426,32 @@ func TestFoldSyncsTheLogsRemoval(t *testing.T) {
 		t.Fatal("the fold removed the log without syncing its directory")
 	}
 }
+
+// A kill after a fold wrote its snapshot, before it removed the log, leaves a
+// log every change of which is in the snapshot: the next start removes it,
+// so a hand edit made after that start's stop is read - even when nothing
+// changed in between.
+func TestStartRemovesALogItsSnapshotHolds(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.json")
+	s := mustOpen(t, p)
+	s.mustSet("a", "1")
+	s.writeSnap = func(path string, data []byte) error {
+		if err := writeAtomic(path, data); err != nil {
+			return err
+		}
+		return errors.New("killed")
+	}
+	_ = s.j.Fold()
+	r := mustOpen(t, p) // start, and stop with nothing changed
+	sameState(t, r.m, map[string]string{"a": "1"})
+	if err := r.j.Fold(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p + ".journal"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the folded log is still there after a start and a stop: %v", err)
+	}
+	if err := os.WriteFile(p, []byte(`{"a": "edited"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sameState(t, mustOpen(t, p).m, map[string]string{"a": "edited"})
+}

@@ -114,7 +114,8 @@ func Open(path string, o Options) (*Journal, []byte, [][]byte, error) {
 		return nil, nil, nil, fmt.Errorf("journal %s: %w - restore %s and its journal together from a backup", j.logPath, err, filepath.Base(path))
 	}
 	if len(recs) == 0 {
-		return j, snap, nil, nil // a log cut before its first record
+		j.dropLog() // a log cut before its first record
+		return j, snap, nil, nil
 	}
 	if recs[0].kind != kindBase || len(recs[0].data) != 32 {
 		return nil, nil, nil, fmt.Errorf("journal %s does not start with its snapshot's hash - restore %s and its journal together from a backup", j.logPath, filepath.Base(path))
@@ -139,7 +140,8 @@ func Open(path string, o Options) (*Journal, []byte, [][]byte, error) {
 		if changes > 0 {
 			return nil, nil, nil, fmt.Errorf("%s changed while its journal holds %d changes not in it - restore the pair, start and stop once, then edit", filepath.Base(path), changes)
 		}
-		return j, snap, nil, nil // edited by hand after a clean stop
+		j.dropLog() // edited by hand after a clean stop
+		return j, snap, nil, nil
 	}
 	var out [][]byte
 	for _, r := range recs[start+1:] {
@@ -148,7 +150,11 @@ func Open(path string, o Options) (*Journal, []byte, [][]byte, error) {
 		}
 	}
 	if len(out) == 0 {
-		return j, snap, nil, nil // the snapshot holds every change: the next append starts a new log
+		// The snapshot holds every change (a kill after a fold wrote it, or
+		// a removal that failed): the log goes, or a hand edit after the
+		// next stop would be refused.
+		j.dropLog()
+		return j, snap, nil, nil
 	}
 	f, err := os.OpenFile(j.logPath, os.O_RDWR, 0)
 	if err != nil {
@@ -319,16 +325,20 @@ func (j *Journal) Fold() error {
 	j.f, j.size, j.pending, j.retryAt = nil, 0, 0, 0
 	j.base, j.snapSize = h, int64(len(snap))
 	j.folds++
-	// A log that stays, or comes back after a power cut, ends with this
-	// fold's marker, which names the snapshot now on disk: it is read as
-	// folded - but a hand edit made meanwhile is refused, so the removal is
-	// synced too.
+	j.dropLog()
+	return nil
+}
+
+// dropLog removes a log that holds no change the snapshot lacks. One that
+// stays, or comes back after a power cut, ends with the marker of the
+// snapshot on disk: it is read as folded, but a hand edit made beside it is
+// refused - so the removal is synced, and the next start removes it again.
+func (j *Journal) dropLog() {
 	if err := os.Remove(j.logPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		j.o.Logf("WARNING: journal %s: %v - the next change starts it again", j.logPath, err)
+		j.o.Logf("WARNING: journal %s: %v - its changes are in %s; the next start removes it, and a hand edit is refused until then", j.logPath, err, filepath.Base(j.path))
 	} else if err := j.o.SyncDir(filepath.Dir(j.logPath)); err != nil {
 		j.o.Logf("WARNING: journal %s: removed, but its directory did not sync (%v) - after a power cut, start and stop once before a hand edit", j.logPath, err)
 	}
-	return nil
 }
 
 // Folds counts the folds done since Open.
