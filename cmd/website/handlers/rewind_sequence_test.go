@@ -123,7 +123,7 @@ func keepBoth(t *testing.T, steps []statStep) {
 	}
 
 	const openHash = "abababababababababababababababababababababababababababababababab"
-	if err := Users.RecordOpening("eve", openHash, m2TxHeight); err != nil {
+	if err := recordOpening("eve", openHash, m2TxHeight); err != nil {
 		t.Fatal(err)
 	}
 	got, err := pendingOpening("eve")
@@ -170,7 +170,7 @@ func TestWelcomeReleasedWhenRewindSequenceStable(t *testing.T) {
 	}
 
 	const openHash = "abababababababababababababababababababababababababababababababab"
-	if err := Users.RecordOpening("eve", openHash, m2TxHeight); err != nil {
+	if err := recordOpening("eve", openHash, m2TxHeight); err != nil {
 		t.Fatal(err)
 	}
 	// A second node would be needed if the first goroutine were still the only
