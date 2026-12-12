@@ -447,9 +447,8 @@
                 setSaleAlert('Confirm the purchase in your wallet...', false);
                 tx = await saleW.buyWithETH(qwid, minQwd, voucher, { value: amount });
             }
-            voucherKept = null; // sent: the purchase uses it, or a revert spent the attempt
             setSaleAlert('Waiting for the Ethereum transaction ' + tx.hash + '...', false);
-            const receipt = await tx.wait();
+            const receipt = await tx.wait(); // a revert throws: the voucher was not used, a retry reuses it
             let id = null;
             for (const log of receipt.logs) {
                 if (log.address.toLowerCase() !== c.contract.toLowerCase()) continue;
@@ -459,6 +458,7 @@
                 } catch (e) { /* another event */ }
             }
             if (id === null) throw new Error('Purchase sent (' + tx.hash + ') but its id was not found - check the status by id below.');
+            voucherKept = null; // the purchase used it
             rememberId(c, id);
             setSaleAlert('Purchase #' + id + ' is pending. You can cancel directly on Ethereum during the next 14 days.', false);
             refreshAll();
