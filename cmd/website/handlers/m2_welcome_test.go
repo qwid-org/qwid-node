@@ -334,3 +334,28 @@ func TestM2LateRejectionKeepsNewerClaim(t *testing.T) {
 		t.Fatalf("refunded for a stale rejection: %d", faucetPaid())
 	}
 }
+
+// An unincluded welcome payment is paid again only once no fork rewind can
+// bring back a block including it: a block above stamp + 8640 cannot include
+// it, and a rewind removes at most MaxForkRewindDepth (128) blocks - blocked
+// at stamp + 8768, released at stamp + 8769.
+func TestWelcomeRetryWaitsOutAForkRewind(t *testing.T) {
+	if common.MaxTransactionAgeBlocks+common.MaxForkRewindDepth != 8768 {
+		t.Fatalf("window + rewind = %d, the test expects 8768", common.MaxTransactionAgeBlocks+common.MaxForkRewindDepth)
+	}
+	e := newM2Env(t)
+	m2Verified(t, "eve")
+	e.submitErr = errors.New("Timeout")
+	tryPayWelcome("eve")
+	e.known, e.submitErr = false, nil
+	e.nodeHeight = m2TxHeight + 8768
+	tryPayWelcome("eve")
+	if e.builds != 1 || e.submits != 1 || !Users.GetEntry("eve").WelcomePaid {
+		t.Fatalf("paid again at stamp + 8768, where a rewind can still include the first: builds=%d submits=%d", e.builds, e.submits)
+	}
+	e.nodeHeight = m2TxHeight + 8769
+	tryPayWelcome("eve")
+	if e.builds != 2 || e.submits != 2 {
+		t.Fatalf("not paid again at stamp + 8769: builds=%d submits=%d", e.builds, e.submits)
+	}
+}
