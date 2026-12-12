@@ -349,9 +349,10 @@ var (
 	EVMMetaDBPrefix         = [2]byte{'E', 'M'}
 	TokenDetailsDBPrefix    = [2]byte{'T', 'D'}
 
-	// StateCommitDBPrefix + height holds the state root after that block,
-	// written LAST after all of its snapshots (S9-03): its presence commits
-	// the height, its value lets startup verify the stored state.
+	// StateCommitDBPrefix + height holds the state root after that block
+	// followed by the hash of the block stored at that height (HOSTSUPPLY-08),
+	// written in the persist batch (S9-03): its presence commits the height,
+	// its value lets startup verify the stored state and the block under it.
 	StateCommitDBPrefix    = [2]byte{'S', 'C'}
 	BadTransactionDBPrefix = [2]byte{'B', 'T'}
 	EscrowPoolDBPrefix     = [2]byte{'E', 'P'}
