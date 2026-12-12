@@ -185,6 +185,21 @@ type Store struct {
 	mu   sync.Mutex
 	path string
 	data fileFormat
+	// writesLeft, when set, is how many more durable writes may succeed;
+	// every later one fails (LimitWrites).
+	writesLeft *int
+}
+
+// errWriteLimit is the failure LimitWrites injects.
+var errWriteLimit = errors.New("store write refused (write limit)")
+
+// LimitWrites lets the next n durable writes of s succeed and fails every
+// later one, as a stop after the n-th write leaves the file. Tests use it;
+// the bot never calls it.
+func (s *Store) LimitWrites(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writesLeft = &n
 }
 
 // Open loads the store at path, creating an empty one if the file does not
@@ -239,6 +254,36 @@ func (s *Store) TripBreaker(id uint64, cause string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// PutAndTrip stores r, validated as by Put, and trips the circuit breaker for
+// its purchase and cause (once per cause, as TripBreaker) in one durable
+// write: a stop can never leave the record without its trip. On error the
+// stored state is unchanged.
+func (s *Store) PutAndTrip(r Record, cause string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, exists := s.data.Records[r.ID]
+	if err := check(old, exists, r); err != nil {
+		return err
+	}
+	_, had := s.data.Trips[r.ID][cause]
+	if !had {
+		if s.data.Trips == nil {
+			s.data.Trips = map[uint64]map[string]bool{}
+		}
+		if s.data.Trips[r.ID] == nil {
+			s.data.Trips[r.ID] = map[string]bool{}
+		}
+		s.data.Trips[r.ID][cause] = false
+	}
+	if err := s.write(r); err != nil {
+		if !had {
+			delete(s.data.Trips[r.ID], cause) // an empty cause map is no trip
+		}
+		return err
+	}
+	return nil
 }
 
 // BreakerTripped returns the purchases with an unacknowledged trip, in id
@@ -393,6 +438,40 @@ func (s *Store) byState(st State, cp func(Record) Record) []Record {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// AddSeen stores the new purchases rs and sets the last ingested Ethereum
+// block to last in one durable write, so a stop keeps all of them with the
+// block or none. Each record must start Seen; one already stored, or repeated
+// in rs, is left as it is. On error the stored state is unchanged.
+func (s *Store) AddSeen(rs []Record, last uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var add []Record
+	ids := map[uint64]bool{}
+	for _, r := range rs {
+		if _, ok := s.data.Records[r.ID]; ok || ids[r.ID] {
+			continue
+		}
+		if err := check(Record{}, false, r); err != nil {
+			return err
+		}
+		ids[r.ID] = true
+		add = append(add, clone(r))
+	}
+	old := s.data.LastEthBlock
+	for _, r := range add {
+		s.data.Records[r.ID] = r
+	}
+	s.data.LastEthBlock = last
+	if err := s.flush(); err != nil {
+		for _, r := range add {
+			delete(s.data.Records, r.ID)
+		}
+		s.data.LastEthBlock = old
+		return err
+	}
+	return nil
 }
 
 func (s *Store) LastEthBlock() uint64 {
@@ -640,6 +719,12 @@ func (s *Store) write(r Record) error {
 }
 
 func (s *Store) flush() error {
+	if s.writesLeft != nil {
+		if *s.writesLeft <= 0 {
+			return errWriteLimit
+		}
+		*s.writesLeft--
+	}
 	b, err := json.Marshal(s.data)
 	if err != nil {
 		return err

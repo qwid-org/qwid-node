@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -167,6 +168,13 @@ func (u *UserRegistry) load() error {
 }
 
 func (u *UserRegistry) save() error {
+	return written(u.saveForAct())
+}
+
+// saveForAct is save for a record an outside act follows (a voucher, a welcome
+// payment, an account opening): errNotDurable reaches the caller, which keeps
+// the record - the file already holds it - and withholds the act (RF-9).
+func (u *UserRegistry) saveForAct() error {
 	data, err := json.MarshalIndent(u.users, "", "  ")
 	if err != nil {
 		return err
@@ -390,8 +398,10 @@ func (u *UserRegistry) ClaimWelcome(username, txHash string, txHeight int64) (bo
 		return false, nil
 	}
 	e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = true, txHash, txHeight
-	if err := u.save(); err != nil {
-		e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = false, "", 0
+	if err := u.saveForAct(); err != nil {
+		if !errors.Is(err, errNotDurable) {
+			e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = false, "", 0
+		}
 		return false, err
 	}
 	return true, nil
@@ -455,8 +465,10 @@ func (u *UserRegistry) RecordOpening(name, hash string, height int64) error {
 	}
 	prevHash, prevHeight := e.OpeningTxHash, e.OpeningTxHeight
 	e.OpeningTxHash, e.OpeningTxHeight = hash, height
-	if err := u.save(); err != nil {
-		e.OpeningTxHash, e.OpeningTxHeight = prevHash, prevHeight
+	if err := u.saveForAct(); err != nil {
+		if !errors.Is(err, errNotDurable) {
+			e.OpeningTxHash, e.OpeningTxHeight = prevHash, prevHeight
+		}
 		return err
 	}
 	return nil
@@ -637,7 +649,9 @@ func (u *UserRegistry) SaleVoucherRefusal(username string, maxUsd, budget *big.I
 
 // ChargeSaleVoucher adds maxUsd to username's SaleVoucherUsd when
 // voucherBudgetRefusal allows it, and saves users.json before it returns. A
-// refusal (its text) or a failed save (the error) charges nothing.
+// refusal (its text) or a failed save (the error) charges nothing; a save not
+// yet durable keeps the charge and returns errNotDurable: no voucher is signed
+// on it (RF-9).
 func (u *UserRegistry) ChargeSaleVoucher(username string, maxUsd, budget *big.Int) (string, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -653,8 +667,10 @@ func (u *UserRegistry) ChargeSaleVoucher(username string, maxUsd, budget *big.In
 	old := e.SaleVoucherUsd
 	spent, _ := saleSpend(old) // readable: the refusal above read it
 	e.SaleVoucherUsd = saleSpent(spent.Add(spent, maxUsd).String())
-	if err := u.save(); err != nil {
-		e.SaleVoucherUsd = old
+	if err := u.saveForAct(); err != nil {
+		if !errors.Is(err, errNotDurable) {
+			e.SaleVoucherUsd = old
+		}
 		return "", err
 	}
 	return "", nil

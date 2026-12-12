@@ -265,7 +265,7 @@ func loadDeviceKey(basePath string) error {
 		if _, err := rand.Read(k); err != nil {
 			return err
 		}
-		if err := writeFileAtomic(p, k, 0600); err != nil {
+		if err := written(writeFileAtomic(p, k, 0600)); err != nil {
 			return err
 		}
 	} else if err != nil {

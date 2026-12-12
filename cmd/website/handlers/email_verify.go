@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net"
@@ -207,7 +208,7 @@ func (v *EmailVerifications) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(v.filePath, data, 0600)
+	return written(writeFileAtomic(v.filePath, data, 0600))
 }
 
 func tokenKey(token string) string {
@@ -478,7 +479,11 @@ func tryPayWelcome(username string) string {
 	}
 	claimed, err := Users.ClaimWelcome(username, tx.Hash.GetHex(), tx.Height)
 	if err != nil {
-		Faucet.refund(welcomeAmountQWD)
+		// A claim the file already holds keeps its reservation; the unsent
+		// transaction releases both once it can no longer land (RF-9).
+		if !errors.Is(err, errNotDurable) {
+			Faucet.refund(welcomeAmountQWD)
+		}
 		logger.GetLogger().Println("welcome claim for", username, "failed:", err)
 		return "The welcome payment could not be recorded. Try again later."
 	}

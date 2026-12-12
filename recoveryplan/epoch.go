@@ -298,7 +298,8 @@ func (l *BindLadder) Poll(call func(string, []byte) []byte) (pending bool, messa
 	if l.sentAt == 0 {
 		l.sentAt = next
 	}
-	i := min(int((next-l.sentAt)/escalateBlocks), len(l.Bodies)-1)
+	// A rewind can take next below sentAt: the starting price then (RF-8).
+	i := min(max(int((next-l.sentAt)/escalateBlocks), 0), len(l.Bodies)-1)
 	if err := clientrpc.TransactionAccepted(call("TRAN", l.Bodies[i])); err != nil {
 		return true, fmt.Sprintf("Bind at gas price %d not taken: %v", l.Prices[i], err), nil
 	}

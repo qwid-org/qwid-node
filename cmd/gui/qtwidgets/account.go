@@ -10,6 +10,7 @@ import (
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/wallet"
+	"github.com/therecipe/qt/core"
 	"github.com/therecipe/qt/widgets"
 	"strconv"
 	"strings"
@@ -151,7 +152,7 @@ func ShowAccountPage() *widgets.QTabWidget {
 		v := "No reply"
 		info = &v
 		defer func(nfo *string) {
-			widgets.QMessageBox_Information(nil, "Info", *nfo, widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			infoBox("Info", *nfo)
 		}(info)
 		ips := strings.Split(ipLineEdit.Text(), ".")
 		if len(ips) != 4 {
@@ -175,6 +176,7 @@ func ShowAccountPage() *widgets.QTabWidget {
 	// with a custom placeholder text
 	// and add it to the central widgets layout
 	StatsLabel = widgets.NewQLabel2("Your holdings:", nil, widget.WindowType())
+	StatsLabel.SetTextFormat(core.Qt__PlainText) // shows node replies
 	widget.Layout().AddWidget(StatsLabel)
 
 	return widget
@@ -191,4 +193,13 @@ func startMining(ip [4]byte) string {
 		return string(reply)
 	}
 	return "No reply"
+}
+
+// infoBox shows a dialog whose text may come from the node as plain text:
+// QMessageBox's static helpers guess rich text from the string itself.
+func infoBox(title, text string) {
+	box := widgets.NewQMessageBox2(widgets.QMessageBox__Information, title, text, widgets.QMessageBox__Ok, nil, core.Qt__Dialog)
+	box.SetTextFormat(core.Qt__PlainText)
+	box.Exec()
+	box.DeleteLater()
 }

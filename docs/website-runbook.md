@@ -44,6 +44,21 @@ Under `~/.qwid/website/`:
 Back up the whole directory. The wallet files are encrypted with their users' passwords; the server
 cannot open them and holds no recovery phrase for them.
 
+Each of these files is written to a temporary file, synced and renamed into place. When the directory
+cannot be synced after the rename (a failing disk, a filesystem that refuses a directory sync), the log
+shows `WARNING: written, but not yet durable: <file>: <error> - kept; a power cut before the next save
+may lose it`. The new content is in place and the site goes on, except for the three acts it records
+before doing them, which it withholds:
+
+- a KYC voucher is not signed ("Voucher signing is unavailable"), and its amount stays charged to the
+  user's budget;
+- a welcome payment is not sent ("The welcome payment could not be recorded"); the claim stays and is
+  released, with its budget, about a day later, once the payment can no longer land;
+- an account opening is not sent; the account cannot send for about a day, and its pages say the
+  registration was sent.
+
+Check the disk. On a filesystem whose directory sync always fails these three never happen.
+
 ## Trusted-device cookies (`device_key`)
 
 A browser that logged in to an account successfully gets the `qwid_device` cookie (180 days, HttpOnly,

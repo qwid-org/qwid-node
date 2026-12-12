@@ -973,6 +973,12 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		logger.Limited().Println("pool admission:", err)
 		return refusedHeld
 	}
+	// A staking or reward transaction that names a multisig transaction is
+	// refused too (RF-1b); the producer filter evicts it.
+	if err := blocks.NamedMultiSigTargetRefusal(t); err != nil {
+		logger.Limited().Println("pool admission:", err)
+		return refusedState
+	}
 	// The block check's rules for held transactions (F-POOL-01), so the pool
 	// holds nothing a block must refuse.
 	if err := blocks.HeldTxRefusal(t, nil); err != nil {
