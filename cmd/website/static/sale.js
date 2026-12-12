@@ -702,7 +702,9 @@
         } else if (status === 3) {
             // The QWID transaction hash is kept once found. The scan starts at
             // the later of the deployment block and the purchase block, covers
-            // CONFIRMED_RANGE blocks, and the next poll continues from there.
+            // CONFIRMED_RANGE blocks, and the next poll continues after it -
+            // unless the range reached the head: the event exists, so an empty
+            // tail means the provider's logs lag, and the tail is read again.
             // A failed query backs off for this purchase; the status still shows.
             const known = confirmedHashOf(cfg, id);
             if (known) {
@@ -717,7 +719,7 @@
                     if (from <= latest) {
                         const to = Math.min(from + CONFIRMED_RANGE - 1, latest);
                         evs = await sale.queryFilter(sale.filters.Confirmed(id), confirmedFromBlock(cfg, id), to);
-                        rememberConfirmedNext(cfg, id, to + 1);
+                        if (to < latest) rememberConfirmedNext(cfg, id, to + 1);
                     }
                     confirmedBackoffReset(id);
                 } catch (e) {
