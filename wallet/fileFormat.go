@@ -147,9 +147,53 @@ func (w *Wallet) openFile() error {
 	return fmt.Errorf("wallet %d: its %s does not open at its place; the file was edited or damaged - restore it from a backup or its recovery phrase", w.WalletNumber, bad)
 }
 
+// ErrPhraseRestoresEarlierKeys: the stored phrase does not derive the keys the
+// wallet signs with. resetWallet recreate gave a phrase wallet random keys and
+// kept the phrase (until it was refused): that phrase restores the archived
+// keys of the identity before, never the current ones. The text is what a
+// phrase view shows instead of the words.
+var ErrPhraseRestoresEarlierKeys = errors.New("The recovery phrase stored in this wallet restores an earlier key set, not the keys this wallet uses now. Back up the wallet file instead; it is the only backup of the current keys.")
+
+// BackupMnemonicWords is the recovery phrase shown as the wallet's backup:
+// only when it derives both live keys in their roles (Account1 under SigName
+// as the primary, Account2 under SigName2 as the secondary). A phrase that
+// derives only archived keys is ErrPhraseRestoresEarlierKeys; while liboqs is
+// refused the derivation cannot be trusted, so nothing is shown either.
+func (w *Wallet) BackupMnemonicWords() (string, error) {
+	words, err := w.GetMnemonicWords(true)
+	if err != nil {
+		return "", err
+	}
+	if err := oqs.KnownAnswerRefusal(); err != nil {
+		return "", fmt.Errorf("the recovery phrase is not shown: this liboqs cannot check that it derives the wallet's keys (%w)", err)
+	}
+	m := []byte(words)
+	seed, err := SeedFromMnemonic(m)
+	ZeroBytes(m)
+	if err != nil {
+		return "", err
+	}
+	defer ZeroBytes(seed)
+	for _, live := range []struct {
+		name    string
+		primary bool
+		pub     []byte
+	}{{w.SigName, true, w.Account1.PublicKey.GetBytes()}, {w.SigName2, false, w.Account2.PublicKey.GetBytes()}} {
+		derived, err := derivedPublicKey(seed, live.name, live.primary)
+		if err != nil {
+			return "", fmt.Errorf("the recovery phrase is not shown: its %s key cannot be derived to check it (%w)", live.name, err)
+		}
+		if !bytes.Equal(derived, live.pub) {
+			return "", ErrPhraseRestoresEarlierKeys
+		}
+	}
+	return words, nil
+}
+
 // MnemonicWordsOfFile is the recovery phrase of wallet file data, opened with
 // password without loading the wallet: nothing is moved or written. A file of
-// version 2 must open whole, as its load requires.
+// version 2 must open whole, as its load requires. The phrase is given only
+// as BackupMnemonicWords gives it.
 func MnemonicWordsOfFile(data []byte, number uint8, password string) (string, error) {
 	w := EmptyWallet(number, "", "")
 	if err := json.Unmarshal(data, &w); err != nil {
@@ -166,7 +210,7 @@ func MnemonicWordsOfFile(data []byte, number uint8, password string) (string, er
 			return "", err
 		}
 	}
-	return w.GetMnemonicWords(true)
+	return w.BackupMnemonicWords()
 }
 
 // storedSeed is the seed of the stored recovery phrase. In a file of the
@@ -191,24 +235,33 @@ func (w *Wallet) storedSeed(v1 bool) ([]byte, error) {
 	return seed, nil
 }
 
+// derivedPublicKey is the public key seed derives (DeriveKeySeed) for scheme
+// name in the given role.
+func derivedPublicKey(seed []byte, name string, primary bool) ([]byte, error) {
+	var s oqs.Signature
+	if err := s.Init(name, nil); err != nil {
+		return nil, err
+	}
+	defer s.Clean()
+	ks := DeriveKeySeed(seed, name, primary)
+	defer ZeroBytes(ks)
+	derived, _, err := s.GenerateKeyPairFromSeed(ks)
+	return derived, err
+}
+
 // seedDerivesHeldKey: seed derives (DeriveKeySeed) a key the file holds - a
 // live key in its role, an archived one in either role. Every path that
-// stores a phrase derives the wallet's keys from it. A key of a scheme this
-// liboqs cannot generate is not judged; with none judged the phrase stands.
+// stores a phrase derives the wallet's keys from it; a phrase that derives
+// only archived keys (ErrPhraseRestoresEarlierKeys) still restores those, so
+// it stands here. A key of a scheme this liboqs cannot generate is not
+// judged; with none judged the phrase stands.
 func (w *Wallet) seedDerivesHeldKey(seed []byte) bool {
 	judged := false
 	derives := func(name string, primary bool, pub []byte) bool {
 		if name == "" || len(pub) == 0 {
 			return false
 		}
-		var s oqs.Signature
-		if s.Init(name, nil) != nil {
-			return false
-		}
-		defer s.Clean()
-		ks := DeriveKeySeed(seed, name, primary)
-		defer ZeroBytes(ks)
-		derived, _, err := s.GenerateKeyPairFromSeed(ks)
+		derived, err := derivedPublicKey(seed, name, primary)
 		if err != nil {
 			return false
 		}

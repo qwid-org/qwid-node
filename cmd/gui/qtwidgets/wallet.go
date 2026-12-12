@@ -351,7 +351,7 @@ func ShowWalletPage() *widgets.QTabWidget {
 			"Re-enter the wallet password to display the recovery phrase.\nThe phrase alone gives full control of this wallet.") {
 			return
 		}
-		mnemonic, err := MainWallet.GetMnemonicWords(true)
+		mnemonic, err := MainWallet.BackupMnemonicWords()
 		if err != nil {
 			widgets.QMessageBox_Information(nil, "OK", err.Error(), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 			return
