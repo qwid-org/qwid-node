@@ -219,9 +219,27 @@
             const res = await fetch(API_BASE + endpoint, options);
             if (res.status === 401 && walletLoaded) {
                 walletLoaded = false;
+                clearPasswordFields();
                 showMessage('The wallet is locked (30 minutes without use, a logout or another session). Load it again.', 'error');
             }
             return res.json();
+        }
+
+        // The page keeps no password it no longer needs: an unlock password
+        // leaves its field when it is read, and every password field is
+        // emptied when the wallet locks, so nobody at the window can open the
+        // wallet again - or read a password - without typing it.
+        function takeSecret(id) {
+            const field = document.getElementById(id);
+            const value = field.value;
+            field.value = '';
+            return value;
+        }
+
+        function clearPasswordFields() {
+            for (const id of ['walletPassword', 'currentPassword', 'newPassword', 'confirmPassword', 'recoveryPayerPassword']) {
+                document.getElementById(id).value = '';
+            }
         }
 
         // COORD-04: a transaction is quoted first (its gas price, declared gas
@@ -332,7 +350,7 @@
         // Load wallet
         async function loadWallet() {
             const walletNumber = parseInt(document.getElementById('walletNumber').value) || 0;
-            const password = document.getElementById('walletPassword').value;
+            const password = takeSecret('walletPassword');
 
             try {
                 const res = await api('/api/wallet/load', 'POST', { walletNumber, password });
@@ -358,6 +376,7 @@
         }
 
         async function lockWallet() {
+            clearPasswordFields();
             try {
                 const res = await api('/api/logout', 'POST', {});
                 if (res.error) throw new Error(res.error);
@@ -370,7 +389,7 @@
         // Create new wallet
         async function createWallet() {
             const walletNumber = parseInt(document.getElementById('walletNumber').value) || 0;
-            const password = document.getElementById('walletPassword').value;
+            const password = takeSecret('walletPassword');
 
             if (!password) {
                 showMessage('Please enter a password', 'error');

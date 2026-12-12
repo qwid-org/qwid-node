@@ -13,7 +13,10 @@ import (
 // window cannot open the wallet again, or read the password, without typing
 // it. No browser runs here: this pins the page's wiring.
 
-var passwordInput = regexp.MustCompile(`<input type="password" id="([^"]+)"`)
+var (
+	passwordInput = regexp.MustCompile(`<input type="password" id="([^"]+)"`)
+	quotedName    = regexp.MustCompile(`'([A-Za-z]+)'`)
+)
 
 // functionBody returns the body of the top-level function declared by decl:
 // the text up to the first line that closes it at the declaration's indent
@@ -57,9 +60,17 @@ func TestPageClearsItsPasswords(t *testing.T) {
 	if len(ids) == 0 {
 		t.Fatal("index.html has no password field")
 	}
+	inPage := map[string]bool{}
 	for _, m := range ids {
+		inPage[m[1]] = true
 		if !strings.Contains(clear, `'`+m[1]+`'`) {
 			t.Errorf("clearPasswordFields does not empty %s", m[1])
+		}
+	}
+	// A name with no field behind it would throw inside api() and lockWallet.
+	for _, m := range quotedName.FindAllStringSubmatch(clear, -1) {
+		if !inPage[m[1]] {
+			t.Errorf("clearPasswordFields names %s, which is no password field of the page", m[1])
 		}
 	}
 
