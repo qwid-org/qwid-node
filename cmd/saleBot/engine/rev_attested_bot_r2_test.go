@@ -37,6 +37,8 @@ func TestRevAttestedBotR2CorrectionAfterDeadline(t *testing.T) {
 	h.q.height = 100 + qwid.EscrowDelayBlocks
 	h.chain.now = deadline + 600 // first read settled 10 minutes after the deadline
 	_ = h.e.Step()
+	h.chain.now += int64(credWait / time.Second) // no credit time from the node: the clock decides
+	_ = h.e.Step()
 	h.chain.now += 60
 	_ = h.e.Step()
 	if h.rec(1).State != store.StateSettled {

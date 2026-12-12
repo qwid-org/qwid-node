@@ -183,13 +183,17 @@ type Engine struct {
 	// read it in escrow (memory only; forgotten at any other read). Its
 	// including block is at or below it.
 	escrowSeen map[[32]byte]int64
+	// credWaitSince: per purchase, the bot's clock at the first CRED read
+	// that gave no credit time for a delivery read settled after the
+	// settlement deadline (lateSettled; memory only: a restart waits again).
+	credWaitSince map[uint64]int64
 }
 
 func New(cfg Config, st *store.Store, chain eth.Chain, q qwid.Client, build BuildFunc, al Alerter) *Engine {
 	if al == nil {
 		al = LogAlerter{}
 	}
-	return &Engine{cfg: cfg.withDefaults(), st: st, chain: chain, q: q, build: build, al: al, alerted: map[string]bool{}, stamp: qwid.StampHeight, escrowSeen: map[[32]byte]int64{}}
+	return &Engine{cfg: cfg.withDefaults(), st: st, chain: chain, q: q, build: build, al: al, alerted: map[string]bool{}, stamp: qwid.StampHeight, escrowSeen: map[[32]byte]int64{}, credWaitSince: map[uint64]int64{}}
 }
 
 // alertOnce raises msg once per key for the life of this Engine.
@@ -762,15 +766,25 @@ func (e *Engine) signed() error {
 				errs = append(errs, fmt.Errorf("purchase %d re-broadcast %s: %w", r.ID, h, err))
 			}
 		case qwid.LocSettled:
+			wait := false
 			if wasHeld == "" {
-				if err := e.lateSettled(r, h); err != nil {
+				var err error
+				if wait, err = e.lateSettled(r, h); err != nil {
 					return err
+				}
+				// Still signed, not held: judged again next pass. A refund
+				// does not wait: a final one halts and trips below at once.
+				if wait && st != eth.StatusRefunded {
+					continue
 				}
 			}
 			if st == eth.StatusRefunded {
 				if final, err := e.refundFinal(r.ID); err != nil || !final {
 					if err != nil {
 						errs = append(errs, err)
+					}
+					if wait {
+						continue // not held either: the CRED wait goes on
 					}
 					if err := e.holdSettled(r, wasHeld, heldRefund); err != nil {
 						return err
@@ -986,37 +1000,55 @@ func (e *Engine) trip(id uint64, cause string) error {
 	return nil
 }
 
+// credWait is how long lateSettled waits for CRED to give a credit time for
+// a delivery read settled after the settlement deadline before the bot's
+// clock decides.
+const credWait = time.Hour
+
 // lateSettled judges a delivery read settled for the first time (bot review
 // R2-A, R3-A). The node's own credit record decides, by the attesters' rule
 // (attestRefusal): credited before createdAt + RefundTimeout, the bridge
 // recognizes it - nothing trips, and a "signed but not settled" alert gets its
 // correction; credited at or after it, the buyer can refund from day 22 and
-// keep the QWD. Only when CRED answers no credit, no answer or a fault does
-// the bot's clock stand in for the credit time, conservatively: at or after
-// the deadline it trips too. A failed trip write is fatal.
-func (e *Engine) lateSettled(r store.Record, h string) error {
+// keep the QWD. While CRED answers no credit, no answer or a fault and the
+// bot's clock is past the deadline, it reports wait: the record stays signed
+// and is judged again next pass, for up to credWait from the first such read;
+// then the bot's clock stands in for the credit time, conservatively, and the
+// breaker trips. A failed trip write is fatal.
+func (e *Engine) lateSettled(r store.Record, h string) (wait bool, err error) {
 	deadline := r.CreatedAt + int64(RefundTimeout/time.Second)
 	var what string
 	c, ok, err := e.q.Credit(r.QwidTxHash)
+	now := e.cfg.Clock().Unix()
+	since, waiting := e.credWaitSince[r.ID]
+	delete(e.credWaitSince, r.ID)
 	switch {
 	case err == nil && ok && c.SettledTime < deadline:
-		return nil
+		return false, nil
 	case err == nil && ok:
 		what = fmt.Sprintf("credited on QWID at %s (block %d), after the settlement deadline (creation + %d days):", time.Unix(c.SettledTime, 0).UTC().Format(time.RFC3339), c.Settled, RefundTimeout/(24*time.Hour))
-	case e.cfg.Clock().Unix() < deadline:
-		return nil
+	case now < deadline:
+		return false, nil
 	default:
 		node := "holds no credit for it (CRED)"
 		if err != nil {
 			node = fmt.Sprintf("did not answer for its credit (%v)", err)
 		}
+		if !waiting {
+			since = now
+		}
+		if now < since+int64(credWait/time.Second) {
+			e.credWaitSince[r.ID] = since
+			e.alertOnce(fmt.Sprintf("late-settled-unknown:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s reads settled on QWID after the settlement deadline (creation + %d days) by the bot's clock, and the node %s: the bot cannot tell whether it settled before the deadline (it is settled: do not cancel or refund on it). Retrying each poll; the circuit breaker trips on the bot's clock after %d h without a credit time, and in any case at day %d if the purchase is unconfirmed - check that the node answers CRED, and saleBot attest -dry-run (runbook)", r.ID, h, RefundTimeout/(24*time.Hour), node, credWait/time.Hour, ConfirmDeadline/(24*time.Hour)))
+			return true, nil
+		}
 		what = fmt.Sprintf("first read settled on QWID after the settlement deadline (creation + %d days) and the node %s: unless its credit is earlier,", RefundTimeout/(24*time.Hour), node)
 	}
 	if err := e.trip(r.ID, store.CauseLateSettle); err != nil {
-		return err
+		return false, err
 	}
 	e.alertOnce(fmt.Sprintf("late-settled:%d", r.ID), fmt.Sprintf("purchase %d: delivery %s %s the bridge will not recognize it and the buyer can refund on day %d and keep the QWD - a loss; circuit breaker tripped (runbook)", r.ID, h, what, ConfirmDeadline/(24*time.Hour)))
-	return nil
+	return false, nil
 }
 
 // rejectRefunded moves r, which the primary reads Refunded and for which no

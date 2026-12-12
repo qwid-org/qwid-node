@@ -1212,7 +1212,7 @@ func loadJSON(walletNumber uint8, password []byte, sigName, sigName2 string) (*W
 // identity check (CompleteIdentityKeys adds a missing key there). A file
 // without identity keys is moved to the identity of its two stored keys,
 // after a copy of srcFile is kept (stage 2B).
-func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, sigName, sigName2 string, fill func(*Wallet) error) (*Wallet, error) {
+func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, sigName, sigName2 string, fill func(*Wallet) error) (_ *Wallet, err error) {
 	// An empty scheme name is no scheme (stage 3E section 6, fix round 2): a
 	// front end that does not know the schemes in force - its node silent,
 	// or its liboqs refused - must not load, or the scheme-change branch
@@ -1225,6 +1225,14 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, 
 	// legacy AES-CTR ciphertexts (S5-04); check before SetPassword creates one.
 	w.legacyKeys = len(w.KdfSalt) == 0
 	w.setPassword(password)
+	// CRYPTOIMPL-10: from here on the load holds secrets - the password and
+	// its key, the seed, decrypted secret keys and their signers. The caller
+	// of a failed load never gets the wallet, so it is wiped here.
+	defer func() {
+		if err != nil {
+			w.Wipe()
+		}
+	}()
 
 	// Recover the seed before anything can need it: the scheme-change branches
 	// below generate keys, and with a seed those must be derived, not random.

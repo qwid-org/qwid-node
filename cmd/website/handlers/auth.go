@@ -185,8 +185,11 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	}
 	defer releaseKDF()
 
-	// Create wallet
+	// Create wallet. It is needed only until it is stored and its address
+	// read: the user's session loads its own copy at login. Wiped on every
+	// exit (WH-M9).
 	wl := wallet.EmptyWallet(0, SigName, SigName2)
+	defer wl.Wipe()
 	wl.HomePath = walletDir
 	wl.SetPassword(req.Password)
 	wl.Iv = wallet.GenerateNewIv()
@@ -470,6 +473,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 
 	token, err := Sessions.Create(req.Username, userWallet)
 	if err != nil {
+		userWallet.Wipe() // no session holds it (WH-M9)
 		JsonError(w, "Failed to create session", http.StatusInternalServerError)
 		return
 	}
