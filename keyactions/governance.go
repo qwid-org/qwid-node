@@ -145,8 +145,8 @@ func PolicyRefusal(delay int64, number int, signers [][common.AddressLength]byte
 
 // ApprovalRefusal judges a multisig approval (a send naming a multisig
 // transaction) a front end is about to sign: one to a delegated or reward
-// account (1..511) or with a lock is a staking transaction, which nodes refuse
-// to carry a multisig hash (blocks.NamedMultiSigTargetRefusal, IsStakingTx).
+// account (1..511) or with a lock is a staking transaction, which may not
+// carry a multisig hash (blocks.ApprovalShapeRefusal, IsStakingTx).
 // An approval moves nothing and repeats its main transaction's recipient.
 func ApprovalRefusal(recipient common.Address, lockedAmount int64) error {
 	if n, err := account.IntDelegatedAccountFromAddress(recipient); lockedAmount > 0 || (err == nil && n < 512) {

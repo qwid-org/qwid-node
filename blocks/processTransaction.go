@@ -89,15 +89,17 @@ func validateEscrowCancellation(tx transactionsDefinition.Transaction, height in
 }
 
 // CountMultiSignApprovals reports how many valid approvals mainTx has within
-// group, and how many its sender account requires. group is the multisig pool
-// entries keyed by mainTx's hash — the main transaction plus every co-signature
-// aimed at it.
+// group, and how many its sender account requires. group may be every
+// multisig pool entry under mainTx's pool key (the first 8 bytes of its hash):
+// only mainTx itself and the entries naming its FULL hash are its group
+// (inMultiSigGroup, RF-1) - another transaction whose hash shares those 8
+// bytes, and the approvals naming it, count for nothing here.
 //
-// It mirrors the rule ProcessTransactionsMultiSign applies: an entry counts
-// only when its sender is an authorised signer that has not already been
-// counted, its recipient equals the main transaction's, and its amount is
-// zero. The main transaction therefore never approves itself, which is the
-// part owners get wrong.
+// It mirrors the rule ProcessTransactionsMultiSign applies: an entry of the
+// group counts only when its sender is an authorised signer that has not
+// already been counted, its recipient equals the main transaction's, and its
+// amount is zero. A main transaction that moves an amount therefore never
+// approves itself, which is the part owners get wrong.
 //
 // Used both by ProcessTransactionsMultiSign to decide settlement and by the
 // PEND RPC to report progress, so the wallet can never disagree with the node
@@ -115,7 +117,7 @@ func CountMultiSignApprovals(mainTx transactionsDefinition.Transaction,
 
 	notApprovedYet := append([][common.AddressLength]byte(nil), acc.MultiSignAddresses...)
 	for _, t := range group {
-		if t.TxData.Amount != 0 ||
+		if !inMultiSigGroup(mainTx.Hash, t) || t.TxData.Amount != 0 ||
 			!bytes.Equal(mainTx.TxData.Recipient.GetBytes(), t.TxData.Recipient.GetBytes()) {
 			continue
 		}
@@ -129,6 +131,27 @@ func CountMultiSignApprovals(mainTx transactionsDefinition.Transaction,
 		}
 	}
 	return approvals, required
+}
+
+// inMultiSigGroup: t is the multisig transaction main or an approval naming
+// its full hash (RF-1). The multisig pool is keyed by the first 8 bytes of a
+// hash, and a transaction names any hash it likes, so the key alone groups
+// strangers.
+func inMultiSigGroup(main common.Hash, t transactionsDefinition.Transaction) bool {
+	return t.Hash == main || t.TxParam.MultiSignTx == main
+}
+
+// multiSigGroup is the multisig transaction main and the approvals naming it
+// in the multisig pool (inMultiSigGroup), in hash order.
+func multiSigGroup(main common.Hash) []transactionsDefinition.Transaction {
+	var group []transactionsDefinition.Transaction
+	for _, t := range transactionsPool.PoolTxMultiSign.PeekTransactions(common.MaxTransactionInPool, common.GetInt64FromByte(main.GetBytes())) {
+		if inMultiSigGroup(main, t) {
+			group = append(group, t)
+		}
+	}
+	sort.Slice(group, func(i, j int) bool { return bytes.Compare(group[i].Hash[:], group[j].Hash[:]) < 0 })
+	return group
 }
 
 // EscrowMaturityHeight reports the height at which a pooled escrow transaction
@@ -320,11 +343,6 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			// approval, whatever the state (P01-2): evict it.
 			if err := ApprovalShapeRefusal(tx); err != nil {
 				logger.GetLogger().Printf("dropping approval %s from pool: %v", tx.Hash.GetHex(), err)
-				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
-				return
-			}
-			if err := NamedMultiSigTargetRefusal(tx); err != nil {
-				logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
@@ -932,8 +950,13 @@ func ownStakeOp(tx transactionsDefinition.Transaction) (senderAndDelegated, bool
 
 // ApprovalShapeRefusal is the block check's shape rule for a transaction
 // naming a multisig main transaction (P01-2): it carries no positive amount,
-// no OptData, no lock and no signer count. Pool admission and the producer
-// filter call it too (fix plan 01 C3).
+// no OptData, no lock and no signer count, and it is no staking, lock or
+// reward transaction (IsStakingTx; RF-1, protocol 3F-4). Such a transaction
+// skips the held-transaction rules (heldPoolOf: nothing is held), so the
+// hash it named was free-form, and settlement read the multisig group under
+// it: one naming a settled transaction settled it again, one sharing only the
+// pool key with another account's pending transaction removed that group.
+// Pool admission and the producer filter call it too (fix plan 01 C3).
 func ApprovalShapeRefusal(tx transactionsDefinition.Transaction) error {
 	if bytes.Equal(tx.TxParam.MultiSignTx.GetBytes(), ZerosHash) {
 		return nil
@@ -941,14 +964,7 @@ func ApprovalShapeRefusal(tx transactionsDefinition.Transaction) error {
 	if tx.TxData.Amount > 0 || len(tx.TxData.OptData) > 0 || tx.TxData.LockedAmount > 0 || tx.TxData.MultiSignNumber > 0 {
 		return fmt.Errorf("transaction which confirms in multi signature account should have amount == 0, OptData = nil, LockedAmount = 0, MultiSignNumber = 0")
 	}
-	return nil
-}
-
-// NamedMultiSigTargetRefusal refuses, at pool admission and in the producer
-// filter, a staking or reward transaction (IsStakingTx) that names a multisig
-// transaction (RF-1b, node-local; the block check does not apply it).
-func NamedMultiSigTargetRefusal(tx transactionsDefinition.Transaction) error {
-	if tx.IsApproval() && IsStakingTx(tx) {
+	if IsStakingTx(tx) {
 		return fmt.Errorf("staking or reward transaction %x names multisig transaction %x", tx.Hash.GetBytes()[:8], tx.TxParam.MultiSignTx.GetBytes()[:8])
 	}
 	return nil
@@ -1519,19 +1535,6 @@ func applyAccountPolicy(tx transactionsDefinition.Transaction, height int64) {
 	}
 }
 
-// loadMultiSignMainTx recovers a multisig main transaction from the durable
-// transaction databases. Every applied block stores its transactions in the
-// confirmed DB, so a node that applied the main tx's block - however long ago -
-// can always rebuild the pool entry from there; the pool DB covers a main tx
-// that is still pending on this node.
-func loadMultiSignMainTx(hash common.Hash) (transactionsDefinition.Transaction, error) {
-	t, err := transactionsDefinition.LoadFromDBPoolTx(common.TransactionDBPrefix[:], hash.GetBytes())
-	if err == nil {
-		return t, nil
-	}
-	return transactionsDefinition.LoadFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash.GetBytes())
-}
-
 // A missing owner cannot authorize a further approval to trigger expiry.
 func expireAbsentMultisigSenders(height int64) {
 	pool := transactionsPool.PoolTxMultiSign
@@ -1581,7 +1584,10 @@ func ProcessTransactionsMultiSign(tx transactionsDefinition.Transaction, height 
 		return nil
 	}
 
-	txs := transactionsPool.PoolTxMultiSign.PeekTransactions(common.MaxTransactionInPool, common.GetInt64FromByte(tx.TxParam.MultiSignTx.GetBytes()))
+	// The group of the transaction tx names: it and the approvals naming its
+	// full hash (RF-1). Whatever else shares its 8-byte pool key is another
+	// group and is neither counted nor touched here.
+	group := multiSigGroup(tx.TxParam.MultiSignTx)
 
 	// NOTE: found must be an explicit flag. The previous detection - checking
 	// len(mainTx.GetBytes()) == 0 - was dead code: a zero-value Transaction
@@ -1590,27 +1596,11 @@ func ProcessTransactionsMultiSign(tx transactionsDefinition.Transaction, height 
 	// message and permanently rejected the block.
 	mainTx := transactionsDefinition.Transaction{}
 	mainFound := false
-	for _, t := range txs {
-		if bytes.Equal(t.Hash.GetBytes(), tx.TxParam.MultiSignTx.GetBytes()) {
+	for _, t := range group {
+		if t.Hash == tx.TxParam.MultiSignTx {
 			mainTx = t
 			mainFound = true
 			break
-		}
-	}
-
-	if !mainFound {
-		// The pool is rebuilt from applied blocks, and the main tx travelled in
-		// one - so if it is not in the pool (restart wiped the pre-persistence
-		// pool, or the pool entry was evicted), recover it from the transaction
-		// databases instead of rejecting the block. Rejecting here bricked the
-		// chain: the block can never apply without the main tx, and the main tx
-		// never arrives again on its own.
-		if recovered, err := loadMultiSignMainTx(tx.TxParam.MultiSignTx); err == nil {
-			logger.GetLogger().Printf("multisig main tx %x recovered from the transaction DB into the pool",
-				tx.TxParam.MultiSignTx.GetBytes()[:8])
-			mainTx = recovered
-			mainFound = true
-			transactionsPool.AddMultiSignTransaction(mainTx)
 		}
 	}
 
@@ -1619,20 +1609,38 @@ func ProcessTransactionsMultiSign(tx transactionsDefinition.Transaction, height 
 	// does nothing. Anyone can send an approval naming any hash, and the block
 	// check cannot see what this function finds, so an error here let one
 	// transaction invalidate a block every node had already received.
+	//
+	// Nothing pending under that hash - the transaction settled, was voided
+	// or expired, or never was held: the approval alone leaves. Its
+	// transaction is not reloaded from the transaction archive (RF-1,
+	// protocol 3F-4). That fallback (loadMultiSignMainTx) was added when a
+	// restart lost the pool and a block carrying an approval could never
+	// apply; it no longer can: the multisig pool is persisted with every
+	// change (AddMultiSignTransaction, RemoveMultiSignTransaction) and
+	// reloaded at start-up (LoadMultiSignPoolFromDB, cmd/mining), each change
+	// is journalled under its block (BeginPendingPoolJournal) and undone by a
+	// rewind and by start-up's rollback (UndoPendingPoolsAbove), the pool
+	// never evicts (the block check refuses a transaction it could not hold,
+	// FreeSlots), and the block check refuses an approval naming no pending
+	// transaction by its full hash (heldTxRefusal) - so a node holding the
+	// chain's pool finds every transaction a valid approval names, and one
+	// whose pool lacks it refuses the block at the check, before this runs.
+	// The fallback was reached only by a surplus approval in the block that
+	// settled its transaction and by a staking or reward transaction naming
+	// a hash (refused since, ApprovalShapeRefusal): it put a settled
+	// transaction back pending and settled it again on the approvals left in
+	// the pool.
 	if !mainFound {
-		for _, t := range txs {
-			transactionsPool.RemoveMultiSignTransaction(t.Hash.GetBytes())
-		}
 		transactionsPool.RemoveMultiSignTransaction(tx.Hash.GetBytes())
 		markVoided(tx.Hash.GetBytes(), height, common.VoidedExpired)
-		logger.GetLogger().Printf("approval %x names no known main transaction %x - ignored",
+		logger.GetLogger().Printf("approval %x names no pending multisig transaction %x - ignored",
 			tx.Hash.GetBytes()[:8], tx.TxParam.MultiSignTx.GetBytes()[:8])
 		return nil
 	}
 
 	// remove transactions related to main if more than a week in pool
 	if height-mainTx.GetHeight() > common.MaxTransactionInMultiSigPool {
-		for _, t := range txs {
+		for _, t := range group {
 			transactionsPool.RemoveMultiSignTransaction(t.Hash.GetBytes())
 			// Mark every entry, the main transaction and its approvals alike.
 			// Once they leave the pool nothing distinguishes them from settled
@@ -1653,7 +1661,7 @@ func ProcessTransactionsMultiSign(tx transactionsDefinition.Transaction, height 
 		return nil
 	}
 	acc := account.GetAccount(sender, height)
-	if len(txs) < int(acc.MultiSignNumber) {
+	if len(group) < int(acc.MultiSignNumber) {
 		// Silent: waiting for signatures is what a multisig transaction DOES,
 		// and this fires for every pending entry on every block. The state is
 		// visible where it belongs — in the transaction's reported status — and
@@ -1668,7 +1676,7 @@ func ProcessTransactionsMultiSign(tx transactionsDefinition.Transaction, height 
 	// inside that array and rewrote the account's authorised-signer list.
 	// [A B C] became [A C C] — B could no longer approve anything and C
 	// occupied two slots, so one address could satisfy two approvals.
-	numApprovals, _ := CountMultiSignApprovals(mainTx, txs)
+	numApprovals, _ := CountMultiSignApprovals(mainTx, group)
 	if numApprovals < int(acc.MultiSignNumber) {
 		// Same steady state as above, reached by the stricter count.
 		return nil
@@ -1696,7 +1704,14 @@ func ProcessTransactionsMultiSign(tx transactionsDefinition.Transaction, height 
 		if acc.TransactionDelay > 0 && mainTx.GetHeight()+acc.TransactionDelay > height {
 			return fmt.Errorf("transaction should not be executed, should be delayed %v", mainTx.Hash.GetHex())
 		} else {
-			transactionsPool.RemoveMultiSignTransaction(mainTx.Hash.GetBytes())
+			// It settles once: the whole group leaves the pool here, the
+			// transaction and every approval naming it (RF-1, RF-13), through
+			// the pending-pool journal, so a rewind brings it back. Only the
+			// transaction left before; its approvals stayed for good, and a
+			// later approval found them and settled it again.
+			for _, t := range group {
+				transactionsPool.RemoveMultiSignTransaction(t.Hash.GetBytes())
+			}
 			// The window not used is paid back (F-POOL-01).
 			refundUnusedHold(mainTx, acc, height)
 			if mainTx.IsCommitmentRegistration() {
@@ -1708,10 +1723,8 @@ func ProcessTransactionsMultiSign(tx transactionsDefinition.Transaction, height 
 			if err != nil {
 				// The account no longer holds the amount: nothing is reserved
 				// when the main transaction is pooled. The transfer is void -
-				// it left the pool above - and the block goes on (F-TX-04).
-				for _, t := range txs {
-					transactionsPool.RemoveMultiSignTransaction(t.Hash.GetBytes())
-				}
+				// its group left the pool above - and the block goes on
+				// (F-TX-04).
 				markVoided(mainTx.Hash.GetBytes(), height, common.VoidedExpired)
 				logger.GetLogger().Printf("multisig transfer %x voided at settlement: %v", mainTx.Hash.GetBytes()[:8], err)
 				return nil

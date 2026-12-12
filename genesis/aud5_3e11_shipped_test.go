@@ -46,21 +46,26 @@ func TestShippedGenesisIs3E(t *testing.T) {
 		t.Fatal("the shipped genesis.json is not signed")
 	}
 	if err := verifyAsNode(g, op); err != nil {
-		if signedUnderPreviousProtocol(t, g, op) {
-			t.Skipf("the shipped genesis.json is signed for the previous protocol digest %s (KEYS-12 bumped ProtocolVersion to %s); "+
+		if signedUnderProtocol(t, g, op, shippedProtocolDigestHex) {
+			t.Skipf("the shipped genesis.json is signed for the protocol digest %s of protocol 3F-3 (the settle-once multisig rule bumped ProtocolVersion to %s); "+
 				"live again once the owner re-signs it for this binary (go run ./cmd/genesisTool sign, docs/genesis-procedure.md)",
-				previousProtocolDigestHex, common.ProtocolVersion)
+				shippedProtocolDigestHex, common.ProtocolVersion)
 		}
 		t.Fatalf("the shipped genesis.json's signatures do not verify: %v", err)
 	}
 }
 
 // previousProtocolDigestHex is genesis.ProtocolConstantsDigest() of protocol
-// 3F-2, the one the shipped genesis.json and the prover fixtures were signed
-// and made under (the Rust prover pins it too,
-// ethereum/sale/prover/header/src/genesis.rs). Only to recognise them; drop
-// it with the skips that use it once the owner re-signs for this protocol.
+// 3F-2, the one the prover fixtures were made under (the Rust prover pins it
+// too, ethereum/sale/prover/header/src/genesis.rs). Only to recognise them;
+// drop it with the skips that use it once the owner re-signs for this
+// protocol.
 const previousProtocolDigestHex = "e19299010804ec06a6e1a1ec78d3298c6a8f6ddca72fc437a035ffe98888a77a"
+
+// shippedProtocolDigestHex is genesis.ProtocolConstantsDigest() of protocol
+// 3F-3, the one the shipped genesis.json is signed under. Only to recognise
+// it; drop it with the skip once the owner re-signs for this protocol.
+const shippedProtocolDigestHex = "a7a961a6f4ec2a59ce6fb220415719ee8ec2f6b28adecde04e3caf3298699fb0"
 
 // withProtocolDigest runs f with the protocol digest set to d.
 func withProtocolDigest(t *testing.T, d [32]byte, f func()) {
@@ -73,19 +78,24 @@ func withProtocolDigest(t *testing.T, d [32]byte, f func()) {
 
 func previousProtocolDigest(t *testing.T) [32]byte {
 	t.Helper()
-	b, err := hex.DecodeString(previousProtocolDigestHex)
+	return protocolDigestFromHex(t, previousProtocolDigestHex)
+}
+
+func protocolDigestFromHex(t *testing.T, h string) [32]byte {
+	t.Helper()
+	b, err := hex.DecodeString(h)
 	if err != nil || len(b) != 32 {
-		t.Fatalf("previousProtocolDigestHex: %v", err)
+		t.Fatalf("protocol digest %q: %v", h, err)
 	}
 	return [32]byte(b)
 }
 
-// signedUnderPreviousProtocol: g's signatures verify as the node verifies
-// them when this binary's protocol digest is replaced by the previous one -
-// a config signed before the bump, not a bad one.
-func signedUnderPreviousProtocol(t *testing.T, g Genesis, op genesisIdentity) (ok bool) {
+// signedUnderProtocol: g's signatures verify as the node verifies them when
+// this binary's protocol digest is replaced by digestHex - a config signed
+// before the bump, not a bad one.
+func signedUnderProtocol(t *testing.T, g Genesis, op genesisIdentity, digestHex string) (ok bool) {
 	t.Helper()
-	withProtocolDigest(t, previousProtocolDigest(t), func() {
+	withProtocolDigest(t, protocolDigestFromHex(t, digestHex), func() {
 		tag, err := ChainTagOf(g)
 		if err != nil {
 			return
