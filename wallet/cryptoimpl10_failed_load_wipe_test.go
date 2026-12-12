@@ -45,13 +45,13 @@ func TestFailedLoadWipesWhatItUnlocked(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.HomePath, f.WalletNumber = w.HomePath, w.WalletNumber
-		var got *Wallet
-		loaded, err := loadWalletFromStruct(&f, path, w.HomePath, []byte("test-password-123"), w.SigName, w.SigName2,
-			func(l *Wallet) error { got = l; return nil })
+		// The load works on f itself: whatever it unlocked is wiped there.
+		got := &f
+		loaded, err := loadWalletFromStruct(got, path, w.HomePath, []byte("test-password-123"), w.SigName, w.SigName2, nil)
 		if err == nil || loaded != nil {
 			t.Fatalf("%s: the damaged file loaded", c.name)
 		}
-		if got == nil || got.password != nil || got.passwordBytes != nil {
+		if got.password != nil || got.passwordBytes != nil {
 			t.Errorf("%s: the failed load (%v) left its password in memory", c.name, err)
 			continue
 		}

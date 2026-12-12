@@ -73,6 +73,11 @@ type Wallet struct {
 	// seed is the 64-byte BIP39 seed derived from the recovery phrase. Present
 	// only while the wallet is unlocked; Wipe() zeroes it.
 	seed []byte
+	// Version is the format of the wallet file: walletFileVersion (2) when
+	// each ciphertext is sealed to its place (fileFormat.go), absent (0) or 1
+	// for the earlier format. In memory the ciphertexts are always of the
+	// earlier form; storeJSON seals them as it writes.
+	Version uint8 `json:"version,omitempty"`
 	// EncryptedMnemonic holds the recovery phrase under the same AES-256-GCM /
 	// Argon2id key as the secret keys. The phrase is stored rather than the seed
 	// because PBKDF2 is one-way: from a seed the words cannot be shown again.
@@ -104,6 +109,9 @@ type Wallet struct {
 	// migration is the move of a legacy file to its identity address this
 	// load performed (AddressMigration), nil otherwise. Never marshalled.
 	migration *AddressMigration
+	// leftOut names what the move of an earlier file to version 2 did not
+	// carry (fileFormat.go, carryV1). Never marshalled.
+	leftOut, leftOutLog []string
 	// replacedBackup is the copy the last write kept of the file it replaced.
 	replacedBackup string
 
@@ -621,14 +629,14 @@ func GenerateNewIv() []byte {
 // w.passwordBytes. CW-M3: lets ChangePasswordInPlace re-encrypt under the new key
 // without toggling the shared field (which raced concurrent passwordBytes readers).
 func (w *Wallet) encryptWithKey(key, v []byte) ([]byte, error) {
-	cb, err := aes.NewCipher(key)
+	return sealGCM(key, v, nil)
+}
+
+// sealGCM is encryptWithKey with associated data ad (a wallet file of
+// version 2 seals each ciphertext to its place, fieldAD).
+func sealGCM(key, v, ad []byte) ([]byte, error) {
+	gcm, err := newGCM(key)
 	if err != nil {
-		logger.GetLogger().Println("Can not create AES function")
-		return []byte{}, err
-	}
-	gcm, err := cipher.NewGCM(cb)
-	if err != nil {
-		logger.GetLogger().Println("Can not create GCM function")
 		return []byte{}, err
 	}
 	nonce := make([]byte, gcm.NonceSize())
@@ -637,7 +645,38 @@ func (w *Wallet) encryptWithKey(key, v []byte) ([]byte, error) {
 	}
 	// Seal appends the ciphertext (including the auth tag) to nonce, so the
 	// returned slice is nonce || ciphertext+tag.
-	return gcm.Seal(nonce, nonce, v, nil), nil
+	return gcm.Seal(nonce, nonce, v, ad), nil
+}
+
+// openGCM reverses sealGCM: GCM only, no legacy fallback.
+func openGCM(key, v, ad []byte) ([]byte, error) {
+	gcm, err := newGCM(key)
+	if err != nil {
+		return nil, err
+	}
+	ns := gcm.NonceSize()
+	if len(v) < ns {
+		return nil, fmt.Errorf("wrong password")
+	}
+	plaintext, err := gcm.Open(nil, v[:ns], v[ns:], ad)
+	if err != nil {
+		return nil, fmt.Errorf("wrong password")
+	}
+	return plaintext, nil
+}
+
+func newGCM(key []byte) (cipher.AEAD, error) {
+	cb, err := aes.NewCipher(key)
+	if err != nil {
+		logger.GetLogger().Println("Can not create AES function")
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(cb)
+	if err != nil {
+		logger.GetLogger().Println("Can not create GCM function")
+		return nil, err
+	}
+	return gcm, nil
 }
 
 func (w *Wallet) encrypt(v []byte) ([]byte, error) {
@@ -648,21 +687,11 @@ func (w *Wallet) encrypt(v []byte) ([]byte, error) {
 // fails it falls back to the legacy AES-CTR format so wallet files written before
 // this security fix still load. A wrong password fails both paths.
 func (w *Wallet) decrypt(v []byte) ([]byte, error) {
-	cb, err := aes.NewCipher(w.passwordBytes)
-	if err != nil {
-		logger.GetLogger().Println("Can not create AES function")
+	if _, err := newGCM(w.passwordBytes); err != nil {
 		return []byte{}, err
 	}
-	gcm, err := cipher.NewGCM(cb)
-	if err != nil {
-		logger.GetLogger().Println("Can not create GCM function")
-		return []byte{}, err
-	}
-	ns := gcm.NonceSize()
-	if len(v) >= ns {
-		if plaintext, err := gcm.Open(nil, v[:ns], v[ns:], nil); err == nil {
-			return plaintext, nil
-		}
+	if plaintext, err := openGCM(w.passwordBytes, v, nil); err == nil {
+		return plaintext, nil
 	}
 	// Legacy fallback: wallets encrypted with the old AES-CTR scheme - only
 	// for a file loaded without a kdf_salt, i.e. one that predates the
@@ -1017,7 +1046,10 @@ func (w *Wallet) storeJSON(backupLabel string, mode walletSaveMode) error {
 	// swallowed failure used to persist an unopenable phrase permanently. Both
 	// password-change functions now re-encrypt EncryptedMnemonic explicitly
 	// before calling StoreJSON, so by the time we get here it is already correct
-	// under the current key (or absent, for legacy wallets).
+	// under the current key (or absent, for legacy wallets). sealedFile, below,
+	// opens every ciphertext under the current key to seal it to its place in
+	// the file (version 2) and writes nothing when one does not open: a swallowed
+	// failure can no longer persist an unopenable phrase.
 
 	// OB-122: normalize account role metadata before persisting so a freshly
 	// generated wallet is identical to its own reloaded form. GenerateNewAccount
@@ -1031,7 +1063,12 @@ func (w *Wallet) storeJSON(backupLabel string, mode walletSaveMode) error {
 	w.normalizeAccountRoles()
 
 	// Marshal the wallet to JSON
-	wm, err := json.MarshalIndent(&w, "", "    ")
+	f, err := w.sealedFile()
+	if err != nil {
+		logger.GetLogger().Println(err)
+		return err
+	}
+	wm, err := json.MarshalIndent(f, "", "    ")
 	if err != nil {
 		logger.GetLogger().Println(err)
 		return err
@@ -1063,7 +1100,11 @@ func (w *Wallet) storeJSON(backupLabel string, mode walletSaveMode) error {
 	// 0644 wallet is repaired to 0600 on the next save. Two concurrent website
 	// logins can no longer truncate the same file at once — each renames its own
 	// complete temp file, last writer wins with an intact result.
-	return atomicPublishFile(walletFile+".json", wm, 0600, mode == createOnly)
+	if err := atomicPublishFile(walletFile+".json", wm, 0600, mode == createOnly); err != nil {
+		return err
+	}
+	w.Version = walletFileVersion
+	return nil
 }
 
 // atomicWriteFile writes data to path via a same-directory temp file that is
@@ -1229,6 +1270,11 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, 
 	if sigName == "" || sigName2 == "" {
 		return nil, ErrSchemesUnknown
 	}
+	// The version field alone picks the path (fileFormat.go), never both.
+	if w.Version > walletFileVersion {
+		return nil, fmt.Errorf("wallet %d: its file is of version %d, which a newer wallet program wrote - upgrade this one", w.WalletNumber, w.Version)
+	}
+	v1 := w.Version < walletFileVersion
 	// A file without a kdf_salt predates the Argon2id migration and may hold
 	// legacy AES-CTR ciphertexts (S5-04); check before SetPassword creates one.
 	w.legacyKeys = len(w.KdfSalt) == 0
@@ -1242,20 +1288,26 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, 
 		}
 	}()
 
+	if !v1 {
+		if err := w.openFile(); err != nil {
+			return nil, err
+		}
+	}
+
 	// Recover the seed before anything can need it: the scheme-change branches
 	// below generate keys, and with a seed those must be derived, not random.
 	if len(w.EncryptedMnemonic) > 0 {
-		mnemonic, err := w.decrypt(w.EncryptedMnemonic)
-		if err != nil {
-			logger.GetLogger().Println("cannot decrypt the recovery phrase, continuing without a seed:", err)
-		} else {
-			seed, serr := SeedFromMnemonic(mnemonic)
-			ZeroBytes(mnemonic)
-			if serr != nil {
-				logger.GetLogger().Println("stored recovery phrase is not valid, continuing without a seed:", serr)
-			} else {
-				w.seed = seed
-			}
+		seed, err := w.storedSeed(v1)
+		switch {
+		case err == nil:
+			w.seed = seed
+		case v1:
+			// Moving to file version 2: a phrase that does not open, does not
+			// parse or derives none of the wallet's keys is not carried.
+			w.EncryptedMnemonic = nil
+			w.leaveOut("recovery phrase", err)
+		default:
+			logger.GetLogger().Println("stored recovery phrase is not valid, continuing without a seed:", err)
 		}
 	}
 
@@ -1503,13 +1555,35 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, 
 	// StoreJSON re-encrypts under a fresh GCM nonce each time, making a
 	// "changed?" byte comparison meaningless; atomicity, not skipping, is what
 	// removes the corruption window.)
-	if err := w.StoreJSON(); err != nil {
+	//
+	// A file of the earlier format moves to version 2 here, through a copy of
+	// it kept first (pre-v2, created exclusively, never overwritten); what it
+	// does not carry is reported with the address move (AddressMigration).
+	var v2Backup string
+	if v1 {
+		w.carryV1()
+		v2Backup, err = w.StoreJSONReplacing("pre-v2")
+	} else {
+		err = w.StoreJSON()
+	}
+	if err != nil {
 		logger.GetLogger().Println("failed to persist wallet after load:", err)
 		return nil, err
 	}
 	w.legacyKeys = false // re-stored in GCM under the Argon2id key
 	if w.migration != nil {
 		w.migration.Backup = migrationBackup
+	}
+	for _, line := range w.leftOutLog {
+		logger.GetLogger().Println(line)
+	}
+	if len(w.leftOut) > 0 {
+		if w.migration == nil {
+			w.migration = &AddressMigration{Old: w.MainAddress, New: w.MainAddress}
+		}
+		w.migration.LeftOut, w.migration.V2Backup = w.leftOut, v2Backup
+	}
+	if w.migration != nil {
 		logger.GetLogger().Println(w.migration.Notice())
 	}
 	logger.GetLogger().Println("MainAddress:", w.MainAddress.GetHex())
@@ -1583,32 +1657,28 @@ func (w *Wallet) ChangePassword(password, newPassword string) error {
 				if err != nil {
 					// The password was already verified against w.passwordBytes
 					// above, so this is not a wrong password: this one archived
-					// blob cannot be opened. KEEP it, byte for byte, and carry
-					// on with the password change.
+					// blob cannot be opened. Leave it out and carry on with the
+					// password change.
 					//
-					// Keeping rather than dropping (the opposite of what is done
-					// with EncryptedMnemonic just below) because the two are not
-					// the same case. An unopenable phrase blob is provably dead
-					// forever — it is verified against THE wallet key, the only
-					// one there is — and leaving it on disk would advertise a
-					// backup that does not exist. An archived key blob may simply
-					// be under an older password (an earlier password change that
-					// hit this same path), in which case its plaintext is still
-					// recoverable offline from the file and deleting it here would
-					// be the one irreversible act in an otherwise routine
-					// operation. It is also inert: the archive is consulted only
-					// on a chain scheme change, and a bad entry then fails loudly
-					// at load ("Account1 init failed") rather than silently.
+					// An archived key blob may simply be under an older password
+					// (an earlier password change that hit this same path), in
+					// which case its plaintext is still recoverable offline. A
+					// wallet file of version 2 cannot hold a ciphertext the wallet
+					// key does not open (sealedFile refuses to write one), and the
+					// pre-replace copy StoreJSON keeps of a file holding a key the
+					// new content lacks still holds it: leaving it out is never the
+					// one irreversible act of an otherwise routine operation.
 					//
 					// Aborting is not an option either: that is exactly the
 					// behaviour that has left wallets damaged by this very bug
 					// unable to change their password at all.
 					logger.GetLogger().Printf("WARNING: the archived key for signature scheme %q cannot be decrypted "+
-						"with the current (verified correct) password: %v. It is being carried over UNCHANGED, still "+
-						"under whatever key it was written with, so nothing is destroyed — but it will NOT open with "+
-						"the new password. The wallet's live keys are unaffected and the password change continues. "+
+						"with the current (verified correct) password: %v. It cannot be sealed in the rewritten file, "+
+						"so it is left out of it; the copy of the file kept beside it (pre-replace) still holds it. "+
+						"The wallet's live keys are unaffected and the password change continues. "+
 						"If the network ever switches to %q this wallet will refuse to load until it is restored from "+
-						"its recovery phrase or a wallet-file backup", k, err, k)
+						"its recovery phrase or that copy", k, err, k)
+					delete(accounts, k)
 					return nil
 				}
 				defer func() { // CW-H2: cleanse the ephemeral decrypted key
@@ -1758,7 +1828,7 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 	// OB-55: the write back is an assignment, not
 	// `copy(w.Accounts[k].EncryptedSecretKey, se)` — see the long note in
 	// StoreJSON for why that truncating copy was destroying archives. The
-	// undecryptable-entry policy (keep, log, continue) is explained in
+	// undecryptable-entry policy (log, continue, left out of the file) is explained in
 	// ChangePassword above; the two must agree, since they are the same operation
 	// reached from different callers.
 	for k, v := range w.Accounts {
@@ -1772,11 +1842,12 @@ func (w *Wallet) ChangePasswordInPlace(password, newPassword string) error {
 				ds, err := w.decrypt(v.EncryptedSecretKey)
 				if err != nil {
 					logger.GetLogger().Printf("WARNING: the archived key for signature scheme %q cannot be decrypted "+
-						"with the current (verified correct) password: %v. It is being carried over UNCHANGED, still "+
-						"under whatever key it was written with, so nothing is destroyed — but it will NOT open with "+
-						"the new password. The wallet's live keys are unaffected and the password change continues. "+
+						"with the current (verified correct) password: %v. It cannot be sealed in the rewritten file, "+
+						"so it is left out of it; the copy of the file kept beside it (pre-replace) still holds it. "+
+						"The wallet's live keys are unaffected and the password change continues. "+
 						"If the network ever switches to %q this wallet will refuse to load until it is restored from "+
-						"its recovery phrase or a wallet-file backup", k, err, k)
+						"its recovery phrase or that copy", k, err, k)
+					delete(w.Accounts, k)
 					return nil
 				}
 				defer func() { // CW-H2: cleanse the ephemeral decrypted key

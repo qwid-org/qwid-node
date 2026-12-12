@@ -928,6 +928,34 @@ keep their wallets; their addresses are recomputed at start-up, and a
 one-key website wallet is completed only on a login that carries the user's
 consent.
 
+### Wallet file version 2
+
+Every encrypted field of a wallet file - the secret keys, the archived keys,
+the phrase and the recovery root - is sealed to its place: its AES-GCM
+associated data names the field, the key's scheme and public key, and the
+wallet's address. A ciphertext moved to another field, another key or another
+wallet file, even one under the same password, makes the wallet refuse to
+load ("the file was edited or damaged - restore it from a backup or its
+recovery phrase"). Files written by this version carry `"version": 2`.
+
+A file of the earlier format moves to version 2 the first time it is opened
+with its password (with the identity move above, in the same load). A copy of
+the file as it was is kept next to it as `wallet<N>.json.pre-v2-<time>` (never
+overwritten; a second move adds a suffix). Whatever does not open with the
+password or does not belong to the wallet - an archived key of another
+password, a phrase that derives none of the wallet's keys, a recovery root that
+is not one - is left out of the new file, said once when the wallet is opened,
+and kept only in that copy. A failed copy or write leaves the file untouched.
+Readers that need no password (the address of a file, its stored schemes, the
+node's local wallet keys) read both versions.
+
+Older programs cannot open a version 2 file: they report a wrong password
+("Account1 init failed: wrong password"). Upgrade the node, the website, the
+web UI, the Qt wallet and the command-line tools together. To go back to an
+older program, restore the `pre-v2` copy; keys made since the move are not in
+it. `resetWallet file-recovery` needs a version 2 file: open the wallet once
+with this version first.
+
 ### Limits
 
 - Wallets, `recoverKey` and front ends must use the same identity address

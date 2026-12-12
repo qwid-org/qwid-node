@@ -88,6 +88,13 @@ network). The wallet file and its password are the backup. Each website wallet f
 encrypted file recovery root, from which the account's recovery commitment was derived when the account
 opened on chain; it opens only with the user's password.
 
+Wallet files are of version 2 (README, "Wallet file version 2"): a user's file moves at the user's
+first login with this version, and a copy of it as it was stays next to it as
+`wallet0.json.pre-v2-<time>`. The user is told once if the move left something out (it is then only
+in that copy). An older website cannot open a version 2 file: every login of a moved account answers
+"Your wallet could not be opened" and the server log says "Account1 init failed: wrong password".
+Rolling back the website means restoring each moved user's `pre-v2` copy; keys made since are not in it.
+
 The website itself has no recovery flow: when a user's keys must be replaced (a signature scheme of the
 chain is broken) or the user wants the account outside the website, the user does it with the web UI
 or `recoverKey`, on a copy of their wallet file:
