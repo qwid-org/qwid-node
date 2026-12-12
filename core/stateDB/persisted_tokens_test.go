@@ -91,3 +91,46 @@ func TestPersistedTokenReadsMatchStore(t *testing.T) {
 		}
 	})
 }
+
+// Token pagination: an index key whose record no longer holds a token - a
+// rewind landing between the ET listing and the ER read - is skipped, and
+// the page is still filled from the keys after it. A short page used to come
+// back, and the LTKN walkers (WalkLTKN, the website) took it as the end of
+// the list and missed every later token.
+func TestPersistedTokenPageSkipsVanishedRecordsAndStaysFull(t *testing.T) {
+	b := NewMemBackend()
+	s := mustOpen(t, b)
+	mustPersist(t, s, 0)
+	for i := 1; i <= 6; i++ {
+		must(t, s.SetToken(tAddr(i), &TokenRecord{RegHeight: 1, Name: []byte("Tok"), Symbol: []byte("T")}))
+	}
+	mustPersist(t, s, 1)
+	must(t, b.Write("", nil, [][]byte{recordKey(tAddr(1)), recordKey(tAddr(2))}))
+
+	page, err := PersistedTokensAfter(b, nil, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) != 3 || page[0].Address != tAddr(3) || page[2].Address != tAddr(5) {
+		t.Fatalf("a page of 3 after two vanished records lists %d tokens, want tokens 3..5", len(page))
+	}
+	var walked [][20]byte
+	var after *[20]byte
+	for {
+		page, err := PersistedTokensAfter(b, after, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range page {
+			walked = append(walked, e.Address)
+		}
+		if len(page) < 3 {
+			break
+		}
+		a := page[len(page)-1].Address
+		after = &a
+	}
+	if len(walked) != 4 || walked[3] != tAddr(6) {
+		t.Fatalf("a walk stopping on a short page lists %d tokens, want 4 (3..6)", len(walked))
+	}
+}
