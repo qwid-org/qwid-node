@@ -575,6 +575,15 @@ var judgeBatchBlock = func(addr [4]byte, b, parent blocks.Block) bool {
 	return refusal == nil
 }
 
+// The body scans of the sh batch loop: the full list of what a header to be
+// fetched lacks, and whether a header that is not fetched lacks any
+// (R2-NETWORK-04: a refused header stops at the first missing body).
+// Variables so a test can count them.
+var (
+	missingBodies  = blocks.IsAllTransactions
+	anyBodyMissing = blocks.AnyTransactionMissing
+)
+
 // fallbackProducer gates a fallback slot (R2-NETWORK-04): the h+1 header's
 // producer must be one application admits on our live tip state, its parent
 // state - blocks.ProducerEligibleIn on account.LiveView(h+1), the operator,
@@ -1286,21 +1295,22 @@ func OnMessage(addr [4]byte, m []byte) {
 					listedAll = append(listedAll, th.GetBytes())
 				}
 			}
-			hashesMissing := blocks.IsAllTransactions(block)
-			if len(hashesMissing) > 0 {
-				if fallback && !eligible {
-					break // logged by fallbackProducer
-				}
-				if fallback && !slotted {
-					logger.GetLogger().Printf("header %d from %s: no fallback slot (%v) - not fetching its %d missing transaction(s)",
-						index, tcpip.PeerLabel(addr), slotRefusal, len(hashesMissing))
+			// A header whose bodies are not fetched only needs to know
+			// whether one is missing - then the batch stops here - so its
+			// scan stops at the first; a complete one still counts as
+			// complete (fix round 2).
+			if !mayFetch {
+				if anyBodyMissing(block) {
+					if fallback && eligible {
+						logger.GetLogger().Printf("header %d from %s: no fallback slot (%v) - not fetching its missing transactions",
+							index, tcpip.PeerLabel(addr), slotRefusal)
+					} else if !fallback {
+						logger.GetLogger().Printf("header %d from %s is not in the verified run above our tip %d - not fetching its missing transactions",
+							index, tcpip.PeerLabel(addr), h)
+					} // an ineligible producer: logged by fallbackProducer
 					break
 				}
-				if !mayFetch {
-					logger.GetLogger().Printf("header %d from %s is not in the verified run above our tip %d - not fetching its %d missing transaction(s)",
-						index, tcpip.PeerLabel(addr), h, len(hashesMissing))
-					break
-				}
+			} else if hashesMissing := missingBodies(block); len(hashesMissing) > 0 {
 				if fallback {
 					logger.GetLogger().Printf("Block %d (fallback, signature and link only) is missing %d transaction(s), first: %x",
 						index, len(hashesMissing), hashesMissing[0][:8])

@@ -605,21 +605,34 @@ func mustDelegatedAccountID(address common.Address) int {
 }
 
 func IsAllTransactions(block Block) [][]byte {
-	txs := block.TransactionsHashes
 	hashes := [][]byte{}
-	for _, tx := range txs {
-		hash := tx.GetBytes()
-		// Check both pool DB and confirmed DB
-		isInPoolMain := transactionsPool.PoolsTx.HasTransaction(hash)
-		isInPoolEscrow := transactionsPool.PoolTxEscrow.HasTransaction(hash)
-		isInPoolMultisign := transactionsPool.PoolTxMultiSign.HasTransaction(hash)
-		isInPool := transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash)
-		isInConfirmed := transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], hash) //
-		if !isInPoolEscrow && !isInPoolMultisign && !isInPoolMain && !isInPool && !isInConfirmed {
+	for _, tx := range block.TransactionsHashes {
+		if hash := tx.GetBytes(); !txBodyHeld(hash) {
 			hashes = append(hashes, hash)
 		}
 	}
 	return hashes
+}
+
+// AnyTransactionMissing reports whether a body the block lists is not held
+// here, stopping at the first: for a header whose bodies this node will not
+// fetch, which needs only that answer (R2-NETWORK-04).
+func AnyTransactionMissing(block Block) bool {
+	for _, tx := range block.TransactionsHashes {
+		if !txBodyHeld(tx.GetBytes()) {
+			return true
+		}
+	}
+	return false
+}
+
+// txBodyHeld: the body is in a memory pool, the pool database or confirmed.
+func txBodyHeld(hash []byte) bool {
+	return transactionsPool.PoolsTx.HasTransaction(hash) ||
+		transactionsPool.PoolTxEscrow.HasTransaction(hash) ||
+		transactionsPool.PoolTxMultiSign.HasTransaction(hash) ||
+		transactionsDefinition.CheckFromDBPoolTx(common.TransactionPoolHashesDBPrefix[:], hash) ||
+		transactionsDefinition.CheckFromDBPoolTx(common.TransactionDBPrefix[:], hash)
 }
 
 // findTxInMemoryPools looks a transaction up in the three in-memory pools —
