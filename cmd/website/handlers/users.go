@@ -615,8 +615,11 @@ func (u *UserRegistry) Authenticate(username, password string) (*UserEntry, bool
 }
 
 // SetPendingPasswordHash records the hash of a rotation's new password, before
-// the wallet is re-encrypted under it (AUD-M3, step 1). Rolled back in memory
-// if the save fails.
+// the wallet is re-encrypted under it (AUD-M3, step 1). The re-encryption is
+// the act this record must be durable for (saveForAct): errNotDurable keeps
+// the pending hash - both hashes are accepted, and a login with the old one
+// abandons it - and the caller re-encrypts nothing. Rolled back in memory on
+// any other save error.
 func (u *UserRegistry) SetPendingPasswordHash(username, hash string) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -626,8 +629,10 @@ func (u *UserRegistry) SetPendingPasswordHash(username, hash string) error {
 	}
 	prev := e.PendingPasswordHash
 	e.PendingPasswordHash = hash
-	if err := u.save(username); err != nil {
-		e.PendingPasswordHash = prev
+	if err := u.saveForAct(username); err != nil {
+		if !errors.Is(err, errNotDurable) {
+			e.PendingPasswordHash = prev
+		}
 		return err
 	}
 	return nil
