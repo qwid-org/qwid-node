@@ -202,6 +202,10 @@ func TestGenesisDigestChangesWithAConstant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The seam replaces the base (legacy) list; the v2 list is that list plus
+	// its own lines (TestKeys12ConstantsInBothRuleSets), so judge the
+	// fixture's legacy form.
+	g.ConsensusRules = ""
 	before, err := GenesisConfigDigest(g)
 	if err != nil {
 		t.Fatal(err)

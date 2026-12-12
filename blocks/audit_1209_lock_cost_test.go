@@ -139,14 +139,17 @@ func TestLockExpiryRewindAndReplay(t *testing.T) {
 	owner := [20]byte{17}
 	lock := account.Lock{Amount: 2, Release: 1, InitBlock: 0, Sender: owner}
 	account.SetStakingEntryForTest(1, account.StakingEntry{Staker: owner, Stake: 2, Locks: []account.Lock{lock}})
+	indexTestBlock(t, 0)
 	require.NoError(t, PersistState(0))
 	account.CleanReleasedLocks(1)
+	indexTestBlock(t, 1)
 	require.NoError(t, PersistState(1))
 	before, err := StateRootAt(1)
 	require.NoError(t, err)
 	totals := account.Totals()
 	account.CleanReleasedLocks(2)
 	require.Empty(t, account.GetStakingEntry(1, owner).Locks)
+	indexTestBlock(t, 2)
 	require.NoError(t, PersistState(2))
 	after, err := StateRootAt(2)
 	require.NoError(t, err)

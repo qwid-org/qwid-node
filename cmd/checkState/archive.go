@@ -83,6 +83,29 @@ func checkArchive(b stateDB.Backend, r *stateDB.CheckResult) {
 			}
 		}
 	})
+	// HOSTSUPPLY-08: a state commit marker names the block it is the state
+	// after; the block index must hold that block at its height. A marker
+	// above E, or with a malformed key, is the store check's finding.
+	durable := int64(-1)
+	if st, err := stateDB.OpenStore(b); err == nil {
+		durable = st.Height()
+	}
+	scan(common.StateCommitDBPrefix[:], func(k, v []byte) {
+		h := int64(-1)
+		if len(k) == 10 {
+			h = common.GetInt64FromByte(k[2:])
+		}
+		if h < 0 || h > durable {
+			return
+		}
+		if len(v) != 2*common.HashLength {
+			finding("state commit marker at %d has %d bytes, want %d (state root and block hash)", h, len(v), 2*common.HashLength)
+			return
+		}
+		if idx, ok := get(append(common.BlockByHeightDBPrefix[:], k[2:]...)); ok && !bytes.Equal(idx, v[common.HashLength:]) {
+			finding("state commit marker at %d names block %x, the block index holds %x", h, v[common.HashLength:], idx)
+		}
+	})
 	if included != expected && len(r.ReadErrors) == 0 {
 		finding("IX contains %d records for %d canonical block transactions", included, expected)
 	}

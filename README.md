@@ -202,7 +202,7 @@ Edit ~/.qwid/.env
     DELEGATED_ACCOUNT= the delegated account this node produces for, an integer in 1..255 (1 for the genesis node); the node refuses to start otherwise
     REWARD_PERCENTAGE= an integer 0 <= x <= 500    500 ==> means 50% reward to operator; the node refuses to start otherwise
     NODE_IP= your external IP
-    WHITELIST_IP= (optional) an IP to EXEMPT from banning and rate-limiting (it is never banned) — e.g. a trusted peer or your own monitoring host. Leave unset to enforce the limits on every peer.
+    WHITELIST_IP= (optional) an IP to EXEMPT from banning and rate-limiting (it is never banned) — e.g. a trusted peer or your own monitoring host. Leave unset to enforce the limits on every peer. A trusted peer here or on the command line keeps the node working under load attacks (see "Configure at least one trusted peer" below).
     HEIGHT_OF_NETWORK= sync target while the local chain is below it. Set it at or above the true network height: a value that is too low lets the node declare itself synced early and fork
 
 Optional node settings (leave unset for the secure defaults):
@@ -281,6 +281,22 @@ In the case you are the first who run blockchain and generate genesis block you 
   any peer your node dialled keep a flat 60 s, and `WHITELIST_IP` is never
   banned. A ban for opening connections too fast is always 60 s (two nodes
   behind one address can trip it).
+- **Configure at least one trusted peer.** Give an honest node you trust as
+  the peer argument of `cmd/mining` or as `WHITELIST_IP`. The node keeps part
+  of its budgets for such configured peers (and its own addresses), never for
+  a peer it merely found: 10,000 of the 30,000 gossiped transactions it
+  verifies per 10 s, and room for one sync batch of transaction bodies beside
+  the three batches other peers may fill. Without one: (1) a few peers
+  flooding new transactions can keep other peers' new transactions out of the
+  pool, 10 s at a time (`gossip verification budget: ... dropped unverified`;
+  they still come with their block); (2) nothing changes for what the node
+  asks for - each peer it serves is answered at most 1.49 GB of bodies a
+  minute; (3) eligible producers serving runs of their own (one fills the
+  hashes the node waits for, three its room for bodies) can slow its sync to
+  about one block per 15 seconds per peer serving it (`no run room for its N
+  missing transaction(s) - fetching them through the fallback slot`) for as
+  long as they keep serving them. A trusted peer serving the real chain gets
+  past all three.
 - **Port 17023 (self-nonce) accepts only your own node.** Nothing to
   configure. It carries your node's own nonces and blocks back to it: while the link is down the node neither receives its
   own nonces nor applies its own blocks (it learns them only through sync). The node re-dials its own link every 15 s
@@ -925,6 +941,34 @@ an existing wallet file that cannot be read blocks the write. Website users
 keep their wallets; their addresses are recomputed at start-up, and a
 one-key website wallet is completed only on a login that carries the user's
 consent.
+
+### Wallet file version 2
+
+Every encrypted field of a wallet file - the secret keys, the archived keys,
+the phrase and the recovery root - is sealed to its place: its AES-GCM
+associated data names the field, the key's scheme and public key, and the
+wallet's address. A ciphertext moved to another field, another key or another
+wallet file, even one under the same password, makes the wallet refuse to
+load ("the file was edited or damaged - restore it from a backup or its
+recovery phrase"). Files written by this version carry `"version": 2`.
+
+A file of the earlier format moves to version 2 the first time it is opened
+with its password (with the identity move above, in the same load). A copy of
+the file as it was is kept next to it as `wallet<N>.json.pre-v2-<time>` (never
+overwritten; a second move adds a suffix). Whatever does not open with the
+password or does not belong to the wallet - an archived key of another
+password, a phrase that derives none of the wallet's keys, a recovery root that
+is not one - is left out of the new file, said once when the wallet is opened,
+and kept only in that copy. A failed copy or write leaves the file untouched.
+Readers that need no password (the address of a file, its stored schemes, the
+node's local wallet keys) read both versions.
+
+Older programs cannot open a version 2 file: they report a wrong password
+("Account1 init failed: wrong password"). Upgrade the node, the website, the
+web UI, the Qt wallet and the command-line tools together. To go back to an
+older program, restore the `pre-v2` copy; keys made since the move are not in
+it. `resetWallet file-recovery` needs a version 2 file: open the wallet once
+with this version first.
 
 ### Limits
 

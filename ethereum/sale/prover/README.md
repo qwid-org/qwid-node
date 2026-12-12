@@ -83,7 +83,9 @@ cmp ethereum/sale/prover/header/tests/data/executed-genesis.journal /tmp/exec-ge
 ```
 
 Plik `.checkpoint.json` zawiera dane nagłówka dla Ethereum. Eksporter pobiera
-SC spod wysokości 0 z archiwum Go. Weryfikator wylicza SC z operacji genesis.
+SC spod wysokości 0 z archiwum Go: pierwsze 32 bajty rekordu to korzeń stanu,
+kolejne 32 to hash bloku 0, który eksporter porównuje z blokiem z archiwum.
+Weryfikator wylicza SC z operacji genesis.
 Test `go test ./genesis -run '^TestProverGenesisExecution$'` uruchamia węzeł
 na pustej bazie z tym samym podpisem i porównuje wynik. Inny genesis wymaga
 obrazu obsługującego jego konfigurację i rodzaje alokacji. Weryfikacja kolejnych

@@ -164,7 +164,7 @@ func ShowWalletPage() *widgets.QTabWidget {
 		// Once: the load that moved a file from before identity addresses
 		// says so, with the path of the copy kept of the file.
 		if m := MainWallet.AddressMigration(); m != nil {
-			widgets.QMessageBox_Information(nil, "Address changed", m.Notice(), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
+			widgets.QMessageBox_Information(nil, "Wallet file changed", m.Notice(), widgets.QMessageBox__Ok, widgets.QMessageBox__Ok)
 		}
 
 		if MainWallet.GetSigName(true) != common.SigName() {

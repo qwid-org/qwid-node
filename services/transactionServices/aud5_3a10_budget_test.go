@@ -35,14 +35,17 @@ func withBudgetFixture(t *testing.T) budgetFixture {
 	verifyForPool = func(transactionsDefinition.Transaction) bool { verified++; return true }
 	penalizeSource = func([4]byte) { charges++ }
 	verifyBudgetNow = func() time.Time { return now }
+	savedConfigured := configuredSource
+	configuredSource = func([4]byte) bool { return false }
 	verifyBudgetMutex.Lock()
-	savedTable := verifyBudgets
-	verifyBudgets = map[[4]byte]*verifyWindow{}
+	savedTable, savedNode := verifyBudgets, nodeVerifyWindow
+	verifyBudgets, nodeVerifyWindow = map[[4]byte]*verifyWindow{}, verifyWindow{}
 	verifyBudgetMutex.Unlock()
 	t.Cleanup(func() {
 		verifyForPool, penalizeSource, verifyBudgetNow = savedVerify, savedCharge, savedNow
+		configuredSource = savedConfigured
 		verifyBudgetMutex.Lock()
-		verifyBudgets = savedTable
+		verifyBudgets, nodeVerifyWindow = savedTable, savedNode
 		verifyBudgetMutex.Unlock()
 		clearLiveExpected()
 	})
@@ -124,11 +127,11 @@ func TestGossipVerifyBudgetIsPerSourceAddress(t *testing.T) {
 	f := withBudgetFixture(t)
 	src := [4]byte{198, 51, 100, 23}
 	for i := 0; i < common.GossipVerifyBudget; i++ {
-		if !takeVerifySlot(src, *f.now) {
+		if !takeVerifySlot(src, false, *f.now) {
 			t.Fatalf("slot %d refused inside the budget", i)
 		}
 	}
-	if takeVerifySlot(src, *f.now) {
+	if takeVerifySlot(src, false, *f.now) {
 		t.Fatal("a slot past the budget was granted")
 	}
 	if got := verifyBudgetSource([4]byte{198, 51, 100, 23}); got != src {
@@ -141,7 +144,7 @@ func TestSolicitedBodiesOutsideVerifyBudget(t *testing.T) {
 	f := withBudgetFixture(t)
 	src := [4]byte{198, 51, 100, 24}
 	for i := 0; i < common.GossipVerifyBudget; i++ {
-		takeVerifySlot(src, *f.now)
+		takeVerifySlot(src, false, *f.now)
 	}
 	asked := budgetTxs(t, 40_000, 1)[0]
 	if got := expectLiveBodies([][]byte{asked.Hash.GetBytes()}); len(got) != 1 {
@@ -160,7 +163,7 @@ func TestSolicitedBodiesOutsideVerifyBudget(t *testing.T) {
 func TestVerifyBudgetSourcesBound(t *testing.T) {
 	f := withBudgetFixture(t)
 	for i := 0; i <= maxVerifyBudgetSources; i++ {
-		takeVerifySlot([4]byte{100, 64, byte(i >> 8), byte(i)}, f.now.Add(time.Duration(i)*time.Millisecond))
+		takeVerifySlot([4]byte{100, 64, byte(i >> 8), byte(i)}, false, f.now.Add(time.Duration(i)*time.Millisecond))
 	}
 	if n := verifyBudgetSourceCount(); n != maxVerifyBudgetSources {
 		t.Fatalf("%d sources hold a window, want the bound %d", n, maxVerifyBudgetSources)
@@ -175,7 +178,7 @@ func TestVerifyBudgetSourcesBound(t *testing.T) {
 	verifyBudgetMutex.Lock()
 	verifyBudgets[[4]byte{100, 64, 0, 5}].start = f.now.Add(-2 * common.GossipVerifyWindow)
 	verifyBudgetMutex.Unlock()
-	takeVerifySlot([4]byte{100, 65, 0, 0}, f.now.Add(5*time.Second))
+	takeVerifySlot([4]byte{100, 65, 0, 0}, false, f.now.Add(5*time.Second))
 	verifyBudgetMutex.Lock()
 	_, expired := verifyBudgets[[4]byte{100, 64, 0, 5}]
 	_, live := verifyBudgets[[4]byte{100, 64, 0, 1}]
@@ -338,7 +341,7 @@ func TestBudgetDropLeavesNoMark(t *testing.T) {
 	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000_000_000})
 
 	for i := 0; i < common.GossipVerifyBudget; i++ {
-		takeVerifySlot(srcA, *f.now)
+		takeVerifySlot(srcA, false, *f.now)
 	}
 	OnMessage(srcA, txFrame(tx))
 	if *f.verified != 0 || transactionsPool.PoolsTx.TransactionExists(tx.Hash.GetBytes()) {

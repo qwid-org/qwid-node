@@ -28,12 +28,12 @@ func storeTestChain(t *testing.T, top int64) []blocks.Block {
 	prev := common.EmptyHash()
 	for h := int64(0); h <= top; h++ {
 		account.SetAccountForTest(account.Account{Address: holder, Balance: supply - h*fee})
-		// Stage 2D: every height a persist point.
-		if err := blocks.PersistState(h); err != nil {
-			t.Fatal(err)
-		}
 		bl := unsignedTestBlock(t, h, prev, supply, h*fee)
 		if err := bl.StoreBlock(); err != nil {
+			t.Fatal(err)
+		}
+		// Stage 2D: every height a persist point.
+		if err := blocks.PersistState(h); err != nil {
 			t.Fatal(err)
 		}
 		chain = append(chain, bl)

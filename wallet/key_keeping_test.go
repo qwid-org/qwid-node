@@ -68,8 +68,10 @@ func TestSaltlessLegacyArchiveKeysStayDecryptable(t *testing.T) {
 	}
 }
 
-// An archive entry that does not open is kept as it was, never dropped.
-func TestUndecryptableLegacyArchiveEntryIsKept(t *testing.T) {
+// An archive entry that does not open is not re-encrypted: it stays as it was
+// in memory, and the move to file version 2 (carryV1) then leaves it out of
+// the file, its pre-v2 copy keeping it.
+func TestUndecryptableLegacyArchiveEntryIsNotReencrypted(t *testing.T) {
 	w := &Wallet{Iv: bytes.Repeat([]byte{7}, 16), legacyKeys: true}
 	w.SetPassword(migrationPassword)
 	junk := bytes.Repeat([]byte{9}, 64)
