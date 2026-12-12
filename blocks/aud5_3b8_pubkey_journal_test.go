@@ -424,6 +424,7 @@ func TestPersistPointPrunesJournal(t *testing.T) {
 	t.Cleanup(func() { pruneJournalAtPersist = saved })
 	msgs := replaceFatal(t)
 
+	indexTestBlock(t, 3)
 	PersistStateOrDie(3)
 	if len(*msgs) != 0 {
 		t.Fatalf("a pruning error stopped the node: %q", *msgs)
@@ -434,6 +435,7 @@ func TestPersistPointPrunesJournal(t *testing.T) {
 	// A failed persist prunes nothing.
 
 	restore := database.SetBatchFaultForTest(func(string) database.BatchFault { return database.BatchFaultBeforeWrite })
+	indexTestBlock(t, 4)
 	PersistStateOrDie(4)
 	restore()
 	if len(*msgs) != 1 || len(calls) != 1 {

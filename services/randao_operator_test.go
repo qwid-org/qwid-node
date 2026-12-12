@@ -61,6 +61,7 @@ func TestRandaoForBlockOfAcrossAHandover(t *testing.T) {
 	}
 	// Restart: the commitment is state; the decoded account gives the same.
 
+	storeTestBlock(t, 99, 0, 0)
 	if err := blocks.PersistState(99); err != nil {
 		t.Fatal(err)
 	}

@@ -588,6 +588,7 @@ func TestRewindAcrossRecoveryEpoch(t *testing.T) {
 	points := map[int64]point{}
 	persist := func(h int64) {
 		t.Helper()
+		indexTestBlock(t, h)
 		if err := PersistState(h); err != nil {
 			t.Fatal(err)
 		}

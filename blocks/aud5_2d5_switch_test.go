@@ -302,6 +302,7 @@ func TestExistenceRule(t *testing.T) {
 		t.Fatalf("a CALL to a precompile or a fresh address changed the EVM root: %x -> %x", before, after)
 	}
 
+	indexTestBlock(t, 11)
 	if err := PersistState(11); err != nil {
 		t.Fatal(err)
 	}
@@ -316,6 +317,7 @@ func TestExistenceRule(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	indexTestBlock(t, 12)
 	if err := PersistState(12); err != nil {
 		t.Fatal(err)
 	}
@@ -341,6 +343,7 @@ func TestPersistIsLastAndCarriesSC(t *testing.T) {
 	State.ResetTransient()
 	StateMutex.Unlock()
 
+	indexTestBlock(t, 3)
 	if err := PersistState(3); err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +351,7 @@ func TestPersistIsLastAndCarriesSC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if root := stateRootNow(t, 3); !bytes.Equal(sc, root.GetBytes()) {
+	if root := stateRootNow(t, 3); !bytes.Equal(sc[:common.HashLength], root.GetBytes()) {
 		t.Fatal("SC+3 is not the state root of 3")
 	}
 
@@ -368,6 +371,7 @@ func TestPersistIsLastAndCarriesSC(t *testing.T) {
 	})
 	t.Cleanup(restore)
 	msgs := replaceFatal(t)
+	indexTestBlock(t, 4)
 	PersistStateOrDie(4)
 	restore()
 	if !hookRan {
@@ -397,6 +401,7 @@ func TestRewindOrder(t *testing.T) {
 	sender := evmTestSender(t)
 	initTestStaking()
 
+	indexTestBlock(t, 2)
 	if err := PersistState(2); err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +451,7 @@ func TestRewindOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if root := stateRootNow(t, 2); !bytes.Equal(sc, root.GetBytes()) {
+	if root := stateRootNow(t, 2); !bytes.Equal(sc[:common.HashLength], root.GetBytes()) {
 		t.Fatal("the rewound state does not reproduce SC+2")
 	}
 }

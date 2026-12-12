@@ -262,6 +262,7 @@ func (e *benchEnv) persist() {
 	StateMutex.Lock()
 	State.ResetTransient()
 	StateMutex.Unlock()
+	indexTestBlock(e.t, e.height)
 	if err := PersistState(e.height); err != nil {
 		e.t.Fatalf("persist at %d: %v", e.height, err)
 	}
@@ -462,6 +463,7 @@ func (e *benchEnv) run(c benchClass, target int64) benchResult {
 		e.t.Fatalf("%s: the block failed", c.name)
 	}
 	start = time.Now()
+	indexTestBlock(e.t, e.height)
 	if err := PersistState(e.height); err != nil {
 		e.t.Fatalf("%s: persist: %v", c.name, err)
 	}

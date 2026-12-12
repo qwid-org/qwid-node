@@ -356,6 +356,17 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 	return bl
 }
 
+// SealSibling is Seal for a block that competes with the chain's next one:
+// it reveals what parent committed and leaves that reveal for the next
+// Seal, so both blocks are valid on parent; its own commitment differs.
+func (c *Chain) SealSibling(t testing.TB, parent blocks.Block, txs ...transactionsDefinition.Transaction) blocks.Block {
+	t.Helper()
+	reveal := c.reveal
+	bl := c.Seal(t, parent, txs...)
+	c.reveal = reveal
+	return bl
+}
+
 // LiveSecond is a second in which delegated wins the lottery for the block
 // at height on parent at difficulty d (no bonus), recent enough for the live
 // handler to apply a block stamped with it at once (not more than 10 s ago,

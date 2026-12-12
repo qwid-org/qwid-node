@@ -19,6 +19,7 @@ func TestStateRootStableAcrossEVMReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Stage 2D: persisted, then the store reopened over the database.
+	indexTestBlock(t, 10)
 	if err := PersistState(10); err != nil {
 		t.Fatal(err)
 	}

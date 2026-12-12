@@ -18,6 +18,7 @@ func TestPersistStateEveryPoint(t *testing.T) {
 	defer logger.CloseLogger()
 	switchDB(t)
 
+	indexTestBlock(t, 7)
 	if err := PersistState(7); err != nil {
 		t.Fatalf("PersistState(7): %v", err)
 	}
@@ -27,10 +28,12 @@ func TestPersistStateEveryPoint(t *testing.T) {
 	State.SetNonce(a, 9)
 	State.ResetTransient()
 	StateMutex.Unlock()
+	indexTestBlock(t, 8)
 	if err := PersistState(8); err != nil {
 		t.Fatalf("PersistState(8): %v", err)
 	}
 	before := len(evmKeys(t))
+	indexTestBlock(t, 9)
 	if err := PersistState(9); err != nil {
 		t.Fatalf("PersistState(9): %v", err)
 	}

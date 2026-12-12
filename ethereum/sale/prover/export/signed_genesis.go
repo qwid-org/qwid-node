@@ -115,10 +115,11 @@ func exportSignedGenesis(dbPath, configPath, output string, execute bool) error 
 		if err != nil {
 			return err
 		}
-		if len(sc) != 32 {
+		// SC is the state root, then the hash of the block it follows.
+		if len(sc) != 64 || !bytes.Equal(sc[32:], id) {
 			return errors.New("invalid SC at height zero")
 		}
-		header := genesisCheckpoint{Hash: ethcommon.Hash(hash), State: ethcommon.BytesToHash(sc), Context: ethcommon.BytesToHash(context[len(context)-32:]), Timestamp: uint64(g.Timestamp)}
+		header := genesisCheckpoint{Hash: ethcommon.Hash(hash), State: ethcommon.BytesToHash(sc[:32]), Context: ethcommon.BytesToHash(context[len(context)-32:]), Timestamp: uint64(g.Timestamp)}
 		journal, err = checkpointJournal(tag, header)
 		if err != nil {
 			return err

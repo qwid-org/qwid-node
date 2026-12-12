@@ -38,10 +38,10 @@ func storeSnapshotsUpTo(t *testing.T, height int64) {
 
 	account.ResetStateForTest()
 	for h := int64(0); h <= height; h++ {
-		require.NoError(t, blocks.PersistState(h))
 		// A node holds the block of every height it has state for; a rewind
 		// reads the target's signature schemes from it.
 		storeTestBlock(t, h, 0, 0)
+		require.NoError(t, blocks.PersistState(h))
 	}
 }
 
@@ -116,9 +116,8 @@ func storeChainWithBalances(t *testing.T, top int64, feePerBlock int64, supply i
 			balance += 2 * feePerBlock
 		}
 		account.SetAccountForTest(account.Account{Address: addr, Balance: balance})
-		require.NoError(t, blocks.PersistState(h))
-
 		storeTestBlock(t, h, supply, fees)
+		require.NoError(t, blocks.PersistState(h))
 	}
 }
 

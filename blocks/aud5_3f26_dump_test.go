@@ -14,6 +14,7 @@ func TestStateDumpListsChangedNativeRecords(t *testing.T) {
 	switchDB(t)
 	a, b := [20]byte{1}, [20]byte{2}
 	account.SetBalance(a, 7)
+	indexTestBlock(t, 0)
 	require.NoError(t, PersistState(0))
 	account.SetBalance(a, 0)
 	account.SetBalance(b, 9)
