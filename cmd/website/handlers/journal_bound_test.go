@@ -34,10 +34,9 @@ func processWrittenBytes(t *testing.T) (int64, bool) {
 	return 0, false
 }
 
-// bytesForOneChange starts a registry holding n accounts and returns what
-// one change of one account (a recorded opening, the save an act follows)
-// writes.
-func bytesForOneChange(t *testing.T, n int) int64 {
+// openRegistry starts the registry on a users.json of n accounts.
+func openRegistry(t *testing.T, n int) {
+	t.Helper()
 	logger.InitLogger()
 	dir := t.TempDir()
 	users := make(map[string]*UserEntry, n)
@@ -61,28 +60,76 @@ func bytesForOneChange(t *testing.T, n int) int64 {
 	if err := InitUserRegistry(dir); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// writtenBy is the bytes the process writes while f runs and whether f
+// folded the registry's journal.
+func writtenBy(t *testing.T, f func()) (int64, bool) {
+	t.Helper()
+	folds := Users.j.Folds()
 	before, ok := processWrittenBytes(t)
 	if !ok {
 		t.Skip("the kernel does not report the bytes a process wrote (/proc/self/io)")
 	}
-	if err := Users.RecordOpening("user000000@example.com", strings.Repeat("cd", 32), 7); err != nil {
-		t.Fatal(err)
-	}
+	f()
 	after, _ := processWrittenBytes(t)
-	return after - before
+	return after - before, Users.j.Folds() != folds
 }
 
-// One change of the registry writes what that change needs, not the whole
-// registry: the bytes for one change at 10^5 accounts stay within a record's
-// worth of those at 10^3.
-func TestOneChangeWritesIndependentOfRegistrySize(t *testing.T) {
+// A change of the registry that does not fold writes what that change needs,
+// whatever the registry's size: at most 4 KiB at 10^3 and at 10^5 accounts.
+func TestAChangeWritesIndependentOfRegistrySize(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a registry of 10^5 accounts")
 	}
-	small := bytesForOneChange(t, 1_000)
-	large := bytesForOneChange(t, 100_000)
-	t.Logf("bytes written for one change: %d at 10^3 accounts, %d at 10^5", small, large)
-	if large > small+4096 {
-		t.Fatalf("one change at 10^5 accounts wrote %d bytes, at 10^3 %d: the cost grows with the registry", large, small)
+	for _, n := range []int{1_000, 100_000} {
+		openRegistry(t, n)
+		// The registry starts folded, so this first change starts a new
+		// journal and cannot reach its fold size.
+		b, folded := writtenBy(t, func() {
+			if err := Users.RecordOpening("user000000@example.com", strings.Repeat("cd", 32), 7); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if folded {
+			t.Fatalf("the measured change at %d accounts folded the journal", n)
+		}
+		t.Logf("one change at %d accounts wrote %d bytes", n, b)
+		if b > 4096 {
+			t.Fatalf("one change at %d accounts wrote %d bytes: the cost grows with the registry", n, b)
+		}
+	}
+}
+
+// Over many changes the folds they trigger at most double what the records
+// themselves write: every byte written, folds included, stays within twice
+// the changes times the largest change that did not fold, plus 64 KiB.
+func TestManyChangesWriteAtMostTwiceTheirRecords(t *testing.T) {
+	if testing.Short() {
+		t.Skip("writes changes until the journal folded twice")
+	}
+	openRegistry(t, 1_000)
+	start := Users.j.Folds()
+	var total, record int64
+	k := 0
+	for ; Users.j.Folds()-start < 2; k++ {
+		if k == 100_000 {
+			t.Fatal("10^5 changes did not fold the journal twice")
+		}
+		name := fmt.Sprintf("user%06d@example.com", k%1_000)
+		b, folded := writtenBy(t, func() {
+			if err := Users.RecordOpening(name, fmt.Sprintf("%064x", k), int64(1_000_000+k)); err != nil {
+				t.Fatal(err)
+			}
+		})
+		total += b
+		if !folded {
+			record = max(record, b)
+		}
+	}
+	limit := 2*int64(k)*record + 64<<10
+	t.Logf("%d changes (records of at most %d bytes) and %d folds wrote %d bytes, limit %d", k, record, Users.j.Folds()-start, total, limit)
+	if total > limit {
+		t.Fatalf("%d changes wrote %d bytes, more than twice their records (%d)", k, total, limit)
 	}
 }

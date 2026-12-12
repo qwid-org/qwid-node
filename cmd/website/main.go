@@ -274,6 +274,11 @@ func main() {
 	if err := server.Shutdown(ctx); err != nil {
 		fmt.Println("Server shutdown error:", err)
 	}
+	// users.json holds every account while the website is stopped: the
+	// journal of the changes since the last fold goes into it.
+	if err := handlers.Users.Close(); err != nil {
+		fmt.Println("WARNING: users.json: folding its journal failed - the journal keeps every change; start and stop once before editing users.json:", err)
+	}
 	fmt.Println("Server stopped")
 }
 

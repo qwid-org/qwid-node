@@ -249,7 +249,10 @@ func TestRevWeb03HandEditedSpendLoads(t *testing.T) {
 	env.approve()
 	bob := "bob@example.com"
 	Users.users[bob] = &UserEntry{Address: "00000000000000000000000000000000000000b0", Email: bob, EmailVerified: true, KycApproved: true}
-	if err := Users.save(); err != nil {
+	if err := Users.save(bob); err != nil {
+		t.Fatal(err)
+	}
+	if err := Users.Close(); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(Users.filePath)

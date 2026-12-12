@@ -41,6 +41,7 @@ func TestDirSyncFailureWithholdsTheVoucherAndKeepsTheCharge(t *testing.T) {
 	env := newSaleTestEnv(t)
 	env.approve()
 	body := signedCheckout(t, env, map[string]string{"buyer": saleTestBuyer, "maxUsd": "100000000000"})
+	working := syncDir
 	failDirSync(t)
 	rec := saleRequest(t, "/api/sale/voucher", "POST", body, env.cookie)
 	if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "\"voucher\"") {
@@ -48,6 +49,10 @@ func TestDirSyncFailureWithholdsTheVoucherAndKeepsTheCharge(t *testing.T) {
 	}
 	if got := Users.GetEntry(env.user).SaleVoucherUsd; got != "100000000000" {
 		t.Fatalf("in-memory spend %q, want the charge kept", got)
+	}
+	syncDir = working // the next fold puts the journal's record into users.json
+	if err := Users.Close(); err != nil {
+		t.Fatal(err)
 	}
 	if data, _ := os.ReadFile(Users.filePath); !strings.Contains(string(data), "100000000000") {
 		t.Fatalf("users.json lost the visible charge: %s", data)
@@ -62,6 +67,9 @@ func TestDirSyncFailureWithholdsTheWelcomePayment(t *testing.T) {
 	m := tokenInLink.FindStringSubmatch(env.lastMail(t).body)
 	if m == nil {
 		t.Fatal("no confirmation link")
+	}
+	if err := Users.Close(); err != nil { // the claim starts a new journal
+		t.Fatal(err)
 	}
 	failDirSync(t)
 	if rr := verify(t, m[1]); rr.Code != http.StatusOK {

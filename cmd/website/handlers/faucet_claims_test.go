@@ -44,7 +44,7 @@ func TestFaucetTotalFollowsClaimsAtStart(t *testing.T) {
 	// another amount: the total is never lowered past what it could be.
 	Users.mu.Lock()
 	Users.users["bob"].WelcomePaid = true
-	err := Users.save()
+	err := Users.save("bob")
 	Users.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)

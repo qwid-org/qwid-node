@@ -1,7 +1,7 @@
 package handlers
 
 import (
-	"path/filepath"
+	"errors"
 	"reflect"
 	"sort"
 	"testing"
@@ -57,12 +57,11 @@ func TestReleasedIDsReadAnIndex(t *testing.T) {
 	check("after a reload")
 
 	e := Users.GetEntry("vic@example.com")
-	path := Users.filePath
-	Users.filePath = filepath.Join(WebsiteBasePath, "missing", "users.json")
+	atomicBeforeRename = func() error { return errors.New("disk full") }
 	if ok, err := Users.ReleaseUnconfirmed("vic@example.com", e.Email, e.CreatedAt); ok || err == nil {
 		t.Fatalf("release with a failing save: %v %v", ok, err)
 	}
-	Users.filePath = path
+	atomicBeforeRename = nil
 	check("after a failed release")
 
 	// The index answers, not a scan: an entry put in without indexing is

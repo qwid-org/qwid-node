@@ -99,6 +99,9 @@ func m3WalletOpens(t *testing.T, password string) bool {
 
 func m3DiskEntry(t *testing.T) UserEntry {
 	t.Helper()
+	if err := Users.Close(); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(filepath.Join(WebsiteBasePath, "users.json"))
 	if err != nil {
 		t.Fatal(err)
