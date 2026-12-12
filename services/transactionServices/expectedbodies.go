@@ -26,6 +26,14 @@ import (
 // rounds; sharing it would forget the live requests before their answers came.
 const expectedBodyForget = common.SolicitedBodyWindow
 
+// expectedPruneInterval is how often expectFor walks a set to drop expired
+// entries: at most once a second, so a sync batch's 20 run headers walk it
+// once, not once each, under the lock every bx answer takes (REV5-12).
+// Readers judge an entry's age themselves (lookup, take), and expectFor
+// treats an expired entry it meets as absent, so an expired entry only
+// holds room under the cap until the next walk.
+const expectedPruneInterval = time.Second
+
 type expectedSet struct {
 	mu sync.Mutex
 	m  map[[common.HashLength]byte]time.Time
@@ -33,6 +41,10 @@ type expectedSet struct {
 	// headers list each expected hash (NETWORK-02, ListRunBodies); a body
 	// is charged to one of them when bx stores it.
 	payers map[[common.HashLength]byte]runPayers
+	// pruned is when expectFor last walked the set; walked counts the
+	// entries its walks visited (tests).
+	pruned time.Time
+	walked int
 }
 
 // runPayers is a set of delegated accounts 0..255, and whether a
@@ -101,10 +113,14 @@ func (s *expectedSet) expectFor(payer int, floor bool, hashes [][]byte) [][]byte
 		resetLiveLocked(common.GetHeight())
 	}
 	now := expectedBodiesNow()
-	for k, at := range s.m {
-		if now.Sub(at) > expectedBodyForget {
-			delete(s.m, k)
-			delete(s.payers, k)
+	if since := now.Sub(s.pruned); since >= expectedPruneInterval || since < 0 { // a clock stepped back walks too
+		s.pruned = now
+		s.walked += len(s.m)
+		for k, at := range s.m {
+			if now.Sub(at) > expectedBodyForget {
+				delete(s.m, k)
+				delete(s.payers, k)
+			}
 		}
 	}
 	limit := expectationCap(floor)
@@ -115,7 +131,14 @@ func (s *expectedSet) expectFor(payer int, floor bool, hashes [][]byte) [][]byte
 		}
 		var k [common.HashLength]byte
 		copy(k[:], h)
-		if _, ok := s.m[k]; !ok && len(s.m) >= limit {
+		at, ok := s.m[k]
+		if ok && now.Sub(at) > expectedBodyForget {
+			// Expired since the last walk: a new expectation.
+			delete(s.m, k)
+			delete(s.payers, k)
+			ok = false
+		}
+		if !ok && len(s.m) >= limit {
 			continue
 		}
 		s.m[k] = now
@@ -178,6 +201,7 @@ func (s *expectedSet) clear() {
 		delete(s.m, k)
 	}
 	clear(s.payers)
+	s.pruned = time.Time{}
 	if s == liveBodies {
 		clear(liveEntries)
 		liveTracked = -1
