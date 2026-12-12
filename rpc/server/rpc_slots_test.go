@@ -22,9 +22,11 @@ import (
 // setRPCTimes shortens the idle deadline, the per-request deadline and the
 // never-used eviction age for one test.
 func setRPCTimes(t *testing.T, idle, request, unused time.Duration) {
-	s1, s2, s3 := rpcReadIdleTimeout, rpcRequestDeadline, rpcEvictUnusedAfter
-	rpcReadIdleTimeout, rpcRequestDeadline, rpcEvictUnusedAfter = idle, request, unused
-	t.Cleanup(func() { rpcReadIdleTimeout, rpcRequestDeadline, rpcEvictUnusedAfter = s1, s2, s3 })
+	s1, s2, s3 := rpcReadIdleTimeout.get(), rpcRequestDeadline.get(), rpcEvictUnusedAfter.get()
+	rpcReadIdleTimeout.set(idle)
+	rpcRequestDeadline.set(request)
+	rpcEvictUnusedAfter.set(unused)
+	t.Cleanup(func() { rpcReadIdleTimeout.set(s1); rpcRequestDeadline.set(s2); rpcEvictUnusedAfter.set(s3) })
 }
 
 // newClientHELO is a new client's HELO, as the wallet tools, the Qt wallet,
@@ -66,7 +68,7 @@ func probeNewClients(d, interval time.Duration) (ok, refused int, first string) 
 // keeps its slot.
 func TestRPCIdleSocketsDoNotLockOutClients(t *testing.T) {
 	startTestRPC(t)
-	setRPCTimes(t, rpcReadIdleTimeout, rpcRequestDeadline, time.Second)
+	setRPCTimes(t, rpcReadIdleTimeout.get(), rpcRequestDeadline.get(), time.Second)
 	held, err := rpc.Dial("tcp", testRPCAddr)
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +120,7 @@ func TestRPCIdleSocketsDoNotLockOutClients(t *testing.T) {
 func TestRPCTrickleKeepsNoSlotFromNewClients(t *testing.T) {
 	startTestRPC(t)
 	const idle = 2 * time.Second
-	setRPCTimes(t, idle, idle, rpcEvictUnusedAfter)
+	setRPCTimes(t, idle, idle, rpcEvictUnusedAfter.get())
 	var socks []net.Conn
 	defer func() {
 		for _, c := range socks {
@@ -175,7 +177,7 @@ func TestRPCTrickleKeepsNoSlotFromNewClients(t *testing.T) {
 func TestRPCReconnectOnCloseKeepsNoSlots(t *testing.T) {
 	startTestRPC(t)
 	const idle = 2 * time.Second
-	setRPCTimes(t, idle, rpcRequestDeadline, 500*time.Millisecond)
+	setRPCTimes(t, idle, rpcRequestDeadline.get(), 500*time.Millisecond)
 	stop := make(chan struct{})
 	var mu sync.Mutex
 	var live []net.Conn

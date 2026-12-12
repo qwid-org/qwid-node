@@ -9,9 +9,9 @@ import (
 // AUD-M8: an idle connection is closed after the read deadline and its slot freed.
 func TestIdleConnectionIsClosedAndSlotFreed(t *testing.T) {
 	emptyRPCTable(t)
-	saved := rpcReadIdleTimeout
-	rpcReadIdleTimeout = 150 * time.Millisecond
-	defer func() { rpcReadIdleTimeout = saved }()
+	saved := rpcReadIdleTimeout.get()
+	rpcReadIdleTimeout.set(150 * time.Millisecond)
+	defer rpcReadIdleTimeout.set(saved)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -23,7 +23,7 @@ func TestIdleConnectionIsClosedAndSlotFreed(t *testing.T) {
 		if err != nil {
 			return
 		}
-		cc := newLimitedCodec(&idleDeadlineConn{Conn: c, idle: rpcReadIdleTimeout})
+		cc := newLimitedCodec(&idleDeadlineConn{Conn: c, idle: rpcReadIdleTimeout.get()})
 		if !admitRPCConn(cc, time.Now()) {
 			c.Close()
 			return
