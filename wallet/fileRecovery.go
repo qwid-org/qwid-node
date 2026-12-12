@@ -65,14 +65,18 @@ func MigrateFileRecovery(path, backup, password string) error {
 	if err = json.Unmarshal(data, &w); err != nil {
 		return err
 	}
-	if len(w.KdfSalt) == 0 {
+	// Only a file of version 2 is patched here: the root is sealed to its
+	// place (fileFormat.go), and an earlier file is moved to version 2 by
+	// loading it with the current wallet software.
+	if len(w.KdfSalt) == 0 || w.Version != walletFileVersion {
 		return fmt.Errorf("unlock and save this legacy wallet with the current wallet software first")
 	}
 	w.SetPassword(password)
 	defer w.Wipe()
 	// Authenticate the password against an existing signing key before
 	// encrypting the root. A mistyped password must never create a new backup.
-	secret, err := w.decrypt(w.Account2.EncryptedSecretKey)
+	spare := place{"account_2", w.SigName2, w.Account2.PublicKey.GetBytes()}
+	secret, err := openGCM(w.passwordBytes, w.Account2.EncryptedSecretKey, w.fieldAD(spare))
 	if err != nil || len(secret) == 0 {
 		return fmt.Errorf("cannot unlock the wallet's spare key")
 	}
@@ -80,11 +84,20 @@ func MigrateFileRecovery(path, backup, password string) error {
 	if err = w.EnableFileRecovery(); err != nil {
 		return err
 	}
+	root, err := w.fileRecoveryRoot()
+	if err != nil {
+		return err
+	}
+	sealed, err := sealGCM(w.passwordBytes, root, w.fieldAD(place{field: "encrypted_recovery_root"}))
+	ZeroBytes(root)
+	if err != nil {
+		return err
+	}
 	var fields map[string]json.RawMessage
 	if err = json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	fields["encrypted_recovery_root"], err = json.Marshal(w.EncryptedRecoveryRoot)
+	fields["encrypted_recovery_root"], err = json.Marshal(sealed)
 	if err != nil {
 		return err
 	}

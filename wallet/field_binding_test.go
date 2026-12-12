@@ -1,6 +1,10 @@
 package wallet
 
 import (
+	"encoding/json"
+	"maps"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -58,6 +62,8 @@ func TestWalletFileCiphertextMovesAreRefused(t *testing.T) {
 	phrase := fieldBindingWallet(t, 230, true, nil)
 	file := fieldBindingWallet(t, 231, false, nil)
 	sameKey := fieldBindingWallet(t, 232, true, phrase.KdfSalt)
+	// What another file holds, as its file holds it.
+	sameKeyFile, otherSaltFile := walletFileAsStored(t, sameKey), walletFileAsStored(t, file)
 
 	cases := []struct {
 		name string
@@ -79,18 +85,31 @@ func TestWalletFileCiphertextMovesAreRefused(t *testing.T) {
 			f.EncryptedRecoveryRoot = f.Accounts["MAYO-1"].EncryptedSecretKey
 		}},
 		{"phrase of another wallet file under the same key", phrase, func(f *Wallet) {
-			f.EncryptedMnemonic = sameKey.EncryptedMnemonic
+			f.EncryptedMnemonic = sameKeyFile.EncryptedMnemonic
 		}},
 		{"archived key of another wallet file under the same key", phrase, func(f *Wallet) {
 			a := f.Accounts["ML-DSA-44"]
-			a.EncryptedSecretKey = sameKey.Accounts["ML-DSA-44"].EncryptedSecretKey
+			a.EncryptedSecretKey = sameKeyFile.Accounts["ML-DSA-44"].EncryptedSecretKey
+			f.Accounts["ML-DSA-44"] = a
+		}},
+		{"archived key of another wallet file with the same password", phrase, func(f *Wallet) {
+			a := f.Accounts["ML-DSA-44"]
+			a.EncryptedSecretKey = otherSaltFile.Accounts["ML-DSA-44"].EncryptedSecretKey
 			f.Accounts["ML-DSA-44"] = a
 		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			orig, err := os.ReadFile(walletFileOf(c.w))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := os.WriteFile(walletFileOf(c.w), orig, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}()
 			rewriteWalletFile(t, c.w, c.move)
-			defer rewriteWalletFile(t, c.w, func(f *Wallet) { restoreCiphertexts(f, c.w) })
 			loaded, err, panicked := loadNoPanic(c.w)
 			if panicked != nil {
 				t.Fatalf("panic: %v", panicked)
@@ -99,19 +118,48 @@ func TestWalletFileCiphertextMovesAreRefused(t *testing.T) {
 				t.Errorf("the file loads (%s)", readBack(loaded))
 				return
 			}
+			if !strings.Contains(err.Error(), "edited or damaged") {
+				t.Errorf("refused, but not as an edited file: %v", err)
+				return
+			}
 			t.Logf("refused: %v", err)
 		})
 	}
 }
 
-// restoreCiphertexts puts back the ciphertexts of w, loaded before a case
-// changed its file.
-func restoreCiphertexts(f, w *Wallet) {
-	f.Account1.EncryptedSecretKey, f.Account2.EncryptedSecretKey = w.Account1.EncryptedSecretKey, w.Account2.EncryptedSecretKey
-	f.EncryptedMnemonic, f.EncryptedRecoveryRoot = w.EncryptedMnemonic, w.EncryptedRecoveryRoot
-	for name, a := range w.Accounts {
-		f.Accounts[name] = a
+// walletFileAsStored is w's file as it is on disk.
+func walletFileAsStored(t *testing.T, w *Wallet) Wallet {
+	t.Helper()
+	raw, err := os.ReadFile(walletFileOf(w))
+	if err != nil {
+		t.Fatal(err)
 	}
+	var f Wallet
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// writeV1File writes w as a wallet program before file version 2 did: no
+// version field, every ciphertext without associated data (w's in-memory
+// form), edit applied first.
+func writeV1File(t *testing.T, w *Wallet, edit func(f *Wallet)) []byte {
+	t.Helper()
+	f := *w
+	f.Version = 0
+	f.Accounts = maps.Clone(w.Accounts)
+	if edit != nil {
+		edit(&f)
+	}
+	raw, err := json.MarshalIndent(&f, "", "    ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(walletFileOf(w), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 // readBack says what a loaded wallet now reads in the moved places.

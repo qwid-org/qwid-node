@@ -118,13 +118,20 @@ func websiteMigrationNotice(m *wallet.AddressMigration) string {
 	if m == nil {
 		return ""
 	}
-	old := "(none)"
-	var zero [20]byte
-	if m.Old.ByteValue != zero {
-		old = m.Old.GetHex()
+	var parts []string
+	if m.Old.ByteValue != m.New.ByteValue {
+		old := "(none)"
+		var zero [20]byte
+		if m.Old.ByteValue != zero {
+			old = m.Old.GetHex()
+		}
+		parts = append(parts, "Your wallet's address changed: addresses are now the identity of a wallet's two keys. Old address: "+old+
+			". New address: "+m.New.GetHex()+". Your previous wallet file is kept on the server. Use the new address from now on.")
 	}
-	return "Your wallet's address changed: addresses are now the identity of a wallet's two keys. Old address: " + old +
-		". New address: " + m.New.GetHex() + ". Your previous wallet file is kept on the server. Use the new address from now on."
+	if n := m.LeftOutNotice(); n != "" {
+		parts = append(parts, n+" Your previous wallet file is kept on the server.")
+	}
+	return strings.Join(parts, " ")
 }
 
 // keyCompletionConsent is what a user whose wallet holds one key agrees to

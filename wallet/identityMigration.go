@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -35,15 +36,20 @@ var ErrWalletMissingKey = errors.New("wallet holds only one of its two keys")
 
 // AddressMigration reports the one-time move of a legacy wallet file to its
 // identity address: the address it had, the address it has now, and the copy
-// of the file as it was before.
+// of the file as it was before. It also reports what the move of an earlier
+// file to version 2 did not carry (LeftOut, kept in the copy V2Backup); Old
+// equals New when the address did not move.
 type AddressMigration struct {
-	Old    common.Address
-	New    common.Address
-	Backup string
+	Old      common.Address
+	New      common.Address
+	Backup   string
+	LeftOut  []string
+	V2Backup string
 }
 
 // AddressMigration is the migration this load performed, nil when the file
-// already carried its identity keys. Front ends show it to the user once.
+// already carried its identity keys and the move to version 2 left nothing
+// out. Front ends show it to the user once.
 func (w *Wallet) AddressMigration() *AddressMigration {
 	return w.migration
 }
@@ -406,12 +412,29 @@ func CompleteIdentityKeys(walletDir string, walletNumber uint8, password, sigNam
 
 // Notice is the one-time message about the move, for the operator.
 func (m *AddressMigration) Notice() string {
-	old := "(none)"
-	var zero [common.AddressLength]byte
-	if m.Old.ByteValue != zero {
-		old = m.Old.GetHex()
+	var parts []string
+	if m.Old.ByteValue != m.New.ByteValue {
+		old := "(none)"
+		var zero [common.AddressLength]byte
+		if m.Old.ByteValue != zero {
+			old = m.Old.GetHex()
+		}
+		parts = append(parts, fmt.Sprintf("WALLET ADDRESS CHANGED: this wallet file predates identity addresses; its address is now the identity of its two keys.\n"+
+			"  old address: %s\n  new address: %s\n  the file as it was is kept at %s\n"+
+			"Funds and registrations are tied to an address: use the new one from now on.", old, m.New.GetHex(), m.Backup))
 	}
-	return fmt.Sprintf("WALLET ADDRESS CHANGED: this wallet file predates identity addresses; its address is now the identity of its two keys.\n"+
-		"  old address: %s\n  new address: %s\n  the file as it was is kept at %s\n"+
-		"Funds and registrations are tied to an address: use the new one from now on.", old, m.New.GetHex(), m.Backup)
+	if len(m.LeftOut) > 0 {
+		parts = append(parts, m.LeftOutNotice()+"\n  the file as it was is kept at "+m.V2Backup)
+	}
+	return strings.Join(parts, "\n")
+}
+
+// LeftOutNotice says what the move to file version 2 did not carry, without
+// the path of the copy (for the website).
+func (m *AddressMigration) LeftOutNotice() string {
+	if len(m.LeftOut) == 0 {
+		return ""
+	}
+	return "WALLET FILE UPDATED: its " + strings.Join(m.LeftOut, ", ") + " did not open or did not belong to this wallet, " +
+		"so the updated wallet file no longer holds it."
 }
