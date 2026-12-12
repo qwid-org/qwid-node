@@ -2,6 +2,7 @@ package transactionsPool
 
 import (
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
@@ -69,6 +70,9 @@ func TestRunBytesFloorForConfiguredServer(t *testing.T) {
 	if stored, full := storeRun(t, next(), []int{4}, true); stored || !full {
 		t.Fatalf("a fourth account past the shared part: stored %v full %v, want full", stored, full)
 	}
+	if !PoolsTx.RunRoomShort(false) || PoolsTx.RunRoomShort(true) {
+		t.Fatalf("shared part full: RunRoomShort %v, with the floor %v - want true, false", PoolsTx.RunRoomShort(false), PoolsTx.RunRoomShort(true))
+	}
 	for i := 0; i < 2; i++ {
 		if stored, full := storeRunFloor(t, next(), []int{9}, true, true); !stored {
 			t.Fatalf("a configured server's batch, body %d: stored %v full %v - the floor did not hold", i+1, stored, full)
@@ -79,6 +83,17 @@ func TestRunBytesFloorForConfiguredServer(t *testing.T) {
 	}
 	if got, want := PoolsTx.runTotal, runTotalBytes(); got != want {
 		t.Fatalf("run total %d, want the whole bound %d", got, want)
+	}
+	if !PoolsTx.RunRoomShort(true) {
+		t.Fatal("whole bound full: RunRoomShort(true) false")
+	}
+	// The fallback tally is its own: a full run takes nothing from it.
+	f := next()
+	if stored, _, err := PoolsTx.StoreFallbackBody(f, []FallbackPayer{{Payer: 9, Slot: [4]byte{1}}}, ProvisionalOrigin{FromSlot: true, SourceIP: [4]byte{1}}, true, 10, time.Now()); !stored || err != nil {
+		t.Fatalf("a fallback body with the run full: stored %v err %v", stored, err)
+	}
+	if got, want := PoolsTx.fallbackTotal, len(f.GetBytes()); got != want || PoolsTx.runTotal != runTotalBytes() {
+		t.Fatalf("fallback total %d (want %d), run total %d (want %d unchanged)", got, want, PoolsTx.runTotal, runTotalBytes())
 	}
 }
 

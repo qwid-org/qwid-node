@@ -1,8 +1,10 @@
 package syncServices
 
 import (
+	"encoding/binary"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
@@ -48,6 +50,63 @@ func TestRunFloorFollowsTheBatchServer(t *testing.T) {
 			if got := transactionServices.RunBodyFloor(h); got != configured {
 				t.Fatalf("configured server %v: the body's floor is %v", configured, got)
 			}
+		}
+		transactionServices.ClearExpectedTxBodies()
+	}
+}
+
+// When the run cannot take the bodies of the header right above our tip -
+// the expectation set is full of other runs' hashes, or other producers'
+// runs fill the run's bytes - that header is fetched through its server's
+// fallback slot: its bodies are expected, requested, stored and charged to
+// the fallback tally, the run's tally untouched. Without it such runs hold
+// our height for as long as they are served.
+func TestRunHeadThroughFallbackSlotWhenRunRoomShort(t *testing.T) {
+	for _, why := range []string{"expectation set full", "run bytes short"} {
+		chain, k, _ := withBodyFetch(t)
+		batch, bodies := bodyBatch(t, k, chain[60], 2, 0xD7)
+		short := why == "run bytes short"
+		if !short {
+			filler := make([][]byte, common.MaxBatchBodies())
+			for i := range filler {
+				h := make([]byte, common.HashLength)
+				binary.BigEndian.PutUint64(h, uint64(i)+1)
+				h[31] = 0xEE
+				filler[i] = h
+			}
+			if got := len(transactionServices.ListRunBodies(9, false, filler)); got != len(filler) {
+				t.Fatalf("fixture: the set took %d of %d hashes", got, len(filler))
+			}
+		}
+		saved := runRoomShort
+		runRoomShort = func(bool) bool { return short }
+		before := transactionsPool.PoolsTx.RunCharged(1)
+		recordHeaderRequest(requestedPeer, 60, 70)
+		OnMessage(requestedPeer, shMessage(heightsFrom(61, 5), batch))
+		runRoomShort = saved
+		if !transactionServices.FallbackSlotHolds(requestedPeer, batch[0].BlockHash) {
+			t.Fatalf("%s: the header above our tip got no fallback slot", why)
+		}
+		missingTxMutex.Lock()
+		_, requested := fallbackMissing[requestedPeer]
+		missingTxMutex.Unlock()
+		if !requested {
+			t.Fatalf("%s: its bodies were not requested through the slot", why)
+		}
+		for _, b := range bodies {
+			if !transactionServices.BodyExpected(b.Hash.GetBytes()) || transactionServices.RunBodyExpected(b.Hash.GetBytes()) {
+				t.Fatalf("%s: body %x expected %v, in the run set %v - want the slot's only", why, b.Hash.GetBytes()[:8],
+					transactionServices.BodyExpected(b.Hash.GetBytes()), transactionServices.RunBodyExpected(b.Hash.GetBytes()))
+			}
+		}
+		transactionServices.OnMessage(bodyServer, n01Bx(bodies...))
+		for _, b := range bodies {
+			if !inD0(b) {
+				t.Fatalf("%s: body %x was not stored", why, b.Hash.GetBytes()[:8])
+			}
+		}
+		if got := transactionsPool.PoolsTx.RunCharged(1) - before; got != 0 {
+			t.Fatalf("%s: the run's tally was charged %d bytes", why, got)
 		}
 		transactionServices.ClearExpectedTxBodies()
 	}

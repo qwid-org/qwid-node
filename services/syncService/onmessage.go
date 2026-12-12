@@ -616,10 +616,39 @@ func fallbackProducer(addr [4]byte, b blocks.Block, h int64) (id int, ok bool) {
 }
 
 // runListing is a run header's missing bodies and the delegated account they
-// are charged to when bx stores them (NETWORK-02).
+// are charged to when bx stores them (NETWORK-02). head: the header is the
+// one right above our tip (block, on our tip's hash tip).
 type runListing struct {
 	payer  int
 	hashes [][]byte
+	head   bool
+	block  blocks.Block
+	tip    common.Hash
+}
+
+// runRoomShort reports whether the run's bytes have room for at most one
+// more maximal block (transactionsPool.RunRoomShort). A variable for tests.
+var runRoomShort = func(floor bool) bool { return transactionsPool.PoolsTx.RunRoomShort(floor) }
+
+// runHeadToSlot moves the run header right above our tip (l, at h+1) to its
+// server's fallback slot when the run cannot take its bodies - the
+// expectation set took fewer than it misses, or the run's bytes are
+// short: other producers' runs fill them (NETWORK-02). The slot charges
+// them to the fallback tally of the header's producer, one header per
+// source, as for a header outside the run; without it such runs could hold
+// our height for as long as they are served. False when the producer is
+// not eligible on our tip or the slot refuses the header.
+func runHeadToSlot(addr [4]byte, l runListing, h int64) bool {
+	payer, ok := fallbackProducer(addr, l.block, h)
+	if !ok {
+		return false
+	}
+	if transactionServices.RegisterFallbackBodies(addr, l.block.BlockHash, transactionServices.FallbackTip{Height: h, Hash: l.tip}, payer, l.block.TransactionsHashes) != transactionServices.FallbackTaken {
+		return false
+	}
+	logger.GetLogger().Printf("header %d from %s: no run room for its %d missing transaction(s) - fetching them through the fallback slot",
+		h+1, tcpip.PeerLabel(addr), len(l.hashes))
+	return true
 }
 
 // producerAccount is the delegated account b was produced for, -1 when its
@@ -1319,7 +1348,8 @@ func OnMessage(addr [4]byte, m []byte) {
 				}
 				logger.GetLogger().Printf("Block %d is missing %d transaction(s), first: %x",
 					index, len(hashesMissing), hashesMissing[0][:8])
-				runListings = append(runListings, runListing{producerAccount(block), hashesMissing})
+				runListings = append(runListings, runListing{payer: producerAccount(block), hashes: hashesMissing,
+					head: index == h+1, block: block, tip: parent.BlockHash})
 				hashesMissingAll = append(hashesMissingAll, hashesMissing...)
 				continue
 			}
@@ -1366,9 +1396,16 @@ func OnMessage(addr [4]byte, m []byte) {
 			if len(hashesMissingAll) > 0 {
 				floor := configuredServer(addr)
 				for _, l := range runListings {
-					transactionServices.ListRunBodies(l.payer, floor, l.hashes)
+					taken := transactionServices.ListRunBodies(l.payer, floor, l.hashes)
+					if l.head && (len(taken) < len(l.hashes) || runRoomShort(floor)) && runHeadToSlot(addr, l, h) {
+						transactionServices.ForgetExpectedTxBodies(taken)
+						fallbackHeader, fallbackMissingHashes = l.block.BlockHash, l.hashes
+						hashesMissingAll = withoutHashes(hashesMissingAll, l.hashes)
+					}
 				}
-				requestMissingTxs(ref, hashesMissingAll, h)
+				if len(hashesMissingAll) > 0 {
+					requestMissingTxs(ref, hashesMissingAll, h)
+				}
 			}
 			if len(fallbackMissingHashes) > 0 {
 				requestFallbackTxs(ref, fallbackHeader, fallbackMissingHashes, h)

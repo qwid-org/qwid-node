@@ -423,6 +423,18 @@ func runTotalCap(floor bool) int {
 	return runSharedBatches * RunPayerBytes()
 }
 
+// RunRoomShort reports whether the run's tally has room for no more than
+// one maximal block's bodies (RunPayerBytes / its blocks) - for a configured
+// server's batch (floor) in the whole bound, else in the shared part. The
+// sync handler then fetches the header above our tip through its server's
+// fallback slot instead (NETWORK-02), so runs that fill the run's room
+// cannot hold our height.
+func (tp *TransactionPool) RunRoomShort(floor bool) bool {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	return runTotalCap(floor)-tp.runTotal <= RunPayerBytes()/int(common.NumberOfHashesInBucket+1)
+}
+
 type fallbackCharge struct {
 	payer int
 	bytes int
