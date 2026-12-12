@@ -79,7 +79,7 @@ func newSCFork(t *testing.T) *scFork {
 		require.NoError(t, err)
 		sc, err := database.MainDB.Get(append(common.StateCommitDBPrefix[:], common.GetByteInt64(h)...))
 		require.NoError(t, err)
-		f.ref[string(hash)] = common.GetHashFromBytes(sc)
+		f.ref[string(hash)] = common.GetHashFromBytes(sc[:common.HashLength])
 	}
 	f.b = f.c.SealSibling(t, f.parent)
 	f.a1 = f.c.Next(t)
@@ -129,8 +129,11 @@ func (f *scFork) scBindingProblems(t *testing.T) []string {
 			out = append(out, fmt.Sprintf("SC+%d with no block stored at %d", h, h))
 			continue
 		}
-		if want := f.ref[string(hash)]; !bytes.Equal(sc, want.GetBytes()) {
-			out = append(out, fmt.Sprintf("SC+%d is %x, the block stored there (%x) produces %x", h, sc, hash[:8], want))
+		if want := f.ref[string(hash)]; !bytes.Equal(sc[:common.HashLength], want.GetBytes()) {
+			out = append(out, fmt.Sprintf("SC+%d is %x, the block stored there (%x) produces %x", h, sc[:common.HashLength], hash[:8], want))
+		}
+		if !bytes.Equal(sc[common.HashLength:], hash) {
+			out = append(out, fmt.Sprintf("SC+%d names block %x, the block stored there is %x", h, sc[common.HashLength:], hash))
 		}
 	}
 	if err := blocks.VerifyStateCommit(common.GetHeight()); err != nil {

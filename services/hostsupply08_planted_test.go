@@ -25,6 +25,7 @@ func TestStartupRefusesAStateItsStoredBlockDidNotProduce(t *testing.T) {
 
 	h, err := restartNode(t)
 	t.Logf("start-up: height %d, error %v", h, err)
+	require.ErrorIs(t, err, blocks.ErrStateCommitMismatch, "start-up must stop on the marker naming another block")
 	if err == nil && h >= f.p+1 {
 		stored, _ := blocks.LoadHashOfBlock(f.p + 1)
 		t.Errorf("start-up continued at %d with block %x stored at %d and the state root %x (b's is %x)",
