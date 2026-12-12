@@ -735,6 +735,10 @@ const (
 	// refusedVerifyBudget: the gossip source spent its verification
 	// budget (LEDGER-08, AUD5-3A-10); nothing was verified or charged.
 	refusedVerifyBudget
+	// refusedBanned: this node banned the hash (transactionsPool.ErrTxBanned:
+	// it broke a block, or was refused past MaxNumberOfTxBans). It used to
+	// answer alreadyKnown, which TRAN reports as success (DEVNET-02).
+	refusedBanned
 	storedSolicited
 )
 
@@ -820,6 +824,8 @@ func (a admission) String() string {
 		return "the node could not store the transaction"
 	case refusedVerifyBudget:
 		return "the source's budget of signature verifications is spent for now; send it again later"
+	case refusedBanned:
+		return "this node has banned the transaction (it made a block fail, or was refused too often); it is not pooled here"
 	case storedSolicited:
 		return "stored for a block being applied, outside the pool"
 	}
@@ -1028,8 +1034,10 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 		return refusedState
 	case errors.Is(err, transactionsDefinition.ErrRevealKeyLimit):
 		return refusedRevealCapacity
+	case errors.Is(err, transactionsPool.ErrTxBanned):
+		return refusedBanned
 	default:
-		// Pooled already, or a hash this node banned (as before).
+		// Pooled already.
 		return alreadyKnown
 	}
 	if bytes.Equal(evicted, t.Hash.GetBytes()) {
@@ -1128,6 +1136,12 @@ func admitSolicited(t transactionsDefinition.Transaction) admission {
 	if fault := blocks.GuardLocalFault(func() {
 		if admissibleTxHeight(t.GetHeight()) && poolAdmits(t) {
 			res = admitVerified(t)
+			// A banned hash is answered as before refusedBanned existed:
+			// its body is not stored outside the pool (DEVNET-02 changes
+			// only TRAN and gossip).
+			if res == refusedBanned {
+				res = alreadyKnown
+			}
 			admittedNow = res == admitted || res == alreadyKnown
 		}
 	}); fault != nil {
