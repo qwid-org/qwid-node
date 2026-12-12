@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
 )
 
 // heldSecrets is what a loaded wallet holds, by place: its address, live
@@ -591,6 +592,53 @@ func TestChangePasswordLeavesUndecryptableArchiveEntryInCopy(t *testing.T) {
 	}
 }
 
+// Two password changes in one session, each made with the password the one
+// before set: both succeed and the file opens with the last password. The
+// same for a wallet changed in place (a website account).
+func TestTwoPasswordChangesInOneSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ew := EmptyWallet(239, common.SigName(), common.SigName2())
+	w := &ew
+	w.SetPassword("test-password-123")
+	w.Iv = GenerateNewIv()
+	if err := w.GenerateIdentityAccounts(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.StoreJSON(); err != nil {
+		t.Fatal(err)
+	}
+	inPlace := newSeedTestWallet(t, 240)
+	if err := inPlace.GenerateIdentityAccounts(); err != nil {
+		t.Fatal(err)
+	}
+	if err := inPlace.StoreJSON(); err != nil {
+		t.Fatal(err)
+	}
+	rotations := [][2]string{{"test-password-123", "second-password-456"}, {"second-password-456", "third-password-789"}}
+	for _, r := range rotations {
+		if err := w.ChangePassword(r[0], r[1]); err != nil {
+			t.Fatalf("ChangePassword to %q: %v", r[1], err)
+		}
+		if err := inPlace.ChangePasswordInPlace(r[0], r[1]); err != nil {
+			t.Fatalf("ChangePasswordInPlace to %q: %v", r[1], err)
+		}
+	}
+	reopened, err := LoadJSON(239, "third-password-789", w.SigName, w.SigName2)
+	if err != nil {
+		t.Fatalf("the file does not open with the last password: %v", err)
+	}
+	reopenedInPlace, err := LoadJSONFromDir(inPlace.HomePath, 240, "third-password-789", inPlace.SigName, inPlace.SigName2)
+	if err != nil {
+		t.Fatalf("the file changed in place does not open with the last password: %v", err)
+	}
+	for _, pair := range [][2]*Wallet{{w, reopened}, {inPlace, reopenedInPlace}} {
+		if !bytes.Equal(pair[0].Account1.PublicKey.GetBytes(), pair[1].Account1.PublicKey.GetBytes()) ||
+			!bytes.Equal(pair[0].Account2.PublicKey.GetBytes(), pair[1].Account2.PublicKey.GetBytes()) {
+			t.Fatal("the reopened file holds other keys")
+		}
+	}
+}
+
 // The phrase of a wallet file is read with its password and without a load,
 // from either version, and nothing is written.
 func TestMnemonicWordsOfFile(t *testing.T) {
@@ -612,6 +660,90 @@ func TestMnemonicWordsOfFile(t *testing.T) {
 	}
 	if now, _ := os.ReadFile(walletFileOf(w)); !bytes.Equal(now, v1) {
 		t.Fatal("reading the phrase wrote the file")
+	}
+	// While liboqs is refused the phrase cannot be checked: it is not shown.
+	t.Cleanup(oqs.SetKnownAnswerFailureHookForTest(func(error) {}))
+	restore := oqs.FailKnownAnswerForTest(common.SigName())
+	defer restore()
+	if err := oqs.EnsureSchemesInForce(common.SigName()); err == nil {
+		t.Fatal("setup: liboqs is not refused")
+	}
+	for name, data := range map[string][]byte{"version 1": v1, "version 2": v2} {
+		if got, err := MnemonicWordsOfFile(data, 237, "test-password-123"); err == nil || got != "" || !strings.Contains(err.Error(), "cannot check") {
+			t.Fatalf("%s: shown while liboqs is refused: %q, %v", name, got, err)
+		}
+	}
+}
+
+// A wallet whose live keys were replaced by random ones beside its phrase, as
+// resetWallet recreate did to a phrase wallet: the phrase derives only the
+// archived keys. Neither file version shows it as the wallet's backup, and the
+// move to version 2 still carries it - it restores those archived keys.
+func TestPhraseOfReplacedKeysIsNotShown(t *testing.T) {
+	w := fieldBindingWallet(t, 234, true, nil)
+	phrase, err := w.GetMnemonicWords(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc1, err := GenerateNewAccount(*w, w.SigName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc2, err := GenerateNewAccount(*w, w.SigName2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Account1, w.Account2 = acc1, acc2
+	if err := w.StoreJSON(); err != nil {
+		t.Fatal(err)
+	}
+	v2, _ := os.ReadFile(walletFileOf(w))
+	v1 := writeV1File(t, w, nil)
+	for name, data := range map[string][]byte{"version 1": v1, "version 2": v2} {
+		if got, err := MnemonicWordsOfFile(data, 234, "test-password-123"); !errors.Is(err, ErrPhraseRestoresEarlierKeys) || got != "" {
+			t.Fatalf("%s: the phrase of replaced keys was shown (%v)", name, err)
+		}
+	}
+	moved, err, panicked := loadNoPanic(w)
+	if err != nil || panicked != nil {
+		t.Fatalf("load: %v %v", err, panicked)
+	}
+	if moved.Version != walletFileVersion {
+		t.Fatalf("the file was not moved to version 2: %d", moved.Version)
+	}
+	if words, err := moved.GetMnemonicWords(true); err != nil || words != phrase {
+		t.Fatalf("the move did not carry the phrase: %v", err)
+	}
+	if _, err := moved.BackupMnemonicWords(); !errors.Is(err, ErrPhraseRestoresEarlierKeys) {
+		t.Fatalf("the loaded wallet shows the phrase of replaced keys (%v)", err)
+	}
+	if !bytes.Equal(moved.Account1.PublicKey.GetBytes(), acc1.PublicKey.GetBytes()) ||
+		!bytes.Equal(moved.Account2.PublicKey.GetBytes(), acc2.PublicKey.GetBytes()) {
+		t.Fatal("the move changed the live keys")
+	}
+	// The phrase must derive both live keys: one replaced is enough to refuse.
+	for _, primary := range []bool{true, false} {
+		one := fieldBindingWallet(t, 234, true, nil)
+		name := one.SigName2
+		if primary {
+			name = one.SigName
+		}
+		acc, err := GenerateNewAccount(*one, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if primary {
+			one.Account1 = acc
+		} else {
+			one.Account2 = acc
+		}
+		if err := one.StoreJSON(); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(walletFileOf(one))
+		if _, err := MnemonicWordsOfFile(data, 234, "test-password-123"); !errors.Is(err, ErrPhraseRestoresEarlierKeys) {
+			t.Fatalf("%s key replaced: the phrase was shown (%v)", name, err)
+		}
 	}
 }
 

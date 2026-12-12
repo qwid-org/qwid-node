@@ -963,6 +963,14 @@ and kept only in that copy. A failed copy or write leaves the file untouched.
 Readers that need no password (the address of a file, its stored schemes, the
 node's local wallet keys) read both versions.
 
+The Qt wallet shows a stored phrase only when it derives both keys the wallet
+uses now. A phrase wallet whose keys were replaced by new ones beside its
+phrase (`resetWallet recreate` did that until it refused phrase wallets) still
+holds the earlier keys in its archive, and the phrase restores those: the move
+keeps it, but the phrase view says instead that it restores an earlier key set
+and that the wallet file is the only backup of the current keys. While liboqs
+is refused the view shows no phrase.
+
 Older programs cannot open a version 2 file: they report a wrong password
 ("Account1 init failed: wrong password"). Upgrade the node, the website, the
 web UI, the Qt wallet and the command-line tools together. To go back to an
