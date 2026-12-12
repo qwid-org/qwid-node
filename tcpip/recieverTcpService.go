@@ -488,7 +488,7 @@ var (
 // could make itself privileged and fill a topic's reserved slots. topic is
 // not consulted.
 func defaultHandshakePrivilege(_ [2]byte, ip [4]byte) bool {
-	return isConfiguredSource(ip) || IsSelfIP(ip)
+	return IsConfiguredSource(ip)
 }
 
 // handshakeSourcePrivileged reports whether ip may take topic's reserved

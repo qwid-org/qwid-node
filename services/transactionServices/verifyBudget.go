@@ -34,6 +34,24 @@ import (
 // operator-chosen peers included - since it is no penalty and honest load
 // never reaches it. Solicited bodies (bx/bz answers, expected st answers)
 // and RPC TRAN are outside it.
+//
+// The per-source budgets do not add up to a bound: every source behind its
+// own address had its own (NP-H9). The node as a whole verifies at most
+// gossipVerifyCeiling gossiped transactions per window (one fixed window for
+// all sources), of which configuredVerifyReserve is kept for configured
+// sources (tcpip.IsConfiguredSource: WHITELIST_IP, CLI peers, our own
+// addresses - not the peers discovery made us dial, ruling R15): every other
+// source draws on the rest, first come first served, within its own budget.
+// The rest is 4 full blocks of new transactions per block interval; an
+// honest network delivers at most one (duplicates cost nothing). There is no
+// fair share among unconfigured sources: two of them spending their budgets
+// early in a window keep every other unconfigured source's new transactions
+// out for the rest of it - those still arrive through a configured peer or
+// with their block.
+var (
+	gossipVerifyCeiling     = 3 * common.GossipVerifyBudget
+	configuredVerifyReserve = common.GossipVerifyBudget
+)
 
 // maxVerifyBudgetSources bounds the table of budget windows. A new source
 // finding it full drops the expired windows first, then the oldest one.
@@ -49,13 +67,18 @@ type verifyWindow struct {
 var (
 	verifyBudgetMutex sync.Mutex
 	verifyBudgets     = map[[4]byte]*verifyWindow{}
+	// nodeVerifyWindow is the node-wide window (gossipVerifyCeiling).
+	nodeVerifyWindow verifyWindow
+	// configuredSource tells the reserve's sources; a variable for tests.
+	configuredSource = tcpip.IsConfiguredSource
 	// verifyBudgetNow is the budget's clock; a variable so a test can move it.
 	verifyBudgetNow = time.Now
 )
 
-// takeVerifySlot spends one verification of src's budget at now, reporting
-// false when the budget of its current window is spent.
-func takeVerifySlot(src [4]byte, now time.Time) bool {
+// takeVerifySlot spends one verification of src's budget and of the
+// node-wide ceiling at now, reporting false when either is spent for its
+// current window; configured: src may use the configured sources' reserve.
+func takeVerifySlot(src [4]byte, configured bool, now time.Time) bool {
 	verifyBudgetMutex.Lock()
 	defer verifyBudgetMutex.Unlock()
 	w, ok := verifyBudgets[src]
@@ -71,7 +94,18 @@ func takeVerifySlot(src [4]byte, now time.Time) bool {
 	if w.used >= common.GossipVerifyBudget {
 		return false
 	}
+	if now.Sub(nodeVerifyWindow.start) >= common.GossipVerifyWindow {
+		nodeVerifyWindow.start, nodeVerifyWindow.used = now, 0
+	}
+	ceiling := gossipVerifyCeiling - configuredVerifyReserve
+	if configured {
+		ceiling = gossipVerifyCeiling
+	}
+	if nodeVerifyWindow.used >= ceiling {
+		return false
+	}
 	w.used++
+	nodeVerifyWindow.used++
 	return true
 }
 
@@ -114,10 +148,12 @@ func verifyBudgetSource(addr [4]byte) [4]byte {
 }
 
 // gossipSpend is the spend function admitToPool takes for gossip from addr:
-// one slot of its source's budget per verification.
+// one slot of its source's budget and of the node's ceiling per
+// verification. Whether the source is configured is read once per frame.
 func gossipSpend(addr [4]byte) func() bool {
 	src := verifyBudgetSource(addr)
-	return func() bool { return takeVerifySlot(src, verifyBudgetNow()) }
+	configured := configuredSource(src)
+	return func() bool { return takeVerifySlot(src, configured, verifyBudgetNow()) }
 }
 
 // verifyBudgetLogInterval bounds the budget's summary line to one a minute.
@@ -137,8 +173,8 @@ func noteVerifyBudgetDrop(n int) {
 	if now-last < int64(verifyBudgetLogInterval) || !verifyBudgetLastLog.CompareAndSwap(last, now) {
 		return
 	}
-	logger.GetLogger().Printf("gossip verification budget: %d transaction(s) dropped unverified since the last report (a source spent %d verifications in %s; nobody charged)",
-		verifyBudgetDropped.Swap(0), common.GossipVerifyBudget, common.GossipVerifyWindow)
+	logger.GetLogger().Printf("gossip verification budget: %d transaction(s) dropped unverified since the last report (a source spent its %d verifications in %s, or the node its %d, %d of them kept for configured peers; nobody charged)",
+		verifyBudgetDropped.Swap(0), common.GossipVerifyBudget, common.GossipVerifyWindow, gossipVerifyCeiling, configuredVerifyReserve)
 }
 
 // capBodyRequest keeps the first common.MaxHashesPerBodyRequest hashes of an
