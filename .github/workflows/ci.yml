@@ -16,6 +16,9 @@ env:
   DEPS_PREFIX: ${{ github.workspace }}/qwid-deps
   ROCKSDB_VERSION: v10.4.2
   LIBOQS_VERSION: "0.13.0"
+  # CRYPTOIMPL-04: the commit the 0.13.0 tag names; a tag can be moved, so the
+  # build stops unless the clone is this commit.
+  LIBOQS_COMMIT: "21b3f8b0fadbb19e2c6a5df0f165c953ead164e1"
 
 jobs:
   test:
@@ -41,7 +44,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.DEPS_PREFIX }}
-          key: qwid-deps-${{ runner.os }}-rocksdb-${{ env.ROCKSDB_VERSION }}-liboqs-${{ env.LIBOQS_VERSION }}
+          key: qwid-deps-${{ runner.os }}-rocksdb-${{ env.ROCKSDB_VERSION }}-liboqs-${{ env.LIBOQS_VERSION }}-${{ env.LIBOQS_COMMIT }}
 
       - name: Build RocksDB (static) + liboqs (shared)
         if: steps.cache-deps.outputs.cache-hit != 'true'
@@ -64,6 +67,11 @@ jobs:
 
           # --- liboqs 0.13.0, shared. Installs liboqs.pc for `#cgo pkg-config: liboqs`. ---
           git clone --depth=1 --branch "$LIBOQS_VERSION" https://github.com/open-quantum-safe/liboqs.git
+          got=$(git -C liboqs rev-parse HEAD)
+          if [ "$got" != "$LIBOQS_COMMIT" ]; then
+            echo "liboqs tag $LIBOQS_VERSION is commit $got, not the pinned $LIBOQS_COMMIT" >&2
+            exit 1
+          fi
           cmake -S liboqs -B liboqs/build -GNinja \
             -DOQS_BUILD_ONLY_LIB=ON -DBUILD_SHARED_LIBS=ON \
             -DCMAKE_INSTALL_PREFIX="$DEPS_PREFIX"

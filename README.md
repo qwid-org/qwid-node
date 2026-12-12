@@ -95,6 +95,7 @@ up for its open pages without its paying wallet (no login or registration).
     git clone https://github.com/open-quantum-safe/liboqs.git
     cd liboqs/
     git checkout 0.13.0
+    git rev-parse HEAD    # must print 21b3f8b0fadbb19e2c6a5df0f165c953ead164e1
     
 Compile OQS with `-DBUILD_SHARED_LIBS=ON` and install
     
