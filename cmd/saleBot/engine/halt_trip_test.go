@@ -34,7 +34,7 @@ func TestRefundHaltTripsInTheSameWrite(t *testing.T) {
 				}
 			}
 			h.chain.status[1] = eth.StatusRefunded
-			h.st.LimitWritesForTest(n)
+			h.st.LimitWrites(n)
 			_ = h.e.Step() // stopped after n writes
 			h.reopen()
 			if r := h.rec(1); r.State == store.StateHalted && !slices.Contains(h.st.BreakerTripped(), 1) {

@@ -14,7 +14,7 @@ func TestIngestOneWritePerRange(t *testing.T) {
 	for id := uint64(1); id <= 100; id++ {
 		h.purchase(id, 1e8)
 	}
-	h.st.LimitWritesForTest(1)
+	h.st.LimitWrites(1)
 	if err := h.e.ingest(); err != nil {
 		t.Fatalf("ingest of one range with one write allowed: %v", err)
 	}
@@ -26,7 +26,7 @@ func TestIngestOneWritePerRange(t *testing.T) {
 	for id := uint64(1); id <= 100; id++ {
 		h.purchase(id, 1e8)
 	}
-	h.st.LimitWritesForTest(0) // a stop before the range's write
+	h.st.LimitWrites(0) // a stop before the range's write
 	if err := h.e.ingest(); !IsFatal(err) {
 		t.Fatalf("ingest with no write allowed = %v, want a fatal store error", err)
 	}
@@ -52,7 +52,7 @@ func TestIngestOneWritePerRange(t *testing.T) {
 	for id := uint64(1); id <= 100; id++ {
 		h.purchase(id, 1e8) // blocks 11..110: ranges 1..50, 51..100, 101..150
 	}
-	h.st.LimitWritesForTest(1)
+	h.st.LimitWrites(1)
 	if err := h.e.ingest(); !IsFatal(err) {
 		t.Fatalf("ingest stopped after the first range = %v, want a fatal store error", err)
 	}

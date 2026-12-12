@@ -18,7 +18,7 @@ func TestPutAndTripOneWrite(t *testing.T) {
 	}
 	halted := signed(1)
 	halted.State, halted.Note = StateHalted, "refunded"
-	s.LimitWritesForTest(0)
+	s.LimitWrites(0)
 	if err := s.PutAndTrip(halted, CauseRefunded); err == nil {
 		t.Fatal("PutAndTrip with no write allowed succeeded")
 	}
@@ -29,7 +29,7 @@ func TestPutAndTripOneWrite(t *testing.T) {
 	}
 	bad := signed(1)
 	bad.State = StateAccepted
-	s.LimitWritesForTest(1)
+	s.LimitWrites(1)
 	if err := s.PutAndTrip(bad, CauseRefunded); err == nil || len(s.BreakerTripped()) != 0 {
 		t.Fatalf("invalid transition: err %v, tripped %v", err, s.BreakerTripped())
 	}
@@ -58,12 +58,12 @@ func TestAddSeenOneWrite(t *testing.T) {
 		rs = append(rs, rec(id, StateSeen))
 	}
 	s, p := open(t)
-	s.LimitWritesForTest(0)
+	s.LimitWrites(0)
 	if err := s.AddSeen(rs, 42); err == nil {
 		t.Fatal("AddSeen with no write allowed succeeded")
 	}
 	bad := append(slices.Clone(rs[:2]), signed(3))
-	s.LimitWritesForTest(1)
+	s.LimitWrites(1)
 	if err := s.AddSeen(bad, 42); err == nil {
 		t.Fatal("AddSeen of a record not Seen succeeded")
 	}

@@ -186,17 +186,17 @@ type Store struct {
 	path string
 	data fileFormat
 	// writesLeft, when set, is how many more durable writes may succeed;
-	// every later one fails (LimitWritesForTest).
+	// every later one fails (LimitWrites).
 	writesLeft *int
 }
 
-// errWriteLimit is the failure LimitWritesForTest injects.
-var errWriteLimit = errors.New("store write refused (test write limit)")
+// errWriteLimit is the failure LimitWrites injects.
+var errWriteLimit = errors.New("store write refused (write limit)")
 
-// LimitWritesForTest lets the next n durable writes of s succeed and fails
-// every later one, as a stop after the n-th write leaves the file (tests
-// only).
-func (s *Store) LimitWritesForTest(n int) {
+// LimitWrites lets the next n durable writes of s succeed and fails every
+// later one, as a stop after the n-th write leaves the file. Tests use it;
+// the bot never calls it.
+func (s *Store) LimitWrites(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.writesLeft = &n
