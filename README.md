@@ -602,6 +602,14 @@ static solc release and the `paris` EVM target, exactly as the web UI does:
   the iteration count - msb of the exponent's first 32 bytes, plus 16 x
   (exponent length - 32) when the exponent is longer than 32 bytes, at least
   1; no divisor. Operands longer than 1,024 bytes fail.
+- **Unused gas is not refunded** (owner decision, 2026-12-12). A transaction
+  pays its gas price on all the gas it declares, whatever the EVM uses - a
+  failed execution included; Ethereum refunds the unused part. Wallets
+  declare ten times the EVM part of a contract call's or deployment's floor
+  (capped at 13,700,000), so such a transaction pays for about ten times the
+  EVM gas of its floor even when it executes less. Tooling that declares
+  less must declare what the call needs: the EVM runs on exactly the
+  declared gas, and a run that exceeds it fails with its fee paid.
 
 ## Tests and CI
 
