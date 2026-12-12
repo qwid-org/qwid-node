@@ -37,9 +37,11 @@ import (
 // written is refused (FORKCHOICE-01). Every rewind below the record's fork point
 // first extends the record downwards (the blocks between are still the old
 // chain's), so a deeper rewind - another fork, the startup consistency check -
-// never strands it. The restore is idempotent: it rewinds to the fork point
-// and re-applies, and clears the record last, so a crash mid-restore restarts
-// it on the next round.
+// never strands it, unless that record's old tip is already behind our chain
+// (it is dropped) or the fork's common ancestor lies more than
+// common.MaxForkRewindDepth below the old tip (the rewind is refused). The
+// restore is idempotent: it rewinds to the fork point and re-applies, and
+// clears the record last, so a crash mid-restore restarts it on the next round.
 
 // ForkAdoptionWindow is how long an adopted branch may go without advancing
 // before the kept blocks are re-applied.
@@ -171,6 +173,21 @@ func HasKeptSuffix() bool {
 	return ok
 }
 
+// KeptSuffixOldTip returns the old tip of the live kept-suffix record.
+// The bool is false when there is no record, or the record cannot be read.
+func KeptSuffixOldTip() (int64, bool) {
+	m, ok, err := loadKeptMeta()
+	if err != nil || !ok {
+		return 0, false
+	}
+	return m.OldTip, true
+}
+
+// errForkBelowKeptTip refuses a fork rewind whose common ancestor lies more
+// than MaxForkRewindDepth below the live kept record's old tip. Nothing has
+// been touched. It is not a storage fault.
+var errForkBelowKeptTip = errors.New("fork rewind refused")
+
 // keptSuffixBatchTag labels storeKept's batch for the test fault hook.
 const keptSuffixBatchTag = "kept-suffix"
 
@@ -212,8 +229,12 @@ func clearKeptSuffix() {
 // deleted. With a record present it extends the record down to target when
 // the rewind goes below its fork point, and a fork rewind (adopt != nil)
 // re-targets it at the newly adopted branch: the old tip, and so the height to
-// pass, stay those of our original chain. Without a record, a fork rewind
-// starts one keeping every block above target.
+// pass, stay those of our original chain. A record whose old tip our chain
+// has already passed is cleared first, and this rewind then continues as if
+// there were none. A fork rewind whose common ancestor, adopt.ForkHeight-1,
+// lies more than common.MaxForkRewindDepth below the record's old tip is
+// refused. Without a record, a fork rewind starts one keeping every block
+// above target.
 //
 // A fork rewind whose record cannot be written is refused (the error; H2,
 // FORKCHOICE-01): the old branch would be gone at the next fault or restart.
@@ -242,6 +263,30 @@ func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) error {
 		return nil
 	}
 	if ok {
+		// A chain that has passed the record's old tip will not bring those
+		// blocks back. Drop the record and go on as if it had never been there.
+		tip, terr := blocks.LastHeightStoredInBlocks()
+		if terr != nil {
+			if adopt != nil {
+				return fmt.Errorf("cannot find our tip: %w", terr)
+			}
+			logger.GetLogger().Printf("WARNING: cannot read our tip: %v - rewinding without clearing a kept suffix", terr)
+		} else if tip > m.OldTip {
+			logger.GetLogger().Printf("kept suffix from old tip %d is behind our tip %d - dropping it", m.OldTip, tip)
+			clearKeptSuffix()
+			ok = false
+		}
+	}
+	if ok {
+		if adopt != nil {
+			ancestor := adopt.ForkHeight - 1
+			if m.OldTip-ancestor > common.MaxForkRewindDepth {
+				logger.GetLogger().Printf("fork rewind refused: the common ancestor %d lies more than %d blocks below the kept suffix's old tip %d",
+					ancestor, common.MaxForkRewindDepth, m.OldTip)
+				return fmt.Errorf("%w: the common ancestor %d lies more than %d blocks below the kept suffix's old tip %d",
+					errForkBelowKeptTip, ancestor, common.MaxForkRewindDepth, m.OldTip)
+			}
+		}
 		from := m.ForkParent
 		if target < from {
 			m.ForkParent, m.ParentHash = target, parentHash

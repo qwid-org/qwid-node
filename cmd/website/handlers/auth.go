@@ -675,6 +675,12 @@ func lookupWelcomeTx(h common.Hash) (string, int64, error) {
 }
 
 func readWelcomeTx(h common.Hash) (string, int64, error) {
+	// Height first, then status. A restore of kept blocks between the two
+	// reads must not pair an earlier "unknown" with a later height.
+	height, err := nodeHeight()
+	if err != nil {
+		return "", 0, err
+	}
 	reply := clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...)))
 	if bytes.Equal(reply, []byte("Timeout")) || len(reply) < 2 || string(reply[:2]) != "TX" {
 		return "", 0, fmt.Errorf("unexpected DETS reply: %.40q", reply)
@@ -682,10 +688,6 @@ func readWelcomeTx(h common.Hash) (string, int64, error) {
 	loc := ""
 	if len(reply) > 3 && len(reply) >= 3+int(reply[2]) {
 		loc = string(reply[3 : 3+int(reply[2])])
-	}
-	height, err := nodeHeight()
-	if err != nil {
-		return "", 0, err
 	}
 	return loc, height, nil
 }

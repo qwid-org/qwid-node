@@ -475,9 +475,14 @@ func (u unreadableTimes) TimestampAt(int64) (int64, error) { return 0, u.err }
 
 // forkTooDeep: a fork whose common ancestor with us, index-1 or lower, lies
 // more than common.MaxForkRewindDepth below our tip h is never adopted
-// automatically (audit 2026-12-04 H2).
+// automatically. A live kept-suffix record can still restore blocks down to
+// its old tip, so the bound is measured from the higher of h and that old tip.
 func forkTooDeep(index, h int64) bool {
-	return h-(index-1) > common.MaxForkRewindDepth
+	bound := h
+	if old, ok := services.KeptSuffixOldTip(); ok && old > bound {
+		bound = old
+	}
+	return bound-(index-1) > common.MaxForkRewindDepth
 }
 
 // strongerBranch reports whether a branch whose first block fork (at index,
