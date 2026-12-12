@@ -49,6 +49,17 @@ func TestStateCommitNamesItsBlock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	otherRoot := func(m []byte) []byte {
+		m = bytes.Clone(m)
+		m[0] ^= 1
+		return m
+	}
+
+	put(stateCommitKey(1), otherRoot(sc))
+	if err := CanRewindState(1); !errors.Is(err, ErrStateCommitMismatch) {
+		t.Fatalf("a target whose marker holds another root: %v", err)
+	}
+	put(stateCommitKey(1), sc)
 
 	other := bytes.Clone(bh)
 	other[0] ^= 1
@@ -79,6 +90,12 @@ func TestStateCommitNamesItsBlock(t *testing.T) {
 	if err := VerifyStateCommit(2); err != nil {
 		t.Fatal(err)
 	}
+	tipSC := storedValue(t, stateCommitKey(2))
+	put(stateCommitKey(2), otherRoot(tipSC))
+	if err := VerifyStateCommit(2); err == nil || !strings.Contains(err.Error(), "does not match its commit marker") {
+		t.Fatalf("the live state under a marker of another root: %v", err)
+	}
+	put(stateCommitKey(2), tipSC)
 	tipHash[0] ^= 1
 	put(tip, tipHash)
 	if err := VerifyStateCommit(2); !errors.Is(err, ErrStateCommitMismatch) {
