@@ -46,6 +46,10 @@ type UserEntry struct {
 	// the flag or paying blindly; empty on a claim from before this field.
 	WelcomeTxHash   string `json:"welcome_tx_hash,omitempty"`
 	WelcomeTxHeight int64  `json:"welcome_tx_height,omitempty"`
+	// OpeningTxHash and OpeningTxHeight name the opening registration the
+	// website last sent for the account (WEB-14, pendingOpening).
+	OpeningTxHash   string `json:"opening_tx_hash,omitempty"`
+	OpeningTxHeight int64  `json:"opening_tx_height,omitempty"`
 	// KycApproved: the user passed KYC for the QWD sale, so the website signs
 	// sale vouchers for them (SALE-8, only while the gate is on). Default
 	// false; an admin sets it by hand in users.json with the website STOPPED
@@ -398,6 +402,57 @@ func (u *UserRegistry) ReleaseWelcomeIf(username, expectedHash string) (bool, er
 	}
 	e.WelcomePaid, e.WelcomeTxHash, e.WelcomeTxHeight = false, "", 0
 	return true, u.save()
+}
+
+// AccountAt is the account whose wallet has address addr, "" when none (or
+// without a registry). ponytail: a scan of every entry, run only while an
+// account still needs opening; an address index when that shows.
+func (u *UserRegistry) AccountAt(addr string) string {
+	if u == nil {
+		return ""
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	for name, e := range u.users {
+		if e.Address == addr && e.ReleasedEmail == "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// OpeningOf is the opening last recorded for account name (WEB-14).
+func (u *UserRegistry) OpeningOf(name string) (string, int64) {
+	if u == nil || name == "" {
+		return "", 0
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if e, ok := u.users[name]; ok {
+		return e.OpeningTxHash, e.OpeningTxHeight
+	}
+	return "", 0
+}
+
+// RecordOpening records the opening sent for account name ("" clears it);
+// nothing without an account.
+func (u *UserRegistry) RecordOpening(name, hash string, height int64) error {
+	if u == nil || name == "" {
+		return nil
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, ok := u.users[name]
+	if !ok {
+		return nil
+	}
+	prevHash, prevHeight := e.OpeningTxHash, e.OpeningTxHeight
+	e.OpeningTxHash, e.OpeningTxHeight = hash, height
+	if err := u.save(); err != nil {
+		e.OpeningTxHash, e.OpeningTxHeight = prevHash, prevHeight
+		return err
+	}
+	return nil
 }
 
 // WelcomeClaims counts the accounts marked paid: those naming their welcome

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -67,22 +68,40 @@ func buildKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.Regist
 // submitKeyAction builds act (buildKeyAction), signs it in act's slot and
 // hands it to the node. It returns the transaction hash.
 func submitKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.RegisteredKeys, acctRaw []byte) (string, error) {
-	tx, err := buildKeyAction(wl, act, keys, acctRaw)
+	tx, err := signedKeyAction(wl, act, keys, acctRaw)
 	if err != nil {
 		return "", err
 	}
-	if err := tx.SignTx(wl, act.SignPrimary); err != nil {
-		return "", fmt.Errorf("failed to sign the key registration")
-	}
-	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
-	if err != nil {
-		return "", fmt.Errorf("failed to generate message")
-	}
-	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
-		text, _ := keyactions.SubmitFailure(err) // says whether sending again is safe (COORD-04)
-		return "", errors.New("key registration: " + text)
+	if _, err := sendKeyAction(tx); err != nil {
+		return "", err
 	}
 	return tx.Hash.GetHex(), nil
+}
+
+// signedKeyAction builds act (buildKeyAction) and signs it in act's slot.
+func signedKeyAction(wl *wallet.Wallet, act keyactions.Action, keys wallet.RegisteredKeys, acctRaw []byte) (transactionsDefinition.Transaction, error) {
+	tx, err := buildKeyAction(wl, act, keys, acctRaw)
+	if err != nil {
+		return tx, err
+	}
+	if err := tx.SignTx(wl, act.SignPrimary); err != nil {
+		return tx, fmt.Errorf("failed to sign the key registration")
+	}
+	return tx, nil
+}
+
+// sendKeyAction hands tx to the node; refused reports that the node did not
+// take it (keyactions.DefiniteRefusal), so sending again cannot pay twice.
+func sendKeyAction(tx transactionsDefinition.Transaction) (refused bool, err error) {
+	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
+	if err != nil {
+		return true, fmt.Errorf("failed to generate message")
+	}
+	if err := clientrpc.SubmitTransaction(SignMessage(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
+		text, again := keyactions.SubmitFailure(err) // says whether sending again is safe (COORD-04)
+		return again, errors.New("key registration: " + text)
+	}
+	return false, nil
 }
 
 // accountRecord is the node's record of the sender, read publicly
@@ -106,16 +125,59 @@ func ensureAccountOpen(wl *wallet.Wallet, price int64) (string, error) {
 		return "", nil
 	}
 	hash, err := openOnce(wl.MainAddress.ByteValue, func() (string, error) {
+		if hash, err := pendingOpening(wl); err != nil || hash != "" {
+			return hash, err
+		}
 		act, raw, err := openingAction(wl, keys, price)
 		if err != nil {
 			return "", err
 		}
-		return submitKeyAction(wl, act, keys, raw)
+		tx, err := signedKeyAction(wl, act, keys, raw)
+		if err != nil {
+			return "", err
+		}
+		// Recorded before it is sent (as the welcome claim, AUD-M2): a stop
+		// in between leaves a record of nothing sent, which only waits out
+		// its window - never a second opening beside a first.
+		name := Users.AccountAt(wl.MainAddress.GetHex())
+		if err := Users.RecordOpening(name, tx.Hash.GetHex(), tx.Height); err != nil {
+			return "", fmt.Errorf("cannot record the key registration: %w", err)
+		}
+		if refused, err := sendKeyAction(tx); err != nil {
+			if refused {
+				_ = Users.RecordOpening(name, "", 0)
+			}
+			return "", err
+		}
+		return tx.Hash.GetHex(), nil
 	})
 	if err == nil && hash != "" {
 		logger.GetLogger().Println("opened account", wl.MainAddress.GetHex(), "with key registration", hash)
 	}
 	return hash, err
+}
+
+// pendingOpening is the opening last sent for wl's account (users.json) while
+// it may still land (WEB-14): the node holds it, or does not know it and its
+// height window has not passed - another node may still include it. A second
+// opening beside it would land as a commitment change: a second fee and a
+// restarted maturity of the recovery commitment. "" when there is none.
+func pendingOpening(wl *wallet.Wallet) (string, error) {
+	hash, height := Users.OpeningOf(Users.AccountAt(wl.MainAddress.GetHex()))
+	raw, err := hex.DecodeString(hash)
+	if hash == "" || err != nil || len(raw) != common.HashLength {
+		return "", nil
+	}
+	var h common.Hash
+	copy(h[:], raw)
+	loc, now, err := welcomeLookupFunc(h)
+	if err != nil {
+		return "", fmt.Errorf("cannot check the key registration sent before: %w", err)
+	}
+	if (loc == "" || loc == "pool_db") && now > height+common.MaxTransactionAgeBlocks+common.ExpiryMarginBlocks {
+		return "", nil
+	}
+	return hash, nil
 }
 
 // openingAction plans the opening registration of wl at price
