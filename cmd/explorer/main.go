@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -79,9 +80,10 @@ func main() {
 	mux.Handle("/", http.FileServer(http.FS(staticFS)))
 
 	// Security headers wrap every route, static and API alike. They live here
-	// rather than in the nginx vhost because WAN port 80 is forwarded straight
-	// to this process (see deploy/TLS-explorer.md) and so never passes through
-	// nginx at all — headers configured there would silently miss that path.
+	// rather than in the nginx vhost because WAN port 80 may be forwarded
+	// straight to this process (which then needs BIND_ADDRESS=0.0.0.0) and so
+	// never pass through nginx at all — headers configured there would
+	// silently miss that path.
 	// Rate limiting sits outside the header middleware so that a throttled 429
 	// still carries them.
 	handler := securityHeaders(rateLimit(mux))
@@ -93,7 +95,10 @@ func main() {
 	fmt.Printf("  QWID Blockchain Explorer\n")
 	fmt.Printf("===========================================\n")
 	fmt.Printf("  Node IP: %s\n", ip)
-	fmt.Printf("  Explorer: http://0.0.0.0:%s\n", port)
+	fmt.Printf("  Explorer: http://%s\n", net.JoinHostPort(explorerBindHost(), port))
+	if explorerBindHost() == "127.0.0.1" {
+		fmt.Printf("  Loopback only: set BIND_ADDRESS=0.0.0.0 to serve the network directly\n")
+	}
 	fmt.Printf("  Press Ctrl+C to stop\n")
 	fmt.Printf("===========================================\n\n")
 
@@ -129,14 +134,15 @@ func main() {
 // securityHeaders sets the response headers that are missing by default from
 // net/http. Applied to every route; the API handlers below deliberately relax
 // one of them.
-// explorerBindHost is the listener's host: BIND_ADDRESS, by default all
-// interfaces (WH-M12). Set BIND_ADDRESS=127.0.0.1 to restrict, e.g. behind a
-// TLS proxy.
+// explorerBindHost is the listener's host: BIND_ADDRESS, by default 127.0.0.1
+// (OPS-11, as cmd/website) - behind a reverse proxy on the same host. A host
+// that forwards a public port straight to the explorer, or runs it in a
+// container with a published port, needs BIND_ADDRESS=0.0.0.0.
 func explorerBindHost() string {
 	if h := os.Getenv("BIND_ADDRESS"); h != "" {
 		return h
 	}
-	return "0.0.0.0"
+	return "127.0.0.1"
 }
 
 func securityHeaders(next http.Handler) http.Handler {
