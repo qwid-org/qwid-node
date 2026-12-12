@@ -77,7 +77,7 @@ func TestStaticPageSecurityHeaders(t *testing.T) {
 		t.Fatalf("GET /: %d", w.Code)
 	}
 	for k, v := range map[string]string{
-		"Content-Security-Policy": "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+		"Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
 		"X-Frame-Options":         "DENY",
 		"X-Content-Type-Options":  "nosniff",
 		"Referrer-Policy":         "same-origin",

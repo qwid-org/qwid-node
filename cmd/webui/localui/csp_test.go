@@ -20,6 +20,10 @@ var (
 	scriptElement = regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script\s*>`)
 	handlerAttr   = regexp.MustCompile(`(?i)<[^<>]*\son[a-z]+\s*=`)
 	javascriptURL = regexp.MustCompile(`(?i)javascript:`)
+	// In script: an on<event>= attribute inside a string of markup, or one
+	// set by name; a property such as el.onclick = fn is no attribute.
+	scriptHandlerAttr = regexp.MustCompile("\\son[a-z]+\\s*=\\s*\\\\?[\"'`]|setAttribute\\(\\s*[\"'`]on")
+	scriptSource      = regexp.MustCompile(`\ssrc="([^"]*)"`)
 )
 
 // directive returns the source list of one CSP directive, and whether the
@@ -74,6 +78,11 @@ func TestServedFilesCarryNoInlineScript(t *testing.T) {
 				}
 			}
 		}
+		if ext == ".js" {
+			if ms := scriptHandlerAttr.FindAllString(s, -1); len(ms) > 0 {
+				t.Errorf("WEBUI-CSP: %s: %d on<event>= attributes in strings, the first %q", p, len(ms), ms[0])
+			}
+		}
 		if ms := handlerAttr.FindAllString(s, -1); len(ms) > 0 {
 			t.Errorf("WEBUI-CSP: %s: %d on<event>= attributes, the first %q", p, len(ms), ms[0])
 		}
@@ -84,5 +93,31 @@ func TestServedFilesCarryNoInlineScript(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The page's one script is wallet.js, served as JavaScript: under nosniff a
+// browser runs no script served as another type.
+func TestPageLoadsItsScriptFromWalletJS(t *testing.T) {
+	page, err := fs.ReadFile(static.Files, "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scripts := scriptElement.FindAllStringSubmatch(string(page), -1)
+	if len(scripts) != 1 {
+		t.Fatalf("WEBUI-CSP: index.html has %d <script> elements, want one", len(scripts))
+	}
+	src := scriptSource.FindStringSubmatch(scripts[0][1])
+	if src == nil || src[1] != "/wallet.js" {
+		t.Fatalf("WEBUI-CSP: index.html's script is %q, want src=\"/wallet.js\"", scripts[0][1])
+	}
+	h := staticSecurityHeaders(http.FileServer(http.FS(static.Files)))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:8080/wallet.js", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("WEBUI-CSP: GET /wallet.js: %d", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Errorf("WEBUI-CSP: /wallet.js served as %q", ct)
 	}
 }

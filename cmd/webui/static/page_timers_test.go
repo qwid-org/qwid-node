@@ -11,7 +11,7 @@ import (
 // marked and keep the session holding the wallet that signs them. No browser runs here:
 // this pins the page's wiring, the handlers' tests pin the session rule.
 func TestTimersMarkTheirReadsAsBackground(t *testing.T) {
-	b, err := os.ReadFile("index.html")
+	b, err := os.ReadFile("wallet.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestTimersMarkTheirReadsAsBackground(t *testing.T) {
 		`api('/api/recovery/reveal?hash=' + encodeURIComponent(res.txHash) + priceQuery, 'POST', {});`,
 	} {
 		if !strings.Contains(page, want) {
-			t.Errorf("index.html lacks %s", want)
+			t.Errorf("wallet.js lacks %s", want)
 		}
 	}
 }
