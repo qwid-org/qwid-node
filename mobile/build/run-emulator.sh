@@ -21,4 +21,10 @@ adb shell locksettings set-pin 1234 >/dev/null 2>&1 || true   # the wallet needs
 cd "$here/../app"
 flutter build apk --debug --dart-define=QWID_API=http://10.0.2.2:8091
 adb install -r build/app/outputs/flutter-apk/app-debug.apk
-adb shell am start -n org.qwid.qwidchain/.MainActivity
+# Right after an install the package manager may not know the activity yet
+# ("Activity class ... does not exist"): try for a few seconds.
+for _ in 1 2 3 4 5 6; do
+  out=$(adb shell am start -n org.qwid.qwidchain/.MainActivity 2>&1)
+  case "$out" in *Error*) sleep 2;; *) echo "$out"; exit 0;; esac
+done
+echo "$out" >&2; exit 1
