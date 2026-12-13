@@ -1,0 +1,226 @@
+#!/bin/bash
+# End-to-end run of cmd/api on three real nodes in Docker (no sudo needed; the
+# user must be able to run docker). See README.md.
+#
+#   cmd/api/e2e/run.sh            build, start three validators and two APIs, run the checks
+#   KEEP=1 cmd/api/e2e/run.sh     ... and leave the containers running afterwards
+#   E2E_DIR=<dir>                 state directory (default: a new temporary one)
+#
+# Needs: docker with the ubuntu:22.04 image, jq, python3, the Go toolchain and
+# the node's build dependencies (liboqs in /usr/local/lib, mounted into the
+# containers). Uses the Docker network qwid-api-e2e (172.29.77.0/24) and the
+# containers e2e-n1..3, e2e-api1, e2e-api2; it removes and recreates them.
+set -u
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
+D=${E2E_DIR:-$(mktemp -d -t qwid-api-e2e.XXXXXX)}
+NET=qwid-api-e2e
+SUB=172.29.77
+PASSED=0; FAILED=0
+
+say()  { printf '\n== %s\n' "$*"; }
+pass() { PASSED=$((PASSED+1)); printf 'PASS  %s\n' "$*"; }
+fail() { FAILED=$((FAILED+1)); printf 'FAIL  %s\n' "$*"; }
+# check <description> <jq filter that must be true> <json>
+check() { if printf '%s' "$3" | jq -e "$2" >/dev/null 2>&1; then pass "$1"; else fail "$1 :: $(printf '%s' "$3" | cut -c1-300)"; fi; }
+
+# api <n> GET <path> | api <n> POST <path> <json>: sets CODE and BODY. The
+# request is made inside the API's own container (the node's namespace), so
+# it also works while that node is cut off.
+api() {
+  local n=$1 m=$2 p=$3 out
+  if [ "$m" = GET ]; then out=$(docker exec e2e-api$n /e2e/tool get "http://127.0.0.1:8091$p" 2>/dev/null)
+  else out=$(docker exec e2e-api$n /e2e/tool post "http://127.0.0.1:8091$p" "$4" 2>/dev/null); fi
+  out=$(printf '%s\n' "$out" | grep -a '^HTTP ' | tail -1); out=${out#HTTP }
+  CODE=${out%% *}; BODY=${out#* }
+}
+field() { printf '%s' "$BODY" | jq -r "$1"; }
+# until_true <seconds> <command...>: retry once a second
+until_true() { local t=$1; shift; while [ $t -gt 0 ]; do "$@" && return 0; sleep 1; t=$((t-1)); done; return 1; }
+
+start_node() {
+  local i=$1 peers="" j
+  for j in 1 2 3; do [ $j -ne $i ] && peers="$peers $SUB.2$j"; done
+  docker rm -f e2e-n$i >/dev/null 2>&1
+  docker run -d --name e2e-n$i --network $NET --ip $SUB.2$i --user "$(id -u):$(id -g)" \
+    -e HOME=/home/q -e LD_LIBRARY_PATH=/usr/local/lib -v /usr/local/lib:/usr/local/lib:ro \
+    -v "$D/n$i":/home/q -v "$D/bin":/e2e:ro ubuntu:22.04 \
+    /e2e/mining -password-file=/home/q/pass $peers >/dev/null
+}
+start_api() {
+  local i=$1
+  docker rm -f e2e-api$i >/dev/null 2>&1
+  docker run -d --name e2e-api$i --net=container:e2e-n$i --user "$(id -u):$(id -g)" \
+    -e HOME=/home/q -e LD_LIBRARY_PATH=/usr/local/lib -v /usr/local/lib:/usr/local/lib:ro \
+    -v "$D/n$i":/home/q -v "$D/bin":/e2e:ro ubuntu:22.04 \
+    /e2e/api -db /home/q/api/index.db -genesis /home/q/.qwid/genesis/config/genesis.json >/dev/null
+}
+synced() { api $1 GET /v1/health; [ "$CODE" = 200 ] && [ "$(field '.node and .lag == 0 and .indexed > 2')" = true ]; }
+
+setup() {
+  say "build ($D)"
+  mkdir -p "$D/bin"
+  (cd "$REPO" && go build -o "$D/bin/mining" ./cmd/mining && go build -o "$D/bin/api" ./cmd/api &&
+    go build -o "$D/bin/genesisTool" ./cmd/genesisTool && go build -o "$D/bin/tool" ./cmd/api/e2e/tool) || exit 1
+
+  say "wallets and genesis"
+  local i
+  for i in 1 2 3; do
+    mkdir -p "$D/n$i/.qwid/genesis/config"
+    printf 'DELEGATED_ACCOUNT=%s\nREWARD_PERCENTAGE=100\nNODE_IP=%s.2%s\nNODE_IP_SELF_NONCE=127.0.0.1\nHEIGHT_OF_NETWORK=0\nMIN_PEERS_FOR_LARGE_SYNC=1\nALLOW_PRIVATE_PEERS=true\n' \
+      $i $SUB $i > "$D/n$i/.qwid/.env"
+    (umask 077; printf 'e2e-pass-%s\n' $i > "$D/n$i/pass")
+    HOME="$D/n$i" "$D/bin/tool" mkwallet e2e-pass-$i 2>/dev/null | grep -a ADDRESS || exit 1
+    echo e2e-pass-$i | HOME="$D/n$i" "$D/bin/genesisTool" keys -out "$D/keys$i.json" >/dev/null 2>&1 || exit 1
+  done
+  # Three validators of 2,000,000 QWD each; validators 2 and 3 also get
+  # 10,000 liquid QWD (genesis identities have their keys registered, so
+  # they can send at once). Block interval 3 s.
+  python3 - "$D" "$REPO/genesis/testdata/genesis-3e.json" <<'PY' || exit 1
+import json, sys, time
+D, fixture = sys.argv[1], sys.argv[2]
+g = json.load(open(fixture))
+k = [json.load(open(f'{D}/keys{i}.json')) for i in (1, 2, 3)]
+g['date'], g['block_time_interval'], g['difficulty'], g['signature'] = int(time.time()), 3, 500, ""
+g['operator_pub_key'], g['operator_pub_key_2'] = k[0]['pub_key'], k[0]['pub_key_2']
+g['staked_balances'] = [{"account": x['account'], "amount": 200000000000000, "locked_amount": 0,
+    "released_per_block": 0, "delegated_account": i + 1, "operational_account": True,
+    "pub_key": x['pub_key'], "pub_key_2": x['pub_key_2']} for i, x in enumerate(k)]
+t = g['transactions'][0]
+g['transactions'] = [dict(t, account=x['account'], amount=1000000000000, escrow_transactions_delay=0, signature="") for x in k[1:]]
+json.dump(g, open(f'{D}/genesis.json', 'w'), indent=1)
+PY
+  echo e2e-pass-1 | HOME="$D/n1" "$D/bin/genesisTool" sign -genesis "$D/genesis.json" 2>&1 | grep -a "chain tag" || exit 1
+  for i in 1 2 3; do cp "$D/genesis.json" "$D/n$i/.qwid/genesis/config/genesis.json"; done
+
+  say "three nodes and two APIs"
+  docker network inspect $NET >/dev/null 2>&1 || docker network create --subnet $SUB.0/24 $NET >/dev/null || exit 1
+  for i in 1 2 3; do start_node $i; done
+  sleep 10
+  start_api 1; start_api 2
+}
+
+teardown() { docker rm -f e2e-api1 e2e-api2 e2e-n1 e2e-n2 e2e-n3 >/dev/null 2>&1; docker network rm $NET >/dev/null 2>&1; }
+
+# send <api n> <sender node dir n> <recipient> <amount>: signs offline from
+# what /v1/network says and submits; sets HASH and RAW, CODE and BODY.
+send() {
+  api $1 GET /v1/network
+  local tag height out
+  tag=$(field .chainTag); height=$(field .nodeHeight)
+  out=$(HOME="$D/n$2" "$D/bin/tool" sign e2e-pass-$2 "$tag" "$height" "$3" "$4" 2>/dev/null)
+  HASH=$(printf '%s\n' "$out" | awk '/^HASH/{print $2}'); RAW=$(printf '%s\n' "$out" | awk '/^RAW/{print $2}')
+  api $1 POST /v1/transactions "{\"raw\":\"$RAW\"}"
+}
+state_is() { api $1 GET /v1/transactions/$2; [ "$(field .state)" = "$3" ] && [ "$(field '.indexing // false')" = false ]; }
+feed() { api $1 POST /v1/deposits/query "{\"addresses\":[\"$2\"],\"cursor\":\"$3\"}"; }
+
+[ "${SKIP_SETUP:-}" = 1 ] || setup
+
+say "sync"
+until_true 120 synced 1 && until_true 60 synced 2 && pass "both APIs indexed their node to its tip" || { fail "the APIs did not reach their nodes' tips"; docker logs e2e-api1 2>&1 | tail -5; exit 1; }
+
+say "a. network"
+api 1 GET /v1/network
+want=$(HOME="$D/n1" "$D/bin/genesisTool" tag -genesis "$D/genesis.json" 2>/dev/null | awk '/^chain tag:/{print $3}')
+check "chain tag equals genesisTool's ($want)" ".chainTag == \"$want\" and .blockInterval == 3 and .maxGasPrice == \"100000\"" "$BODY"
+A2=$(jq -r .account "$D/keys2.json")
+api 1 GET /v1/accounts/$A2
+check "validator 2's liquid balance is its genesis grant" '.balance == "1000000000000" and .receivedCount == 1' "$BODY"
+api 1 GET "/v1/accounts/$A2/transactions"
+check "its history is the genesis transfer, credited at block 0" '.transactions | length == 1 and .[0].height == 0 and .[0].creditHeight == 0 and .[0].direction == "received"' "$BODY"
+api 1 GET /v1/accounts/$A2/keys
+check "its two genesis keys are registered" '.hasPrimary and .hasSecondary and (.keys | length == 2)' "$BODY"
+
+say "b. a transfer signed offline and submitted through the API"
+R1=$(head -c 20 /dev/urandom | od -An -tx1 | tr -d ' \n')
+send 1 2 $R1 123456789; H1=$HASH; RAW1=$RAW
+check "submission accepted (202, pending)" ".hash == \"$H1\" and .state == \"pending\"" "$BODY"
+[ "$CODE" = 202 ] && pass "HTTP 202" || fail "HTTP $CODE"
+api 1 GET /v1/transactions/$H1
+check "status right after: pending, amount and fee as signed" '.state == "pending" and .amount == "123456789" and .kind == "transfer"' "$BODY"
+until_true 90 state_is 1 $H1 confirmed && pass "pending -> confirmed" || fail "not confirmed: $BODY"
+check "confirmed with a credit height and confirmations" '.creditHeight == .height and .confirmations >= 1 and .final == false' "$BODY"
+api 1 GET "/v1/accounts/$R1/transactions"
+check "the recipient's history lists it as received" ".transactions | length == 1 and .[0].hash == \"$H1\" and .[0].direction == \"received\"" "$BODY"
+api 1 GET /v1/accounts/$R1
+check "the recipient's balance is the amount" '.balance == "123456789"' "$BODY"
+api 1 GET "/v1/accounts/$A2/transactions"
+check "the sender's history lists it as sent, newest first" ".transactions | length == 2 and .[0].hash == \"$H1\" and .[0].direction == \"sent\"" "$BODY"
+feed 1 $R1 ""
+check "the deposit feed has exactly one credit" ".events | length == 1 and .[0].type == \"credit\" and .[0].txHash == \"$H1\" and .[0].amount == \"123456789\"" "$BODY"
+CUR1=$(field .cursor)
+until_true 60 state_is 2 $H1 confirmed && pass "the API beside node 2 indexed the same transfer" || fail "API 2: $BODY"
+
+say "c. the same bytes again"
+api 1 POST /v1/transactions "{\"raw\":\"$RAW1\"}"
+[ "$CODE" = 202 ] && pass "a confirmed transaction resubmitted: 202 (already known)" || fail "HTTP $CODE $BODY"
+sleep 8
+feed 1 $R1 ""
+check "still one credit" '.events | length == 1' "$BODY"
+api 1 POST /v1/transactions "{\"raw\":\"${RAW1}00\"}"
+[ "$CODE" = 400 ] && pass "a trailing byte: 400, nothing sent" || fail "HTTP $CODE $BODY"
+
+say "d. a fork: node 1 alone includes a transfer, the other two outgrow it"
+docker network disconnect $NET e2e-n1
+sleep 3
+R2=$(head -c 20 /dev/urandom | od -An -tx1 | tr -d ' \n')
+send 1 2 $R2 777; H2=$HASH; RAW2=$RAW
+[ "$CODE" = 202 ] && pass "submitted to the cut-off node" || fail "HTTP $CODE $BODY"
+if until_true 180 state_is 1 $H2 confirmed; then
+  pass "the cut-off node included it"; FORKH=$(field .height)
+  feed 1 $R2 ""
+  check "API 1 credited it on its branch" ".events | length == 1 and .[0].type == \"credit\" and .[0].creditHeight == $FORKH" "$BODY"
+  CUR2=$(field .cursor)
+  docker pause e2e-n1 >/dev/null      # node 1's branch stops growing
+  api 1 GET /v1/health
+  check "with its node frozen the API reports node:false and keeps answering" '.node == false' "$BODY"
+  ahead() { api 2 GET /v1/health; [ "$(field .nodeHeight)" -gt $((FORKH + 6)) ]; }
+  until_true 240 ahead && pass "nodes 2 and 3 are past block $((FORKH + 6))" || fail "the majority branch did not grow"
+  api 2 GET /v1/transactions/$H2
+  [ "$CODE" = 404 ] && pass "the majority branch does not know the transfer" || fail "API 2 knows it: $CODE $BODY"
+  docker unpause e2e-n1 >/dev/null
+  docker network connect --ip $SUB.21 $NET e2e-n1
+  reverted() { feed 1 $R2 "$CUR2"; [ "$(field '.events | length')" = 1 ]; }
+  if until_true 300 reverted; then
+    check "after healing the feed continues with a revert of that credit" ".events[0].type == \"revert\" and .events[0].txHash == \"$H2\" and .events[0].amount == \"777\" and .events[0].creditHeight == $FORKH and .events[0].confirmations == 0" "$BODY"
+    CUR2=$(field .cursor)
+  else fail "no revert within 300 s: $BODY"; docker logs e2e-api1 2>&1 | grep -a "index:" | tail -5; fi
+  # The revert is written when the index rolls back; the adopted branch is
+  # indexed after it.
+  caught_up() { api 1 GET /v1/blocks/$((FORKH + 5)); [ "$CODE" = 200 ]; }
+  until_true 120 caught_up
+  same=true
+  for h in $((FORKH - 1)) $FORKH $((FORKH + 1)) $((FORKH + 5)); do
+    api 1 GET /v1/blocks/$h; a=$(field .hash); api 2 GET /v1/blocks/$h; b=$(field .hash)
+    [ -n "$a" ] && [ "$a" = "$b" ] || { same=false; echo "block $h: API 1 $a, API 2 $b"; }
+  done
+  $same && pass "blocks $((FORKH - 1)), $FORKH, $((FORKH + 1)), $((FORKH + 5)) are the same on both APIs" || fail "the two indexes differ"
+  api 1 GET /v1/accounts/$R2
+  check "the node's balance of the recipient is 0 again" '.balance == "0"' "$BODY"
+  api 1 GET /v1/transactions/$H2; echo "      status of the orphaned transfer on API 1: $CODE $(printf '%s' "$BODY" | cut -c1-160)"
+  api 1 POST /v1/transactions "{\"raw\":\"$RAW2\"}"
+  if [ "$CODE" = 202 ] && until_true 120 state_is 1 $H2 confirmed; then
+    feed 1 $R2 "$CUR2"
+    check "resent after the fork: a new credit follows the revert" ".events | length == 1 and .[0].type == \"credit\" and .[0].txHash == \"$H2\" and .[0].creditHeight > $FORKH" "$BODY"
+    feed 1 $R2 ""
+    check "the whole feed for that address: credit, revert, credit" '[.events[].type] == ["credit","revert","credit"]' "$BODY"
+  else fail "the resent transfer was not included: $CODE $BODY"; fi
+else
+  fail "the cut-off node did not include the transfer: $BODY"
+  docker network connect --ip $SUB.21 $NET e2e-n1
+fi
+
+say "e. restart of the API"
+feed 1 $R1 ""; before=$BODY
+docker restart e2e-api1 >/dev/null
+until_true 60 synced 1 && pass "the API is back at its node's tip" || fail "not synced after restart"
+feed 1 $R1 "$CUR1"
+check "the old cursor is accepted and returns nothing new" '.events | length == 0' "$BODY"
+[ "$(field .cursor)" = "$CUR1" ] && pass "same index id, same position ($CUR1)" || fail "cursor $(field .cursor), was $CUR1"
+feed 1 $R1 ""
+[ "$(field '.events')" = "$(printf '%s' "$before" | jq -r '.events | map(del(.confirmations))' 2>/dev/null)" ] || true
+check "the feed from the start is the same event with the same seq" ".events | length == 1 and .[0].seq == $(printf '%s' "$before" | jq '.events[0].seq')" "$BODY"
+
+say "result: $PASSED passed, $FAILED failed (state in $D)"
+[ "${KEEP:-}" = 1 ] || teardown
+[ $FAILED -eq 0 ]

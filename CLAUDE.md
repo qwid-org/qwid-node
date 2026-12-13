@@ -46,6 +46,12 @@ go run cmd/webui/main.go <node_ip> <port>   # custom node IP and port
 go run cmd/website/main.go <node_ip> <port> <wallet_num>
 go run cmd/website/main.go 127.0.0.1 9090 1
 
+# Run the public API (docs/api-v1.md, docs/api-runbook.md): an indexer following one node over its RPC into a
+# SQLite index, and the /v1 HTTP routes (accounts, history, signed-transaction relay, deposit feed). No wallet, no key.
+# Binds 127.0.0.1 (behind a TLS proxy; BIND_ADDRESS replaces the host of -listen). Run it beside a node that does not
+# produce blocks. A new genesis needs a new -db file.
+go run ./cmd/api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/index.db] [-genesis <genesis.json>] [-api-keys <file>]
+
 # New genesis config (docs/genesis-procedure.md): an operator's identity and keys,
 # signing a config with the operator's wallet, a config's ChainTag
 go run ./cmd/genesisTool keys                          # wallet 0: the node always runs wallet 0
@@ -101,6 +107,7 @@ go test ./genesis -run TestChainTagVectorsDocumentMatchesCode -update-chain-tag-
 | `cmd/gui/` | Qt-based wallet GUI |
 | `cmd/webui/` | Web-based wallet UI (HTTP server) |
 | `cmd/website/` | Multi-user public wallet website (HTTP server, sessions, user registry) |
+| `cmd/api/` | Public HTTP API: `node` (RPC client), `index` (SQLite index, credit rules, fork rollback), `httpapi` (`/v1` routes, limits) |
 | `cmd/genesisTool/` | Genesis preparation: operator keys, signing a config, its ChainTag (docs/genesis-procedure.md) |
 | `cmd/saleBot/` | QWD sale bot: accepts `QwidSale` purchases, delivers QWD from the escrow hot account, confirms |
 | `ethereum/sale/` | `QwidSale` Solidity contract (Foundry): QWD sale for ETH/USDC, settlement, voucher gate |
@@ -1258,6 +1265,7 @@ CONTACT_FROM=support@qwid.org        # Envelope + From: sender. MUST be an ident
 WELCOME_GAS_PRICE=10                 # cmd/website: gas price of every welcome payment (COORD-04, keyactions.GasPrice): empty = 10, else 1..100000; another value stops the start. The paying wallet's balance check counts the fee at it.
 WEBSITE_PUBLIC_URL=https://<host>    # cmd/website: base URL of the email-confirmation link. Required to send confirmation mails (never taken from the Host header). Without it no welcome QWD is paid.
 MAIL_FROM=support@qwid.org           # cmd/website: sender of confirmation mails; defaults to CONTACT_FROM. Same SES rules. cmd/website also uses SMTP_USER/SMTP_PASS/SMTP_HOST/SMTP_PORT.
+-api-keys <file>                     # cmd/api: "<sha256 hex of the key> <name>" per line; a request whose X-API-Key hashes to a listed value is limited per key at ten times the per-source limits (120 reads, 10 submissions, 60 deposit queries a minute). cmd/api also reads BIND_ADDRESS, TRUST_PROXY and CORS_ALLOWED_ORIGINS (default none).
 SALE_CONTRACT / SALE_CHAIN_ID / SALE_USDC  # cmd/website "Buy QWD" (SALE-8): QwidSale address, its Ethereum chain id, the USDC token. Any unset -> /api/sale/config answers 503. The challenge, checkout and voucher routes refuse an account whose address is not confirmed (not established, as the node views), KYC gate on or off: 403 "Confirm your email address before buying QWD".
 SALE_DEPLOY_BLOCK=<n>                # cmd/website: Ethereum block of the QwidSale deployment, a decimal number. Served as deployBlock in /api/sale/config; unset is 0. The Buy QWD page scans Confirmed logs from the later of this block and the purchase's own block, at most 10,000 blocks at a time, and the next poll continues from the block after the one just scanned; a range that reached the newest block is scanned again (a provider can list a log after its block). A range the provider refuses is halved for the next poll, down to one block, and stays at the size the provider served (`scanConfirmed`); only a refused one-block query counts as a failed query, and it starts the range again at 10,000. Set it in production: unset, a purchase whose block the page never stored is scanned from block 0. A failed query for that purchase waits twice as long, from 15 s up to 10 minutes; a success starts again at 15 s. A value that is not a decimal block number makes the sale unavailable (503), like a bad chain id.
 SALE_VOUCHER_KEY_FILE=<path>         # cmd/website: hex secp256k1 key of the contract's voucherSigner; set = KYC gate on (vouchers only for users with "kyc_approved": true in users.json, edited by hand with the website stopped and no users.json.journal beside it, and a confirmed address, line above). It authorises purchases only, moves no funds.
