@@ -276,5 +276,11 @@
   "gasPriceLabel": "Gas price",
   "gasPriceNote": "Leave empty for the network's default. A higher price raises the fee and matters only when the network is full. A transaction already sent cannot be sped up: sending it again would pay twice.",
   "errSchemeChanged": "The network changed its signature scheme. Your wallet's keys for it are ready now - review and send again.",
-  "errSchemeReplaced": "The network replaced the signature scheme this account's key is of. This key can no longer be registered."
+  "errSchemeReplaced": "The network replaced the signature scheme this account's key is of. This key can no longer be registered.",
+  "errKeyNotRegistered": "This wallet's key for the network's current signature scheme is not registered yet. Register it first (see the notice on the home screen).",
+  "errKeysRefresh": "The network changed its signature scheme. Unlock your wallet's keys for it first (see the notice on the home screen).",
+  "errRegistrationPending": "A key registration is already on its way. Wait until it is confirmed.",
+  "errNoRegistration": "There is no key to register now.",
+  "errKeyStateChanged": "Your account's keys changed on the network since the review. Check again.",
+  "errStuck": "This wallet has no registered key that can sign under the network's current signature scheme, and none can be registered from the app now. Your coins are safe. Recover the key from your recovery phrase with the recoverKey tool on a computer."
 }

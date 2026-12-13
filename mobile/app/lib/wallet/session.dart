@@ -78,6 +78,7 @@ class Quote {
     required this.plan,
     this.kind,
     this.account,
+    this.registration,
   });
 
   /// The recipient; for a staking operation the delegated account's address.
@@ -86,6 +87,10 @@ class Quote {
   /// Null for a transfer; else the staking operation and its account.
   final StakeKind? kind;
   final int? account;
+
+  /// Set for a key registration: the offer it carries out. Its recipient is
+  /// the wallet itself and it moves nothing.
+  final KeyOffer? registration;
   final int amount;
   final int gasPrice;
   final int fee;
@@ -297,6 +302,7 @@ class Session extends ChangeNotifier {
       final n = await _network();
       await tracker!.tick(n.nodeHeight);
       account = await api!.account(w.address);
+      await _readKeys(n);
       final page = await api!.history(w.address);
       history = page.transactions;
       historyNext = page.next;
@@ -540,7 +546,9 @@ class Session extends ChangeNotifier {
     if (_sending) throw const AppError('send_in_progress');
     _sending = true;
     try {
-      return await _send(q, reason, onStep);
+      return q.registration != null
+          ? await _sendRegistration(q, reason)
+          : await _send(q, reason, onStep);
     } finally {
       _sending = false;
     }
@@ -680,6 +688,147 @@ class Session extends ChangeNotifier {
       throw const AppError('other_network');
     } on DuplicateSend {
       throw AppError(q.kind == null ? 'unresolved_same' : 'stake_pending');
+    } catch (e) {
+      throw AppError(_code(e));
+    } finally {
+      wipe(phrase);
+      await s.core.closeWallet().catchError((_) {});
+    }
+  }
+
+  /// The chain's key state for the wallet, as last read (null: not read, or
+  /// the read failed), and the registration on offer.
+  KeyState? keyState;
+  KeyOffer keyOffer = const NoOffer();
+
+  Future<KeyOffer> _readKeys(NetworkInfo n) async {
+    final w = wallet!;
+    keyState = await api!.keys(
+      w.address,
+      w.keyIdsFor(n.primary.name, n.secondary.name),
+    );
+    return keyOffer = planKeys(
+      net: n,
+      keys: keyState,
+      wallet: w,
+      acct: account!,
+      registrationPending: tracker!.blocksRegistration,
+    );
+  }
+
+  /// What the registration on offer costs. Signs nothing; no_registration
+  /// when none is on offer.
+  Future<Quote> quoteRegistration({String gasPriceText = ''}) async {
+    final w = wallet!;
+    try {
+      final n = await _network();
+      final gp = gasPriceFor(n, gasPriceText);
+      if (tracker!.blocksRegistration) {
+        throw const AppError('registration_pending');
+      }
+      account = await api!.account(w.address);
+      final offer = await _readKeys(n);
+      final (vouched, slotPrimary) = switch (offer) {
+        OfferSpare(:final slotPrimary) => (false, slotPrimary),
+        OfferNewKey(:final slotPrimary) => (true, slotPrimary),
+        Stuck(:final reason) => throw AppError(reason),
+        NoOffer() => throw const AppError('no_registration'),
+      };
+      await s.core.setNetwork(n);
+      final fee = await s.core.registrationFee(
+        vouched: vouched,
+        slotPrimary: slotPrimary,
+        gasPrice: gp,
+        identityPrimary: w.primaryScheme,
+        identitySecondary: w.secondaryScheme,
+      );
+      if (available < fee) throw const AppError('insufficient');
+      notifyListeners();
+      return Quote(
+        to: w.address,
+        amount: 0,
+        gasPrice: gp,
+        fee: fee,
+        openingFee: 0,
+        plan: const Send(),
+        registration: offer,
+      );
+    } on AppError {
+      rethrow;
+    } on OtherNetwork {
+      _set(Stage.blocked, 'other_network');
+      throw const AppError('other_network');
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+  }
+
+  Future<PendingSend> _sendRegistration(Quote q, String reason) async {
+    final w = wallet!;
+    Uint8List? phrase;
+    try {
+      // Decide again on fresh state before the keys are touched.
+      final n = await _network();
+      account = await api!.account(w.address);
+      final offer = await _readKeys(n);
+      final same = switch ((q.registration!, offer)) {
+        (OfferSpare(slotPrimary: final a), OfferSpare(slotPrimary: final b)) =>
+          a == b,
+        (
+          OfferNewKey(slotPrimary: final a),
+          OfferNewKey(slotPrimary: final b),
+        ) =>
+          a == b,
+        _ => false,
+      };
+      if (!same) throw const AppError('key_state_changed');
+      if (available < q.fee) throw const AppError('insufficient');
+      final vouched = offer is OfferNewKey;
+      final slotPrimary = switch (offer) {
+        OfferSpare(:final slotPrimary) => slotPrimary,
+        OfferNewKey(:final slotPrimary) => slotPrimary,
+        _ => false,
+      };
+      phrase = await s.secrets.readPhrase(reason);
+      final planned = w.currentIds(n.primary.name, n.secondary.name);
+      final learned = await _learnKeys(phrase, n);
+      if (!_same(
+        planned,
+        learned.currentIds(n.primary.name, n.secondary.name),
+      )) {
+        throw const AppError('scheme_changed');
+      }
+      final t = await s.core.buildRegistration(
+        vouched: vouched,
+        slotPrimary: slotPrimary,
+        gasPrice: q.gasPrice,
+        height: n.nodeHeight,
+        sendingTime: _unix(),
+        nonce: _nonce(),
+      );
+      if (t.fee != q.fee) throw const AppError('fee_changed');
+      final rec = await tracker!.start(
+        bytes: t.bytes,
+        hash: t.hash,
+        height: t.height,
+        amount: 0,
+        fee: t.fee,
+        to: w.address,
+        kind: vouched ? 'register_key' : 'register_spare',
+      );
+      keyOffer = const NoOffer();
+      notifyListeners();
+      if (rec.state == SendState.refused) {
+        throw AppError(rec.reason ?? 'refused', refusal: true);
+      }
+      return rec;
+    } on AppError {
+      rethrow;
+    } on OtherNetwork {
+      _set(Stage.blocked, 'other_network');
+      throw const AppError('other_network');
+    } on DuplicateSend {
+      throw const AppError('registration_pending');
     } catch (e) {
       throw AppError(_code(e));
     } finally {

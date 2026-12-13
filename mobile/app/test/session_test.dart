@@ -226,6 +226,90 @@ void main() {
     });
   });
 
+  group('key registration', () {
+    const pausedOpened = KeyState(
+      primaryKeys: ['p1'],
+      secondaryKeys: [],
+      hasCommitments: true,
+      boundElsewhere: [],
+      spareCommit: 's1',
+    );
+    Harness paused() => Harness(keys: pausedOpened)..api.net = netInfo(primaryPaused: true);
+
+    test('after a pause the spare is on offer; its registration is quoted, signed once and tracked', () async {
+      final h = paused();
+      final s = await h.ready();
+      expect(s.keyOffer, isA<OfferSpare>());
+      await expectLater(
+        s.quote(to, '1').then((q) => s.send(q, 'r')),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'key_not_registered')),
+      );
+      final q = await s.quoteRegistration();
+      expect(q.fee, 5000000);
+      expect(q.total, 5000000);
+      expect(q.registration, isA<OfferSpare>());
+      final rec = await s.send(q, 'r');
+      expect(rec.kind, 'register_spare');
+      expect(h.core.calls, contains('register_spare secondary @100'));
+      expect(h.core.calls.where((c) => c.startsWith('transfer')), isEmpty);
+      expect(s.keyOffer, isA<NoOffer>(), reason: 'none while one is unresolved');
+      await expectLater(
+        s.quoteRegistration(),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'registration_pending')),
+      );
+      // Once the chain shows the key, the wallet sends with the secondary.
+      h.api.keyState = const KeyState(
+        primaryKeys: ['p1'],
+        secondaryKeys: ['s1'],
+        hasCommitments: true,
+        boundElsewhere: [],
+        spareCommit: 's1',
+      );
+      h.api.statuses['regspare1'] = tx('regspare1', 'confirmed', confirmations: 1);
+      await s.refresh();
+      expect(s.keyOffer, isA<NoOffer>());
+      await s.send(await s.quote(to, '1'), 'r');
+      expect(h.core.calls.where((c) => c.startsWith('transfer')), hasLength(1));
+    });
+
+    test('a registration the wallet cannot pay for is refused before the keys are touched', () async {
+      final h = Harness(keys: pausedOpened, balance: 4999999)..api.net = netInfo(primaryPaused: true);
+      final s = await h.ready();
+      await expectLater(
+        s.quoteRegistration(),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'insufficient')),
+      );
+      expect(h.secrets.prompts, 1, reason: 'only the unlock');
+    });
+
+    test('the key state changed between quote and send: nothing is signed', () async {
+      final h = paused();
+      final s = await h.ready();
+      final q = await s.quoteRegistration();
+      h.api.keyState = const KeyState(
+        primaryKeys: ['p1'],
+        secondaryKeys: ['s1'],
+        hasCommitments: true,
+        boundElsewhere: [],
+        spareCommit: 's1',
+      );
+      await expectLater(
+        s.send(q, 'r'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'key_state_changed')),
+      );
+      expect(h.core.calls.where((c) => c.startsWith('register')), isEmpty);
+    });
+
+    test('nothing on offer: quoteRegistration refuses', () async {
+      final s = await Harness().ready();
+      expect(s.keyOffer, isA<NoOffer>());
+      await expectLater(
+        s.quoteRegistration(),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'no_registration')),
+      );
+    });
+  });
+
   test('quote: bad input is refused with the core code', () async {
     final s = await Harness().ready();
     Future<void> bad(String to, String amount, String code) => expectLater(

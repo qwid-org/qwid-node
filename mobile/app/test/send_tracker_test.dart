@@ -336,6 +336,25 @@ void main() {
     expect(t.blocksStakeOp(StakeKind.stake, 3), false);
   });
 
+  test('a key registration: one at a time while unresolved; it blocks no transfer and no stake', () async {
+    Future<PendingSend> reg(String kind, String hash) =>
+        t.start(bytes: bytes, hash: hash, height: 100, amount: 0, fee: 7, to: 'me', kind: kind);
+    final r = await reg('register_spare', 'g1');
+    expect(r.unresolved, true);
+    expect(r.spend, 7);
+    expect(t.blocksRegistration, true);
+    await expectLater(reg('register_key', 'g2'), throwsA(isA<DuplicateSend>()));
+    await expectLater(reg('register_spare', 'g3'), throwsA(isA<DuplicateSend>()));
+    expect(t.blocksNewSendTo('me', 0), false);
+    expect(t.blocksStakeOp(StakeKind.stake, 1), false);
+    await t.start(bytes: bytes, hash: 's1', height: 100, amount: 5, fee: 7, to: 'd', kind: 'stake', account: 1);
+    // After a restart the record is still a registration.
+    final t2 = SendTracker(api, store, now: () => now);
+    await t2.load();
+    expect(t2.blocksRegistration, true);
+    expect(t2.sends.firstWhere((p) => p.hash == 'g1').kind, 'register_spare');
+  });
+
   test('a record of the earlier app, without kind and account, loads as a transfer', () async {
     final old =
         PendingSend(

@@ -400,11 +400,13 @@ class FakeSecrets implements SecretStore {
   Future<void> delete() async => stored = null;
 }
 
+/// An account opened with its primary key: the other key's id is its spare.
 const opened = KeyState(
   primaryKeys: ['p1'],
   secondaryKeys: [],
   hasCommitments: true,
   boundElsewhere: [],
+  spareCommit: 's1',
 );
 const unopened = KeyState(
   primaryKeys: [],

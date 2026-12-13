@@ -90,7 +90,7 @@ class OpenThenSend extends SendPlan {
 }
 
 /// Nothing can be sent now; [reason] is a code the app has a text for:
-/// insufficient, policy_account, bound_elsewhere, scheme_paused, other_keys.
+/// see [planSend].
 class CannotSend extends SendPlan {
   const CannotSend(this.reason);
   final String reason;
@@ -109,7 +109,38 @@ bool _covers(int balance, List<int> parts) =>
     parts.fold(BigInt.zero, (BigInt a, int p) => a + BigInt.from(p)) <=
         BigInt.from(balance);
 
+/// The wallet's keys against the chain's key state, on network [net]: which
+/// slot is live, the key ids of the network's schemes, and whether the live
+/// one can sign (it is the newest key in force of its slot - the node
+/// verifies under that one).
+class _Keys {
+  _Keys(NetworkInfo net, this.keys, this.wallet)
+    : live = net.primary.paused ? 1 : 0,
+      cur = wallet.currentIds(net.primary.name, net.secondary.name);
+  final KeyState keys;
+  final WalletInfo wallet;
+  final int live;
+  final List<String>? cur;
+
+  List<String> inForce(int slot) =>
+      slot == 0 ? keys.primaryKeys : keys.secondaryKeys;
+
+  /// The network replaced that slot's scheme since the identity was made.
+  bool replaced(int slot) => cur![slot] != wallet.keyIds[slot];
+  bool get canSign =>
+      inForce(live).isNotEmpty && inForce(live).last == cur![live];
+  bool get anyOurs => [...wallet.keyIds, ...cur!].any(
+    (id) => keys.primaryKeys.contains(id) || keys.secondaryKeys.contains(id),
+  );
+}
+
 /// Decides from what the API answered. Signs nothing.
+///
+/// Reasons of [CannotSend] beside the balance: policy_account,
+/// bound_elsewhere, key_not_registered (the wallet's key of the live scheme
+/// is not in force: see [planKeys]), other_keys, scheme_replaced. Of
+/// [TryAgain]: keys_unavailable, keys_refresh (the key ids of the network's
+/// schemes need a phrase read), opening_pending.
 SendPlan planSend({
   required NetworkInfo net,
   required AccountInfo acct,
@@ -121,32 +152,106 @@ SendPlan planSend({
   required bool openingPending,
 }) {
   if (keys == null) return const TryAgain('keys_unavailable');
-  if (keys.boundElsewhere.any(wallet.keyIds.contains)) {
+  final k = _Keys(net, keys, wallet);
+  if (k.cur == null) return const TryAgain('keys_refresh');
+  if (keys.boundElsewhere.any({...wallet.keyIds, ...k.cur!}.contains)) {
     return const CannotSend('bound_elsewhere');
   }
   if (acct.hasPolicy) return const CannotSend('policy_account');
   if (keys.unopened) {
+    // The opening carries the identity key of the live slot, and the node
+    // takes a key only of that slot's scheme as it is now.
+    if (k.replaced(k.live)) return const CannotSend('scheme_replaced');
     if (openingPending) return const TryAgain('opening_pending');
     if (!_covers(acct.balance, [amount, fee, openingFee])) {
       return const CannotSend('insufficient');
     }
     return OpenThenSend(openingFee);
   }
-  // Exactly one slot is live: the secondary while the primary is paused.
-  final primaryLive = !net.primary.paused;
-  final liveKeyOurs = primaryLive
-      ? keys.primaryKeys.contains(wallet.primaryKeyId)
-      : keys.secondaryKeys.contains(wallet.secondaryKeyId);
-  if (!liveKeyOurs) {
-    final otherOurs = primaryLive
-        ? keys.secondaryKeys.contains(wallet.secondaryKeyId)
-        : keys.primaryKeys.contains(wallet.primaryKeyId);
-    return CannotSend(otherOurs ? 'scheme_paused' : 'other_keys');
+  if (!k.canSign) {
+    final inForceNotNewest = k.inForce(k.live).contains(k.cur![k.live]);
+    return CannotSend(
+      !inForceNotNewest && k.anyOurs ? 'key_not_registered' : 'other_keys',
+    );
   }
   if (!_covers(acct.balance, [amount, fee])) {
     return const CannotSend('insufficient');
   }
   return const Send();
+}
+
+/// The one key registration the app offers now, if any.
+sealed class KeyOffer {
+  const KeyOffer();
+}
+
+class NoOffer extends KeyOffer {
+  const NoOffer();
+}
+
+/// The wallet cannot sign: the live scheme's key is the spare the account
+/// committed to and was never published. Its own registration, signed by
+/// itself, is valid whatever is paused and cannot be voided.
+class OfferSpare extends KeyOffer {
+  const OfferSpare(this.slotPrimary);
+  final bool slotPrimary;
+}
+
+/// The wallet can sign, and its key of the OTHER slot's (new) scheme is not
+/// in force: the signing key vouches for it. [voidable]: a new secondary
+/// key is voided by a pause of the primary within a week of its registration.
+class OfferNewKey extends KeyOffer {
+  const OfferNewKey(this.slotPrimary, {required this.voidable});
+  final bool slotPrimary;
+  final bool voidable;
+}
+
+/// The wallet cannot sign and no registration can work now: recovery from
+/// the phrase is the way. [reason]: stuck, other_keys, bound_elsewhere,
+/// scheme_replaced.
+class Stuck extends KeyOffer {
+  const Stuck(this.reason);
+  final String reason;
+}
+
+/// Decides which registration, if any, is on offer. Signs nothing.
+///
+/// The spare is not offered while the wallet can sign: it stays unpublished
+/// until it is needed.
+KeyOffer planKeys({
+  required NetworkInfo net,
+  required KeyState? keys,
+  required WalletInfo wallet,
+  required AccountInfo acct,
+  required bool registrationPending,
+}) {
+  if (keys == null || acct.hasPolicy || registrationPending) {
+    return const NoOffer();
+  }
+  final k = _Keys(net, keys, wallet);
+  if (k.cur == null) return const NoOffer();
+  if (keys.unopened) {
+    return k.replaced(k.live)
+        ? const Stuck('scheme_replaced')
+        : const NoOffer();
+  }
+  final live = k.live, other = 1 - k.live;
+  bool bound(String id) => keys.boundElsewhere.contains(id);
+  if (!k.canSign) {
+    final mine = k.cur![live];
+    if (k.inForce(live).contains(mine)) return const Stuck('other_keys');
+    if (!k.replaced(live) && keys.spareCommit == mine) {
+      return bound(mine)
+          ? const Stuck('bound_elsewhere')
+          : OfferSpare(live == 0);
+    }
+    return Stuck(k.anyOurs ? 'stuck' : 'other_keys');
+  }
+  final mine = k.cur![other];
+  if (k.inForce(other).contains(mine)) return const NoOffer();
+  if (!k.replaced(other) && keys.spareCommit == mine) return const NoOffer();
+  if (bound(mine)) return const Stuck('bound_elsewhere');
+  return OfferNewKey(other == 0, voidable: other == 1);
 }
 
 /// The address of delegated account [n] (the reward account of n is n+256):

@@ -104,6 +104,7 @@ class KeyState {
     required this.secondaryKeys,
     required this.hasCommitments,
     required this.boundElsewhere,
+    this.spareCommit = '',
   });
 
   /// Key ids in force, by slot.
@@ -113,6 +114,9 @@ class KeyState {
   /// A spare or recovery commitment, in force or pending.
   final bool hasCommitments;
   final List<String> boundElsewhere;
+
+  /// The id of the spare key the account committed to (in force), or ''.
+  final String spareCommit;
 
   bool get unopened =>
       primaryKeys.isEmpty && secondaryKeys.isEmpty && !hasCommitments;
@@ -138,6 +142,7 @@ class KeyState {
       boundElsewhere: [
         for (final b in j['boundElsewhere'] as List<dynamic>) b as String,
       ],
+      spareCommit: j['spareCommit'] as String,
     );
   }
 }

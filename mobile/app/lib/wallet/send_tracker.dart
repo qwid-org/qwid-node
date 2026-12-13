@@ -77,9 +77,20 @@ class SendTracker {
     (p) =>
         p.unresolved &&
         p.account == account &&
-        p.kind != null &&
+        _stakeKinds.contains(p.kind) &&
         (p.kind == StakeKind.withdraw.name) == (kind == StakeKind.withdraw),
   );
+
+  static final _stakeKinds = {for (final k in StakeKind.values) k.name};
+
+  /// The kinds of a key registration's record.
+  static const registrationKinds = {'register_spare', 'register_key'};
+
+  /// A key registration that is not resolved: no second one is signed while
+  /// the first may still land (it would register nothing and pay its fee, or
+  /// publish a key for no reason).
+  bool get blocksRegistration =>
+      _all.any((p) => p.unresolved && registrationKinds.contains(p.kind));
 
   /// Records the signed transaction, THEN posts it.
   Future<PendingSend> start({
@@ -96,7 +107,9 @@ class SendTracker {
     await load();
     // Checked here, in one step with the insert: two callers cannot both
     // pass.
-    final blocked = kind != null
+    final blocked = registrationKinds.contains(kind)
+        ? blocksRegistration
+        : kind != null
         ? blocksStakeOp(StakeKind.values.byName(kind), account!)
         : isOpening
         ? pendingOpening != null
