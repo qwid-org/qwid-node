@@ -1,0 +1,223 @@
+# QWID public API, version 1
+
+`cmd/api` serves this interface over HTTP beside one QWID node. It reads the
+chain and relays transactions a client signed. It holds no key, signs nothing
+and builds no transaction for a client. Operation: `docs/api-runbook.md`.
+
+## Conventions
+
+- Every path starts with `/v1`. Replies are JSON (`application/json`).
+- Addresses, hashes and key ids are lowercase hexadecimal without a prefix: an
+  address or key id is 40 characters, a hash 64.
+- **Amounts are decimal strings of base units** (1 QWD = 100,000,000 base
+  units), never floats. Heights and counts are numbers.
+- An error is `{"error":{"code":"...","message":"..."}}`. Act on `code`; the
+  message is for a person.
+
+| HTTP | code | meaning |
+|---|---|---|
+| 400 | `bad_request` | the request is malformed (also 405: wrong method) |
+| 400 | `too_many_addresses` | more than 1,000 addresses in a deposit query |
+| 404 | `not_found` | no such route, block or transaction |
+| 409 | `cursor_from_another_index` | the deposit cursor is of another index |
+| 413 | `body_too_large` | the body or the transaction is too large |
+| 422 | `tx_rejected` | the node refused the transaction; it was not taken |
+| 429 | `rate_limited` | too many requests; wait `Retry-After` seconds |
+| 500 | `internal_error` | the service could not read its index |
+| 503 | `node_unavailable` | the node did not answer; try again |
+| 504 | `outcome_unknown` | the node did not confirm a submission |
+
+Limits, per source address per minute (an IPv6 source is its /64, and its /48 at
+four times the figure): 120 reads, 10 submissions, 60 deposit queries. A request
+with header `X-API-Key` naming a key the operator issued is limited per key at
+ten times these.
+
+## Confirmations and "final"
+
+The service follows the node into its own index. `indexedHeight` is how far the
+index is; `nodeHeight` is the node's height.
+
+`confirmations` of something decided at height h is `indexedHeight - h + 1`.
+`final` is true once it has more than 128 confirmations: the node never follows
+a fork that removes a block more than 128 below its tip (about 21 minutes).
+**The chain has no finality.** `final` means "this node will not rewind below
+it", not "no node ever will". Choose the depth you credit at; 129 is the depth
+at which this service stops expecting reverts.
+
+## Transaction states and kinds
+
+| state | meaning |
+|---|---|
+| `pending` | the node holds it in its pool; no block includes it yet (with `"indexing": true`: a block includes it and the index has not reached it) |
+| `held` | a block includes it and its value has not moved: it waits in the escrow or multisig pool, or the index has not yet decided whether it was held |
+| `confirmed` | a block includes it and it took effect; a transfer's value reached the recipient at `creditHeight` |
+| `cancelled` | a held escrow transfer its sender cancelled; the value never moved |
+| `expired` | a held multisig transfer that was not approved in time, or could not be paid; the value never moved |
+
+| kind | meaning |
+|---|---|
+| `transfer` | QWD from sender to recipient |
+| `contract` | a contract call or deployment (any transaction carrying data to an ordinary address) |
+| `staking` | stake, unstake, lock or reward withdrawal (recipient is a delegated or reward account) |
+| `registration` | a key registration, account opening or commitment change |
+| `recovery` | a recovery bind or reveal |
+| `approval` | a multisig approval; `refersTo` is the transfer it approves |
+| `other` | a policy change, a policy cancel or an escrow cancellation (`refersTo` its target) |
+
+A pending transaction is lost when the node restarts (the node's pool is not
+persisted): its status then answers 404, and the sender signs it again.
+
+## What counts as a credit
+
+Only a `transfer` with a positive amount from one address to another credits
+its recipient. The index records when the value actually reached the balance:
+
+- **Plain transfer**: at the block that includes it. `creditHeight` = `height`.
+- **Transfer from an escrow account**: the block only starts the sender's
+  delay. It is `held`, with no `creditHeight`, until the delay ends and the
+  node settles it; `creditHeight` is the settling block. The sender may cancel
+  it before that: `cancelled`, never a credit.
+- **Transfer from a multisig account**: `held` until enough signers approved;
+  `creditHeight` is the block of the settling approval. Unapproved in time:
+  `expired`, never a credit.
+- When the index reads old history it cannot always tell at once whether a
+  transfer of an escrow or multisig account was held. It then shows `held` and
+  decides later. A credit may therefore appear **late**, never early and never
+  twice.
+- A transfer carrying a lock (its amount goes into the recipient's stake, not
+  its balance; kind `staking`) and a transfer to oneself credit nothing.
+
+**Not indexed: QWD a contract moves.** A contract call can send QWD to any
+address during execution; that is not a transaction and appears in no history
+and no deposit event. A `contract` transaction with an amount is listed with
+its kind and credits nobody here. If you accept deposits only as plain
+transfers, tell your users; in any case reconcile the sum of your credits with
+`balance` from `/v1/accounts/{address}`.
+
+## Routes
+
+### GET /v1/health
+
+`{"node":true,"indexed":1200,"nodeHeight":1200,"lag":0,"stopped":""}`. Always
+200. `node` false: the node does not answer. `stopped` non-empty: the indexer
+stopped for good and the operator must act; reads still answer from the index
+as it stands.
+
+### GET /v1/network
+
+```json
+{"chainTag":"<64 hex>","chainId":23,"nodeHeight":1200,"indexedHeight":1200,
+ "tipHash":"<64 hex>","finalityDepth":128,"defaultGasPrice":"10",
+ "schemes":{"primary":{"name":"Falcon-padded-512","publicKeyBytes":897,"signatureBytes":666,"paused":false},
+            "secondary":{"name":"MAYO-2","publicKeyBytes":4912,"signatureBytes":186,"paused":false}},
+ "blockInterval":10,"maxGasPrice":"100000"}
+```
+
+`chainTag` is the network a signature is bound to: sign only for the tag you
+expect. `schemes` are the signature schemes in force; a chain vote can change
+them. `blockInterval` and `maxGasPrice` appear only when the operator started
+the service with the network's genesis file. Cached for one second.
+`nodeHeight` is the height to stamp a new transaction with.
+
+### GET /v1/blocks/{height} and /v1/blocks/latest
+
+`{"height","hash","parentHash","time","producer","transactions":["<hash>",...],"confirmations","final"}`.
+`time` is the block's Unix second, `producer` its delegated account's address.
+`latest` is the highest indexed block. Above the index: 404.
+
+### GET /v1/accounts/{address}
+
+```json
+{"address":"<40 hex>","balance":"1500000000","sentCount":3,"receivedCount":7,"height":1200,
+ "policy":{"escrowDelay":0,"multisigThreshold":0,"multisigSigners":[]},
+ "pendingPolicy":{"escrowDelay":8640,"multisigThreshold":0,"multisigSigners":[],"takesForceAt":61000}}
+```
+
+`balance` is the node's liquid balance at `height` (staked and locked coins are
+not in it). An address the chain never saw answers a balance of `"0"`.
+`pendingPolicy` is present only while a policy waits to take force.
+
+### GET /v1/accounts/{address}/keys?keyId=<hex>&keyId=...
+
+What a wallet needs before it builds an opening or a key registration:
+`hasPrimary`, `hasSecondary`, `anyPrimary`, `anySecondary`, `recoveryCommit`,
+`recoveryPending`, `spareCommit`, `sparePending` (addresses, `""` when none),
+`keys` (`[{"keyId","primary"}]`, the keys in force, in registration order) and
+`boundElsewhere` (those of the up to 32 `keyId` values that are bound to another
+identity). When the node cannot read its key registry the answer is 503, never
+"no keys": do not open an account on a 503.
+
+### GET /v1/accounts/{address}/transactions?cursor=&limit=
+
+History from the index, newest first. `limit` 1..100, default 50.
+
+```json
+{"transactions":[{"hash","kind","state","sender","recipient","amount","fee","height",
+                  "creditHeight","confirmations","final","direction","counterparty"}],
+ "next":"<cursor or empty>","indexedHeight":1200}
+```
+
+`direction` is `sent`, `received` or `self`. `creditHeight` is absent while
+there is no credit. Pass `next` as `cursor` for the following page; an empty
+`next` is the end. Pending transactions are not in the history (read them by
+hash).
+
+### POST /v1/transactions
+
+Body `{"raw":"<hex of exactly one signed transaction>"}`.
+
+- **202** `{"hash":"...","state":"pending"}`: the node took it (or already had
+  it).
+- **400**: not one well-formed transaction whose hash matches its body. Nothing
+  was sent.
+- **422 `tx_rejected`**, `"resend": true`: the node refused it and did not take
+  it. `reason` is one of `pool_full` (sign again at a higher gas price),
+  `insufficient_funds`, `height_window` (stamp it with the current height),
+  `not_verified` (bad signature, unregistered key, or an account not opened
+  yet), `banned`, `hold_fee`, `busy` (send it again later), `refused`.
+- **504 `outcome_unknown`**, `"resend": false`: the node did not confirm it. It
+  may be pending. **Do not sign another**: there is no replacement by fee, and a
+  second transaction would pay twice. Read `GET /v1/transactions/{hash}` until
+  it is known or absent for longer than your tolerance.
+
+The service sends each submission once and never retries.
+
+### GET /v1/transactions/{hash}
+
+From the index: the history fields without `direction`. Not yet indexed: the
+node's view, `state` `pending`, no heights (`"indexing": true` when a block
+already includes it). Unknown to both: 404.
+
+### POST /v1/deposits/query
+
+Body `{"addresses":["<hex>",...],"cursor":"<from the last reply>","limit":500}`:
+1..1,000 addresses, `limit` 1..1,000.
+
+```json
+{"events":[{"seq":"41","type":"credit","address":"...","txHash":"...","amount":"500",
+            "creditHeight":1180,"confirmations":21,"final":false}],
+ "cursor":"9f3c2a17b6d04e55.41","indexedHeight":1200,"nodeHeight":1200}
+```
+
+The feed is append-only and ordered by `seq`. Two event types:
+
+- `credit`: `amount` reached `address` at `creditHeight`.
+- `revert`: a credit you were given earlier (same `txHash`, `amount`,
+  `creditHeight`) was undone by a fork. The transfer may be credited again
+  later by a new `credit` event.
+
+How to consume it:
+
+1. Start with an empty cursor. Store the reply's `cursor` together with what
+   you did for its events, atomically.
+2. Poll with the stored cursor. Each event is delivered once per cursor
+   position; a reply with no events returns the same position.
+3. Credit a user when a `credit` reaches the depth you chose (`confirmations`
+   grows with `indexedHeight`: recompute it as `indexedHeight - creditHeight +
+   1`, or query again). Undo on `revert`.
+4. **409 `cursor_from_another_index`**: the operator rebuilt the index or the
+   chain restarted from a new genesis. Sequence numbers of the old index mean
+   nothing now. Start from an empty cursor and reconcile every event against
+   what you already credited, by `txHash`.
+5. If `indexedHeight` stays behind `nodeHeight`, the index is catching up or
+   stopped (`/v1/health`); events are late, not lost.

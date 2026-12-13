@@ -1,0 +1,110 @@
+# Public API runbook (cmd/api)
+
+`cmd/api` is the public HTTP API (`docs/api-v1.md`): an indexer that follows one
+node over its RPC into a SQLite file, and the `/v1` routes on both. It holds no
+wallet and no key.
+
+## Where it runs
+
+Run it on the host of a **dedicated node that does not produce blocks**: every
+publicly submitted transaction costs that node a full signature verification,
+and the API reads it constantly. The node's RPC stays loopback-only
+(`RPC_BIND_ADDRESS` unset); the API connects to `127.0.0.1:19009`.
+
+```bash
+go run ./cmd/api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/index.db] \
+                 [-genesis ~/.qwid/genesis/config/genesis.json] [-api-keys <file>]
+```
+
+- It binds loopback. Put a TLS reverse proxy in front and set
+  `TRUST_PROXY=true` so the limits see the client's address; the proxy must
+  append the address it saw to `X-Forwarded-For`. Without a proxy, serving the
+  network directly needs `BIND_ADDRESS=0.0.0.0` (it replaces the host of
+  `-listen`).
+- `CORS_ALLOWED_ORIGINS`: comma-separated origins a browser wallet may call
+  from. Default: none.
+- `-genesis`: the network's genesis.json. It must be of the node's chain tag
+  (else the start is refused); with it `/v1/network` serves `blockInterval` and
+  `maxGasPrice`.
+- The node and the API upgrade together: the API needs the node's `TIPS`,
+  `BHAT` and `CRED` commands.
+
+## Start-up refusals
+
+Each is one `FATAL:` line and exit status 1.
+
+| message | what to do |
+|---|---|
+| `the node at <ip> did not answer its chain tag` | start the node first; check `-node` |
+| `genesis file <path> is of chain tag X, the node answers Y` | pass the genesis.json the node runs |
+| `another cmd/api holds <path>` | one API per index file; stop the other or give this one its own `-db` |
+| `index <path> belongs to chain tag X, the node answers Y: start with a new -db file` | the chain restarted from a new genesis: move the old file away, start on a new one |
+| `index <path> has schema version ...` | an index of another program version: start with a new file |
+
+## Files
+
+`index.db`, `index.db-wal`, `index.db-shm` (SQLite, write-ahead log) and
+`index.db.lock` (held while the process runs). Back up and copy them only with
+the service stopped, all together. The index holds nothing that is not on the
+chain: deleting it loses nothing but time. A rebuilt index has a new id, and
+every deposit cursor issued before answers 409 - tell the exchanges before you
+rebuild.
+
+**A new genesis means a new `-db` file.** The start refuses the old one.
+
+First sync reads every block and every transaction through the node's RPC,
+one call each (not measured on a long chain yet); `/v1/health` shows its
+progress, and the routes answer from the index as far as it is.
+
+## Health
+
+`GET /v1/health`: `node` (the node answers), `indexed`, `nodeHeight`, `lag`,
+`stopped`. Alert on `node: false`, on a `lag` that keeps growing, and on a
+non-empty `stopped`.
+
+Log lines start `api:` (the HTTP side) or `index:` (the indexer).
+
+- `index: the node's chain changed above block N - rolling back from M`: a
+  fork. Normal; credits above N got `revert` events.
+- `index: <error>` repeating: a pass failed and is retried every second. `no
+  answer` errors mean the node is busy, restarting or rewinding.
+- `index: stopped: the node's chain left the index more than 128 blocks back`:
+  the node's history differs from the index deeper than any rewind the node
+  performs - the node's database was replaced or resynced onto another branch.
+  The indexer does not continue. Check that the node is on the right chain,
+  then move the index file away and start on a new one.
+- A block or transaction that never decodes (the same `index:` error for one
+  height, the node healthy): the block was made under signature schemes the
+  node no longer runs - history from before a voted scheme replacement, read
+  for the first time after it. The index cannot pass that height. Known limit,
+  shared with the explorer; an index built before the replacement is not
+  affected.
+
+On SIGINT or SIGTERM the HTTP server drains (5 s), the indexer finishes the
+block it is writing, and the index closes.
+
+## Limits and API keys
+
+Per source address per minute: 120 reads, 10 submissions, 60 deposit queries
+(IPv6: per /64, and per /48 at four times). A table holds 50,000 sources and,
+full, refuses new ones with 429 until the minute ends.
+
+An API key raises a consumer's limits tenfold and counts it by key instead of
+by address. Generate a random key, give it to the consumer, and store only its
+hash:
+
+```bash
+key=$(openssl rand -hex 24); echo "key for the consumer: $key"
+printf '%s' "$key" | sha256sum | cut -d' ' -f1    # the hash for the file
+```
+
+`-api-keys <file>`, one `<sha256 hex> <name>` per line, `#` for comments; the
+file is read at start (restart to change it). The consumer sends the key as
+`X-API-Key`. A key is not a credential for anything but limits: every route is
+public.
+
+## What the service never does
+
+It never retries a submission, never answers a failed node read as "not
+found" or "zero", and never repeats the node's own refusal text to a client
+(it goes to the log).
