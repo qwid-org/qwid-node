@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:qwidchain/api/api_client.dart';
+import 'package:qwidchain/api/models.dart';
 import 'package:qwidchain/app.dart';
 import 'package:qwidchain/core/qwid_core.dart';
 import 'package:qwidchain/main.dart';
@@ -66,6 +67,34 @@ void main() {
     await expectLater(
         core.buildTransfer(to: to, amount: 1, gasPrice: gp, height: 1, sendingTime: 1, nonce: 1),
         throwsA(isA<CoreError>().having((e) => e.code, 'code', 'wallet_closed')));
+  });
+
+  testWidgets('staking transactions build on this device at the quoted fee; the validators list loads', (t) async {
+    final api = ApiClient(Uri.parse(defaultApi), debug: kDebugMode);
+    final net = await api.network();
+    await core.setNetwork(net);
+    await core.openWallet(bytesOf(phrase));
+    final gp = net.defaultGasPrice;
+    final hashes = <String>{};
+    for (final kind in StakeKind.values) {
+      final tx = await core.buildStakeOp(
+          kind: kind, account: 1, amount: 100000000000, gasPrice: gp, height: net.nodeHeight, sendingTime: 1797145200, nonce: 9);
+      expect(tx.hash, matches(RegExp(r'^[0-9a-f]{64}$')));
+      expect(tx.fee, await core.transferFee(gp), reason: 'the fee the app quotes is the fee the core signs');
+      hashes.add(tx.hash);
+    }
+    expect(hashes.length, 3, reason: 'three different transactions');
+    await expectLater(
+        core.buildStakeOp(kind: StakeKind.stake, account: 0, amount: 1, gasPrice: gp, height: 1, sendingTime: 1, nonce: 1),
+        throwsA(isA<CoreError>().having((e) => e.code, 'code', 'stake_account_range')));
+    await core.closeWallet();
+    // Reads only: nothing is submitted.
+    final list = await api.validators();
+    expect(list.window, 1000);
+    expect(list.validators, isNotEmpty);
+    expect(list.validators.first.totalStaked, greaterThan(0));
+    final st = await api.staking(address);
+    expect(st.pacingBlocks, 36);
   });
 
   testWidgets('a new phrase comes back from the session as 24 words', (t) async {
