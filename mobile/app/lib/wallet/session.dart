@@ -352,7 +352,10 @@ class Session extends ChangeNotifier {
     }
     final acct = await api!.account(w.address);
     account = acct;
-    final keys = await api!.keys(w.address, w.keyIds);
+    final keys = await api!.keys(
+      w.address,
+      w.keyIdsFor(n.primary.name, n.secondary.name),
+    );
     final spendable = AccountInfo(
       address: acct.address,
       balance: available,
@@ -574,9 +577,16 @@ class Session extends ChangeNotifier {
       }
 
       phrase = await s.secrets.readPhrase(reason);
-      await s.core.setNetwork(n);
-      final opened = await s.core.openWallet(phrase);
-      if (opened.address != w.address) throw const AppError('wallet_mismatch');
+      // The plan above was made for the key ids the record gave; if this
+      // phrase read learned others (a scheme was replaced), plan again.
+      final planned = w.currentIds(n.primary.name, n.secondary.name);
+      final learned = await _learnKeys(phrase, n);
+      if (!_same(
+        planned,
+        learned.currentIds(n.primary.name, n.secondary.name),
+      )) {
+        throw const AppError('scheme_changed');
+      }
 
       if (plan is OpenThenSend) {
         onStep?.call(SendStep.activating);
@@ -676,6 +686,92 @@ class Session extends ChangeNotifier {
       wipe(phrase);
       await s.core.closeWallet().catchError((_) {});
     }
+  }
+
+  static bool _same(List<String>? a, List<String>? b) =>
+      a != null &&
+      b != null &&
+      a.length == b.length &&
+      [for (var i = 0; i < a.length; i++) a[i] == b[i]].every((x) => x);
+
+  /// The network runs a scheme pair whose key ids this wallet has not
+  /// derived yet: [ensureKeys] (one authenticated phrase read) learns them.
+  /// Until then nothing can be planned or signed.
+  bool get needsKeyRefresh {
+    final w = wallet, n = net;
+    return w != null &&
+        n != null &&
+        w.currentIds(n.primary.name, n.secondary.name) == null;
+  }
+
+  /// One authenticated phrase read that completes the wallet record: the
+  /// identity's scheme names (a record from before they were stored) and the
+  /// key ids of the network's schemes. The address never changes: a phrase
+  /// that does not give it is wallet_mismatch and the record stays.
+  Future<void> ensureKeys(String reason) async {
+    Uint8List? phrase;
+    try {
+      final n = await _network();
+      phrase = await s.secrets.readPhrase(reason);
+      await _learnKeys(phrase, n);
+    } on AppError {
+      rethrow;
+    } catch (e) {
+      throw AppError(_code(e));
+    } finally {
+      wipe(phrase);
+      await s.core.closeWallet().catchError((_) {});
+    }
+    notifyListeners();
+  }
+
+  /// Opens the core's wallet for the stored identity on network [n] and
+  /// stores what that teaches. Leaves the core's wallet open.
+  Future<WalletInfo> _learnKeys(Uint8List phrase, NetworkInfo n) async {
+    final w = wallet!;
+    await s.core.setNetwork(n);
+    WalletInfo o;
+    if (w.hasSchemes) {
+      o = await s.core.openWallet(
+        phrase,
+        identityPrimary: w.primaryScheme,
+        identitySecondary: w.secondaryScheme,
+      );
+    } else {
+      // A record from before scheme names: created under the network's
+      // schemes unless one was replaced since - then search the roster.
+      o = await s.core.openWallet(phrase);
+      if (o.address != w.address) {
+        final (p, sec) = await s.core.findIdentitySchemes(
+          phrase,
+          w.primaryKeyId,
+          w.secondaryKeyId,
+        );
+        o = await s.core.openWallet(
+          phrase,
+          identityPrimary: p,
+          identitySecondary: sec,
+        );
+      }
+    }
+    if (o.address != w.address ||
+        o.primaryKeyId != w.primaryKeyId ||
+        o.secondaryKeyId != w.secondaryKeyId) {
+      throw const AppError('wallet_mismatch');
+    }
+    final merged = WalletInfo(
+      address: w.address,
+      primaryKeyId: w.primaryKeyId,
+      secondaryKeyId: w.secondaryKeyId,
+      primaryScheme: o.primaryScheme,
+      secondaryScheme: o.secondaryScheme,
+      current: {...w.current, ...o.current},
+    );
+    if (!w.hasSchemes || merged.current.length != w.current.length) {
+      await saveWalletInfo(s.store, merged);
+    }
+    wallet = merged;
+    return merged;
   }
 
   /// The phrase's words, after the device's lock check.

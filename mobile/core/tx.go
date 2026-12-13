@@ -194,10 +194,35 @@ func slotOf(primary bool) int {
 func (w *Wallet) RegistrationGas(vouched, slotPrimary bool) int64 {
 	slot := slotOf(slotPrimary)
 	if !vouched {
-		return int64(baseGas + gasPerByte*len(w.identity[slot].pub))
+		return registrationGas(w.identity[slot].scheme, false)
 	}
-	k := w.current[slot]
-	return int64(baseGas + gasPerByte*(1+k.scheme.SigLen+len(k.pub)))
+	return registrationGas(w.current[slot].scheme, true)
+}
+
+func registrationGas(s Scheme, vouched bool) int64 {
+	if !vouched {
+		return int64(baseGas + gasPerByte*s.PubKeyLen)
+	}
+	return int64(baseGas + gasPerByte*(1+s.SigLen+s.PubKeyLen))
+}
+
+// RegistrationGasFor is RegistrationGas without a wallet: for the quote of
+// an identity created under the named schemes (empty: the network's).
+func RegistrationGasFor(net *Network, identityPrimary, identitySecondary string, vouched, slotPrimary bool) (int64, error) {
+	if net == nil {
+		return 0, errf(CodeNetworkInvalid, "no network")
+	}
+	s, name := net.Primary, identityPrimary
+	if !slotPrimary {
+		s, name = net.Secondary, identitySecondary
+	}
+	if !vouched && name != "" && name != s.Name {
+		var err error
+		if s, err = schemeOf(name); err != nil {
+			return 0, err
+		}
+	}
+	return registrationGas(s, vouched), nil
 }
 
 // RegisterSpare is the pure registration of the identity key of that slot,

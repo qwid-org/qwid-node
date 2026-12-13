@@ -114,6 +114,16 @@ func (w *Wallet) RegistrationFee(vouched, slotPrimary bool, gasPrice int64) int6
 	return w.w.RegistrationGas(vouched, slotPrimary) * gasPrice
 }
 
+// RegistrationFee is the same without a wallet, for a quote: of an identity
+// created under the named schemes (empty: the network's).
+func (n *Network) RegistrationFee(identityPrimary, identitySecondary string, vouched, slotPrimary bool, gasPrice int64) (int64, error) {
+	gas, err := core.RegistrationGasFor(n.n, identityPrimary, identitySecondary, vouched, slotPrimary)
+	if err != nil {
+		return 0, err
+	}
+	return gas * gasPrice, nil
+}
+
 // Address is the wallet's address, 40 hex digits.
 func (w *Wallet) Address() string { a := w.w.Address(); return hex.EncodeToString(a[:]) }
 

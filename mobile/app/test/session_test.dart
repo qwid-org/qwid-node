@@ -152,6 +152,80 @@ void main() {
     }
   });
 
+  group('stored identity', () {
+    String record(Harness h) => h.store.values[keyWallet]!;
+    final replaced = NetworkInfo(
+      chainTag: 'aa' * 32,
+      chainId: 23,
+      nodeHeight: 100,
+      indexedHeight: 100,
+      defaultGasPrice: 10,
+      maxGasPrice: 100000,
+      primary: const SchemeInfo('ML-DSA-44', false, 1312),
+      secondary: const SchemeInfo('MAYO-2', true, 4912),
+      blockInterval: 10,
+    );
+
+    test('a record from before scheme names learns them at the first send', () async {
+      final h = Harness();
+      final s = await h.ready();
+      expect(s.wallet!.primaryScheme, isNull);
+      await s.send(await s.quote(to, '1'), 'r');
+      expect(s.wallet!.primaryScheme, 'Falcon-padded-512');
+      expect(s.wallet!.secondaryScheme, 'MAYO-2');
+      expect(record(h), contains('"primaryScheme":"Falcon-padded-512"'));
+      expect(h.core.identities.last, 'Falcon-padded-512/MAYO-2');
+    });
+
+    test('after a scheme replacement the address stays, the schemes are found, nothing is signed yet', () async {
+      final h = Harness()..api.net = replaced;
+      final s = await h.ready();
+      final q = await s.quote(to, '1');
+      await expectLater(
+        s.send(q, 'r'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'scheme_changed')),
+      );
+      expect(h.core.calls.where((c) => c.startsWith('transfer')), isEmpty);
+      expect(s.wallet!.address, h.core.info.address);
+      expect(s.wallet!.primaryScheme, 'Falcon-padded-512');
+      expect(s.wallet!.currentIds('ML-DSA-44', 'MAYO-2'), ['kid-ML-DSA-44-p', 's1']);
+      expect(record(h), contains('ML-DSA-44/MAYO-2'));
+      expect(s.needsKeyRefresh, false);
+    });
+
+    test('a phrase that gives the stored keys under no scheme is wallet_mismatch; the record stays', () async {
+      final h = Harness()..api.net = replaced;
+      h.core.foreign = true;
+      final s = await h.ready();
+      final before = record(h);
+      await expectLater(
+        s.send(await s.quote(to, '1'), 'r'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'wallet_mismatch')),
+      );
+      expect(record(h), before);
+    });
+
+    test('a named identity on a network that replaced a scheme asks for one phrase read', () async {
+      final h = Harness();
+      h.store.values[keyWallet] =
+          '{"address":"${h.core.info.address}","primaryKeyId":"p1","secondaryKeyId":"s1","primaryScheme":"Falcon-padded-512","secondaryScheme":"MAYO-2"}';
+      h.api.net = replaced;
+      final s = await h.ready();
+      expect(s.needsKeyRefresh, true);
+      final prompts = h.secrets.prompts;
+      await s.ensureKeys('r');
+      expect(h.secrets.prompts, prompts + 1);
+      expect(s.needsKeyRefresh, false);
+      expect(s.wallet!.currentIds('ML-DSA-44', 'MAYO-2'), ['kid-ML-DSA-44-p', 's1']);
+      expect(h.core.open, false, reason: 'the keys are closed again');
+      // The keys asked of the API are the identity's and the current ones.
+      try {
+        await s.quote(to, '1');
+      } catch (_) {}
+      expect(h.api.keyIdsAsked.last, ['p1', 's1', 'kid-ML-DSA-44-p']);
+    });
+  });
+
   test('quote: bad input is refused with the core code', () async {
     final s = await Harness().ready();
     Future<void> bad(String to, String amount, String code) => expectLater(

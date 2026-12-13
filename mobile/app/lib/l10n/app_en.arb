@@ -121,7 +121,7 @@
   "errInsecureAddress": "The server address must start with https://",
   "errNoApi": "Enter the address of a QWID API server.",
   "errOtherNetwork": "This server is on another network than your wallet was set up on. Nothing will be signed for it.",
-  "errWalletMismatch": "The network's signature schemes changed since this wallet was created. This version of the app cannot sign for it.",
+  "errWalletMismatch": "The recovery phrase stored on this phone does not give this wallet's keys.",
   "errNotAuthenticated": "The phone's lock check did not succeed.",
   "errInsufficient": "Not enough QWD for the amount and the fees.",
   "errPolicyAccount": "This account uses escrow or multi-signature rules. The app cannot send from it.",
@@ -274,5 +274,7 @@
   "histLockSent": "Locked stake sent",
   "advanced": "Advanced",
   "gasPriceLabel": "Gas price",
-  "gasPriceNote": "Leave empty for the network's default. A higher price raises the fee and matters only when the network is full. A transaction already sent cannot be sped up: sending it again would pay twice."
+  "gasPriceNote": "Leave empty for the network's default. A higher price raises the fee and matters only when the network is full. A transaction already sent cannot be sped up: sending it again would pay twice.",
+  "errSchemeChanged": "The network changed its signature scheme. Your wallet's keys for it are ready now - review and send again.",
+  "errSchemeReplaced": "The network replaced the signature scheme this account's key is of. This key can no longer be registered."
 }

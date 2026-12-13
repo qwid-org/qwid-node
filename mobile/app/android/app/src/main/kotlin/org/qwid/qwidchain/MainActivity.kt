@@ -25,6 +25,7 @@ class MainActivity : FlutterFragmentActivity() {
     private val main = Handler(Looper.getMainLooper())
     private var network: Network? = null
     private var wallet: Wallet? = null
+    private var networkSchemes: Pair<String, String> = Pair("", "")
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -71,23 +72,49 @@ class MainActivity : FlutterFragmentActivity() {
                     call.argument<Boolean>("primaryPaused")!!, long(call, "maxGasPrice"))
                 wallet?.close(); wallet = null
                 network = n
+                networkSchemes = Pair(call.argument<String>("primary")!!, call.argument<String>("secondary")!!)
                 n.maxGasPrice()
             }
             "newPhrase" -> Qwidmobile.newPhrase()
             "checkPhrase" -> { Qwidmobile.checkPhrase(call.arguments as ByteArray); null }
             "openWallet" -> {
-                val phrase = call.arguments as ByteArray
+                val phrase = call.argument<ByteArray>("phrase")!!
                 try {
                     val net = network ?: throw Exception("network_invalid: no network set")
-                    val w = Qwidmobile.openWallet(net, phrase)
+                    val w = Qwidmobile.openIdentity(net, phrase,
+                        call.argument<String>("identityPrimary") ?: "", call.argument<String>("identitySecondary") ?: "")
                     wallet?.close()
                     wallet = w
                     val ids = w.keyIDs().split(",")
-                    mapOf("address" to w.address(), "primaryKeyId" to ids[0], "secondaryKeyId" to ids[1])
+                    val cur = w.currentKeyIDs().split(",")
+                    val schemes = w.identitySchemes().split(",")
+                    mapOf("address" to w.address(), "primaryKeyId" to ids[0], "secondaryKeyId" to ids[1],
+                        "currentPrimaryKeyId" to cur[0], "currentSecondaryKeyId" to cur[1],
+                        "primaryScheme" to schemes[0], "secondaryScheme" to schemes[1],
+                        "networkPrimary" to networkSchemes.first, "networkSecondary" to networkSchemes.second)
                 } finally {
                     phrase.fill(0)
                 }
             }
+            "findIdentitySchemes" -> {
+                val phrase = call.argument<ByteArray>("phrase")!!
+                try {
+                    Qwidmobile.findIdentitySchemes(phrase, call.argument<String>("primaryKeyId"), call.argument<String>("secondaryKeyId"))
+                } finally {
+                    phrase.fill(0)
+                }
+            }
+            "buildRegisterSpare", "buildRegisterVouched" -> {
+                val w = wallet ?: throw Exception("wallet_closed: no wallet")
+                val slot = call.argument<Boolean>("slotPrimary")!!
+                val p = long(call, "gasPrice"); val h = long(call, "height")
+                val t = long(call, "sendingTime"); val x = long(call, "nonce")
+                tx(if (call.method == "buildRegisterSpare") w.buildRegisterSpare(slot, p, h, t, x)
+                   else w.buildRegisterVouched(slot, p, h, t, x))
+            }
+            "registrationFee" -> (network ?: throw Exception("network_invalid: no network set")).registrationFee(
+                call.argument<String>("identityPrimary") ?: "", call.argument<String>("identitySecondary") ?: "",
+                call.argument<Boolean>("vouched")!!, call.argument<Boolean>("slotPrimary")!!, long(call, "gasPrice"))
             "buildTransfer" -> tx((wallet ?: throw Exception("wallet_closed: no wallet")).buildTransfer(
                 call.argument<String>("to"), long(call, "amount"), long(call, "gasPrice"),
                 long(call, "height"), long(call, "sendingTime"), long(call, "nonce")))

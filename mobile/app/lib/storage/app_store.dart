@@ -81,6 +81,13 @@ Future<WalletInfo?> loadWalletInfo(AppStore s) async {
     address: j['address'] as String,
     primaryKeyId: j['primaryKeyId'] as String,
     secondaryKeyId: j['secondaryKeyId'] as String,
+    primaryScheme: j['primaryScheme'] as String?,
+    secondaryScheme: j['secondaryScheme'] as String?,
+    current: {
+      for (final e
+          in ((j['current'] as Map<String, dynamic>?) ?? const {}).entries)
+        e.key: [for (final id in e.value as List<dynamic>) id as String],
+    },
   );
 }
 
@@ -92,6 +99,9 @@ Future<void> saveWalletInfo(AppStore s, WalletInfo? w) => s.set(
           'address': w.address,
           'primaryKeyId': w.primaryKeyId,
           'secondaryKeyId': w.secondaryKeyId,
+          if (w.primaryScheme != null) 'primaryScheme': w.primaryScheme,
+          if (w.secondaryScheme != null) 'secondaryScheme': w.secondaryScheme,
+          if (w.current.isNotEmpty) 'current': w.current,
         }),
 );
 

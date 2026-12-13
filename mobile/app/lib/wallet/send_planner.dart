@@ -1,16 +1,76 @@
 import '../api/models.dart';
 
 /// The wallet as the core gives it.
+///
+/// The address is the identity of the two IDENTITY keys - the phrase's keys
+/// of the schemes the wallet was created under - and never moves. Where the
+/// network replaced a scheme since, the phrase gives another key for that
+/// slot, the CURRENT one, which is the one that signs.
 class WalletInfo {
   const WalletInfo({
     required this.address,
     required this.primaryKeyId,
     required this.secondaryKeyId,
+    this.primaryScheme,
+    this.secondaryScheme,
+    this.current = const {},
   });
   final String address;
   final String primaryKeyId;
   final String secondaryKeyId;
+
+  /// The schemes of the identity keys; null in a record written before they
+  /// were stored, until an authenticated phrase read learns them.
+  final String? primaryScheme;
+  final String? secondaryScheme;
+
+  /// The phrase's key ids [primary, secondary] under other scheme pairs the
+  /// network has run, by "primary/secondary".
+  final Map<String, List<String>> current;
+
   List<String> get keyIds => [primaryKeyId, secondaryKeyId];
+
+  bool get hasSchemes => primaryScheme != null && secondaryScheme != null;
+
+  /// The key ids of the network's schemes, or null when they are not known
+  /// yet (a phrase read derives them). A record without scheme names is
+  /// taken as created under the network's.
+  List<String>? currentIds(String primary, String secondary) {
+    if (!hasSchemes) return keyIds;
+    if (primary == primaryScheme && secondary == secondaryScheme) return keyIds;
+    return current['$primary/$secondary'];
+  }
+
+  /// What to ask the API's key state about: the identity's keys and the
+  /// current ones, each once (the node answers for at most four).
+  List<String> keyIdsFor(String primary, String secondary) =>
+      <String>{...keyIds, ...?currentIds(primary, secondary)}.toList();
+
+  WalletInfo withIdentity(String primary, String secondary) => WalletInfo(
+    address: address,
+    primaryKeyId: primaryKeyId,
+    secondaryKeyId: secondaryKeyId,
+    primaryScheme: primary,
+    secondaryScheme: secondary,
+    current: current,
+  );
+
+  WalletInfo withCurrent(
+    String primary,
+    String secondary,
+    String primaryId,
+    String secondaryId,
+  ) => WalletInfo(
+    address: address,
+    primaryKeyId: primaryKeyId,
+    secondaryKeyId: secondaryKeyId,
+    primaryScheme: primaryScheme,
+    secondaryScheme: secondaryScheme,
+    current: {
+      ...current,
+      '$primary/$secondary': [primaryId, secondaryId],
+    },
+  );
 }
 
 /// What the app does when the user asks to send.

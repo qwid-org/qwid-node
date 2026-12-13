@@ -57,8 +57,12 @@ class FakeApi implements ApiClient {
     return acct;
   }
 
+  final keyIdsAsked = <List<String>>[];
   @override
-  Future<KeyState?> keys(String address, List<String> keyIds) async => keyState;
+  Future<KeyState?> keys(String address, List<String> keyIds) async {
+    keyIdsAsked.add(List.of(keyIds));
+    return keyState;
+  }
 
   ValidatorList validatorList = const ValidatorList(
     height: 1,
@@ -163,6 +167,7 @@ class FakeCore implements QwidCore {
 
   @override
   Future<int> setNetwork(NetworkInfo n) async {
+    net = n;
     open = false;
     return n.maxGasPrice;
   }
@@ -179,11 +184,100 @@ class FakeCore implements QwidCore {
   }
 
   @override
-  Future<WalletInfo> openWallet(Uint8List p) async {
+  Future<WalletInfo> openWallet(
+    Uint8List p, {
+    String? identityPrimary,
+    String? identitySecondary,
+  }) async {
     calls.add('open');
     open = true;
-    return info;
+    final n = net ?? netInfo();
+    final ip = identityPrimary ?? n.primary.name;
+    final isec = identitySecondary ?? n.secondary.name;
+    identities.add('$ip/$isec');
+    final own = ip == defaultPrimary && isec == defaultSecondary && !foreign;
+    final w = WalletInfo(
+      address: own ? info.address : 'addr-$ip-$isec',
+      primaryKeyId: keyId(ip, true),
+      secondaryKeyId: keyId(isec, false),
+      primaryScheme: ip,
+      secondaryScheme: isec,
+    );
+    return ip == n.primary.name && isec == n.secondary.name
+        ? w
+        : w.withCurrent(
+            n.primary.name,
+            n.secondary.name,
+            keyId(n.primary.name, true),
+            keyId(n.secondary.name, false),
+          );
   }
+
+  static const defaultPrimary = 'Falcon-padded-512';
+  static const defaultSecondary = 'MAYO-2';
+
+  /// The network last set, the identity schemes of every open, and whether
+  /// the phrase is one that gives the stored keys under no scheme.
+  NetworkInfo? net;
+  final identities = <String>[];
+  bool foreign = false;
+
+  /// The key id the fake phrase gives for a scheme and slot.
+  String keyId(String scheme, bool primary) => scheme == defaultPrimary && primary
+      ? info.primaryKeyId
+      : scheme == defaultSecondary && !primary
+      ? info.secondaryKeyId
+      : 'kid-$scheme-${primary ? 'p' : 's'}';
+
+  @override
+  Future<(String, String)> findIdentitySchemes(
+    Uint8List p,
+    String primaryKeyId,
+    String secondaryKeyId,
+  ) async {
+    if (foreign ||
+        primaryKeyId != info.primaryKeyId ||
+        secondaryKeyId != info.secondaryKeyId) {
+      throw const CoreError('wallet_mismatch');
+    }
+    return (defaultPrimary, defaultSecondary);
+  }
+
+  @override
+  Future<SignedTx> buildRegistration({
+    required bool vouched,
+    required bool slotPrimary,
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  }) async {
+    if (!open) throw const CoreError('wallet_closed');
+    calls.add(
+      '${vouched ? 'register_key' : 'register_spare'} ${slotPrimary ? 'primary' : 'secondary'} @$height',
+    );
+    gasPrices.add(gasPrice);
+    return SignedTx(
+      bytes: Uint8List.fromList([4, vouched ? 1 : 0]),
+      hash: vouched ? 'regkey1' : 'regspare1',
+      fee: await registrationFee(
+        vouched: vouched,
+        slotPrimary: slotPrimary,
+        gasPrice: gasPrice,
+      ),
+      gas: 0,
+      height: height,
+    );
+  }
+
+  @override
+  Future<int> registrationFee({
+    required bool vouched,
+    required bool slotPrimary,
+    required int gasPrice,
+    String? identityPrimary,
+    String? identitySecondary,
+  }) async => (vouched ? 250000 : 500000) * gasPrice;
 
   @override
   Future<SignedTx> buildTransfer({

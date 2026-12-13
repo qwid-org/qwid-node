@@ -75,6 +75,12 @@ func TestBindEqualsVectors(t *testing.T) {
 	if err != nil || vo.Fee() != r.Fee || w.RegistrationFee(true, false, r.GasPrice) != r.Fee {
 		t.Fatal("the vouched registration differs from the vectors", err)
 	}
+	if f, err := n.RegistrationFee("", "", true, false, r.GasPrice); err != nil || f != r.Fee {
+		t.Fatal("Network.RegistrationFee", f, err)
+	}
+	if f, err := n.RegistrationFee(v.Primary, v.Secondary, false, false, x.RegisterSpare.GasPrice); err != nil || f != x.RegisterSpare.Fee {
+		t.Fatal("Network.RegistrationFee, spare", f, err)
+	}
 	if w.CurrentKeyIDs() != w.KeyIDs() || w.IdentitySchemes() != v.Primary+","+v.Secondary {
 		t.Fatal("current keys or identity schemes", w.CurrentKeyIDs(), w.IdentitySchemes())
 	}
