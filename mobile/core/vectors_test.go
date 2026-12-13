@@ -59,6 +59,27 @@ func nodeVectors(t *testing.T) core.Vectors {
 			t.Fatal(err)
 		}
 		fee := func(x transactionsDefinition.Transaction) int64 { f, _ := x.CalcFee(); return f }
+		// The staking shapes as the node's front ends build them; the vector
+		// carries the amount positive, as the core takes it.
+		stakeVec := func(n, recipient int, signed, nonce int64) core.VectorTx {
+			x := transactionsDefinition.Transaction{
+				TxData: transactionsDefinition.TxData{Recipient: common.GetDelegatedAccountAddress(int16(recipient)), Amount: signed,
+					DelegatedAccountForLocking: common.GetDelegatedAccountAddress(1)},
+				TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: nw.MainAddress, SendingTime: 1797100001, Nonce: nonce},
+				Height:  2000 + int64(i), GasPrice: 10,
+			}
+			x.GasUsage = x.GasUsageEstimate()
+			if err := x.CalcHashAndSet(); err != nil {
+				t.Fatal(err)
+			}
+			amount := signed
+			if amount < 0 {
+				amount = -amount
+			}
+			return core.VectorTx{Account: n, Amount: amount, GasPrice: x.GasPrice, Height: x.Height, SendingTime: x.TxParam.SendingTime,
+				Nonce: x.TxParam.Nonce, Hash: hex.EncodeToString(x.Hash[:]), Gas: x.GasUsage, Fee: fee(x)}
+		}
+		n := 3 + 200*i
 		v.Wallets = append(v.Wallets, core.Vector{
 			Phrase: p, Address: nw.MainAddress.GetHex(),
 			PrimaryKey: nw.Account1.Address.GetHex(), SecondaryKey: nw.Account2.Address.GetHex(),
@@ -67,6 +88,9 @@ func nodeVectors(t *testing.T) core.Vectors {
 				SendingTime: tr.TxParam.SendingTime, Nonce: tr.TxParam.Nonce, Hash: hex.EncodeToString(tr.Hash[:]), Gas: tr.GasUsage, Fee: fee(tr)},
 			Opening: core.VectorTx{GasPrice: op.GasPrice, Height: op.Height,
 				SendingTime: op.TxParam.SendingTime, Nonce: op.TxParam.Nonce, Hash: hex.EncodeToString(op.Hash[:]), Gas: op.GasUsage, Fee: fee(op)},
+			Stake:    stakeVec(n, n, 100000000000+int64(i), 11),
+			Unstake:  stakeVec(n, n, -(40000000000 + int64(i)), 12),
+			Withdraw: stakeVec(n, n+256, -(4140000 + int64(i)), 13),
 		})
 	}
 	return v

@@ -31,10 +31,14 @@ type Vector struct {
 	Commitment   string   `json:"recoveryCommitment"`
 	Transfer     VectorTx `json:"transfer"`
 	Opening      VectorTx `json:"opening"`
+	Stake        VectorTx `json:"stake"`
+	Unstake      VectorTx `json:"unstake"`
+	Withdraw     VectorTx `json:"withdraw"`
 }
 
 type VectorTx struct {
 	To          string `json:"to,omitempty"`
+	Account     int    `json:"account,omitempty"` // the delegated account of a staking vector
 	Amount      int64  `json:"amount,omitempty"`
 	GasPrice    int64  `json:"gasPrice"`
 	Height      int64  `json:"height"`
@@ -138,6 +142,16 @@ func (x Vector) replay(net *Network) error {
 	tx, err = w.Opening(o.GasPrice, o.Height, o.SendingTime, o.Nonce)
 	if err != nil || hex.EncodeToString(tx.Hash[:]) != o.Hash || tx.Gas != o.Gas || tx.Fee != o.Fee {
 		return mismatch("the opening")
+	}
+	for _, s := range []struct {
+		name  string
+		v     VectorTx
+		build func(n int, amount, gasPrice, height, sendingTime, nonce int64) (*Tx, error)
+	}{{"the stake", x.Stake, w.Stake}, {"the unstake", x.Unstake, w.Unstake}, {"the reward withdrawal", x.Withdraw, w.WithdrawRewards}} {
+		tx, err = s.build(s.v.Account, s.v.Amount, s.v.GasPrice, s.v.Height, s.v.SendingTime, s.v.Nonce)
+		if err != nil || hex.EncodeToString(tx.Hash[:]) != s.v.Hash || tx.Gas != s.v.Gas || tx.Fee != s.v.Fee {
+			return mismatch(s.name)
+		}
 	}
 	return nil
 }
