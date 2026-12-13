@@ -30,6 +30,56 @@ void main() {
     await endApp(t);
   });
 
+  testWidgets('no server at start: the wallet still opens, shows its address, and says it is offline', (t) async {
+    final h = Harness()..api.fail = 'unreachable';
+    await pumpApp(t, h);
+    expect(find.byKey(const Key('unlock')), findsOneWidget, reason: 'not blocked');
+    await tapKey(t, 'unlock');
+    expect(find.byKey(const Key('address')), findsOneWidget);
+    expect(find.byKey(const Key('error')), findsOneWidget);
+    await tapKey(t, 'receive');
+    expect(find.textContaining(h.core.info.address), findsWidgets);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    // The server is back: the next refresh shows the balance, and sending works.
+    h.api.fail = null;
+    await h.session.refresh();
+    await t.pumpAndSettle();
+    expect(find.text('5 QWD'), findsOneWidget);
+    expect(h.core.networkSet, true, reason: 'the core learned the network before anything is signed');
+    await endApp(t);
+  });
+
+  testWidgets('no server at start and no wallet yet: blocked, as before', (t) async {
+    final h = Harness(withWallet: false)..api.fail = 'unreachable';
+    await pumpApp(t, h);
+    expect(find.byKey(const Key('unlock')), findsNothing);
+    expect(find.byKey(const Key('create')), findsNothing);
+    await endApp(t);
+  });
+
+  testWidgets('a refused send can be removed from the home screen', (t) async {
+    final h = Harness();
+    h.api.submits = [const Refused('pool_full')];
+    await pumpApp(t, h);
+    await tapKey(t, 'unlock');
+    await tapKey(t, 'send');
+    await t.enterText(find.byKey(const Key('recipient')), 'cd' * 20);
+    await t.enterText(find.byKey(const Key('amount')), '1');
+    await tapKey(t, 'review');
+    await tapKey(t, 'confirm-send');
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await t.pageBack();
+    await t.pumpAndSettle();
+    final hash = h.session.tracker!.sends.single.hash;
+    await tapKey(t, 'pending-$hash');
+    await tapKey(t, 'dismiss');
+    expect(find.byKey(Key('pending-$hash')), findsNothing);
+    expect(h.session.tracker!.sends, isEmpty);
+    await endApp(t);
+  });
+
   testWidgets('a server that stops answering keeps the last balance and says so', (t) async {
     final h = Harness();
     await pumpApp(t, h);

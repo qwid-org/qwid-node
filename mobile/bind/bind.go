@@ -7,6 +7,7 @@ package qwidmobile
 
 import (
 	"encoding/hex"
+	"strings"
 
 	"github.com/qwid-org/qwid-node/mobile/core"
 )
@@ -200,6 +201,12 @@ func (w *Wallet) Close() { w.w.Close() }
 
 // SelfTest checks liboqs and the built-in known answers on this device.
 func SelfTest() error { return core.SelfTest() }
+
+// WordsWithPrefix lists, comma-separated, at most max words of the phrase
+// word list starting with prefix; "" when there are none.
+func WordsWithPrefix(prefix string, max int) string {
+	return strings.Join(core.WordsWithPrefix(prefix, max), ",")
+}
 
 // ParseAmount turns "1.5" into base units.
 func ParseAmount(text string) (int64, error) { return core.ParseAmount(text) }

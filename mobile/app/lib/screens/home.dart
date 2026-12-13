@@ -251,7 +251,8 @@ class PendingTile extends StatelessWidget {
           ? l.kindOpening
           : l.directionSent,
       subtitle: sendStateText(l, p.state),
-      amount: '−${qwd(l, p.spend)}',
+      // A release moves nothing out: it costs its fee.
+      amount: '−${qwd(l, p.amount < 0 ? p.fee : p.spend)}',
       positive: false,
     );
   }

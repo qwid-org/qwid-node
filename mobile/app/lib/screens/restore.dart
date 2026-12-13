@@ -17,6 +17,38 @@ class RestoreScreen extends StatefulWidget {
 
 class _RestoreScreenState extends State<RestoreScreen> {
   final _c = TextEditingController();
+  List<String> _words = const [];
+
+  /// The word being typed: the text after the last space, if any.
+  String get _partial {
+    final t = _c.text;
+    return t.isEmpty || t.endsWith(' ') || t.endsWith('\n')
+        ? ''
+        : t.split(RegExp(r'\s+')).last;
+  }
+
+  Future<void> _suggest() async {
+    final p = _partial;
+    List<String> w = const [];
+    try {
+      if (p.length >= 2) w = await widget.session.s.core.wordsWithPrefix(p);
+    } catch (_) {}
+    // A word already whole needs no suggestion of itself.
+    if (w.length == 1 && w.first == p.toLowerCase()) w = const [];
+    if (mounted && p == _partial) setState(() => _words = w);
+  }
+
+  void _complete(String word) {
+    final t = _c.text;
+    final head = t.substring(0, t.length - _partial.length);
+    final v = '$head$word ';
+    _c.value = TextEditingValue(
+      text: v,
+      selection: TextSelection.collapsed(offset: v.length),
+    );
+    setState(() => _words = const []);
+  }
+
   String _error = '';
   bool _busy = false;
 
@@ -151,7 +183,20 @@ class _RestoreScreenState extends State<RestoreScreen> {
               enableSuggestions: false,
               keyboardType: TextInputType.visiblePassword,
               decoration: InputDecoration(hintText: l.restoreHint),
+              onChanged: (_) => _suggest(),
             ),
+            if (_words.isNotEmpty)
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final w in _words)
+                    ActionChip(
+                      key: Key('word-$w'),
+                      label: Text(w),
+                      onPressed: () => _complete(w),
+                    ),
+                ],
+              ),
             ErrorLine(_error),
             gap,
             FilledButton(

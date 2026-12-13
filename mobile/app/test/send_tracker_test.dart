@@ -355,6 +355,50 @@ void main() {
     expect(t2.sends.firstWhere((p) => p.hash == 'g1').kind, 'register_spare');
   });
 
+  test('a refused record can be dismissed; one that may still land cannot', () async {
+    api.submits = [const Refused('insufficient_funds')];
+    final r = await start();
+    expect(r.state, SendState.refused);
+    expect(await t.dismiss(r.hash), true);
+    expect(t.sends, isEmpty);
+    expect((await store.load()), isEmpty);
+    api.submits = [const Accepted()];
+    final p = await t.start(bytes: bytes, hash: 'h2', height: 100, amount: 5, fee: 1, to: 'r2');
+    expect(p.unresolved, true);
+    expect(await t.dismiss('h2'), false);
+    expect(t.sends, hasLength(1));
+    // Confirmed but not final: a fork may still undo it, and the tracker
+    // must be there to send it again. Not dismissable either.
+    api.statuses['h2'] = tx('h2', 'confirmed', confirmations: 1);
+    await t.tick(101);
+    expect(p.state, SendState.confirmed);
+    expect(SendTracker.ended(p), false);
+    expect(await t.dismiss('h2'), false);
+    expect(t.sends, hasLength(1));
+    api.statuses['h2'] = tx('h2', 'confirmed', confirmations: 200, isFinal: true);
+    await t.tick(400);
+    expect(p.state, SendState.finalized);
+    expect(await t.dismiss('h2'), true);
+  });
+
+  test('records that ended more than a week ago leave at load; open and recent ones stay', () async {
+    api.submits = [const Refused('insufficient_funds'), const Refused('pool_full'), const Accepted()];
+    await start();
+    later(8 * 24 * 3600);
+    await t.start(bytes: bytes, hash: 'recent', height: 100, amount: 5, fee: 1, to: 'r3');
+    final open = await t.start(bytes: bytes, hash: 'open', height: 100, amount: 6, fee: 1, to: 'r4');
+    expect(open.unresolved, true);
+    later(60);
+    final t2 = SendTracker(api, store, now: () => now);
+    await t2.load();
+    expect([for (final p in t2.sends) p.hash], containsAll(['recent', 'open']));
+    expect([for (final p in t2.sends) p.hash], isNot(contains('h1')));
+    later(30 * 24 * 3600);
+    final t3 = SendTracker(api, store, now: () => now);
+    await t3.load();
+    expect([for (final p in t3.sends) p.hash], ['open'], reason: 'an unresolved record never leaves by age');
+  });
+
   test('a record of the earlier app, without kind and account, loads as a transfer', () async {
     final old =
         PendingSend(

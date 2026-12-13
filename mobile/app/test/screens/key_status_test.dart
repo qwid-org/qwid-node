@@ -86,6 +86,7 @@ void main() {
     await tapKey(t, 'key-action');
     expect(find.byKey(const Key('voidable-note')), findsOneWidget);
     expect(find.textContaining('60480'), findsOneWidget);
+    expect(find.textContaining('block 60580'), findsOneWidget, reason: 'the height it holds until: 100 + 60480');
     await endApp(t);
   });
 

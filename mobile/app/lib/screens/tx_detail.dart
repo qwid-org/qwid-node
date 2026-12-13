@@ -5,6 +5,7 @@ import '../l10n/app_localizations.dart';
 import '../l10n/error_texts.dart';
 import '../theme.dart';
 import '../wallet/pending_store.dart';
+import '../wallet/send_tracker.dart';
 import '../wallet/session.dart';
 import 'common.dart';
 
@@ -126,6 +127,19 @@ class PendingDetailScreen extends StatelessWidget {
                   LabeledRow(l.toLabel, p.to),
                   LabeledRow(l.confirmationsLabel, '${p.confirmations}'),
                   LabeledRow(l.hashLabel, p.hash),
+                  if (SendTracker.ended(p)) ...[
+                    gap,
+                    OutlinedButton(
+                      key: const Key('dismiss'),
+                      onPressed: () async {
+                        final nav = Navigator.of(context);
+                        // Leave first: a second tap then finds no button.
+                        nav.pop();
+                        await session.dismissPending(p.hash);
+                      },
+                      child: Text(l.dismissRecord),
+                    ),
+                  ],
                 ],
               ),
       );

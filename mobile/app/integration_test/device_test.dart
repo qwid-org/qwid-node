@@ -29,7 +29,9 @@ void main() {
   final core = ChannelQwidCore();
 
   testWidgets('the core passes its self-test on this device', (t) async {
+    // Also proves this device's liboqs holds the whole protocol roster.
     await core.selfTest();
+    expect(await core.wordsWithPrefix('zo'), ['zone', 'zoo']);
   });
 
   testWidgets('keys, address and signed transactions on this device', (t) async {

@@ -5,7 +5,7 @@ import 'package:qwidchain/api/models.dart';
 import '../fakes.dart';
 import 'pump.dart';
 
-ValidatorInfo val(int id, int total, {int blocks = 0, int att = 0, int? share, int? shareMin, bool op = true}) => ValidatorInfo(
+ValidatorInfo val(int id, int total, {int blocks = 0, int att = 0, int? share, int? shareMin, bool op = true, String? pendingOp}) => ValidatorInfo(
     id: id,
     address: '${id.toRadixString(16).padLeft(4, '0')}${'0' * 36}',
     operator: op ? 'cc' * 20 : '',
@@ -21,7 +21,9 @@ ValidatorInfo val(int id, int total, {int blocks = 0, int att = 0, int? share, i
     shareBlocks: share == null ? null : 50,
     shareLast: share,
     shareMin: shareMin ?? share,
-    shareMax: share);
+    shareMax: share,
+    pendingOperator: pendingOp,
+    pendingOperatorFrom: pendingOp == null ? null : 8740);
 
 Harness harness({int balance = 250000000000, int nextChangeAt = 0}) {
   final h = Harness(balance: balance);
@@ -62,6 +64,45 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byKey(const Key('validator-7')), findsOneWidget);
     expect(find.byKey(const Key('validator-1')), findsNothing);
+    await endApp(t);
+  });
+
+  testWidgets('a recorded operator change is shown with the block it takes effect at', (t) async {
+    final h = harness();
+    h.api.validatorList = ValidatorList(height: 100, indexedHeight: 100, window: 1000, validators: [
+      val(1, 100000000000000, blocks: 600, share: 200, pendingOp: 'dd' * 20),
+      val(2, 300000000000000, blocks: 390, share: 250),
+    ]);
+    await openStaking(t, h);
+    await tapKey(t, 'validators');
+    await tapKey(t, 'validator-1');
+    expect(find.byKey(const Key('pending-operator')), findsOneWidget);
+    expect(find.textContaining('8740'), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await tapKey(t, 'validator-2');
+    expect(find.byKey(const Key('pending-operator')), findsNothing);
+    await endApp(t);
+  });
+
+  testWidgets('a pending unstake shows the fee it costs, not minus zero', (t) async {
+    final h = harness();
+    h.api.submits = [const Busy(Duration(seconds: 30))];
+    await openStaking(t, h);
+    await tapKey(t, 'position-2');
+    await tapKey(t, 'unstake-action');
+    await t.enterText(find.byKey(const Key('stake-amount')), '3000');
+    await tapKey(t, 'stake-review');
+    await t.tap(find.byKey(const Key('confirm-send')));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    final rec = h.session.tracker!.sends.single;
+    expect(rec.amount, lessThan(0));
+    await t.pumpWidget(const SizedBox());
+    await t.pump();
+    final h2 = h;
+    await pumpApp(t, h2);
+    expect(find.textContaining('−0 QWD'), findsNothing);
     await endApp(t);
   });
 

@@ -106,7 +106,7 @@
   "errRecipientFormat": "This is not a QWD address. An address has 40 characters, 0-9 and a-f.",
   "errRecipientReserved": "Coins cannot be sent to this address from the app.",
   "errRecipientSelf": "This is your own address.",
-  "errAmountFormat": "Enter an amount like 1.5, with at most 8 decimal places.",
+  "errAmountFormat": "Enter an amount like 1.5, with at most 8 decimal places and no thousands separators.",
   "errAmountRange": "The amount is out of range.",
   "errGasPriceRange": "The network fee price is out of range.",
   "errTxField": "The transaction could not be built.",
@@ -320,7 +320,7 @@
   "refreshKeysReason": "Prepare your wallet's keys for the network's new signature scheme",
   "keySpareBody": "The network paused the signature scheme of the key this account was activated with, so the wallet cannot send. Your account committed to a spare key when it was activated. Registering it takes one transaction, signed by the spare key itself. After that the wallet signs with the spare key.",
   "keyNewKeyBody": "The network replaced a signature scheme. Your wallet can still sign with its other key. Register your wallet's key for the new scheme now, so that it can sign once the network returns to that scheme. It takes one transaction.",
-  "voidableNote": "If the network pauses its primary signature scheme within 60480 blocks (about a week) of this registration, the network voids this key and it has to be registered again.",
+  "voidableNote": "If the network pauses its primary signature scheme within 60480 blocks (about a week) of this registration - until about block {block} - the network voids this key and it has to be registered again.",
   "registrationNote": "This registers a key for your account. No coins move; you pay the fee only.",
   "chooseWalletTitle": "Which wallet?",
   "chooseWalletBody": "The network has changed its signature schemes, and this phrase gives more than one wallet with something on the network. Choose the one to restore.",
@@ -342,5 +342,24 @@
   "reenterTitle": "Enter your phrase again",
   "reenterBody": "The phone's screen lock was removed or changed, and the phone destroyed the key that protected your recovery phrase. Your wallet and coins are untouched. Enter the 24 words of this wallet to store them again.",
   "protectPhraseReason": "Confirm your screen lock to protect the recovery phrase",
-  "clockNote": "Your phone's clock differs from the server's by more than a minute. Set the phone's date and time to automatic."
+  "clockNote": "Your phone's clock differs from the server's by more than a minute. Set the phone's date and time to automatic.",
+  "@voidableNote": {
+    "placeholders": {
+      "block": {
+        "type": "String"
+      }
+    }
+  },
+  "dismissRecord": "Remove from the list",
+  "pendingOperatorNote": "An operator change to {operator} is recorded and takes effect at block {block}.",
+  "@pendingOperatorNote": {
+    "placeholders": {
+      "operator": {
+        "type": "String"
+      },
+      "block": {
+        "type": "String"
+      }
+    }
+  }
 }

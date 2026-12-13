@@ -40,9 +40,17 @@ void main() {
   });
 
   test('unreachableServerBlocksWithItsReason', () async {
-    final h = Harness()..api.fail = 'unreachable';
+    // Without a wallet there is nothing to show offline: blocked.
+    final h = Harness(withWallet: false)..api.fail = 'unreachable';
     await h.session.boot();
     expect(h.session.blockCode, 'unreachable');
+    // With one the app opens it offline; another network still blocks.
+    final w = Harness()..api.fail = 'unreachable';
+    await w.session.boot();
+    expect(w.session.stage, Stage.locked);
+    final o = Harness()..api.fail = 'bad_answer';
+    await o.session.boot();
+    expect(o.session.blockCode, 'bad_answer');
   });
 
   test('noServerAddressAsksForOne; http is refused', () async {

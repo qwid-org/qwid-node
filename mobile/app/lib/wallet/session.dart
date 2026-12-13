@@ -188,7 +188,20 @@ class Session extends ChangeNotifier {
       net = await NetworkGuard(api!, s.store).check();
       await s.core.setNetwork(net!);
     } catch (e) {
-      return _set(Stage.blocked, _code(e));
+      final c = _code(e);
+      // No server now, and a wallet on this phone: open it without the
+      // network (address, receive). Nothing can be signed until a later
+      // network read passed the same checks ([_network]).
+      if (wallet == null ||
+          !const {
+            'unreachable',
+            'busy',
+            'rate_limited',
+            'node_unavailable',
+          }.contains(c)) {
+        return _set(Stage.blocked, c);
+      }
+      net = null;
     }
     await _bindTracker();
     if (wallet != null) {
@@ -458,6 +471,8 @@ class Session extends ChangeNotifier {
 
   Future<NetworkInfo> _network() async {
     final n = await NetworkGuard(api!, s.store).check();
+    // After a start without a server the core has no network yet.
+    if (net == null) await s.core.setNetwork(n);
     net = n;
     final at = n.serverTime;
     _clockSkew = at == null ? null : s.now().difference(at);
@@ -894,6 +909,12 @@ class Session extends ChangeNotifier {
       acct: account!,
       registrationPending: tracker!.blocksRegistration,
     );
+  }
+
+  /// Removes an ended send from the list (see [SendTracker.dismiss]).
+  Future<void> dismissPending(String hash) async {
+    await tracker?.dismiss(hash);
+    notifyListeners();
   }
 
   /// What the registration on offer costs. Signs nothing; no_registration

@@ -67,6 +67,12 @@ void main() {
     expect(h.core.calls, isNot(contains('close')), reason: 'nothing signed yet');
     await endApp(t);
     expect(normalAmount(' 1,5 '), '1.5');
+    expect(normalAmount('0,125'), '0.125');
+    expect(normalAmount('12,25'), '12.25');
+    expect(normalAmount('1,5000'), '1.5000');
+    // A thousand or one and a half? Not guessed: left as typed and refused.
+    expect(normalAmount('1,000'), '1,000');
+    expect(normalAmount('25,500'), '25,500');
     expect(normalAmount('1.5'), '1.5');
     // Not rewritten: the core refuses them as it does today.
     expect(normalAmount('1.234,5'), '1.234,5');

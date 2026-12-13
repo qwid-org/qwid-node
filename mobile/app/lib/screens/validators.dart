@@ -190,6 +190,14 @@ class ValidatorDetailScreen extends StatelessWidget {
                         l.operatorLabel,
                         v.hasOperator ? shortAddress(v.operator) : l.noOperator,
                       ),
+                      if (v.pendingOperator != null)
+                        Text(
+                          l.pendingOperatorNote(
+                            shortAddress(v.pendingOperator!),
+                            '${v.pendingOperatorFrom ?? 0}',
+                          ),
+                          key: const Key('pending-operator'),
+                        ),
                     ],
                   ),
                 ),
