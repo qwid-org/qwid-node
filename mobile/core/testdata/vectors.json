@@ -62,6 +62,24 @@
         "hash": "8d6ffc0e40f62e872b921d7e480990e0d2291fe405de25acf85934c7d2fa1ddc",
         "gas": 30000,
         "fee": 300000
+      },
+      "registerSpare": {
+        "gasPrice": 10,
+        "height": 3000,
+        "sendingTime": 1797100002,
+        "nonce": 21,
+        "hash": "21cad45d77d582550cb5c25b490cab7bfef0aa3587fd700304d04395442986a8",
+        "gas": 521200,
+        "fee": 5212000
+      },
+      "registerVouched": {
+        "gasPrice": 10,
+        "height": 3000,
+        "sendingTime": 1797100002,
+        "nonce": 22,
+        "hash": "",
+        "gas": 539900,
+        "fee": 5399000
       }
     },
     {
@@ -122,6 +140,24 @@
         "hash": "51317b136c6a5940b571cc5b4ee8fb4d8e0a685cf0ff991b19a8617786579889",
         "gas": 30000,
         "fee": 300000
+      },
+      "registerSpare": {
+        "gasPrice": 10,
+        "height": 3001,
+        "sendingTime": 1797100002,
+        "nonce": 21,
+        "hash": "4f12fc278c3c83af0fd72983c78f5165394f2b37a14c3afe4e759e2af9dc692e",
+        "gas": 521200,
+        "fee": 5212000
+      },
+      "registerVouched": {
+        "gasPrice": 10,
+        "height": 3001,
+        "sendingTime": 1797100002,
+        "nonce": 22,
+        "hash": "",
+        "gas": 539900,
+        "fee": 5399000
       }
     }
   ]

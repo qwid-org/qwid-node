@@ -20,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	qwidmobile "github.com/qwid-org/qwid-node/mobile/bind"
@@ -34,7 +35,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: qwidcore selftest|address|opening|transfer|stake|unstake|withdraw [flags]")
+		return fmt.Errorf("usage: qwidcore selftest|address|opening|transfer|stake|unstake|withdraw|register-spare|register-vouched [flags]")
 	}
 	cmd := args[0]
 	if cmd == "selftest" {
@@ -53,6 +54,8 @@ func run(args []string) error {
 	paused := fs.Bool("primary-paused", false, "the primary scheme is paused")
 	to := fs.String("to", "", "recipient address (transfer)")
 	amount := fs.String("amount", "", "amount in QWD (transfer, stake, unstake, withdraw)")
+	slot := fs.String("slot", "secondary", "the key's slot: primary or secondary (register-spare, register-vouched)")
+	identitySchemes := fs.String("identity-schemes", "", "the schemes the identity was created under, \"primary,secondary\" (default: the network's)")
 	stakeAccount := fs.Int("account", 0, "delegated account 1..255 (stake, unstake, withdraw)")
 	gasPrice := fs.Int64("gas-price", 10, "gas price")
 	height := fs.Int64("height", -1, "the node's height (GET /v1/network)")
@@ -67,7 +70,8 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	w, err := qwidmobile.OpenWallet(net, phrase)
+	idPrimary, idSecondary, _ := strings.Cut(*identitySchemes, ",")
+	w, err := qwidmobile.OpenIdentity(net, phrase, idPrimary, idSecondary)
 	for i := range phrase {
 		phrase[i] = 0
 	}
@@ -87,7 +91,17 @@ func run(args []string) error {
 	case "address":
 		fmt.Println("ADDRESS", w.Address())
 		fmt.Println("KEYIDS", w.KeyIDs())
+		fmt.Println("CURRENTKEYIDS", w.CurrentKeyIDs())
 		return nil
+	case "register-spare", "register-vouched":
+		if *slot != "primary" && *slot != "secondary" {
+			return fmt.Errorf("-slot is primary or secondary")
+		}
+		if cmd == "register-spare" {
+			tx, err = w.BuildRegisterSpare(*slot == "primary", *gasPrice, *height, now, nonce)
+		} else {
+			tx, err = w.BuildRegisterVouched(*slot == "primary", *gasPrice, *height, now, nonce)
+		}
 	case "opening":
 		tx, err = w.BuildOpening(*gasPrice, *height, now, nonce)
 	case "transfer":

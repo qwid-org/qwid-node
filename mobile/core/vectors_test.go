@@ -79,6 +79,22 @@ func nodeVectors(t *testing.T) core.Vectors {
 			return core.VectorTx{Account: n, Amount: amount, GasPrice: x.GasPrice, Height: x.Height, SendingTime: x.TxParam.SendingTime,
 				Nonce: x.TxParam.Nonce, Hash: hex.EncodeToString(x.Hash[:]), Gas: x.GasUsage, Fee: fee(x)}
 		}
+		regVec := func(kind keyactions.Kind, recipient common.Address, signPrimary bool, nonce int64, withHash bool) core.VectorTx {
+			x, err := keyactions.Build(nw, keyactions.Action{Kind: kind, Key: nw.Account2.PublicKey, SignPrimary: signPrimary, Recipient: recipient, GasPrice: 10},
+				wallet.RegisteredKeys{}, 3000+int64(i), account.Account{Address: nw.MainAddress.ByteValue}.ReplyBytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			x.TxParam.SendingTime, x.TxParam.Nonce = 1797100002, nonce
+			if err := x.CalcHashAndSet(); err != nil {
+				t.Fatal(err)
+			}
+			out := core.VectorTx{GasPrice: x.GasPrice, Height: x.Height, SendingTime: x.TxParam.SendingTime, Nonce: nonce, Gas: x.GasUsage, Fee: fee(x)}
+			if withHash {
+				out.Hash = hex.EncodeToString(x.Hash[:])
+			}
+			return out
+		}
 		n := 3 + 200*i
 		v.Wallets = append(v.Wallets, core.Vector{
 			Phrase: p, Address: nw.MainAddress.GetHex(),
@@ -88,9 +104,11 @@ func nodeVectors(t *testing.T) core.Vectors {
 				SendingTime: tr.TxParam.SendingTime, Nonce: tr.TxParam.Nonce, Hash: hex.EncodeToString(tr.Hash[:]), Gas: tr.GasUsage, Fee: fee(tr)},
 			Opening: core.VectorTx{GasPrice: op.GasPrice, Height: op.Height,
 				SendingTime: op.TxParam.SendingTime, Nonce: op.TxParam.Nonce, Hash: hex.EncodeToString(op.Hash[:]), Gas: op.GasUsage, Fee: fee(op)},
-			Stake:    stakeVec(n, n, 100000000000+int64(i), 11),
-			Unstake:  stakeVec(n, n, -(40000000000 + int64(i)), 12),
-			Withdraw: stakeVec(n, n+256, -(4140000 + int64(i)), 13),
+			Stake:           stakeVec(n, n, 100000000000+int64(i), 11),
+			Unstake:         stakeVec(n, n, -(40000000000 + int64(i)), 12),
+			Withdraw:        stakeVec(n, n+256, -(4140000 + int64(i)), 13),
+			RegisterSpare:   regVec(keyactions.CommittedSpare, nw.MainAddress, false, 21, true),
+			RegisterVouched: regVec(keyactions.Vouched, common.KeyRegisterAddress, true, 22, false),
 		})
 	}
 	return v

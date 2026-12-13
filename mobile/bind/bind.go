@@ -49,11 +49,69 @@ func OpenWallet(net *Network, phrase []byte) (*Wallet, error) {
 	if net == nil {
 		return nil, &core.Error{Code: core.CodeNetworkInvalid, Detail: "no network"}
 	}
-	w, err := core.OpenWallet(net.n, phrase)
+	return OpenIdentity(net, phrase, "", "")
+}
+
+// OpenIdentity opens the wallet of the identity the phrase gives under the
+// named schemes (empty: the network's), on a network that may have replaced
+// either since. Overwrite the phrase after the call.
+func OpenIdentity(net *Network, phrase []byte, identityPrimary, identitySecondary string) (*Wallet, error) {
+	if net == nil {
+		return nil, &core.Error{Code: core.CodeNetworkInvalid, Detail: "no network"}
+	}
+	w, err := core.OpenIdentity(net.n, phrase, identityPrimary, identitySecondary)
 	if err != nil {
 		return nil, err
 	}
 	return &Wallet{w}, nil
+}
+
+// FindIdentitySchemes is "primaryScheme,secondaryScheme": the schemes under
+// which the phrase gives the two key ids (hex). wallet_mismatch when none.
+func FindIdentitySchemes(phrase []byte, primaryKeyIdHex, secondaryKeyIdHex string) (string, error) {
+	p, err := core.ParseAddress(primaryKeyIdHex)
+	if err != nil {
+		return "", err
+	}
+	s, err := core.ParseAddress(secondaryKeyIdHex)
+	if err != nil {
+		return "", err
+	}
+	a, b, err := core.FindIdentitySchemes(phrase, p, s)
+	if err != nil {
+		return "", err
+	}
+	return a + "," + b, nil
+}
+
+// CurrentKeyIDs is "primaryKeyId,secondaryKeyId" of the keys of the
+// network's schemes: KeyIDs where no scheme was replaced.
+func (w *Wallet) CurrentKeyIDs() string {
+	p, s := w.w.CurrentKeyIDs()
+	return hex.EncodeToString(p[:]) + "," + hex.EncodeToString(s[:])
+}
+
+// IdentitySchemes is "primaryScheme,secondaryScheme" of the identity's keys.
+func (w *Wallet) IdentitySchemes() string {
+	p, s := w.w.IdentitySchemes()
+	return p + "," + s
+}
+
+// BuildRegisterSpare signs the pure registration of the identity key of
+// that slot, by itself: the committed spare's way in, whatever is paused.
+func (w *Wallet) BuildRegisterSpare(slotPrimary bool, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	return signed(w.w.RegisterSpare(slotPrimary, gasPrice, height, sendingTime, nonce))
+}
+
+// BuildRegisterVouched signs the registration of that slot's key of the
+// network's scheme, vouched for by the key of the other slot.
+func (w *Wallet) BuildRegisterVouched(slotPrimary bool, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	return signed(w.w.RegisterVouched(slotPrimary, gasPrice, height, sendingTime, nonce))
+}
+
+// RegistrationFee is what such a registration costs at a gas price.
+func (w *Wallet) RegistrationFee(vouched, slotPrimary bool, gasPrice int64) int64 {
+	return w.w.RegistrationGas(vouched, slotPrimary) * gasPrice
 }
 
 // Address is the wallet's address, 40 hex digits.

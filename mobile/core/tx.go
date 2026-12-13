@@ -172,6 +172,67 @@ func (w *Wallet) Opening(gasPrice, height, sendingTime, nonce int64) (*Tx, error
 		gasPrice, height, sendingTime, nonce)
 }
 
+// possessionDomain is common.keyPossessionDomain.
+const possessionDomain = "QWID-key-pop-v1"
+
+// delegatedOne is common.GetDelegatedAccountAddress(1), as keyactions.Build
+// sets it on every registration.
+func delegatedOne() (a [20]byte) {
+	a[1] = 1
+	return a
+}
+
+func slotOf(primary bool) int {
+	if primary {
+		return 0
+	}
+	return 1
+}
+
+// RegistrationGas is the gas a registration of that slot's key declares: the
+// floor, a signature longer when the key's proof of possession travels too.
+func (w *Wallet) RegistrationGas(vouched, slotPrimary bool) int64 {
+	slot := slotOf(slotPrimary)
+	if !vouched {
+		return int64(baseGas + gasPerByte*len(w.identity[slot].pub))
+	}
+	k := w.current[slot]
+	return int64(baseGas + gasPerByte*(1+k.scheme.SigLen+len(k.pub)))
+}
+
+// RegisterSpare is the pure registration of the identity key of that slot,
+// signed by that key itself (keyactions.CommittedSpare): valid when the
+// account committed to this key's id, whatever is paused, never voidable.
+func (w *Wallet) RegisterSpare(slotPrimary bool, gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
+	slot := slotOf(slotPrimary)
+	if w.replaced(slot) {
+		return nil, errf(CodeSchemeReplaced, "the network replaced the scheme of this account's spare key")
+	}
+	k := w.identity[slot]
+	return w.build(fields{recipient: w.address, key: k.pub, delegatedForLocking: delegatedOne(), signer: k, signerSlot: slot},
+		gasPrice, height, sendingTime, nonce)
+}
+
+// RegisterVouched registers the current key X of that slot on the signature
+// of the current key of the other slot (keyactions.Vouched): to the
+// key-register address, with X's proof of possession - X's signature, its
+// slot byte first, over common.KeyPossessionMessage(identity, kid(X)).
+func (w *Wallet) RegisterVouched(slotPrimary bool, gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
+	slot := slotOf(slotPrimary)
+	k, voucher := w.current[slot], w.current[1-slot]
+	b := LB([]byte(possessionDomain))
+	b = append(b, w.net.ChainTag[:]...)
+	b = append(b, w.address[:]...)
+	b = append(b, k.id[:]...)
+	msg := Hash(b)
+	proof, err := w.sign(k, msg[:])
+	if err != nil {
+		return nil, err
+	}
+	return w.build(fields{recipient: keyRegisterAddress, optData: append([]byte{byte(slot)}, proof...), key: k.pub,
+		delegatedForLocking: delegatedOne(), signer: voucher, signerSlot: 1 - slot}, gasPrice, height, sendingTime, nonce)
+}
+
 // DelegatedAddress is the address of delegated account n: the id as two
 // big-endian bytes, then zeros (common.GetDelegatedAccountAddress). Staking
 // accounts are 1..255; the reward account of n is n+256.

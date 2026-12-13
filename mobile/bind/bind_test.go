@@ -65,6 +65,42 @@ func TestBindEqualsVectors(t *testing.T) {
 	if _, err := w.BuildStake(0, 5, 10, 5, 1, 1); err == nil || !strings.HasPrefix(err.Error(), "stake_account_range:") {
 		t.Fatal("stake into account 0:", err)
 	}
+	r := x.RegisterSpare
+	sp, err := w.BuildRegisterSpare(false, r.GasPrice, r.Height, r.SendingTime, r.Nonce)
+	if err != nil || sp.Hash() != r.Hash || sp.Fee() != r.Fee || w.RegistrationFee(false, false, r.GasPrice) != r.Fee {
+		t.Fatal("the spare registration differs from the vectors", err)
+	}
+	r = x.RegisterVouched
+	vo, err := w.BuildRegisterVouched(false, r.GasPrice, r.Height, r.SendingTime, r.Nonce)
+	if err != nil || vo.Fee() != r.Fee || w.RegistrationFee(true, false, r.GasPrice) != r.Fee {
+		t.Fatal("the vouched registration differs from the vectors", err)
+	}
+	if w.CurrentKeyIDs() != w.KeyIDs() || w.IdentitySchemes() != v.Primary+","+v.Secondary {
+		t.Fatal("current keys or identity schemes", w.CurrentKeyIDs(), w.IdentitySchemes())
+	}
+	// The identity survives a replaced primary scheme, and is found again
+	// from its key ids alone.
+	n2, err := NewNetwork(v.ChainTag, v.ChainID, "ML-DSA-44", v.Secondary, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := OpenIdentity(n2, []byte(x.Phrase), v.Primary, v.Secondary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w2.Close()
+	if w2.Address() != x.Address || w2.KeyIDs() != w.KeyIDs() || w2.CurrentKeyIDs() == w.KeyIDs() {
+		t.Fatal("identity across a replacement")
+	}
+	if _, err := w2.BuildRegisterVouched(true, 10, 5, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := FindIdentitySchemes([]byte(x.Phrase), x.PrimaryKey, x.SecondaryKey); err != nil || got != v.Primary+","+v.Secondary {
+		t.Fatal(got, err)
+	}
+	if _, err := FindIdentitySchemes([]byte(x.Phrase), x.SecondaryKey, x.PrimaryKey); err == nil || !strings.HasPrefix(err.Error(), "wallet_mismatch:") {
+		t.Fatal("foreign ids:", err)
+	}
 	if n.MaxGasPrice() != core.DefaultMaxGasPrice {
 		t.Fatal("max gas price default")
 	}

@@ -34,6 +34,11 @@ type Vector struct {
 	Stake        VectorTx `json:"stake"`
 	Unstake      VectorTx `json:"unstake"`
 	Withdraw     VectorTx `json:"withdraw"`
+	// RegisterSpare: the secondary key's pure registration. RegisterVouched:
+	// the secondary key vouched for by the primary; its proof of possession is
+	// a randomized signature, so the vector pins gas and fee, not a hash.
+	RegisterSpare   VectorTx `json:"registerSpare"`
+	RegisterVouched VectorTx `json:"registerVouched"`
 }
 
 type VectorTx struct {
@@ -152,6 +157,16 @@ func (x Vector) replay(net *Network) error {
 		if err != nil || hex.EncodeToString(tx.Hash[:]) != s.v.Hash || tx.Gas != s.v.Gas || tx.Fee != s.v.Fee {
 			return mismatch(s.name)
 		}
+	}
+	r := x.RegisterSpare
+	tx, err = w.RegisterSpare(false, r.GasPrice, r.Height, r.SendingTime, r.Nonce)
+	if err != nil || hex.EncodeToString(tx.Hash[:]) != r.Hash || tx.Gas != r.Gas || tx.Fee != r.Fee {
+		return mismatch("the spare key's registration")
+	}
+	r = x.RegisterVouched
+	tx, err = w.RegisterVouched(false, r.GasPrice, r.Height, r.SendingTime, r.Nonce)
+	if err != nil || tx.Gas != r.Gas || tx.Fee != r.Fee {
+		return mismatch("the vouched key registration")
 	}
 	return nil
 }
