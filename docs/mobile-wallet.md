@@ -285,7 +285,10 @@ mobile/build/device-test.sh` runs it against an API on another local port.
   key recovery (bind/reveal), QR
   payment requests with amounts, notifications.
 - Without `android/key.properties` the release build is signed with the
-  debug key; the application id `org.qwid.qwidchain` is a placeholder.
+  debug key. The application id is `org.qwid.qwidchain` (the owner's choice,
+  2026-12-13: it carries the product name because another, unrelated app is
+  already called QWID); the iOS bundle id is to be the same. It cannot change
+  once the app is published.
 - The launcher icon is the website's mark alone (no word mark), on the
   site's paper ground: `mobile/build/icon.py` draws it (adaptive icon, a
   monochrome layer for themed icons, `mobile/app/store/icon-512.png` for the
