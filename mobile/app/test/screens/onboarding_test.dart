@@ -179,6 +179,19 @@ void main() {
     await endApp(t);
   });
 
+  testWidgets('a stored server address the app may not use can be changed from the blocked screen', (t) async {
+    final h = Harness();
+    h.refuseAddress = true;
+    await pumpApp(t, h);
+    expect(find.byKey(const Key('blocked-reason')), findsOneWidget);
+    h.refuseAddress = false;
+    await tapKey(t, 'change-server');
+    await t.enterText(find.byKey(const Key('api-field')), 'https://good.example');
+    await tapKey(t, 'api-save');
+    expect(find.byKey(const Key('unlock')), findsOneWidget);
+    await endApp(t);
+  });
+
   testWidgets('a blocked app offers a way to change the server', (t) async {
     final h = Harness()..api.fail = 'bad_answer';
     await pumpApp(t, h);

@@ -19,6 +19,11 @@ Design: docs/superpowers/specs/2026-12-13-mobile-wallet-design.md.
 
 ## Rules the app keeps
 
+- **No server at start.** With a wallet on the phone the app still opens:
+  address and receive work, the balance shows as unknown with the reason.
+  Nothing is signed until a later network read passed the same checks (chain
+  tag, schemes). Without a wallet the app stays blocked: creating one needs
+  the network's schemes.
 - **Start-up order.** The core's self-test (liboqs version, known answers of
   the two schemes, the built-in vectors) runs first, then the network check;
   a failure of either blocks the app with its reason. Nothing can be signed
@@ -215,7 +220,7 @@ mobile/build/setup.sh && mobile/build/liboqs-android.sh && mobile/build/bind-and
 go test ./mobile/...                      # the core, against the node's own code
 . mobile/build/env.sh && cd mobile/app
 flutter test && flutter analyze
-flutter build apk --release --dart-define=QWID_API=https://<your API>
+flutter build appbundle --release --dart-define=QWID_API=https://<your API>   # the Play Store bundle; see "Release build"
 mobile/build/device-test.sh               # on its OWN emulator (port 5580, never one you have open), against cmd/api on localhost:8091
 mobile/build/run-emulator.sh              # an emulator WINDOW with the app, against cmd/api on localhost:8091 (PIN 1234)
 ```
@@ -227,6 +232,29 @@ deliberate change, then rebuild the binding.
 
 The on-device test needs an API with the staking routes: `QWID_API_PORT=<port>
 mobile/build/device-test.sh` runs it against an API on another local port.
+
+## Release build
+
+- `flutter build appbundle --release --dart-define=QWID_API=https://<your API>`
+  makes `build/app/outputs/bundle/release/app-release.aab`; `flutter build apk
+  --release ...` a single package holding all three ABIs (about 85 MB; the
+  store delivers one ABI, about a third).
+- **Signing.** `mobile/app/android/key.properties` (ignored by git) names the
+  release keystore, which lies outside the repository:
+  `storeFile=/absolute/path/qwidchain-release.jks`, `storePassword=`,
+  `keyAlias=`, `keyPassword=`. Without the file the build is signed with the
+  debug key and is good for testing only.
+- The Java/Kotlin side is shrunk by R8; `android/app/proguard-rules.pro` keeps
+  the Go core's binding (`go.**`, `org.qwid.core.**`), which its native library
+  reaches by name. Checked on the emulator: the shrunk release package starts
+  and the core's self-test passes in it.
+- A release build takes only an `https://` server; `QWID_API` is the address
+  it starts with, and the blocked screen lets the user change it.
+- **liboqs on the phone** holds the signature schemes of the protocol's roster
+  only (`mobile/build/liboqs-android.sh`, `ALGS`; `TestRosterBuiltForPhones`
+  keeps the list equal to `oqs.ProtocolSchemes`), is rebuilt whenever its
+  commit or options change (the `BUILD` stamp beside each library), and the
+  app's self-test refuses to start on a library that lacks a roster scheme.
 
 ## Not done, not verified
 
@@ -253,7 +281,7 @@ mobile/build/device-test.sh` runs it against an API on another local port.
   price is chosen before sending only: the chain has no replacement by fee,
   so a transaction already sent cannot be sped up - a second one would pay
   twice - and a send refused as `pool_full` is sent again at a higher price.
-- Restore has no word completion. No DEX, tokens, escrow, multisig,
+- No DEX, tokens, escrow, multisig,
   key recovery (bind/reveal), QR
   payment requests with amounts, notifications.
 - The release build is signed with the debug key; the application id

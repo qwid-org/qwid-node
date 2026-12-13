@@ -446,6 +446,9 @@ const unopened = KeyState(
 
 /// Everything a Session needs, faked; [withWallet] seeds a stored wallet.
 class Harness {
+  /// The stored server address is one the app may not use.
+  bool refuseAddress = false;
+
   Harness({
     bool withWallet = true,
     int balance = 500000000,
@@ -468,7 +471,7 @@ class Harness {
       secrets: secrets,
       store: store,
       apiFor: (u) {
-        if (!baseUrlAllowed(u, debug: false)) {
+        if (refuseAddress || !baseUrlAllowed(u, debug: false)) {
           throw const ApiException('insecure_address');
         }
         return api;

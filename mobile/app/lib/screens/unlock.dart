@@ -103,6 +103,7 @@ class _BlockedScreenState extends State<BlockedScreen> {
               ),
               if (session.api != null ||
                   code == 'unreachable' ||
+                  code == 'insecure_address' ||
                   code == 'bad_answer' ||
                   code == 'other_network') ...[
                 gap,
