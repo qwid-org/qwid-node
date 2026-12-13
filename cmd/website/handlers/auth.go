@@ -709,13 +709,11 @@ func readWelcomeTx(h common.Hash) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	reply := clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...)))
-	if bytes.Equal(reply, []byte("Timeout")) || len(reply) < 2 || string(reply[:2]) != "TX" {
-		return "", 0, fmt.Errorf("unexpected DETS reply: %.40q", reply)
-	}
-	loc := ""
-	if len(reply) > 3 && len(reply) >= 3+int(reply[2]) {
-		loc = string(reply[3 : 3+int(reply[2])])
+	// Only a bare "TX" is absent; a truncated or unexpected reply is an
+	// error and the caller keeps the claim or the opening record.
+	loc, err := common.DETSLocation(clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...))))
+	if err != nil {
+		return "", 0, err
 	}
 	height2, seq2, err := nodeTip()
 	if err != nil {

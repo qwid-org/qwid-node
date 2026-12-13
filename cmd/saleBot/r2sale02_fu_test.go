@@ -22,7 +22,7 @@ func (s steppingVoidReader) VoidHeight([32]byte) (int64, bool, error) {
 	*s.h += s.step
 	return s.c, s.voided, s.err
 }
-func (s steppingVoidReader) Height() (int64, error) { return *s.h, nil }
+func (s steppingVoidReader) Tip() (int64, uint64, error) { return *s.h, 2, nil }
 
 func runVoidStatusWith(r voidReader) (string, error) {
 	var out bytes.Buffer

@@ -172,3 +172,112 @@ function storePurchaseExtra(c) {}
 		t.Fatalf("%d refused queries, want at most 5: the page asks refused sizes again", refused)
 	}
 }
+
+// A provider that is down or rate-limiting refuses every query, one block
+// wide or not: the span stays, every poll fails and the back-off doubles up to
+// 10 minutes, never reset while the provider fails (it used to be reset after
+// each shrink, so an outage was polled every 15 s). Once the provider serves
+// again, at its range cap, the scan finds the event.
+func TestSaleConfirmedScanBacksOffDuringOutage(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("node is not installed; CI's runner must run this test")
+		}
+		t.Skip("node is not installed")
+	}
+	src := saleJSSource(t)
+	script := `
+const CONFIRMED_RANGE = 10000;
+const POLL_MS = 15000;
+const extra = {};
+function purchaseExtraOf(c) { return extra; }
+function storePurchaseExtra(c) {}
+` + saleFunc(t, src, "function confirmedFromBlock(") + "\n" +
+		saleFunc(t, src, "function rememberConfirmedNext(") + "\n" +
+		saleFunc(t, src, "async function scanConfirmed(") + "\n" +
+		saleFunc(t, src, "function confirmedBackoffFail(") + "\n" +
+		saleFunc(t, src, "function confirmedBackoffReset(") + `
+(async () => {
+    const c = { deployBlock: 1000 }, id = 7, event = 26000, latest = 41000, cap = 500;
+    let down = true;
+    const queries = [], waits = [];
+    const query = async (from, to) => {
+        queries.push({ from, to, down });
+        if (down) throw new Error(queries.length % 2 ? 'timeout' : '429 Too Many Requests');
+        if (to - from + 1 > cap) throw new Error('block range too large');
+        return from <= event && event <= to ? [{ blockNumber: event }] : [];
+    };
+    // The page's caller: reset only after scanConfirmed returned.
+    const poll = async () => {
+        try {
+            const evs = await scanConfirmed(c, id, async () => latest, query);
+            confirmedBackoffReset(id);
+            return evs;
+        } catch (e) {
+            confirmedBackoffFail(id);
+            return null;
+        }
+    };
+    let failed = 0;
+    for (let i = 0; i < 12; i++) {
+        if (await poll() === null) failed++;
+        waits.push(confirmedWait[id] ? confirmedWait[id].ms : 0);
+    }
+    const outage = queries.length;
+    down = false;
+    let found = null, polls = 0;
+    while (found === null && polls < 2000) {
+        polls++;
+        const evs = await poll();
+        if (evs && evs.length) found = evs[0].blockNumber;
+    }
+    console.log(JSON.stringify({ failed, waits, outage, found, after: queries.slice(outage), during: queries.slice(0, outage) }));
+})();
+`
+	out, err := exec.Command(nodeBin, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+	type q struct{ From, To int }
+	var got struct {
+		Failed int
+		Waits  []int
+		Outage int
+		Found  *int
+		During []q
+		After  []q
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("node output %q: %v", out, err)
+	}
+	if got.Failed != 12 {
+		t.Fatalf("%d of 12 polls failed during the outage", got.Failed)
+	}
+	for i, w := range got.Waits {
+		want := min(15000<<(i+1), 600000)
+		if w != want {
+			t.Fatalf("wait after failure %d is %d ms, want %d: %v", i+1, w, want, got.Waits)
+		}
+	}
+	// Each failed poll asked its window and the one-block probe, and the
+	// window never shrank.
+	if len(got.During) != 24 {
+		t.Fatalf("%d queries in 12 failed polls, want 24", len(got.During))
+	}
+	for i, x := range got.During {
+		want := q{1000, 10999}
+		if i%2 == 1 {
+			want = q{1000, 1000}
+		}
+		if x != want {
+			t.Fatalf("query %d during the outage %+v, want %+v", i, x, want)
+		}
+	}
+	if got.Found == nil || *got.Found != 26000 {
+		t.Fatalf("event not found after the outage: %+v", got.After)
+	}
+	if f := got.After[0]; f.From != 1000 || f.To != 10999 {
+		t.Fatalf("first query after the outage %+v, want the full window", f)
+	}
+}
