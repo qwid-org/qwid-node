@@ -30,6 +30,8 @@ const (
 	CodeGasPriceRange     Code = "gas_price_range"
 	CodeTxField           Code = "tx_field"
 	CodeWalletClosed      Code = "wallet_closed"
+	CodeWalletMismatch    Code = "wallet_mismatch"
+	CodeSchemeReplaced    Code = "scheme_replaced"
 	CodeSelfTestLiboqs    Code = "selftest_liboqs"
 	CodeSelfTestVectors   Code = "selftest_vectors"
 	CodeNetworkInvalid    Code = "network_invalid"

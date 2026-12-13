@@ -15,11 +15,7 @@ const TransferGas = baseGas
 
 // OpeningGas is the gas this wallet's opening declares.
 func (w *Wallet) OpeningGas() int64 {
-	key := w.pub[0]
-	if w.net.PrimaryPaused {
-		key = w.pub[1]
-	}
-	return int64(baseGas + gasPerByte*(40+len(key)))
+	return int64(baseGas + gasPerByte*(40+len(w.identity[w.liveSlot()].pub)))
 }
 
 // Tx is a signed transaction ready for POST /v1/transactions.
@@ -38,6 +34,8 @@ type fields struct {
 	optData             []byte
 	key                 []byte   // the enclosed public key, nil for none
 	delegatedForLocking [20]byte // zero, or delegated account 1 as keyactions.Build sets it
+	signer              *key     // nil: the current key of the live slot
+	signerSlot          int      // the slot of signer
 }
 
 // flagged is an address in signed bytes: a slot flag byte (0 = "primary")
@@ -65,7 +63,31 @@ func (w *Wallet) txData(f fields) []byte {
 	return append(b, LB(tail)...)
 }
 
-// build encodes, hashes and signs one transaction with the live slot's key.
+// liveSlot is the slot whose scheme signs now: the secondary exactly while
+// the primary is paused.
+func (w *Wallet) liveSlot() int {
+	if w.net.PrimaryPaused {
+		return 1
+	}
+	return 0
+}
+
+// sign signs msg with k: the raw signature of k's scheme, of its exact length.
+func (w *Wallet) sign(k *key, msg []byte) ([]byte, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if k.signer == nil {
+		return nil, errClosed
+	}
+	sig, err := k.signer.Sign(msg)
+	if err != nil || len(sig) != k.scheme.SigLen {
+		return nil, errf(CodeInternal, "signing with %s failed", k.scheme.Name)
+	}
+	return sig, nil
+}
+
+// build encodes, hashes and signs one transaction: with the current key of
+// the live slot, unless the shape names its own signer.
 func (w *Wallet) build(f fields, gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
 	switch {
 	case gasPrice < 1 || gasPrice > w.net.MaxGasPrice:
@@ -98,24 +120,15 @@ func (w *Wallet) build(f fields, gasPrice, height, sendingTime, nonce int64) (*T
 	body = append(body, le64(gas)...)
 	hash := Hash(body) // Transaction.hashPreimage: no contract address for these shapes
 
-	slot := 0
-	if w.net.PrimaryPaused {
-		slot = 1
+	slot, by := w.liveSlot(), f.signer
+	if by == nil {
+		by = w.current[slot]
+	} else {
+		slot = f.signerSlot
 	}
-	w.mu.Lock()
-	signer := w.signer[slot]
-	if signer == nil {
-		w.mu.Unlock()
-		return nil, errClosed
-	}
-	sig, err := signer.Sign(SigningMessage(KindTx, w.net.ChainTag, hash[:]))
-	w.mu.Unlock()
-	scheme := w.net.Primary
-	if slot == 1 {
-		scheme = w.net.Secondary
-	}
-	if err != nil || len(sig) != scheme.SigLen {
-		return nil, errf(CodeInternal, "signing with %s failed", scheme.Name)
+	sig, err := w.sign(by, SigningMessage(KindTx, w.net.ChainTag, hash[:]))
+	if err != nil {
+		return nil, err
 	}
 
 	// Transaction.GetBytes: body, hash, LB(slot byte ‖ signature), the
@@ -147,10 +160,12 @@ func (w *Wallet) Opening(gasPrice, height, sendingTime, nonce int64) (*Tx, error
 	if err != nil {
 		return nil, err
 	}
-	key, partner := w.pub[0], w.id[1]
-	if w.net.PrimaryPaused {
-		key, partner = w.pub[1], w.id[0]
+	live := w.liveSlot()
+	if w.replaced(live) {
+		// The node takes a key only of its slot's scheme as of the parent.
+		return nil, errf(CodeSchemeReplaced, "the network replaced the scheme of this account's opening key")
 	}
+	key, partner := w.identity[live].pub, w.identity[1-live].id
 	var one [20]byte
 	one[1] = 1 // common.GetDelegatedAccountAddress(1), as keyactions.Build sets it
 	return w.build(fields{recipient: recoveryCommitAddress, optData: append(partner[:], c[:]...), key: key, delegatedForLocking: one},
