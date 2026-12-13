@@ -21,7 +21,7 @@ import (
 type voidReader interface {
 	Location([32]byte) (qwid.Location, error)
 	VoidHeight([32]byte) (int64, bool, error)
-	Height() (int64, error)
+	Tip() (int64, uint64, error)
 }
 
 func runVoidStatus(args []string, out io.Writer, connect func(node string) voidReader) error {
@@ -40,8 +40,11 @@ func runVoidStatus(args []string, out io.Writer, connect func(node string) voidR
 	copy(hash[:], b)
 	q := connect(*node)
 	// The height first: judged against a later void block it can only make
-	// the void look younger (R2-SALE-02 follow-up N6).
-	height, err := q.Height()
+	// the void look younger (R2-SALE-02 follow-up N6). The rewind sequence
+	// is read with it and again after the two reads: a rewind between them
+	// (a changed sequence, a lower tip) leaves no answer, since the void
+	// read may be of a chain whose tip is lower than the height read.
+	height, seq, err := q.Tip()
 	if err != nil {
 		return err
 	}
@@ -52,6 +55,13 @@ func runVoidStatus(args []string, out io.Writer, connect func(node string) voidR
 	c, voided, err := q.VoidHeight(hash)
 	if err != nil {
 		return err
+	}
+	height2, seq2, err := q.Tip()
+	if err != nil {
+		return err
+	}
+	if seq2 != seq || height2 < height {
+		return fmt.Errorf("the node rewound while the delivery was read (tip %d, then %d): run it again", height, height2)
 	}
 	if voided {
 		if err := qwid.VoidBlockRefusal(c, height); err != nil {

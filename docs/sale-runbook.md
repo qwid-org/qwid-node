@@ -521,8 +521,10 @@ the web UI or explorer history.
   itself whose OptData names the delivery). Then run
   `go run ./cmd/saleBot void-status -hash <delivery hash> [-node IP]` (pass
   the bot's own `-node` when the bot runs with one; it reads the node's RPCs
-  `STAT`, `DETS` and `VOID` only - unsigned, no wallet -, runs beside the bot
-  and opens no store): it prints
+  `TIPS`, `DETS` and `VOID` only - unsigned, no wallet -, runs beside the bot
+  and opens no store; it reads the tip and rewind sequence before and after
+  the two status reads, and a rewind between them prints `the node rewound
+  while the delivery was read ...: run it again`, no verdict): it prints
   the block c the node holds the cancellation in, the node's height and the
   earliest safe refund height c + 129 (about 22 minutes after c). The
   explorer's "height" of the delivery is its signing height, not c. Refund
