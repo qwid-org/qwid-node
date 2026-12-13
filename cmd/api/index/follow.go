@@ -66,7 +66,7 @@ func (ix *Indexer) note(indexed, nodeHeight int64) {
 
 // Pass indexes at most maxBlocks blocks and returns how many it wrote. Each
 // block is read between two TIPS reads and written only when the rewind
-// sequence stood still and the height did not fall between them; a reply
+// sequence and the node's height stood still between them; a reply
 // that is no answer ends the pass with that block unwritten.
 func (ix *Indexer) Pass() (advanced int, err error) {
 	tip, err := ix.n.Tip()
@@ -96,8 +96,11 @@ func (ix *Indexer) Pass() (advanced int, err error) {
 		if err != nil {
 			return advanced, err
 		}
-		if after.Seq != tip.Seq || after.Height < tip.Height {
-			return advanced, nil // read across a rewind: discarded
+		if after != tip {
+			// Read across a rewind, or while the node took a block: the
+			// crediter's reads must all have seen the node at one height.
+			// Discarded; the next pass reads it again.
+			return advanced, nil
 		}
 		if err := ix.s.Apply(*c); err != nil {
 			return advanced, err

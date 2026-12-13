@@ -250,3 +250,6 @@ func (f *Fake) Submit(raw []byte) error {
 	}
 	return nil
 }
+
+// ClearCredit forgets a credit (a rewind removed the settlement).
+func (f *Fake) ClearCredit(hash [32]byte) { f.mu.Lock(); delete(f.credits, hash); f.mu.Unlock() }
