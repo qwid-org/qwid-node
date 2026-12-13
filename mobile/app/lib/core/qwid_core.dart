@@ -56,6 +56,18 @@ abstract class QwidCore {
     required int sendingTime,
     required int nonce,
   });
+  /// A stake into, an unstake from or a reward withdrawal from delegated
+  /// account [account] (1..255); [amount] is positive. Its fee is
+  /// [transferFee].
+  Future<SignedTx> buildStakeOp({
+    required StakeKind kind,
+    required int account,
+    required int amount,
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  });
   Future<int> transferFee(int gasPrice);
   Future<int> openingFee(int gasPrice);
   Future<void> closeWallet();
@@ -156,6 +168,33 @@ class ChannelQwidCore implements QwidCore {
       'sendingTime': sendingTime,
       'nonce': nonce,
     }),
+  );
+
+  @override
+  Future<SignedTx> buildStakeOp({
+    required StakeKind kind,
+    required int account,
+    required int amount,
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  }) async => _tx(
+    await _call<Map<Object?, Object?>>(
+      switch (kind) {
+        StakeKind.stake => 'buildStake',
+        StakeKind.unstake => 'buildUnstake',
+        StakeKind.withdraw => 'buildWithdraw',
+      },
+      {
+        'account': account,
+        'amount': amount,
+        'gasPrice': gasPrice,
+        'height': height,
+        'sendingTime': sendingTime,
+        'nonce': nonce,
+      },
+    ),
   );
 
   @override

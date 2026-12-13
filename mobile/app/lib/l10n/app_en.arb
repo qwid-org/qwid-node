@@ -157,5 +157,14 @@
     }
   },
   "availableLabel": "Available",
-  "noValue": "—"
+  "noValue": "—",
+  "errStakeAccountRange": "A staking account is a number from 1 to 255.",
+  "errStakeMinimum": "A stake must be at least the network's minimum.",
+  "errStakePaced": "This stake was changed a moment ago. It can be changed again 36 blocks (about 6 minutes) after its last change.",
+  "errUnstakeRemainder": "Unstake everything, or leave at least the network's minimum staked.",
+  "errUnstakeLocked": "Part of this stake is locked and cannot be unstaked yet.",
+  "errWithdrawTooMuch": "That is more than the rewards available.",
+  "errNoPosition": "You have no stake in this account.",
+  "errStakePending": "An earlier operation on this stake is not settled yet. Wait for it before sending another.",
+  "refStakeRule": "The network did not accept this staking operation now. A stake can change once per 36 blocks, a stake is at least the minimum and an unstake leaves nothing or at least the minimum, and an earlier operation on this stake may still be pending. Check your stake and try again later."
 }

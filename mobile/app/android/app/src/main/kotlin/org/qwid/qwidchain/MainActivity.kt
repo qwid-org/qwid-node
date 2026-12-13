@@ -93,6 +93,17 @@ class MainActivity : FlutterFragmentActivity() {
                 long(call, "height"), long(call, "sendingTime"), long(call, "nonce")))
             "buildOpening" -> tx((wallet ?: throw Exception("wallet_closed: no wallet")).buildOpening(
                 long(call, "gasPrice"), long(call, "height"), long(call, "sendingTime"), long(call, "nonce")))
+            "buildStake", "buildUnstake", "buildWithdraw" -> {
+                val w = wallet ?: throw Exception("wallet_closed: no wallet")
+                val n = long(call, "account")
+                val a = long(call, "amount"); val p = long(call, "gasPrice"); val h = long(call, "height")
+                val t = long(call, "sendingTime"); val x = long(call, "nonce")
+                tx(when (call.method) {
+                    "buildStake" -> w.buildStake(n, a, p, h, t, x)
+                    "buildUnstake" -> w.buildUnstake(n, a, p, h, t, x)
+                    else -> w.buildWithdraw(n, a, p, h, t, x)
+                })
+            }
             "openingFee" -> (wallet ?: throw Exception("wallet_closed: no wallet")).openingFee((call.arguments as Number).toLong())
             "transferFee" -> Qwidmobile.transferFee((call.arguments as Number).toLong())
             "closeWallet" -> { wallet?.close(); wallet = null; null }

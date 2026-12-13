@@ -176,4 +176,74 @@ void main() {
     expect(() => client((r) async => http.Response('', 200), base: 'http://api.qwid.org'),
         throwsA(isA<ApiException>().having((e) => e.code, 'code', 'insecure_address')));
   });
+
+  const validatorsJson = '{"height":5600,"indexedHeight":5599,"window":1000,"validators":['
+      '{"id":1,"address":"0001000000000000000000000000000000000000","operator":"9c00000000000000000000000000000000000000","hasOperator":true,'
+      '"totalStaked":"9007199254740993","totalStakedApproximate":false,"stakerCount":3,"pendingOperator":"0b00000000000000000000000000000000000000","pendingOperatorFrom":9000,'
+      '"stats":{"blocksProduced":998,"attestations":0,"lastBlockHeight":5599,"lastBlockTime":1797000000,"lastAttestationHeight":0,'
+      '"rewardShare":{"blocks":50,"last":200,"min":150,"max":250}}},'
+      '{"id":7,"address":"0007000000000000000000000000000000000000","operator":"","hasOperator":false,'
+      '"totalStaked":"100000000000","totalStakedApproximate":true,"stakerCount":1,'
+      '"stats":{"blocksProduced":0,"attestations":41,"lastBlockHeight":0,"lastBlockTime":0,"lastAttestationHeight":5590}}]}';
+
+  test('validators parses', () async {
+    final c = client((r) async {
+      expect(r.url.toString(), 'https://api.example/v1/validators');
+      return http.Response(validatorsJson, 200);
+    });
+    final l = await c.validators();
+    expect([l.height, l.indexedHeight, l.window], [5600, 5599, 1000]);
+    final a = l.validators[0], b = l.validators[1];
+    expect(a.id, 1);
+    expect(a.totalStaked, 9007199254740993); // above 2^53: a string on the wire
+    expect([a.stakerCount, a.blocksProduced, a.attestations, a.lastBlockHeight], [3, 998, 0, 5599]);
+    expect([a.shareBlocks, a.shareLast, a.shareMin, a.shareMax], [50, 200, 150, 250]);
+    expect(a.hasOperator, true);
+    expect(a.pendingOperatorFrom, 9000);
+    expect(a.totalApproximate, false);
+    expect(b.hasOperator, false);
+    expect(b.shareLast, null);
+    expect([b.attestations, b.lastAttestationHeight], [41, 5590]);
+    expect(b.totalApproximate, true);
+    expect(b.pendingOperator, null);
+  });
+
+  test('validators refuses a total that is not a decimal string, and a missing field', () async {
+    for (final bad in [
+      validatorsJson.replaceFirst('"totalStaked":"9007199254740993"', '"totalStaked":90071992547.5'),
+      validatorsJson.replaceFirst('"stakerCount":3,', ''),
+      validatorsJson.replaceFirst('"blocksProduced":998,', ''),
+      '{"height":1}',
+    ]) {
+      await expectLater(
+          client((r) async => http.Response(bad, 200)).validators(), throwsA(isA<ApiException>().having((e) => e.code, 'code', 'bad_answer')));
+    }
+  });
+
+  const stakingJson = '{"height":5600,"pacingBlocks":36,"minStake":"100000000000","positions":['
+      '{"id":1,"address":"0001000000000000000000000000000000000000","staked":"200000000000","withdrawable":"4140000","locked":"50",'
+      '"lastStakeHeight":5500,"nextChangeAt":5536,"operational":false,"locks":[]}]}';
+
+  test('staking parses, minStake optional', () async {
+    final c = client((r) async {
+      expect(r.url.toString(), 'https://api.example/v1/accounts/aa/staking');
+      return http.Response(stakingJson, 200);
+    });
+    final s = await c.staking('aa');
+    expect([s.height, s.pacingBlocks, s.minStake], [5600, 36, 100000000000]);
+    final p = s.positions.single;
+    expect([p.id, p.staked, p.withdrawable, p.locked, p.lastStakeHeight, p.nextChangeAt], [1, 200000000000, 4140000, 50, 5500, 5536]);
+    expect(p.operational, false);
+    final t = await client((r) async => http.Response(stakingJson.replaceFirst('"minStake":"100000000000",', ''), 200)).staking('aa');
+    expect(t.minStake, null);
+  });
+
+  test('staking refuses a missing field and passes a 503 on', () async {
+    await expectLater(client((r) async => http.Response(stakingJson.replaceFirst('"withdrawable":"4140000",', ''), 200)).staking('aa'),
+        throwsA(isA<ApiException>().having((e) => e.code, 'code', 'bad_answer')));
+    await expectLater(client((r) async => http.Response('{"positions":null,"height":1,"pacingBlocks":36}', 200)).staking('aa'),
+        throwsA(isA<ApiException>()));
+    await expectLater(client((r) async => err(503, 'node_unavailable')).staking('aa'),
+        throwsA(isA<ApiException>().having((e) => e.code, 'code', 'node_unavailable')));
+  });
 }

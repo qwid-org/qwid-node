@@ -56,6 +56,24 @@ class FakeApi implements ApiClient {
   @override
   Future<KeyState?> keys(String address, List<String> keyIds) async => keyState;
 
+  ValidatorList validatorList = const ValidatorList(height: 1, indexedHeight: 1, window: 1000, validators: []);
+  StakingInfo stakingInfo = const StakingInfo(height: 1, pacingBlocks: 36, minStake: 100000000000, positions: []);
+  bool stakingFails = false;
+  int validatorCalls = 0, stakingCalls = 0;
+  @override
+  Future<ValidatorList> validators() async {
+    validatorCalls++;
+    if (stakingFails) throw const ApiException('unreachable');
+    return validatorList;
+  }
+
+  @override
+  Future<StakingInfo> staking(String address) async {
+    stakingCalls++;
+    if (stakingFails) throw const ApiException('unreachable');
+    return stakingInfo;
+  }
+
   @override
   Future<HistoryPage> history(String address, {String? cursor, int limit = 50}) async {
     if (fail != null) throw ApiException(fail!);
@@ -151,6 +169,21 @@ class FakeCore implements QwidCore {
     if (!open) throw const CoreError('wallet_closed');
     calls.add('opening @$height');
     return SignedTx(bytes: Uint8List.fromList([1]), hash: 'open1', fee: openingFee_, gas: 0, height: height);
+  }
+
+  @override
+  Future<SignedTx> buildStakeOp({
+    required StakeKind kind,
+    required int account,
+    required int amount,
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  }) async {
+    if (!open) throw const CoreError('wallet_closed');
+    calls.add('${kind.name} $account $amount @$height');
+    return SignedTx(bytes: Uint8List.fromList([3, kind.index, account]), hash: '${kind.name}$account', fee: 30000 * gasPrice, gas: 30000, height: height);
   }
 
   @override
