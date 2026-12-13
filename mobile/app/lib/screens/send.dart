@@ -17,6 +17,7 @@ class SendScreen extends StatefulWidget {
 class _SendScreenState extends State<SendScreen> {
   final _to = TextEditingController();
   final _amount = TextEditingController();
+  final _gas = TextEditingController();
   String _error = '';
   bool _busy = false;
 
@@ -24,6 +25,7 @@ class _SendScreenState extends State<SendScreen> {
   void dispose() {
     _to.dispose();
     _amount.dispose();
+    _gas.dispose();
     super.dispose();
   }
 
@@ -34,7 +36,11 @@ class _SendScreenState extends State<SendScreen> {
       _error = '';
     });
     try {
-      final q = await widget.session.quote(_to.text, _amount.text);
+      final q = await widget.session.quote(
+        _to.text,
+        _amount.text,
+        gasPriceText: _gas.text,
+      );
       if (!mounted) return;
       setState(() => _busy = false);
       await Navigator.of(context).push(
@@ -90,6 +96,10 @@ class _SendScreenState extends State<SendScreen> {
             controller: _amount,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: InputDecoration(labelText: l.amountLabel),
+          ),
+          GasPriceField(
+            _gas,
+            hint: '${widget.session.net?.defaultGasPrice ?? ''}',
           ),
           ErrorLine(_error),
           gap,

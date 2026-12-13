@@ -271,5 +271,8 @@
   "histRewards": "Rewards withdrawn",
   "yourStake": "Your stake",
   "histLockReceived": "Locked stake received",
-  "histLockSent": "Locked stake sent"
+  "histLockSent": "Locked stake sent",
+  "advanced": "Advanced",
+  "gasPriceLabel": "Gas price",
+  "gasPriceNote": "Leave empty for the network's default. A higher price raises the fee and matters only when the network is full. A transaction already sent cannot be sped up: sending it again would pay twice."
 }

@@ -21,12 +21,14 @@ class StakeFormScreen extends StatefulWidget {
 
 class _StakeFormScreenState extends State<StakeFormScreen> {
   final _amount = TextEditingController();
+  final _gas = TextEditingController();
   String _error = '';
   bool _busy = false;
 
   @override
   void dispose() {
     _amount.dispose();
+    _gas.dispose();
     super.dispose();
   }
 
@@ -52,6 +54,7 @@ class _StakeFormScreenState extends State<StakeFormScreen> {
         widget.kind,
         widget.account,
         _amount.text,
+        gasPriceText: _gas.text,
       );
       if (!mounted) return;
       setState(() => _busy = false);
@@ -118,6 +121,7 @@ class _StakeFormScreenState extends State<StakeFormScreen> {
               padding: const EdgeInsets.only(top: 8),
               child: Text(l.minStakeNote(qwd(l, min)), style: small),
             ),
+          GasPriceField(_gas, hint: '${s.net?.defaultGasPrice ?? ''}'),
           ErrorLine(_error),
           gap,
           FilledButton(

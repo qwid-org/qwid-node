@@ -67,6 +67,28 @@ void main() {
     await endApp(t);
   });
 
+  testWidgets('advanced: a higher gas price shows its fee before signing and is the price signed', (t) async {
+    final h = Harness();
+    await pumpApp(t, h);
+    await tapKey(t, 'unlock');
+    await tapKey(t, 'send');
+    await t.enterText(find.byKey(const Key('recipient')), to);
+    await t.enterText(find.byKey(const Key('amount')), '1');
+    expect(find.byKey(const Key('gas-price')), findsNothing, reason: 'hidden until asked for');
+    await tapKey(t, 'advanced');
+    await t.enterText(find.byKey(const Key('gas-price')), '0');
+    await tapKey(t, 'review');
+    expect(find.text('The network fee price is out of range.'), findsOneWidget);
+    expect(find.byKey(const Key('total-row')), findsNothing);
+    await t.enterText(find.byKey(const Key('gas-price')), '50');
+    await tapKey(t, 'review');
+    expect(find.descendant(of: find.byKey(const Key('fee-row')), matching: find.text('0.015 QWD')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const Key('total-row')), matching: find.text('1.015 QWD')), findsOneWidget);
+    await tapKey(t, 'confirm-send');
+    expect(h.core.gasPrices, [50]);
+    await endApp(t);
+  });
+
   testWidgets('a bad address or amount never reaches the review', (t) async {
     final h = Harness();
     await pumpApp(t, h);

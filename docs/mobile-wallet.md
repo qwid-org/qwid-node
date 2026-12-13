@@ -160,14 +160,18 @@ mobile/build/device-test.sh` runs it against an API on another local port.
   `MainActivity.kt`) is not written. Needs a Mac with Xcode.
 - **Real phones**: verified on an x86-64 Android emulator only; the arm64
   build of liboqs is built but was never run.
-- From the design, not built: an "advanced" gas price field (a send refused
-  as `pool_full` cannot be raised - it is sent again later), the check of the
-  phone's clock against the server's, and stopping the activation wait when
-  the app goes to the background.
-- The gas price is the server's `defaultGasPrice` (at most the network's
-  maximum): a hostile server can raise the fee, which the review screen shows
-  before anything is signed.
-- Restore has no word completion. No staking, DEX, tokens, escrow, multisig,
+- From the design, not built: the check of the phone's clock against the
+  server's, and stopping the activation wait when the app goes to the
+  background.
+- The gas price is the server's `defaultGasPrice` unless the user sets one
+  under "Advanced" on the send and staking forms (`Session.gasPriceFor`: a
+  whole number from 1 to the network's maximum; the account's activation, when
+  one is needed, is signed at the same price). The review screen shows the
+  fee before anything is signed; a hostile server can raise the default. The
+  price is chosen before sending only: the chain has no replacement by fee,
+  so a transaction already sent cannot be sped up - a second one would pay
+  twice - and a send refused as `pool_full` is sent again at a higher price.
+- Restore has no word completion. No DEX, tokens, escrow, multisig,
   key recovery (bind/reveal), spare-key registration after a pause, QR
   payment requests with amounts, notifications.
 - The release build is signed with the debug key; the application id

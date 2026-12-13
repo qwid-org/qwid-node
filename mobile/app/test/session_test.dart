@@ -130,6 +130,28 @@ void main() {
     );
   });
 
+  test('quote: a gas price the user sets is the price signed; empty is the default', () async {
+    final h = Harness();
+    final s = await h.ready();
+    expect((await s.quote(to, '1')).gasPrice, 10);
+    expect((await s.quote(to, '1', gasPriceText: ' ')).fee, 300000);
+    final q = await s.quote(to, '1', gasPriceText: '50');
+    expect(q.gasPrice, 50);
+    expect(q.fee, 1500000);
+    expect(q.total, 100000000 + 1500000);
+    await expectLater(
+      s.quoteStakeOp(StakeKind.stake, 1, '1', gasPriceText: '0'),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'gas_price_range')),
+    );
+    Future<void> bad(String text) => expectLater(
+      s.quote(to, '1', gasPriceText: text),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'gas_price_range')),
+    );
+    for (final t in ['0', '-5', '1.5', '1e3', 'abc', '100001', '0x10', '+5']) {
+      await bad(t);
+    }
+  });
+
   test('quote: bad input is refused with the core code', () async {
     final s = await Harness().ready();
     Future<void> bad(String to, String amount, String code) => expectLater(

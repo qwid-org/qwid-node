@@ -106,6 +106,13 @@ void main() {
     await t.pageBack();
     await t.pumpAndSettle();
     await t.enterText(find.byKey(const Key('stake-amount')), '1000');
+    await tapKey(t, 'advanced');
+    await t.enterText(find.byKey(const Key('gas-price')), '20');
+    await tapKey(t, 'stake-review');
+    expect(find.descendant(of: find.byKey(const Key('fee-row')), matching: find.text('0.006 QWD')), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const Key('gas-price')), '');
     await tapKey(t, 'stake-review');
     expect(find.text('Stake'), findsWidgets);
     expect(find.text('Account 1'), findsOneWidget);

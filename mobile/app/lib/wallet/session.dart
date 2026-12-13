@@ -417,11 +417,27 @@ class Session extends ChangeNotifier {
   /// What a stake into, an unstake from or a reward withdrawal from
   /// delegated account [stakeAccount] costs and whether it can be made.
   /// Signs nothing.
+  /// The gas price to sign at: the network's default for an empty text,
+  /// otherwise a whole number from 1 to the network's maximum.
+  static int gasPriceFor(NetworkInfo n, String text) {
+    text = text.trim();
+    if (text.isEmpty) return n.defaultGasPrice;
+    if (!RegExp(r'^[0-9]{1,9}$').hasMatch(text)) {
+      throw const AppError('gas_price_range');
+    }
+    final gp = int.parse(text);
+    if (gp < 1 || (n.maxGasPrice > 0 && gp > n.maxGasPrice)) {
+      throw const AppError('gas_price_range');
+    }
+    return gp;
+  }
+
   Future<Quote> quoteStakeOp(
     StakeKind kind,
     int stakeAccount,
-    String amountText,
-  ) async {
+    String amountText, {
+    String gasPriceText = '',
+  }) async {
     if (stakeAccount < 1 || stakeAccount > 255) {
       throw const AppError('stake_account_range');
     }
@@ -429,7 +445,7 @@ class Session extends ChangeNotifier {
       final amount = await s.core.parseAmount(amountText.trim());
       if (amount <= 0) throw const AppError('amount_range');
       final n = await _network();
-      final gp = n.defaultGasPrice;
+      final gp = gasPriceFor(n, gasPriceText);
       final fee = await s.core.transferFee(gp);
       final opening = openingFeeFor(n, gp);
       final to = delegatedAddress(
@@ -472,7 +488,11 @@ class Session extends ChangeNotifier {
   /// Checks the recipient and amount and says what the send costs.
   /// Throws [AppError] for input the core refuses or a server that cannot
   /// be read.
-  Future<Quote> quote(String to, String amountText) async {
+  Future<Quote> quote(
+    String to,
+    String amountText, {
+    String gasPriceText = '',
+  }) async {
     final w = wallet!;
     to = to.trim().toLowerCase();
     try {
@@ -481,7 +501,7 @@ class Session extends ChangeNotifier {
       final amount = await s.core.parseAmount(amountText.trim());
       if (amount <= 0) throw const AppError('amount_range');
       final n = await _network();
-      final gp = n.defaultGasPrice;
+      final gp = gasPriceFor(n, gasPriceText);
       final fee = await s.core.transferFee(gp);
       final opening = openingFeeFor(n, gp);
       final plan = await _plan(n, to, amount, fee, opening);

@@ -196,6 +196,7 @@ class FakeCore implements QwidCore {
   }) async {
     if (!open) throw const CoreError('wallet_closed');
     calls.add('transfer $to $amount @$height');
+    gasPrices.add(gasPrice);
     return SignedTx(
       bytes: Uint8List.fromList([2, amount % 256]),
       hash: 'tx1',
@@ -214,6 +215,7 @@ class FakeCore implements QwidCore {
   }) async {
     if (!open) throw const CoreError('wallet_closed');
     calls.add('opening @$height');
+    gasPrices.add(gasPrice);
     return SignedTx(
       bytes: Uint8List.fromList([1]),
       hash: 'open1',
@@ -235,6 +237,7 @@ class FakeCore implements QwidCore {
   }) async {
     if (!open) throw const CoreError('wallet_closed');
     calls.add('${kind.name} $account $amount @$height');
+    gasPrices.add(gasPrice);
     return SignedTx(
       bytes: Uint8List.fromList([3, kind.index, account]),
       hash: '${kind.name}$account',
@@ -243,6 +246,9 @@ class FakeCore implements QwidCore {
       height: height,
     );
   }
+
+  /// The gas price of every transaction built, in order.
+  final gasPrices = <int>[];
 
   @override
   Future<int> transferFee(int gasPrice) async => 30000 * gasPrice;

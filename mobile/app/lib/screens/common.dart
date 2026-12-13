@@ -42,6 +42,57 @@ class ErrorLine extends StatelessWidget {
         );
 }
 
+/// "Advanced": the gas price, hidden until asked for. Empty means the
+/// network's default; the fee it gives is shown on the review screen.
+class GasPriceField extends StatefulWidget {
+  const GasPriceField(this.controller, {super.key, required this.hint});
+  final TextEditingController controller;
+
+  /// The network's default price, shown while the field is empty.
+  final String hint;
+  @override
+  State<GasPriceField> createState() => _GasPriceFieldState();
+}
+
+class _GasPriceFieldState extends State<GasPriceField> {
+  bool _open = false;
+  @override
+  Widget build(BuildContext context) {
+    final l = tr(context);
+    if (!_open) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          key: const Key('advanced'),
+          onPressed: () => setState(() => _open = true),
+          child: Text(l.advanced),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextField(
+          key: const Key('gas-price'),
+          controller: widget.controller,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            labelText: l.gasPriceLabel,
+            hintText: widget.hint,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            l.gasPriceNote,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class LabeledRow extends StatelessWidget {
   const LabeledRow(
     this.label,
