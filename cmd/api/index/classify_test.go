@@ -43,8 +43,12 @@ func TestClassify(t *testing.T) {
 		want Kind
 	}{
 		{"plain transfer", transfer(1, 2, 5), KindTransfer},
-		{"stake", with(func(tx *transactionsDefinition.Transaction) { tx.TxData.Recipient = common.GetDelegatedAccountAddress(3) }), KindStaking},
-		{"reward withdrawal", with(func(tx *transactionsDefinition.Transaction) { tx.TxData.Recipient = common.GetDelegatedAccountAddress(300) }), KindStaking},
+		{"stake", with(func(tx *transactionsDefinition.Transaction) {
+			tx.TxData.Recipient = common.GetDelegatedAccountAddress(3)
+		}), KindStaking},
+		{"reward withdrawal", with(func(tx *transactionsDefinition.Transaction) {
+			tx.TxData.Recipient = common.GetDelegatedAccountAddress(300)
+		}), KindStaking},
 		{"lock to an ordinary address", with(func(tx *transactionsDefinition.Transaction) {
 			tx.TxData.LockedAmount, tx.TxData.ReleasePerBlock = 5, 1
 			tx.TxData.DelegatedAccountForLocking = common.GetDelegatedAccountAddress(3)
@@ -53,7 +57,10 @@ func TestClassify(t *testing.T) {
 		{"commitment registration", with(func(tx *transactionsDefinition.Transaction) { tx.TxData.Recipient = common.RecoveryCommitAddress }), KindRegistration},
 		{"recovery bind", with(func(tx *transactionsDefinition.Transaction) { tx.TxData.Recipient = common.RecoveryBindAddress }), KindRecovery},
 		{"recovery reveal", with(func(tx *transactionsDefinition.Transaction) { tx.TxData.Recipient = common.RecoveryRevealAddress }), KindRecovery},
-		{"approval", with(func(tx *transactionsDefinition.Transaction) { tx.TxParam.MultiSignTx = common.Hash{9}; tx.TxData.Amount = 0 }), KindApproval},
+		{"approval", with(func(tx *transactionsDefinition.Transaction) {
+			tx.TxParam.MultiSignTx = common.Hash{9}
+			tx.TxData.Amount = 0
+		}), KindApproval},
 		{"escrow cancellation", with(func(tx *transactionsDefinition.Transaction) {
 			tx.TxData.Recipient, tx.TxData.Amount = tx.TxParam.Sender, 0
 			tx.TxData.OptData = transactionsDefinition.CancellationOptData(common.Hash{7})
