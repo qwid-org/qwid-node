@@ -166,5 +166,108 @@
   "errWithdrawTooMuch": "That is more than the rewards available.",
   "errNoPosition": "You have no stake in this account.",
   "errStakePending": "An earlier operation on this stake is not settled yet. Wait for it before sending another.",
-  "refStakeRule": "The network did not accept this staking operation now. A stake can change once per 36 blocks, a stake is at least the minimum and an unstake leaves nothing or at least the minimum, and an earlier operation on this stake may still be pending. Check your stake and try again later."
+  "refStakeRule": "The network did not accept this staking operation now. A stake can change once per 36 blocks, a stake is at least the minimum and an unstake leaves nothing or at least the minimum, and an earlier operation on this stake may still be pending. Check your stake and try again later.",
+  "stakingTitle": "Staking",
+  "yourStakes": "Your stakes",
+  "noStakes": "You have no stake yet.",
+  "chooseAccount": "Choose an account to stake in",
+  "validatorsTitle": "Delegated accounts",
+  "validatorSearch": "Account number",
+  "accountN": "Account {n}",
+  "@accountN": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "stakedLabel": "Staked",
+  "rewardsLabel": "Rewards",
+  "lockedLabel": "Locked",
+  "totalStakedLabel": "Total staked",
+  "stakersLabel": "Stakers",
+  "operatorLabel": "Operator",
+  "noOperator": "No operator",
+  "approxAmount": "about {amount}",
+  "@approxAmount": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "statsWindow": "In the last {n} blocks",
+  "@statsWindow": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "statsBlocks": "Blocks produced",
+  "statsAttestations": "Attestations included",
+  "statsShare": "Operator share in its recent blocks",
+  "shareValue": "{p}%",
+  "@shareValue": {
+    "placeholders": {
+      "p": {
+        "type": "String"
+      }
+    }
+  },
+  "shareRange": "{a}% to {b}%",
+  "@shareRange": {
+    "placeholders": {
+      "a": {
+        "type": "String"
+      },
+      "b": {
+        "type": "String"
+      }
+    }
+  },
+  "statsNoBlocks": "No blocks produced in the last {n} blocks",
+  "@statsNoBlocks": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "noteShare": "The operator's share is what the account's recent blocks declared. It can change with any block. It applies to block rewards, not to attestations.",
+  "noteEarnings": "What an account earns depends on the blocks it produces and the attestations it gets included. Past activity is no promise.",
+  "noteRewardsFromBlock": "Rewards are shared from the block your stake lands in.",
+  "notePacing": "A stake can be changed again 36 blocks (about 6 minutes) after its last change. Rewards can be withdrawn at any time.",
+  "pacedUntil": "Can be changed from block {n} (in about {m} min)",
+  "@pacedUntil": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      },
+      "m": {
+        "type": "int"
+      }
+    }
+  },
+  "stakeAction": "Stake",
+  "unstakeAction": "Unstake",
+  "withdrawAction": "Withdraw rewards",
+  "maxLabel": "Max",
+  "minStakeNote": "Minimum stake: {amount}",
+  "@minStakeNote": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "accountRow": "Account",
+  "operationRow": "Operation",
+  "opStake": "Stake",
+  "opUnstake": "Unstake",
+  "opWithdraw": "Reward withdrawal",
+  "histStaked": "Staked",
+  "histUnstaked": "Unstaked",
+  "histRewards": "Rewards withdrawn",
+  "yourStake": "Your stake"
 }

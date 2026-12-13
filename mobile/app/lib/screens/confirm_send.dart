@@ -5,6 +5,7 @@ import '../theme.dart';
 import '../wallet/send_planner.dart';
 import '../wallet/session.dart';
 import 'common.dart';
+import 'staking.dart';
 
 /// Everything the send costs, before the phone's lock check signs it.
 class ConfirmSendScreen extends StatefulWidget {
@@ -47,6 +48,7 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
         });
       }
       widget.session.refresh();
+      if (widget.quote.kind != null) widget.session.refreshStaking();
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -78,7 +80,12 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
             Panel(
               child: Column(
                 children: [
-                  LabeledRow(l.toLabel, q.to),
+                  if (q.kind == null)
+                    LabeledRow(l.toLabel, q.to)
+                  else ...[
+                    LabeledRow(l.operationRow, stakeKindText(l, q.kind!)),
+                    LabeledRow(l.accountRow, l.accountN(q.account!)),
+                  ],
                   LabeledRow(l.amountRow, qwd(l, q.amount)),
                   LabeledRow(
                     l.feeRow,

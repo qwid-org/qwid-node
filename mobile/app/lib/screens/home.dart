@@ -9,6 +9,7 @@ import 'history.dart';
 import 'receive.dart';
 import 'send.dart';
 import 'settings.dart';
+import 'staking.dart';
 import 'tx_detail.dart';
 
 class HomeScreen extends StatelessWidget {
@@ -128,6 +129,13 @@ class HomeScreen extends StatelessWidget {
                 ),
               ],
             ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              key: const Key('staking'),
+              onPressed: () => _go(context, StakingScreen(s)),
+              icon: const Icon(Icons.savings_outlined, size: 18),
+              label: Text(l.stakingTitle),
+            ),
             const SizedBox(height: 24),
             Eyebrow(l.recentActivity),
             const SizedBox(height: 8),
@@ -163,14 +171,15 @@ class TxTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = tr(context);
-    final sent = t.direction == 'sent';
+    // A staking release (negative amount) comes back to the balance.
+    final sent = t.kind == 'staking' ? t.amount > 0 : t.direction == 'sent';
     return _ActivityRow(
       key: Key('tx-${t.hash}'),
       onTap: onTap,
       icon: sent ? Icons.north_east : Icons.south_west,
       title: directionText(l, t),
       subtitle: stateText(l, t.state, t.isFinal),
-      amount: '${sent ? '−' : '+'}${qwd(l, t.amount)}',
+      amount: '${sent ? '−' : '+'}${qwd(l, t.amount.abs())}',
       positive: !sent,
     );
   }
@@ -187,9 +196,13 @@ class PendingTile extends StatelessWidget {
       key: Key('pending-${p.hash}'),
       onTap: onTap,
       icon: Icons.schedule,
-      title: p.isOpening ? l.kindOpening : l.directionSent,
+      title: p.kind != null
+          ? stakingText(l, p.amount, p.to)
+          : p.isOpening
+          ? l.kindOpening
+          : l.directionSent,
       subtitle: sendStateText(l, p.state),
-      amount: '−${qwd(l, p.amount + p.fee)}',
+      amount: '−${qwd(l, p.spend)}',
       positive: false,
     );
   }

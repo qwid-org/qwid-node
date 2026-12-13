@@ -272,6 +272,59 @@ api 1 POST /v1/transactions "{\"raw\":\"$RAWT\"}"
 [ "$CODE" = 202 ] && pass "the same bytes again: 202" || fail "HTTP $CODE $BODY"
 sleep 8; feed 1 $R3 ""
 check "still one credit" '.events | length == 1' "$BODY"
+
+say "g. staking from the phone wallet: stake, pacing, reward withdrawal, unstake"
+# stakeop <stake|unstake|withdraw> <account> <amount text>: sets HS, FS, CODE, BODY
+stakeop() {
+  api 1 GET /v1/network
+  local out; out=$(core "$1" -account "$2" -amount "$3" -height "$(field .nodeHeight)")
+  HS=$(printf '%s\n' "$out" | awk '/^HASH/{print $2}'); FS=$(printf '%s\n' "$out" | awk '/^FEE/{print $2}')
+  api 1 POST /v1/transactions "{\"raw\":\"$(printf '%s\n' "$out" | awk '/^BYTES/{print $2}')\"}"
+}
+height_at_least() { api 1 GET /v1/network; [ "$(field .nodeHeight)" -ge "$1" ]; }
+position() { api 1 GET "/v1/accounts/$MW/staking"; }
+send 1 3 $MW 220000000000; HF2=$HASH
+until_true 90 state_is 1 $HF2 confirmed && pass "funded with 2,200 QWD more" || fail "funding not confirmed: $BODY"
+api 1 GET /v1/accounts/$MW; B0=$(field .balance)
+position
+check "no position yet; pacing 36 blocks, minimum stake from genesis" '(.positions | length == 0) and .pacingBlocks == 36 and .minStake == "100000000000"' "$BODY"
+until_true 150 height_at_least 37 || fail "the chain did not reach height 37"
+stakeop stake 1 1000; H1S=$HS; F1S=$FS
+[ "$CODE" = 202 ] && pass "a stake of 1,000 QWD into delegated account 1 is accepted (202)" || fail "stake: HTTP $CODE $BODY $(cat "$D/qwidcore.err")"
+until_true 90 state_is 1 $H1S confirmed && pass "the stake is confirmed" || fail "stake not confirmed: $BODY"
+check "its kind is staking, amount 1,000 QWD" '.kind == "staking" and .amount == "100000000000"' "$BODY"
+position
+check "the position: 1,000 QWD staked in account 1, paced until lastStakeHeight + 36" '(.positions | length == 1) and .positions[0].id == 1 and .positions[0].staked == "100000000000" and .positions[0].locked == "0" and .positions[0].nextChangeAt == .positions[0].lastStakeHeight + 36 and .positions[0].operational == false' "$BODY"
+NEXT=$(field '.positions[0].nextChangeAt')
+api 1 GET /v1/accounts/$MW
+check "the balance fell by the stake and its fee" ".balance == \"$((B0 - 100000000000 - F1S))\"" "$BODY"
+stakeop stake 1 1000
+check "a second stake inside the pacing period is refused: 422 stake_rule" '.error.code == "tx_rejected" and .error.reason == "stake_rule" and .error.resend == true' "$BODY"
+[ "$CODE" = 422 ] || fail "second stake: HTTP $CODE"
+sleep 4; api 1 GET /v1/validators
+check "validators: account 1 with its exact total (2,001,000 QWD) and 2 stakers" '[.validators[] | select(.id == 1)][0] | .totalStaked == "200100000000000" and .totalStakedApproximate == false and .stakerCount == 2 and .hasOperator' "$BODY"
+check "its statistics: blocks produced, the operator share its node declares (100 per mille)" '[.validators[] | select(.id == 1)][0].stats | .blocksProduced > 0 and .lastBlockHeight > 0 and .rewardShare.last == 100 and .rewardShare.min == 100' "$BODY"
+check "three validators listed, ascending" '[.validators[].id] == [1,2,3] and .window == 1000' "$BODY"
+has_rewards() { position; [ "$(field '.positions[0].withdrawable | tonumber > 0')" = true ]; }
+until_true 120 has_rewards && pass "rewards accrue to the position ($(field '.positions[0].withdrawable') base units)" || fail "no rewards: $BODY"
+W=$(field '.positions[0].withdrawable')
+api 1 GET /v1/accounts/$MW; B1=$(field .balance)
+stakeop withdraw 1 "$(awk -v w="$W" 'BEGIN{printf "%.8f", w/100000000}')"; HW=$HS; FW=$FS
+[ "$CODE" = 202 ] && pass "a withdrawal of the rewards is accepted inside the pacing period (not paced)" || fail "withdraw: HTTP $CODE $BODY $(cat "$D/qwidcore.err")"
+until_true 90 state_is 1 $HW confirmed && pass "the withdrawal is confirmed" || fail "withdrawal not confirmed: $BODY"
+check "its amount is negative: -$W" ".kind == \"staking\" and .amount == \"-$W\"" "$BODY"
+api 1 GET /v1/accounts/$MW
+check "the balance rose by the rewards less the fee" ".balance == \"$((B1 + W - FW))\"" "$BODY"; B2=$(field .balance)
+until_true 200 height_at_least "$NEXT" && pass "the pacing period is over (height $NEXT)" || fail "height $NEXT not reached"
+stakeop unstake 1 1000; HU=$HS; FU=$FS
+[ "$CODE" = 202 ] && pass "the unstake of everything is accepted" || fail "unstake: HTTP $CODE $BODY $(cat "$D/qwidcore.err")"
+until_true 90 state_is 1 $HU confirmed && pass "the unstake is confirmed" || fail "unstake not confirmed: $BODY"
+position
+check "nothing staked any more" '[.positions[] | select(.id == 1 and .staked != "0")] | length == 0' "$BODY"
+api 1 GET /v1/accounts/$MW
+check "the stake is back in the balance, less the fee" ".balance == \"$((B2 + 100000000000 - FU))\"" "$BODY"
+api 1 GET "/v1/accounts/$MW/transactions"
+check "history, newest first: unstake, withdrawal, stake" "[.transactions[0:3][].hash] == [\"$HU\",\"$HW\",\"$H1S\"] and ([.transactions[0:3][].kind] | unique) == [\"staking\"]" "$BODY"
 rm -f "$D/phrase"
 
 say "result: $PASSED passed, $FAILED failed (state in $D)"

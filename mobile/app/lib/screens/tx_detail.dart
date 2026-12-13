@@ -27,7 +27,25 @@ String sendStateText(AppLocalizations l, SendState s) => switch (s) {
   SendState.expired => l.stateExpired,
 };
 
-String directionText(AppLocalizations l, TxInfo t) => switch (t.direction) {
+/// The delegated account id an address names, or -1.
+int delegatedId(String address) =>
+    address.length == 40 && address.substring(4) == '0' * 36
+    ? int.parse(address.substring(0, 4), radix: 16)
+    : -1;
+
+/// What a staking transaction did, from its sign and recipient.
+String stakingText(AppLocalizations l, int amount, String recipient) =>
+    amount > 0
+    ? l.histStaked
+    : delegatedId(recipient) >= 256
+    ? l.histRewards
+    : l.histUnstaked;
+
+String directionText(AppLocalizations l, TxInfo t) => t.kind == 'staking'
+    ? stakingText(l, t.amount, t.recipient)
+    : _directionText(l, t);
+
+String _directionText(AppLocalizations l, TxInfo t) => switch (t.direction) {
   'sent' =>
     t.kind == 'transfer' || t.kind.isEmpty ? l.directionSent : l.kindOpening,
   'received' => l.directionReceived,

@@ -50,7 +50,7 @@ void main() {
 
   test('everyRefusalReasonHasText', () {
     // docs/api-v1.md, POST /v1/transactions.
-    const reasons = ['pool_full', 'insufficient_funds', 'height_window', 'not_verified', 'banned', 'hold_fee', 'busy', 'refused'];
+    const reasons = ['pool_full', 'insufficient_funds', 'height_window', 'not_verified', 'banned', 'hold_fee', 'stake_rule', 'busy', 'refused'];
     for (final r in reasons) {
       expect(knownRefusalReasons, contains(r));
       if (r != 'refused') expect(refusalText(l, r), isNot(l.refRefused), reason: r);
