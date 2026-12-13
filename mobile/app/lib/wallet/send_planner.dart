@@ -2,7 +2,11 @@ import '../api/models.dart';
 
 /// The wallet as the core gives it.
 class WalletInfo {
-  const WalletInfo({required this.address, required this.primaryKeyId, required this.secondaryKeyId});
+  const WalletInfo({
+    required this.address,
+    required this.primaryKeyId,
+    required this.secondaryKeyId,
+  });
   final String address;
   final String primaryKeyId;
   final String secondaryKeyId;
@@ -41,7 +45,9 @@ class TryAgain extends SendPlan {
 
 /// Whether [balance] pays [parts]; summed without wrapping at 2^63.
 bool _covers(int balance, List<int> parts) =>
-    parts.every((p) => p >= 0) && parts.fold(BigInt.zero, (BigInt a, int p) => a + BigInt.from(p)) <= BigInt.from(balance);
+    parts.every((p) => p >= 0) &&
+    parts.fold(BigInt.zero, (BigInt a, int p) => a + BigInt.from(p)) <=
+        BigInt.from(balance);
 
 /// Decides from what the API answered. Signs nothing.
 SendPlan planSend({
@@ -55,11 +61,15 @@ SendPlan planSend({
   required bool openingPending,
 }) {
   if (keys == null) return const TryAgain('keys_unavailable');
-  if (keys.boundElsewhere.any(wallet.keyIds.contains)) return const CannotSend('bound_elsewhere');
+  if (keys.boundElsewhere.any(wallet.keyIds.contains)) {
+    return const CannotSend('bound_elsewhere');
+  }
   if (acct.hasPolicy) return const CannotSend('policy_account');
   if (keys.unopened) {
     if (openingPending) return const TryAgain('opening_pending');
-    if (!_covers(acct.balance, [amount, fee, openingFee])) return const CannotSend('insufficient');
+    if (!_covers(acct.balance, [amount, fee, openingFee])) {
+      return const CannotSend('insufficient');
+    }
     return OpenThenSend(openingFee);
   }
   // Exactly one slot is live: the secondary while the primary is paused.
@@ -73,6 +83,8 @@ SendPlan planSend({
         : keys.primaryKeys.contains(wallet.primaryKeyId);
     return CannotSend(otherOurs ? 'scheme_paused' : 'other_keys');
   }
-  if (!_covers(acct.balance, [amount, fee])) return const CannotSend('insufficient');
+  if (!_covers(acct.balance, [amount, fee])) {
+    return const CannotSend('insufficient');
+  }
   return const Send();
 }

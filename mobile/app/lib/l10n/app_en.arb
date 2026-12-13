@@ -145,5 +145,17 @@
   "errStoreUnreadable": "The app's settings file on this phone is damaged. Reinstall the app and restore your wallet from its recovery phrase.",
   "changeServer": "Change server",
   "switchNetwork": "Use the new network",
-  "switchNetworkNote": "If the network was started anew, your recovery phrase and address stay the same, but balances and history start again. Continue only if you expect this."
+  "switchNetworkNote": "If the network was started anew, your recovery phrase and address stay the same, but balances and history start again. Continue only if you expect this.",
+  "welcomeEyebrow": "Keys stay on this phone",
+  "welcomeAccent": "quantum-safe.",
+  "blockHeight": "Block {n}",
+  "@blockHeight": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "availableLabel": "Available",
+  "noValue": "—"
 }

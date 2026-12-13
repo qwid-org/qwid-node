@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'l10n/app_localizations.dart';
@@ -18,7 +19,13 @@ const backgroundLock = Duration(minutes: 2);
 const refreshEvery = Duration(seconds: 10);
 
 class QwidChainApp extends StatefulWidget {
-  const QwidChainApp(this.session, {super.key, this.locale, this.delegates, this.locales});
+  const QwidChainApp(
+    this.session, {
+    super.key,
+    this.locale,
+    this.delegates,
+    this.locales,
+  });
   final Session session;
 
   /// For tests: another locale and the delegate that serves it.
@@ -30,7 +37,8 @@ class QwidChainApp extends StatefulWidget {
   State<QwidChainApp> createState() => _QwidChainAppState();
 }
 
-class _QwidChainAppState extends State<QwidChainApp> with WidgetsBindingObserver {
+class _QwidChainAppState extends State<QwidChainApp>
+    with WidgetsBindingObserver {
   DateTime? _leftAt;
   Timer? _timer;
   final _nav = GlobalKey<NavigatorState>();
@@ -76,29 +84,44 @@ class _QwidChainAppState extends State<QwidChainApp> with WidgetsBindingObserver
       } else if (s.stage == Stage.ready) {
         s.refresh();
       }
-    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
       _leftAt ??= s.s.now();
     }
   }
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        navigatorKey: _nav,
-        onGenerateTitle: (c) => AppLocalizations.of(c)!.appTitle,
-        theme: qwidTheme(),
-        locale: widget.locale,
-        localizationsDelegates: widget.delegates ?? AppLocalizations.localizationsDelegates,
-        supportedLocales: widget.locales ?? AppLocalizations.supportedLocales,
-        home: ListenableBuilder(
-          listenable: s,
-          builder: (context, _) => switch (s.stage) {
-            Stage.starting => const Scaffold(body: Center(child: CircularProgressIndicator())),
-            Stage.needsApi => ApiAddressScreen(s),
-            Stage.blocked => BlockedScreen(s),
-            Stage.noWallet => WelcomeScreen(s),
-            Stage.locked => UnlockScreen(s),
-            Stage.ready => HomeScreen(s),
-          },
+    navigatorKey: _nav,
+    onGenerateTitle: (c) => AppLocalizations.of(c)!.appTitle,
+    theme: qwidTheme(),
+    locale: widget.locale,
+    localizationsDelegates:
+        widget.delegates ?? AppLocalizations.localizationsDelegates,
+    supportedLocales: widget.locales ?? AppLocalizations.supportedLocales,
+    // Dark status and navigation icons on the paper ground, on every screen.
+    builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Color(0x00000000),
+        statusBarIconBrightness: Brightness.dark,
+        statusBarBrightness: Brightness.light,
+        systemNavigationBarColor: paper,
+        systemNavigationBarIconBrightness: Brightness.dark,
+      ),
+      child: child!,
+    ),
+    home: ListenableBuilder(
+      listenable: s,
+      builder: (context, _) => switch (s.stage) {
+        Stage.starting => const Scaffold(
+          body: Center(child: CircularProgressIndicator()),
         ),
-      );
+        Stage.needsApi => ApiAddressScreen(s),
+        Stage.blocked => BlockedScreen(s),
+        Stage.noWallet => WelcomeScreen(s),
+        Stage.locked => UnlockScreen(s),
+        Stage.ready => HomeScreen(s),
+      },
+    ),
+  );
 }

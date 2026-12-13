@@ -14,6 +14,17 @@ import 'pending_store.dart';
 import 'send_planner.dart';
 import 'send_tracker.dart';
 
+/// Overwrites secret bytes where it can. Bytes that came over the platform
+/// channel are a read-only view and cannot be overwritten from Dart.
+void wipe(Uint8List? b) {
+  if (b == null) return;
+  try {
+    b.fillRange(0, b.length, 0);
+  } on UnsupportedError {
+    // read-only view
+  }
+}
+
 /// What the app is built from; tests pass fakes.
 class Services {
   Services({
@@ -26,8 +37,8 @@ class Services {
     Random? random,
     this.pollInterval = const Duration(seconds: 5),
     this.openingWait = const Duration(minutes: 3),
-  })  : now = now ?? DateTime.now,
-        random = random ?? Random.secure();
+  }) : now = now ?? DateTime.now,
+       random = random ?? Random.secure();
 
   final QwidCore core;
   final SecretStore secrets;
@@ -113,14 +124,14 @@ class Session extends ChangeNotifier {
   }
 
   String _code(Object e) => switch (e) {
-        AppError(:final code) => code,
-        CoreError(:final code) => code,
-        ApiException(:final code) => code,
-        OtherNetwork() => 'other_network',
-        NotAuthenticated() => 'not_authenticated',
-        NoDeviceLock() => 'no_device_lock',
-        _ => 'internal',
-      };
+    AppError(:final code) => code,
+    CoreError(:final code) => code,
+    ApiException(:final code) => code,
+    OtherNetwork() => 'other_network',
+    NotAuthenticated() => 'not_authenticated',
+    NoDeviceLock() => 'no_device_lock',
+    _ => 'internal',
+  };
 
   /// Self-test, server, network check - in that order, before anything can
   /// be signed. Any failure blocks the app with its reason.
@@ -130,7 +141,10 @@ class Session extends ChangeNotifier {
       await s.core.selfTest();
     } catch (e) {
       final c = _code(e);
-      return _set(Stage.blocked, c.startsWith('selftest_') ? c : 'selftest_vectors');
+      return _set(
+        Stage.blocked,
+        c.startsWith('selftest_') ? c : 'selftest_vectors',
+      );
     }
     try {
       apiAddress = (await s.store.get(keyApiBase)) ?? s.defaultApi;
@@ -152,7 +166,9 @@ class Session extends ChangeNotifier {
 
   Future<void> _bindTracker() async {
     final w = wallet;
-    tracker = w == null ? null : SendTracker(api!, StoredPendingStore(s.store, w.address), now: s.now);
+    tracker = w == null
+        ? null
+        : SendTracker(api!, StoredPendingStore(s.store, w.address), now: s.now);
     await tracker?.load();
   }
 
@@ -165,7 +181,9 @@ class Session extends ChangeNotifier {
     try {
       final n = await s.apiFor(u).network();
       final bound = await s.store.get(keyChainTag);
-      if (bound != null && bound != n.chainTag) throw const AppError('other_network');
+      if (bound != null && bound != n.chainTag) {
+        throw const AppError('other_network');
+      }
     } on AppError {
       rethrow;
     } catch (e) {
@@ -193,16 +211,20 @@ class Session extends ChangeNotifier {
   Future<String> newPhrase() async {
     final b = await s.core.newPhrase();
     final words = utf8.decode(b);
-    b.fillRange(0, b.length, 0);
+    wipe(b);
     return words;
   }
 
   /// Makes [words] this phone's wallet: checked, keys derived once for the
   /// address, the phrase stored in the device's secure store.
   Future<void> adoptPhrase(String words) async {
-    final phrase = Uint8List.fromList(utf8.encode(words.trim().toLowerCase().split(RegExp(r'\s+')).join(' ')));
+    final phrase = Uint8List.fromList(
+      utf8.encode(words.trim().toLowerCase().split(RegExp(r'\s+')).join(' ')),
+    );
     try {
-      if (!await s.secrets.deviceLockSet()) throw const AppError('no_device_lock');
+      if (!await s.secrets.deviceLockSet()) {
+        throw const AppError('no_device_lock');
+      }
       await s.core.checkPhrase(Uint8List.fromList(phrase));
       final w = await s.core.openWallet(Uint8List.fromList(phrase));
       await s.core.closeWallet();
@@ -213,7 +235,7 @@ class Session extends ChangeNotifier {
     } on CoreError catch (e) {
       throw AppError(e.code);
     } finally {
-      phrase.fillRange(0, phrase.length, 0);
+      wipe(phrase);
     }
     _set(Stage.ready);
     await refresh();
@@ -288,19 +310,35 @@ class Session extends ChangeNotifier {
   /// computes it: 30,000 gas and 100 per byte of the key and its 40 bytes of
   /// data). [send] refuses to post an opening whose real fee differs.
   static int openingFeeFor(NetworkInfo n, int gasPrice) {
-    final key = n.primary.paused ? n.secondary.publicKeyBytes : n.primary.publicKeyBytes;
+    final key = n.primary.paused
+        ? n.secondary.publicKeyBytes
+        : n.primary.publicKeyBytes;
     return (30000 + 100 * (key + 40)) * gasPrice;
   }
 
-  Future<SendPlan> _plan(NetworkInfo n, String to, int amount, int fee, int openingFee, {bool ignoreOpening = false}) async {
+  Future<SendPlan> _plan(
+    NetworkInfo n,
+    String to,
+    int amount,
+    int fee,
+    int openingFee, {
+    bool ignoreOpening = false,
+  }) async {
     final w = wallet!;
-    if (tracker!.blocksNewSendTo(to, amount)) return const CannotSend('unresolved_same');
+    if (tracker!.blocksNewSendTo(to, amount)) {
+      return const CannotSend('unresolved_same');
+    }
     final acct = await api!.account(w.address);
     account = acct;
     final keys = await api!.keys(w.address, w.keyIds);
     return planSend(
       net: n,
-      acct: AccountInfo(address: acct.address, balance: available, height: acct.height, hasPolicy: acct.hasPolicy),
+      acct: AccountInfo(
+        address: acct.address,
+        balance: available,
+        height: acct.height,
+        hasPolicy: acct.hasPolicy,
+      ),
       keys: keys,
       wallet: w,
       amount: amount,
@@ -326,7 +364,14 @@ class Session extends ChangeNotifier {
       final fee = await s.core.transferFee(gp);
       final opening = openingFeeFor(n, gp);
       final plan = await _plan(n, to, amount, fee, opening);
-      return Quote(to: to, amount: amount, gasPrice: gp, fee: fee, openingFee: plan is OpenThenSend ? opening : 0, plan: plan);
+      return Quote(
+        to: to,
+        amount: amount,
+        gasPrice: gp,
+        fee: fee,
+        openingFee: plan is OpenThenSend ? opening : 0,
+        plan: plan,
+      );
     } on AppError {
       rethrow;
     } catch (e) {
@@ -340,7 +385,11 @@ class Session extends ChangeNotifier {
   /// Signs and sends what [q] quoted, after the device's lock check. For an
   /// unopened account: the activation first, then - once the chain shows
   /// the key in force - the transfer. Returns the transfer's record.
-  Future<PendingSend> send(Quote q, String reason, {void Function(SendStep)? onStep}) async {
+  Future<PendingSend> send(
+    Quote q,
+    String reason, {
+    void Function(SendStep)? onStep,
+  }) async {
     if (!q.canSend) throw AppError((q.plan as dynamic).reason as String);
     // One send at a time: a second one, started while the first waits for an
     // activation or for the lock check, could sign the same payment again.
@@ -358,16 +407,28 @@ class Session extends ChangeNotifier {
   /// A send is being signed or waits for its account's activation.
   bool get sending => _sending;
 
-  Future<PendingSend> _send(Quote q, String reason, void Function(SendStep)? onStep) async {
+  Future<PendingSend> _send(
+    Quote q,
+    String reason,
+    void Function(SendStep)? onStep,
+  ) async {
     final w = wallet!;
     Uint8List? phrase;
     try {
       // Decide again on fresh state before the keys are touched.
       var n = await _network();
-      var plan = await _plan(n, q.to, q.amount, q.fee, openingFeeFor(n, q.gasPrice));
+      var plan = await _plan(
+        n,
+        q.to,
+        q.amount,
+        q.fee,
+        openingFeeFor(n, q.gasPrice),
+      );
       if (plan is CannotSend) throw AppError(plan.reason);
       if (plan is TryAgain) throw AppError(plan.reason);
-      if (plan is OpenThenSend && q.openingFee == 0) throw const AppError('fee_changed');
+      if (plan is OpenThenSend && q.openingFee == 0) {
+        throw const AppError('fee_changed');
+      }
 
       phrase = await s.secrets.readPhrase(reason);
       await s.core.setNetwork(n);
@@ -376,36 +437,67 @@ class Session extends ChangeNotifier {
 
       if (plan is OpenThenSend) {
         onStep?.call(SendStep.activating);
-        final o = await s.core.buildOpening(gasPrice: q.gasPrice, height: n.nodeHeight, sendingTime: _unix(), nonce: _nonce());
+        final o = await s.core.buildOpening(
+          gasPrice: q.gasPrice,
+          height: n.nodeHeight,
+          sendingTime: _unix(),
+          nonce: _nonce(),
+        );
         if (o.fee != q.openingFee) throw const AppError('fee_changed');
         final rec = await tracker!.start(
-            bytes: o.bytes, hash: o.hash, height: o.height, amount: 0, fee: o.fee, to: w.address, isOpening: true);
+          bytes: o.bytes,
+          hash: o.hash,
+          height: o.height,
+          amount: 0,
+          fee: o.fee,
+          to: w.address,
+          isOpening: true,
+        );
         notifyListeners();
-        if (rec.state == SendState.refused) throw AppError(rec.reason ?? 'refused', refusal: true);
+        if (rec.state == SendState.refused) {
+          throw AppError(rec.reason ?? 'refused', refusal: true);
+        }
         onStep?.call(SendStep.waitingActivation);
         final until = s.now().add(s.openingWait);
         while (true) {
           await Future<void>.delayed(s.pollInterval);
           n = await _network();
           await tracker!.tick(n.nodeHeight);
-          if (rec.state == SendState.refused || rec.state == SendState.expired) {
+          if (rec.state == SendState.refused ||
+              rec.state == SendState.expired) {
             throw AppError(rec.reason ?? 'refused', refusal: true);
           }
           plan = await _plan(n, q.to, q.amount, q.fee, 0, ignoreOpening: true);
           if (plan is Send) break;
-          if (plan is CannotSend && plan.reason != 'insufficient') throw AppError(plan.reason);
+          if (plan is CannotSend && plan.reason != 'insufficient') {
+            throw AppError(plan.reason);
+          }
           if (!s.now().isBefore(until)) throw const AppError('opening_pending');
         }
       }
 
       onStep?.call(SendStep.sending);
       final t = await s.core.buildTransfer(
-          to: q.to, amount: q.amount, gasPrice: q.gasPrice, height: n.nodeHeight, sendingTime: _unix(), nonce: _nonce());
+        to: q.to,
+        amount: q.amount,
+        gasPrice: q.gasPrice,
+        height: n.nodeHeight,
+        sendingTime: _unix(),
+        nonce: _nonce(),
+      );
       if (t.fee != q.fee) throw const AppError('fee_changed');
-      final rec = await tracker!
-          .start(bytes: t.bytes, hash: t.hash, height: t.height, amount: q.amount, fee: t.fee, to: q.to);
+      final rec = await tracker!.start(
+        bytes: t.bytes,
+        hash: t.hash,
+        height: t.height,
+        amount: q.amount,
+        fee: t.fee,
+        to: q.to,
+      );
       notifyListeners();
-      if (rec.state == SendState.refused) throw AppError(rec.reason ?? 'refused', refusal: true);
+      if (rec.state == SendState.refused) {
+        throw AppError(rec.reason ?? 'refused', refusal: true);
+      }
       return rec;
     } on AppError {
       rethrow;
@@ -417,7 +509,7 @@ class Session extends ChangeNotifier {
     } catch (e) {
       throw AppError(_code(e));
     } finally {
-      phrase?.fillRange(0, phrase.length, 0);
+      wipe(phrase);
       await s.core.closeWallet().catchError((_) {});
     }
   }
@@ -427,7 +519,7 @@ class Session extends ChangeNotifier {
     try {
       final b = await s.secrets.readPhrase(reason);
       final words = utf8.decode(b);
-      b.fillRange(0, b.length, 0);
+      wipe(b);
       return words;
     } catch (e) {
       throw AppError(_code(e));

@@ -37,7 +37,11 @@ class _SendScreenState extends State<SendScreen> {
       final q = await widget.session.quote(_to.text, _amount.text);
       if (!mounted) return;
       setState(() => _busy = false);
-      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ConfirmSendScreen(widget.session, q)));
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ConfirmSendScreen(widget.session, q),
+        ),
+      );
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -49,7 +53,8 @@ class _SendScreenState extends State<SendScreen> {
   }
 
   Future<void> _scan() async {
-    final v = await Navigator.of(context).push(MaterialPageRoute<String>(builder: (_) => const ScanScreen()));
+    final v = await Navigator.of(context)
+        .push(MaterialPageRoute<String>(builder: (_) => const ScanScreen()));
     if (v != null) _to.text = v.trim().toLowerCase();
   }
 
@@ -58,31 +63,43 @@ class _SendScreenState extends State<SendScreen> {
     final l = tr(context);
     return Scaffold(
       appBar: AppBar(title: Text(l.sendTitle)),
-      body: ListView(padding: pagePadding, children: [
-        LabeledRow(l.balanceLabel, qwd(l, widget.session.available)),
-        gap,
-        TextField(
-          key: const Key('recipient'),
-          controller: _to,
-          autocorrect: false,
-          enableSuggestions: false,
-          style: mono,
-          decoration: InputDecoration(
-            labelText: l.recipientLabel,
-            suffixIcon: IconButton(key: const Key('scan'), tooltip: l.scanQr, icon: const Icon(Icons.qr_code_scanner), onPressed: _scan),
+      body: ListView(
+        padding: pagePadding,
+        children: [
+          LabeledRow(l.balanceLabel, qwd(l, widget.session.available)),
+          gap,
+          TextField(
+            key: const Key('recipient'),
+            controller: _to,
+            autocorrect: false,
+            enableSuggestions: false,
+            style: mono,
+            decoration: InputDecoration(
+              labelText: l.recipientLabel,
+              suffixIcon: IconButton(
+                key: const Key('scan'),
+                tooltip: l.scanQr,
+                icon: const Icon(Icons.qr_code_scanner),
+                onPressed: _scan,
+              ),
+            ),
           ),
-        ),
-        gap,
-        TextField(
-          key: const Key('amount'),
-          controller: _amount,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: InputDecoration(labelText: l.amountLabel),
-        ),
-        ErrorLine(_error),
-        gap,
-        FilledButton(key: const Key('review'), onPressed: _busy ? null : _review, child: Text(l.review)),
-      ]),
+          gap,
+          TextField(
+            key: const Key('amount'),
+            controller: _amount,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(labelText: l.amountLabel),
+          ),
+          ErrorLine(_error),
+          gap,
+          FilledButton(
+            key: const Key('review'),
+            onPressed: _busy ? null : _review,
+            child: Text(l.review),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -98,13 +115,17 @@ class _ScanScreenState extends State<ScanScreen> {
   bool _done = false;
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(tr(context).scanQr)),
-        body: MobileScanner(onDetect: (capture) {
-          final v = capture.barcodes.isEmpty ? null : capture.barcodes.first.rawValue;
-          if (v != null && !_done) {
-            _done = true;
-            Navigator.of(context).pop(v);
-          }
-        }),
-      );
+    appBar: AppBar(title: Text(tr(context).scanQr)),
+    body: MobileScanner(
+      onDetect: (capture) {
+        final v = capture.barcodes.isEmpty
+            ? null
+            : capture.barcodes.first.rawValue;
+        if (v != null && !_done) {
+          _done = true;
+          Navigator.of(context).pop(v);
+        }
+      },
+    ),
+  );
 }

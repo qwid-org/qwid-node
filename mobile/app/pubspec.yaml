@@ -70,6 +70,20 @@ flutter:
   # the material Icons class.
   uses-material-design: true
   generate: true
+  # The website's typefaces (www2/fonts, SIL Open Font License), as TrueType.
+  fonts:
+    - family: Bricolage Grotesque
+      fonts:
+        - asset: assets/fonts/BricolageGrotesque.ttf
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter.ttf
+    - family: JetBrains Mono
+      fonts:
+        - asset: assets/fonts/JetBrainsMono.ttf
+    - family: Orbitron
+      fonts:
+        - asset: assets/fonts/Orbitron-Black.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:

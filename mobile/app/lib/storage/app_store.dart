@@ -20,7 +20,8 @@ class MemoryAppStore implements AppStore {
   @override
   Future<String?> get(String key) async => values[key];
   @override
-  Future<void> set(String key, String? value) async => value == null ? values.remove(key) : values[key] = value;
+  Future<void> set(String key, String? value) async =>
+      value == null ? values.remove(key) : values[key] = value;
 }
 
 class FileAppStore implements AppStore {
@@ -44,25 +45,27 @@ class FileAppStore implements AppStore {
     if (_cache != null) return _cache!;
     if (!await _file.exists()) return _cache = {};
     try {
-      return _cache = jsonDecode(await _file.readAsString()) as Map<String, dynamic>;
+      return _cache =
+          jsonDecode(await _file.readAsString()) as Map<String, dynamic>;
     } catch (_) {
       throw const StoreUnreadable();
     }
   }
 
   @override
-  Future<String?> get(String key) => _serial(() async => (await _load())[key] as String?);
+  Future<String?> get(String key) =>
+      _serial(() async => (await _load())[key] as String?);
 
   @override
   Future<void> set(String key, String? value) => _serial(() async {
-        final m = await _load();
-        final next = Map<String, dynamic>.of(m);
-        value == null ? next.remove(key) : next[key] = value;
-        final tmp = File('${_file.path}.tmp');
-        await tmp.writeAsString(jsonEncode(next), flush: true);
-        await tmp.rename(_file.path);
-        _cache = next;
-      });
+    final m = await _load();
+    final next = Map<String, dynamic>.of(m);
+    value == null ? next.remove(key) : next[key] = value;
+    final tmp = File('${_file.path}.tmp');
+    await tmp.writeAsString(jsonEncode(next), flush: true);
+    await tmp.rename(_file.path);
+    _cache = next;
+  });
 }
 
 const keyChainTag = 'chainTag';
@@ -75,12 +78,22 @@ Future<WalletInfo?> loadWalletInfo(AppStore s) async {
   if (v == null) return null;
   final j = jsonDecode(v) as Map<String, dynamic>;
   return WalletInfo(
-      address: j['address'] as String, primaryKeyId: j['primaryKeyId'] as String, secondaryKeyId: j['secondaryKeyId'] as String);
+    address: j['address'] as String,
+    primaryKeyId: j['primaryKeyId'] as String,
+    secondaryKeyId: j['secondaryKeyId'] as String,
+  );
 }
 
 Future<void> saveWalletInfo(AppStore s, WalletInfo? w) => s.set(
-    keyWallet,
-    w == null ? null : jsonEncode({'address': w.address, 'primaryKeyId': w.primaryKeyId, 'secondaryKeyId': w.secondaryKeyId}));
+  keyWallet,
+  w == null
+      ? null
+      : jsonEncode({
+          'address': w.address,
+          'primaryKeyId': w.primaryKeyId,
+          'secondaryKeyId': w.secondaryKeyId,
+        }),
+);
 
 /// One wallet's pending sends in the app store, under its address: deleting
 /// the wallet from the phone does not forget what it may still pay, so the
@@ -93,9 +106,13 @@ class StoredPendingStore implements PendingStore {
   Future<List<PendingSend>> load() async {
     final v = await _s.get(_key);
     if (v == null) return [];
-    return [for (final j in jsonDecode(v) as List<dynamic>) PendingSend.fromJson(j as Map<String, dynamic>)];
+    return [
+      for (final j in jsonDecode(v) as List<dynamic>)
+        PendingSend.fromJson(j as Map<String, dynamic>),
+    ];
   }
 
   @override
-  Future<void> save(List<PendingSend> all) => _s.set(_key, jsonEncode([for (final p in all) p.toJson()]));
+  Future<void> save(List<PendingSend> all) =>
+      _s.set(_key, jsonEncode([for (final p in all) p.toJson()]));
 }

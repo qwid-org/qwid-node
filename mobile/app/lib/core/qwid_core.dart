@@ -1,4 +1,3 @@
-
 import 'package:flutter/services.dart';
 
 import '../api/models.dart';
@@ -15,7 +14,13 @@ class CoreError implements Exception {
 }
 
 class SignedTx {
-  const SignedTx({required this.bytes, required this.hash, required this.fee, required this.gas, required this.height});
+  const SignedTx({
+    required this.bytes,
+    required this.hash,
+    required this.fee,
+    required this.gas,
+    required this.height,
+  });
   final Uint8List bytes;
   final String hash;
   final int fee;
@@ -45,7 +50,12 @@ abstract class QwidCore {
     required int sendingTime,
     required int nonce,
   });
-  Future<SignedTx> buildOpening({required int gasPrice, required int height, required int sendingTime, required int nonce});
+  Future<SignedTx> buildOpening({
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  });
   Future<int> transferFee(int gasPrice);
   Future<int> openingFee(int gasPrice);
   Future<void> closeWallet();
@@ -69,36 +79,40 @@ class ChannelQwidCore implements QwidCore {
     } on PlatformException catch (e) {
       throw CoreError(e.code, e.message ?? '');
     } on MissingPluginException {
-      throw const CoreError('internal', 'the wallet core is not part of this build');
+      throw const CoreError(
+        'internal',
+        'the wallet core is not part of this build',
+      );
     }
   }
 
   SignedTx _tx(Map<Object?, Object?> m) => SignedTx(
-        bytes: m['bytes'] as Uint8List,
-        hash: m['hash'] as String,
-        fee: m['fee'] as int,
-        gas: m['gas'] as int,
-        height: m['height'] as int,
-      );
+    bytes: m['bytes'] as Uint8List,
+    hash: m['hash'] as String,
+    fee: m['fee'] as int,
+    gas: m['gas'] as int,
+    height: m['height'] as int,
+  );
 
   @override
   Future<void> selfTest() => _call<void>('selfTest');
 
   @override
   Future<int> setNetwork(NetworkInfo n) => _call<int>('setNetwork', {
-        'chainTag': n.chainTag,
-        'chainId': n.chainId,
-        'primary': n.primary.name,
-        'secondary': n.secondary.name,
-        'primaryPaused': n.primary.paused,
-        'maxGasPrice': n.maxGasPrice,
-      });
+    'chainTag': n.chainTag,
+    'chainId': n.chainId,
+    'primary': n.primary.name,
+    'secondary': n.secondary.name,
+    'primaryPaused': n.primary.paused,
+    'maxGasPrice': n.maxGasPrice,
+  });
 
   @override
   Future<Uint8List> newPhrase() => _call<Uint8List>('newPhrase');
 
   @override
-  Future<void> checkPhrase(Uint8List phrase) => _call<void>('checkPhrase', phrase);
+  Future<void> checkPhrase(Uint8List phrase) =>
+      _call<void>('checkPhrase', phrase);
 
   @override
   Future<WalletInfo> openWallet(Uint8List phrase) async {
@@ -118,20 +132,31 @@ class ChannelQwidCore implements QwidCore {
     required int height,
     required int sendingTime,
     required int nonce,
-  }) async =>
-      _tx(await _call<Map<Object?, Object?>>('buildTransfer', {
-        'to': to,
-        'amount': amount,
-        'gasPrice': gasPrice,
-        'height': height,
-        'sendingTime': sendingTime,
-        'nonce': nonce,
-      }));
+  }) async => _tx(
+    await _call<Map<Object?, Object?>>('buildTransfer', {
+      'to': to,
+      'amount': amount,
+      'gasPrice': gasPrice,
+      'height': height,
+      'sendingTime': sendingTime,
+      'nonce': nonce,
+    }),
+  );
 
   @override
-  Future<SignedTx> buildOpening({required int gasPrice, required int height, required int sendingTime, required int nonce}) async =>
-      _tx(await _call<Map<Object?, Object?>>(
-          'buildOpening', {'gasPrice': gasPrice, 'height': height, 'sendingTime': sendingTime, 'nonce': nonce}));
+  Future<SignedTx> buildOpening({
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  }) async => _tx(
+    await _call<Map<Object?, Object?>>('buildOpening', {
+      'gasPrice': gasPrice,
+      'height': height,
+      'sendingTime': sendingTime,
+      'nonce': nonce,
+    }),
+  );
 
   @override
   Future<int> transferFee(int gasPrice) => _call<int>('transferFee', gasPrice);
@@ -146,7 +171,8 @@ class ChannelQwidCore implements QwidCore {
   Future<int> parseAmount(String text) => _call<int>('parseAmount', text);
 
   @override
-  Future<String> validRecipient(String to, String from) => _call<String>('validRecipient', {'to': to, 'from': from});
+  Future<String> validRecipient(String to, String from) =>
+      _call<String>('validRecipient', {'to': to, 'from': from});
 
   @override
   Future<void> setSecure(bool on) => _call<void>('setSecure', on);
@@ -158,7 +184,10 @@ String formatAmount(int units) {
   final u = BigInt.from(units).abs();
   final one = BigInt.from(100000000);
   var s = (u ~/ one).toString();
-  final frac = (u % one).toString().padLeft(8, '0').replaceFirst(RegExp(r'0+$'), '');
+  final frac = (u % one)
+      .toString()
+      .padLeft(8, '0')
+      .replaceFirst(RegExp(r'0+$'), '');
   if (frac.isNotEmpty) s = '$s.$frac';
   return neg ? '-$s' : s;
 }

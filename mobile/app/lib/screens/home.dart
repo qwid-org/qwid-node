@@ -15,40 +15,142 @@ class HomeScreen extends StatelessWidget {
   const HomeScreen(this.session, {super.key});
   final Session session;
 
-  void _go(BuildContext c, Widget w) => Navigator.of(c).push(MaterialPageRoute<void>(builder: (_) => w));
+  void _go(BuildContext c, Widget w) =>
+      Navigator.of(c).push(MaterialPageRoute<void>(builder: (_) => w));
 
   @override
   Widget build(BuildContext context) {
     final l = tr(context);
     final s = session;
-    final unresolved = [for (final p in s.tracker?.sends ?? const <PendingSend>[]) if (p.unresolved || p.state == SendState.refused) p];
+    final unresolved = [
+      for (final p in s.tracker?.sends ?? const <PendingSend>[])
+        if (p.unresolved || p.state == SendState.refused) p,
+    ];
     return Scaffold(
-      appBar: AppBar(title: Text(l.appTitle), actions: [
-        IconButton(key: const Key('lock'), tooltip: l.lockNow, icon: const Icon(Icons.lock_outline), onPressed: s.lock),
-        IconButton(key: const Key('settings'), tooltip: l.settings, icon: const Icon(Icons.settings_outlined), onPressed: () => _go(context, SettingsScreen(s))),
-      ]),
+      appBar: AppBar(
+        title: const QwidLogo(size: 18),
+        actions: [
+          IconButton(
+            key: const Key('lock'),
+            tooltip: l.lockNow,
+            icon: const Icon(Icons.lock_outline),
+            onPressed: s.lock,
+          ),
+          IconButton(
+            key: const Key('settings'),
+            tooltip: l.settings,
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => _go(context, SettingsScreen(s)),
+          ),
+        ],
+      ),
       body: RefreshIndicator(
         onRefresh: s.refresh,
-        child: ListView(padding: pagePadding, children: [
-          Text(l.balanceLabel, style: Theme.of(context).textTheme.bodySmall),
-          Text(s.account == null ? '—' : qwd(l, s.account!.balance),
-              key: const Key('balance'), style: Theme.of(context).textTheme.headlineMedium),
-          Text(shortAddress(s.wallet!.address), key: const Key('address'), style: mono),
-          ErrorLine(s.refreshError.isEmpty ? '' : errorText(l, AppError(s.refreshError))),
-          gap,
-          Row(children: [
-            Expanded(child: FilledButton(key: const Key('send'), onPressed: () => _go(context, SendScreen(s)), child: Text(l.send))),
-            const SizedBox(width: 12),
-            Expanded(child: OutlinedButton(key: const Key('receive'), onPressed: () => _go(context, ReceiveScreen(s.wallet!.address)), child: Text(l.receive))),
-          ]),
-          const SizedBox(height: 24),
-          Text(l.recentActivity, style: Theme.of(context).textTheme.titleMedium),
-          for (final p in unresolved) PendingTile(p, onTap: () => _go(context, PendingDetailScreen(s, p.hash))),
-          if (s.history.isEmpty && unresolved.isEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Text(l.noActivity)),
-          for (final t in s.history.take(5)) TxTile(t, onTap: () => _go(context, TxDetailScreen(t))),
-          if (s.history.length > 5 || s.historyNext.isNotEmpty)
-            TextButton(key: const Key('history'), onPressed: () => _go(context, HistoryScreen(s)), child: Text(l.history)),
-        ]),
+        child: ListView(
+          padding: pagePadding,
+          children: [
+            Plate(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Eyebrow(
+                          l.balanceLabel,
+                          dot: true,
+                          color: const Color(0xFF624A37),
+                        ),
+                      ),
+                      if (s.net != null)
+                        Text(
+                          l.blockHeight(s.net!.nodeHeight).toUpperCase(),
+                          style: eyebrow(color: const Color(0xFF624A37)),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 26),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      s.account == null
+                          ? l.noValue
+                          : qwd(l, s.account!.balance),
+                      key: const Key('balance'),
+                      style: display(46),
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          shortAddress(s.wallet!.address),
+                          key: const Key('address'),
+                          style: mono,
+                        ),
+                      ),
+                      if (s.account != null &&
+                          s.available != s.account!.balance)
+                        Text(
+                          '${l.availableLabel.toUpperCase()} ${qwd(l, s.available)}',
+                          style: eyebrow(color: const Color(0xFF624A37)),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            ErrorLine(
+              s.refreshError.isEmpty
+                  ? ''
+                  : errorText(l, AppError(s.refreshError)),
+            ),
+            gap,
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton(
+                    key: const Key('send'),
+                    onPressed: () => _go(context, SendScreen(s)),
+                    child: Text(l.send),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: OutlinedButton(
+                    key: const Key('receive'),
+                    onPressed: () =>
+                        _go(context, ReceiveScreen(s.wallet!.address)),
+                    child: Text(l.receive),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
+            Eyebrow(l.recentActivity),
+            const SizedBox(height: 8),
+            for (final p in unresolved)
+              PendingTile(
+                p,
+                onTap: () => _go(context, PendingDetailScreen(s, p.hash)),
+              ),
+            if (s.history.isEmpty && unresolved.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(l.noActivity),
+              ),
+            for (final t in s.history.take(5))
+              TxTile(t, onTap: () => _go(context, TxDetailScreen(t))),
+            if (s.history.length > 5 || s.historyNext.isNotEmpty)
+              TextButton(
+                key: const Key('history'),
+                onPressed: () => _go(context, HistoryScreen(s)),
+                child: Text(l.history),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -62,14 +164,14 @@ class TxTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = tr(context);
     final sent = t.direction == 'sent';
-    return ListTile(
+    return _ActivityRow(
       key: Key('tx-${t.hash}'),
-      contentPadding: EdgeInsets.zero,
       onTap: onTap,
-      leading: Icon(sent ? Icons.north_east : Icons.south_west),
-      title: Text(directionText(l, t)),
-      subtitle: Text(stateText(l, t.state, t.isFinal)),
-      trailing: Text('${sent ? '−' : '+'}${qwd(l, t.amount)}'),
+      icon: sent ? Icons.north_east : Icons.south_west,
+      title: directionText(l, t),
+      subtitle: stateText(l, t.state, t.isFinal),
+      amount: '${sent ? '−' : '+'}${qwd(l, t.amount)}',
+      positive: !sent,
     );
   }
 }
@@ -81,14 +183,71 @@ class PendingTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = tr(context);
-    return ListTile(
+    return _ActivityRow(
       key: Key('pending-${p.hash}'),
-      contentPadding: EdgeInsets.zero,
       onTap: onTap,
-      leading: const Icon(Icons.schedule),
-      title: Text(p.isOpening ? l.kindOpening : l.directionSent),
-      subtitle: Text(sendStateText(l, p.state)),
-      trailing: Text('−${qwd(l, p.amount + p.fee)}'),
+      icon: Icons.schedule,
+      title: p.isOpening ? l.kindOpening : l.directionSent,
+      subtitle: sendStateText(l, p.state),
+      amount: '−${qwd(l, p.amount + p.fee)}',
+      positive: false,
     );
   }
+}
+
+class _ActivityRow extends StatelessWidget {
+  const _ActivityRow({
+    super.key,
+    this.onTap,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.amount,
+    required this.positive,
+  });
+  final VoidCallback? onTap;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String amount;
+  final bool positive;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      child: Panel(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: positive ? highlight : paper,
+                shape: BoxShape.circle,
+                border: Border.all(color: line),
+              ),
+              child: Icon(icon, size: 18, color: ink),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: ui(15, weight: 600)),
+                  Text(subtitle.toUpperCase(), style: eyebrow(color: muted)),
+                ],
+              ),
+            ),
+            Text(
+              amount,
+              style: ui(15, weight: 600, color: positive ? ink : clay),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

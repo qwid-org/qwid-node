@@ -31,12 +31,22 @@ class _UnlockScreenState extends State<UnlockScreen> {
       body: SafeArea(
         child: Padding(
           padding: pagePadding,
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text(l.unlockTitle, style: Theme.of(context).textTheme.headlineSmall, textAlign: TextAlign.center),
-            ErrorLine(_error),
-            gap,
-            FilledButton(key: const Key('unlock'), onPressed: _unlock, child: Text(l.unlockAction)),
-          ]),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Align(alignment: Alignment.centerLeft, child: QwidLogo()),
+              const SizedBox(height: 40),
+              Text(l.unlockTitle, style: display(44)),
+              ErrorLine(_error),
+              gap,
+              FilledButton(
+                key: const Key('unlock'),
+                onPressed: _unlock,
+                child: Text(l.unlockAction),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -72,27 +82,54 @@ class _BlockedScreenState extends State<BlockedScreen> {
       body: SafeArea(
         child: Padding(
           padding: pagePadding,
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text(l.blockedTitle, style: Theme.of(context).textTheme.headlineSmall),
-            gap,
-            Text(errorText(l, AppError(session.blockCode)), key: const Key('blocked-reason')),
-            gap,
-            ErrorLine(_error),
-            FilledButton(key: const Key('retry'), onPressed: session.boot, child: Text(l.retry)),
-            if (session.api != null || code == 'unreachable' || code == 'bad_answer' || code == 'other_network') ...[
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Align(alignment: Alignment.centerLeft, child: QwidLogo()),
+              const SizedBox(height: 40),
+              Text(l.blockedTitle, style: display(38)),
               gap,
-              OutlinedButton(
-                key: const Key('change-server'),
-                onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ApiAddressScreen(session))),
-                child: Text(l.changeServer),
+              Text(
+                errorText(l, AppError(session.blockCode)),
+                key: const Key('blocked-reason'),
               ),
-            ],
-            if (code == 'other_network') ...[
               gap,
-              Text(l.switchNetworkNote, style: Theme.of(context).textTheme.bodySmall),
-              TextButton(key: const Key('switch-network'), onPressed: _switch, child: Text(l.switchNetwork)),
+              ErrorLine(_error),
+              FilledButton(
+                key: const Key('retry'),
+                onPressed: session.boot,
+                child: Text(l.retry),
+              ),
+              if (session.api != null ||
+                  code == 'unreachable' ||
+                  code == 'bad_answer' ||
+                  code == 'other_network') ...[
+                gap,
+                OutlinedButton(
+                  key: const Key('change-server'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ApiAddressScreen(session),
+                    ),
+                  ),
+                  child: Text(l.changeServer),
+                ),
+              ],
+              if (code == 'other_network') ...[
+                gap,
+                Text(
+                  l.switchNetworkNote,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                TextButton(
+                  key: const Key('switch-network'),
+                  onPressed: _switch,
+                  child: Text(l.switchNetwork),
+                ),
+              ],
             ],
-          ]),
+          ),
         ),
       ),
     );

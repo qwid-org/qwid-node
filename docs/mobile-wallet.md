@@ -74,6 +74,16 @@ Design: docs/superpowers/specs/2026-12-13-mobile-wallet-design.md.
   that exists and does not parse blocks the app instead of being read as
   empty.
 
+## Look
+
+The app follows the QWID website (`www2/design.css`, `www2/brand.css`): paper
+ground, cream cards with a hairline border, ink text, clay for the main
+action, pill buttons, the gridded "plate" for the balance, the QWID word mark
+and dot mark. Its typefaces are the site's (Bricolage Grotesque, Inter,
+JetBrains Mono, Orbitron; SIL Open Font License), converted from
+`www2/fonts/*.woff2` to TrueType in `mobile/app/assets/fonts`. Everything is
+in `mobile/app/lib/theme.dart`.
+
 ## Other languages
 
 English only today. Every text the user sees is in

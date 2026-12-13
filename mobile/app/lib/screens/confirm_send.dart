@@ -75,26 +75,36 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
         body: ListView(
           padding: pagePadding,
           children: [
-            LabeledRow(l.toLabel, q.to),
-            LabeledRow(l.amountRow, qwd(l, q.amount)),
-            LabeledRow(l.feeRow, qwd(l, q.fee), key: const Key('fee-row')),
-            if (q.openingFee > 0) ...[
-              LabeledRow(
-                l.activationRow,
-                qwd(l, q.openingFee),
-                key: const Key('activation-row'),
+            Panel(
+              child: Column(
+                children: [
+                  LabeledRow(l.toLabel, q.to),
+                  LabeledRow(l.amountRow, qwd(l, q.amount)),
+                  LabeledRow(
+                    l.feeRow,
+                    qwd(l, q.fee),
+                    key: const Key('fee-row'),
+                  ),
+                  if (q.openingFee > 0) ...[
+                    LabeledRow(
+                      l.activationRow,
+                      qwd(l, q.openingFee),
+                      key: const Key('activation-row'),
+                    ),
+                    Text(
+                      l.activationNote,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                  const Divider(),
+                  LabeledRow(
+                    l.totalRow,
+                    qwd(l, q.total),
+                    strong: true,
+                    key: const Key('total-row'),
+                  ),
+                ],
               ),
-              Text(
-                l.activationNote,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-            const Divider(),
-            LabeledRow(
-              l.totalRow,
-              qwd(l, q.total),
-              strong: true,
-              key: const Key('total-row'),
             ),
             if (blocked.isNotEmpty) ErrorLine(errorText(l, AppError(blocked))),
             ErrorLine(_error),

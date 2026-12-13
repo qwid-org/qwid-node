@@ -13,22 +13,51 @@ class ReceiveScreen extends StatelessWidget {
     final l = tr(context);
     return Scaffold(
       appBar: AppBar(title: Text(l.receiveTitle)),
-      body: ListView(padding: pagePadding, children: [
-        Text(l.receiveBody),
-        gap,
-        Center(child: QrImageView(data: address, size: 240, backgroundColor: Colors.white)),
-        gap,
-        SelectableText(address, key: const Key('full-address'), style: mono, textAlign: TextAlign.center),
-        gap,
-        OutlinedButton(
-          key: const Key('copy'),
-          onPressed: () async {
-            await Clipboard.setData(ClipboardData(text: address));
-            if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l.copied)));
-          },
-          child: Text(l.copyAddress),
-        ),
-      ]),
+      body: ListView(
+        padding: pagePadding,
+        children: [
+          Text(l.receiveBody),
+          gap,
+          Plate(
+            child: Column(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: cream,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: line),
+                  ),
+                  child: QrImageView(
+                    data: address,
+                    size: 220,
+                    backgroundColor: cream,
+                  ),
+                ),
+                gap,
+                SelectableText(
+                  address,
+                  key: const Key('full-address'),
+                  style: mono,
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+          gap,
+          OutlinedButton(
+            key: const Key('copy'),
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: address));
+              if (context.mounted) {
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text(l.copied)));
+              }
+            },
+            child: Text(l.copyAddress),
+          ),
+        ],
+      ),
     );
   }
 }

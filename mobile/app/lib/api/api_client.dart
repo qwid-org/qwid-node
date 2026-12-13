@@ -11,7 +11,9 @@ String _hex(Uint8List b) {
   const d = '0123456789abcdef';
   final s = StringBuffer();
   for (final x in b) {
-    s..write(d[x >> 4])..write(d[x & 15]);
+    s
+      ..write(d[x >> 4])
+      ..write(d[x & 15]);
   }
   return s.toString();
 }
@@ -21,12 +23,18 @@ String _hex(Uint8List b) {
 bool baseUrlAllowed(Uri base, {required bool debug}) {
   if (base.host.isEmpty) return false;
   if (base.scheme == 'https') return true;
-  return debug && base.scheme == 'http' && const {'localhost', '127.0.0.1', '10.0.2.2'}.contains(base.host);
+  return debug &&
+      base.scheme == 'http' &&
+      const {'localhost', '127.0.0.1', '10.0.2.2'}.contains(base.host);
 }
 
 class ApiClient {
-  ApiClient(this.base, {http.Client? client, required bool debug, this.timeout = const Duration(seconds: 15)})
-      : _http = client ?? http.Client() {
+  ApiClient(
+    this.base, {
+    http.Client? client,
+    required bool debug,
+    this.timeout = const Duration(seconds: 15),
+  }) : _http = client ?? http.Client() {
     if (!baseUrlAllowed(base, debug: debug)) {
       throw const ApiException('insecure_address');
     }
@@ -36,8 +44,10 @@ class ApiClient {
   final Duration timeout;
   final http.Client _http;
 
-  Uri _u(String path, [Map<String, dynamic>? query]) =>
-      base.replace(path: '${base.path.replaceAll(RegExp(r'/+$'), '')}/v1$path', queryParameters: query);
+  Uri _u(String path, [Map<String, dynamic>? query]) => base.replace(
+    path: '${base.path.replaceAll(RegExp(r'/+$'), '')}/v1$path',
+    queryParameters: query,
+  );
 
   /// A read: the decoded body of a 200, else an [ApiException].
   Future<(Map<String, dynamic>, http.Response)> _get(Uri u) async {
@@ -101,23 +111,31 @@ class ApiClient {
   /// nothing.
   Future<KeyState?> keys(String address, List<String> keyIds) async {
     try {
-      final (j, _) = await _get(_u('/accounts/$address/keys', {'keyId': keyIds}));
+      final (j, _) = await _get(
+        _u('/accounts/$address/keys', {'keyId': keyIds}),
+      );
       return KeyState.fromJson(j);
     } catch (_) {
       return null;
     }
   }
 
-  Future<HistoryPage> history(String address, {String? cursor, int limit = 50}) async {
-    final (j, _) = await _get(_u('/accounts/$address/transactions', {
-      'limit': '$limit',
-      if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
-    }));
+  Future<HistoryPage> history(
+    String address, {
+    String? cursor,
+    int limit = 50,
+  }) async {
+    final (j, _) = await _get(
+      _u('/accounts/$address/transactions', {
+        'limit': '$limit',
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      }),
+    );
     try {
-      return HistoryPage(
-        [for (final t in (j['transactions'] as List<dynamic>)) TxInfo.fromJson(t as Map<String, dynamic>)],
-        (j['next'] as String?) ?? '',
-      );
+      return HistoryPage([
+        for (final t in (j['transactions'] as List<dynamic>))
+          TxInfo.fromJson(t as Map<String, dynamic>),
+      ], (j['next'] as String?) ?? '');
     } catch (_) {
       throw const ApiException('bad_answer', 200);
     }
@@ -128,8 +146,11 @@ class ApiClient {
     final http.Response r;
     try {
       r = await _http
-          .post(_u('/transactions'),
-              headers: {'content-type': 'application/json'}, body: jsonEncode({'raw': _hex(bytes)}))
+          .post(
+            _u('/transactions'),
+            headers: {'content-type': 'application/json'},
+            body: jsonEncode({'raw': _hex(bytes)}),
+          )
           .timeout(timeout);
     } catch (_) {
       return const Unknown();

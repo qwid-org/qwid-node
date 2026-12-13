@@ -116,7 +116,7 @@ class FakeCore implements QwidCore {
   }
 
   @override
-  Future<Uint8List> newPhrase() async => Uint8List.fromList(phrase.codeUnits);
+  Future<Uint8List> newPhrase() async => Uint8List.fromList(phrase.codeUnits).asUnmodifiableView();
 
   @override
   Future<void> checkPhrase(Uint8List p) async {

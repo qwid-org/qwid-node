@@ -21,7 +21,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final words = await s.revealPhrase(l.showPhraseReason);
       if (!mounted) return;
-      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ShowPhraseScreen(s, words)));
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => ShowPhraseScreen(s, words)),
+      );
     } catch (e) {
       if (mounted) setState(() => _error = errorText(l, e));
     }
@@ -35,17 +37,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (context) => StatefulBuilder(
         builder: (context, set) => AlertDialog(
           title: Text(l.deleteWallet),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(l.deleteWarning),
-            gap,
-            TextField(key: const Key('delete-word'), controller: c, onChanged: (_) => set(() {})),
-          ]),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(l.deleteWarning),
+              gap,
+              TextField(
+                key: const Key('delete-word'),
+                controller: c,
+                onChanged: (_) => set(() {}),
+              ),
+            ],
+          ),
           actions: [
-            TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l.cancel)),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(l.cancel),
+            ),
             FilledButton(
-                key: const Key('delete-confirm'),
-                onPressed: c.text == l.deleteWord ? () => Navigator.of(context).pop(true) : null,
-                child: Text(l.deleteAction)),
+              key: const Key('delete-confirm'),
+              onPressed: c.text == l.deleteWord
+                  ? () => Navigator.of(context).pop(true)
+                  : null,
+              child: Text(l.deleteAction),
+            ),
           ],
         ),
       ),
@@ -58,17 +73,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final l = tr(context);
     return Scaffold(
       appBar: AppBar(title: Text(l.settingsTitle)),
-      body: ListView(padding: pagePadding, children: [
-        ListTile(key: const Key('show-phrase'), title: Text(l.showPhrase), onTap: _showPhrase),
-        ListTile(
-          key: const Key('api-address'),
-          title: Text(l.apiAddress),
-          subtitle: Text(s.apiAddress),
-          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ApiAddressScreen(s))),
-        ),
-        ListTile(key: const Key('delete-wallet'), title: Text(l.deleteWallet), onTap: _delete),
-        ErrorLine(_error),
-      ]),
+      body: ListView(
+        padding: pagePadding,
+        children: [
+          ListTile(
+            key: const Key('show-phrase'),
+            title: Text(l.showPhrase),
+            onTap: _showPhrase,
+          ),
+          ListTile(
+            key: const Key('api-address'),
+            title: Text(l.apiAddress),
+            subtitle: Text(s.apiAddress),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => ApiAddressScreen(s)),
+            ),
+          ),
+          ListTile(
+            key: const Key('delete-wallet'),
+            title: Text(l.deleteWallet),
+            onTap: _delete,
+          ),
+          ErrorLine(_error),
+        ],
+      ),
     );
   }
 }
@@ -99,7 +127,14 @@ class _ShowPhraseScreenState extends State<ShowPhraseScreen> {
     final l = tr(context);
     return Scaffold(
       appBar: AppBar(title: Text(l.phraseTitle)),
-      body: ListView(padding: pagePadding, children: [Text(l.phraseWarning), gap, PhraseGrid(widget.words.split(' '))]),
+      body: ListView(
+        padding: pagePadding,
+        children: [
+          Text(l.phraseWarning),
+          gap,
+          PhraseGrid(widget.words.split(' ')),
+        ],
+      ),
     );
   }
 }
@@ -136,19 +171,32 @@ class _ApiAddressScreenState extends State<ApiAddressScreen> {
     final l = tr(context);
     return Scaffold(
       appBar: AppBar(title: Text(l.apiAddress)),
-      body: ListView(padding: pagePadding, children: [
-        if (widget.session.stage == Stage.needsApi) ...[Text(l.errNoApi), gap],
-        TextField(
-          key: const Key('api-field'),
-          controller: _c,
-          autocorrect: false,
-          keyboardType: TextInputType.url,
-          decoration: InputDecoration(labelText: l.apiAddress, hintText: l.apiAddressHint),
-        ),
-        ErrorLine(_error),
-        gap,
-        FilledButton(key: const Key('api-save'), onPressed: _save, child: Text(l.save)),
-      ]),
+      body: ListView(
+        padding: pagePadding,
+        children: [
+          if (widget.session.stage == Stage.needsApi) ...[
+            Text(l.errNoApi),
+            gap,
+          ],
+          TextField(
+            key: const Key('api-field'),
+            controller: _c,
+            autocorrect: false,
+            keyboardType: TextInputType.url,
+            decoration: InputDecoration(
+              labelText: l.apiAddress,
+              hintText: l.apiAddressHint,
+            ),
+          ),
+          ErrorLine(_error),
+          gap,
+          FilledButton(
+            key: const Key('api-save'),
+            onPressed: _save,
+            child: Text(l.save),
+          ),
+        ],
+      ),
     );
   }
 }

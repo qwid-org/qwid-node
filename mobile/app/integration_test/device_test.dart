@@ -68,6 +68,12 @@ void main() {
         throwsA(isA<CoreError>().having((e) => e.code, 'code', 'wallet_closed')));
   });
 
+  testWidgets('a new phrase comes back from the session as 24 words', (t) async {
+    final session = Session(await deviceServices());
+    final words = await session.newPhrase();
+    expect(words.split(' ').length, 24);
+  });
+
   testWidgets('the secure store keeps and deletes the phrase', (t) async {
     final store = DeviceSecretStore();
     await store.delete();

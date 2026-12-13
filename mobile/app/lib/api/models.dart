@@ -44,8 +44,13 @@ class NetworkInfo {
 
   factory NetworkInfo.fromJson(Map<String, dynamic> j, {DateTime? serverTime}) {
     SchemeInfo s(String k) {
-      final m = (j['schemes'] as Map<String, dynamic>)[k] as Map<String, dynamic>;
-      return SchemeInfo(m['name'] as String, m['paused'] as bool, (m['publicKeyBytes'] as int?) ?? 0);
+      final m =
+          (j['schemes'] as Map<String, dynamic>)[k] as Map<String, dynamic>;
+      return SchemeInfo(
+        m['name'] as String,
+        m['paused'] as bool,
+        (m['publicKeyBytes'] as int?) ?? 0,
+      );
     }
 
     return NetworkInfo(
@@ -64,7 +69,12 @@ class NetworkInfo {
 }
 
 class AccountInfo {
-  const AccountInfo({required this.address, required this.balance, required this.height, required this.hasPolicy});
+  const AccountInfo({
+    required this.address,
+    required this.balance,
+    required this.height,
+    required this.hasPolicy,
+  });
   final String address;
   final int balance;
   final int height;
@@ -75,7 +85,8 @@ class AccountInfo {
   factory AccountInfo.fromJson(Map<String, dynamic> j) {
     bool active(Object? p) {
       if (p is! Map<String, dynamic>) return false;
-      return ((p['escrowDelay'] as int?) ?? 0) > 0 || ((p['multisigThreshold'] as int?) ?? 0) > 0;
+      return ((p['escrowDelay'] as int?) ?? 0) > 0 ||
+          ((p['multisigThreshold'] as int?) ?? 0) > 0;
     }
 
     return AccountInfo(
@@ -103,21 +114,30 @@ class KeyState {
   final bool hasCommitments;
   final List<String> boundElsewhere;
 
-  bool get unopened => primaryKeys.isEmpty && secondaryKeys.isEmpty && !hasCommitments;
+  bool get unopened =>
+      primaryKeys.isEmpty && secondaryKeys.isEmpty && !hasCommitments;
 
   factory KeyState.fromJson(Map<String, dynamic> j) {
     // Every field must be there with its type: an answer that is not the key
     // state throws (the client then answers "unknown"), it never reads as an
     // account without keys.
     final keys = (j['keys'] as List<dynamic>).cast<Map<String, dynamic>>();
-    List<String> slot(bool primary) =>
-        [for (final k in keys) if ((k['primary'] as bool) == primary) k['keyId'] as String];
+    List<String> slot(bool primary) => [
+      for (final k in keys)
+        if ((k['primary'] as bool) == primary) k['keyId'] as String,
+    ];
     bool set(String k) => (j[k] as String).isNotEmpty;
     return KeyState(
       primaryKeys: slot(true),
       secondaryKeys: slot(false),
-      hasCommitments: set('recoveryCommit') | set('recoveryPending') | set('spareCommit') | set('sparePending'),
-      boundElsewhere: [for (final b in j['boundElsewhere'] as List<dynamic>) b as String],
+      hasCommitments:
+          set('recoveryCommit') |
+          set('recoveryPending') |
+          set('spareCommit') |
+          set('sparePending'),
+      boundElsewhere: [
+        for (final b in j['boundElsewhere'] as List<dynamic>) b as String,
+      ],
     );
   }
 }
@@ -157,18 +177,18 @@ class TxInfo {
   final String direction;
 
   factory TxInfo.fromJson(Map<String, dynamic> j) => TxInfo(
-        hash: j['hash'] as String,
-        kind: (j['kind'] as String?) ?? '',
-        state: j['state'] as String,
-        sender: (j['sender'] as String?) ?? '',
-        recipient: (j['recipient'] as String?) ?? '',
-        amount: _amount(j['amount']),
-        fee: _amount(j['fee']),
-        height: (j['height'] as int?) ?? -1,
-        confirmations: (j['confirmations'] as int?) ?? 0,
-        isFinal: (j['final'] as bool?) ?? false,
-        direction: (j['direction'] as String?) ?? '',
-      );
+    hash: j['hash'] as String,
+    kind: (j['kind'] as String?) ?? '',
+    state: j['state'] as String,
+    sender: (j['sender'] as String?) ?? '',
+    recipient: (j['recipient'] as String?) ?? '',
+    amount: _amount(j['amount']),
+    fee: _amount(j['fee']),
+    height: (j['height'] as int?) ?? -1,
+    confirmations: (j['confirmations'] as int?) ?? 0,
+    isFinal: (j['final'] as bool?) ?? false,
+    direction: (j['direction'] as String?) ?? '',
+  );
 }
 
 class HistoryPage {

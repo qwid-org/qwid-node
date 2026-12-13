@@ -10,10 +10,20 @@ class PhraseGrid extends StatelessWidget {
   const PhraseGrid(this.words, {super.key});
   final List<String> words;
   @override
-  Widget build(BuildContext context) => Wrap(spacing: 8, runSpacing: 8, children: [
-        for (var i = 0; i < words.length; i++)
-          Chip(label: Text('${i + 1}. ${words[i]}', key: Key('phrase-word-${i + 1}'), style: mono)),
-      ]);
+  Widget build(BuildContext context) => Wrap(
+    spacing: 8,
+    runSpacing: 8,
+    children: [
+      for (var i = 0; i < words.length; i++)
+        Chip(
+          label: Text(
+            '${i + 1}. ${words[i]}',
+            key: Key('phrase-word-${i + 1}'),
+            style: mono,
+          ),
+        ),
+    ],
+  );
 }
 
 /// Shows a fresh phrase once. Nothing is stored until it was typed back.
@@ -32,11 +42,14 @@ class _CreatePhraseScreenState extends State<CreatePhraseScreen> {
   void initState() {
     super.initState();
     widget.session.s.core.setSecure(true);
-    widget.session.newPhrase().then((w) {
-      if (mounted) setState(() => _words = w);
-    }).catchError((Object e) {
-      if (mounted) setState(() => _error = errorText(tr(context), e));
-    });
+    widget.session
+        .newPhrase()
+        .then((w) {
+          if (mounted) setState(() => _words = w);
+        })
+        .catchError((Object e) {
+          if (mounted) setState(() => _error = errorText(tr(context), e));
+        });
   }
 
   @override
@@ -52,21 +65,31 @@ class _CreatePhraseScreenState extends State<CreatePhraseScreen> {
     return Scaffold(
       appBar: AppBar(title: Text(l.phraseTitle)),
       body: SafeArea(
-        child: ListView(padding: pagePadding, children: [
-          Text(l.phraseWarning),
-          gap,
-          if (words != null) PhraseGrid(words.split(' ')) else if (_error.isEmpty) const Center(child: CircularProgressIndicator()),
-          ErrorLine(_error),
-          gap,
-          FilledButton(
-            key: const Key('phrase-written'),
-            onPressed: words == null
-                ? null
-                : () => Navigator.of(context)
-                    .push(MaterialPageRoute<void>(builder: (_) => ConfirmPhraseScreen(widget.session, words))),
-            child: Text(l.phraseWritten),
-          ),
-        ]),
+        child: ListView(
+          padding: pagePadding,
+          children: [
+            Text(l.phraseWarning),
+            gap,
+            if (words != null)
+              PhraseGrid(words.split(' '))
+            else if (_error.isEmpty)
+              const Center(child: CircularProgressIndicator()),
+            ErrorLine(_error),
+            gap,
+            FilledButton(
+              key: const Key('phrase-written'),
+              onPressed: words == null
+                  ? null
+                  : () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            ConfirmPhraseScreen(widget.session, words),
+                      ),
+                    ),
+              child: Text(l.phraseWritten),
+            ),
+          ],
+        ),
       ),
     );
   }

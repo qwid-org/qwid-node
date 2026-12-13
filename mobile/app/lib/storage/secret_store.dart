@@ -41,7 +41,10 @@ class DeviceSecretStore implements SecretStore {
     // resetOnError off: the package's default deletes everything when a read
     // fails, and the phrase is the user's only copy inside the app.
     aOptions: AndroidOptions(resetOnError: false),
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device, synchronizable: false),
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.unlocked_this_device,
+      synchronizable: false,
+    ),
   );
   final _auth = LocalAuthentication();
 
@@ -49,7 +52,8 @@ class DeviceSecretStore implements SecretStore {
   Future<bool> hasPhrase() => _storage.containsKey(key: _key);
 
   @override
-  Future<void> savePhrase(Uint8List phrase) => _storage.write(key: _key, value: base64Encode(phrase));
+  Future<void> savePhrase(Uint8List phrase) =>
+      _storage.write(key: _key, value: base64Encode(phrase));
 
   @override
   Future<bool> deviceLockSet() async {

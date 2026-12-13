@@ -24,7 +24,8 @@ class DuplicateSend implements Exception {
 /// included, the SAME bytes are posted again and no replacement is signed -
 /// a second transaction would pay twice.
 class SendTracker {
-  SendTracker(this._api, this._store, {DateTime Function()? now}) : _now = now ?? DateTime.now;
+  SendTracker(this._api, this._store, {DateTime Function()? now})
+    : _now = now ?? DateTime.now;
 
   final ApiClient _api;
   final PendingStore _store;
@@ -59,8 +60,9 @@ class SendTracker {
 
   /// A send to the same recipient of the same amount that is not resolved:
   /// the UI warns before it lets the user sign another.
-  bool blocksNewSendTo(String to, int amount) =>
-      _all.any((p) => !p.isOpening && p.unresolved && p.to == to && p.amount == amount);
+  bool blocksNewSendTo(String to, int amount) => _all.any(
+    (p) => !p.isOpening && p.unresolved && p.to == to && p.amount == amount,
+  );
 
   /// Records the signed transaction, THEN posts it.
   Future<PendingSend> start({
@@ -71,18 +73,35 @@ class SendTracker {
     required int fee,
     required String to,
     bool isOpening = false,
-  }) =>
-      _serial(() async {
-        await load();
-        // Checked here, in one step with the insert: two callers cannot both
-        // pass.
-        if (isOpening ? pendingOpening != null : blocksNewSendTo(to, amount)) throw const DuplicateSend();
-        return _start(bytes, hash, height, amount, fee, to, isOpening);
-      });
+  }) => _serial(() async {
+    await load();
+    // Checked here, in one step with the insert: two callers cannot both
+    // pass.
+    if (isOpening ? pendingOpening != null : blocksNewSendTo(to, amount)) {
+      throw const DuplicateSend();
+    }
+    return _start(bytes, hash, height, amount, fee, to, isOpening);
+  });
 
-  Future<PendingSend> _start(Uint8List bytes, String hash, int height, int amount, int fee, String to, bool isOpening) async {
+  Future<PendingSend> _start(
+    Uint8List bytes,
+    String hash,
+    int height,
+    int amount,
+    int fee,
+    String to,
+    bool isOpening,
+  ) async {
     final p = PendingSend(
-        hash: hash, bytes: bytes, height: height, amount: amount, fee: fee, to: to, isOpening: isOpening, createdAt: _now());
+      hash: hash,
+      bytes: bytes,
+      height: height,
+      amount: amount,
+      fee: fee,
+      to: to,
+      isOpening: isOpening,
+      createdAt: _now(),
+    );
     _all.insert(0, p);
     await _store.save(_all);
     await _post(p);
@@ -159,7 +178,9 @@ class SendTracker {
         if (nodeHeight > p.height + neverIncludableAfter) {
           p.state = SendState.expired;
           p.nextPostAt = null;
-        } else if (p.state == SendState.pending && p.nextPostAt == null && p.reason == null) {
+        } else if (p.state == SendState.pending &&
+            p.nextPostAt == null &&
+            p.reason == null) {
           // Accepted earlier and unknown now (a node restart, a fork): the
           // same bytes again.
           p.nextPostAt = _now();
@@ -180,7 +201,8 @@ class SendTracker {
       }
     }
     // A confirmed send is followed until it is final (a fork can undo it).
-    for (final p in _all.where((p) => p.state == SendState.confirmed).toList()) {
+    for (final p
+        in _all.where((p) => p.state == SendState.confirmed).toList()) {
       try {
         final s = await _api.status(p.hash);
         if (s == null) {

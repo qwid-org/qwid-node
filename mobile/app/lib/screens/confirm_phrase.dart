@@ -24,7 +24,8 @@ class _ConfirmPhraseScreenState extends State<ConfirmPhraseScreen> {
   @override
   void initState() {
     super.initState();
-    final all = List<int>.generate(_words.length, (i) => i)..shuffle(widget.session.s.random);
+    final all = List<int>.generate(_words.length, (i) => i)
+      ..shuffle(widget.session.s.random);
     _positions = all.take(3).toList()..sort();
     for (final p in _positions) {
       _fields[p] = TextEditingController();
@@ -41,7 +42,9 @@ class _ConfirmPhraseScreenState extends State<ConfirmPhraseScreen> {
 
   Future<void> _continue() async {
     final l = tr(context);
-    final ok = _positions.every((p) => _fields[p]!.text.trim().toLowerCase() == _words[p]);
+    final ok = _positions.every(
+      (p) => _fields[p]!.text.trim().toLowerCase() == _words[p],
+    );
     if (!ok) return setState(() => _error = l.confirmWrong);
     setState(() => _busy = true);
     try {
@@ -62,22 +65,29 @@ class _ConfirmPhraseScreenState extends State<ConfirmPhraseScreen> {
     return Scaffold(
       appBar: AppBar(title: Text(l.confirmTitle)),
       body: SafeArea(
-        child: ListView(padding: pagePadding, children: [
-          Text(l.confirmBody),
-          gap,
-          for (final p in _positions) ...[
-            TextField(
-              key: Key('word-${p + 1}'),
-              controller: _fields[p],
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(labelText: l.wordNumber(p + 1)),
-            ),
+        child: ListView(
+          padding: pagePadding,
+          children: [
+            Text(l.confirmBody),
             gap,
+            for (final p in _positions) ...[
+              TextField(
+                key: Key('word-${p + 1}'),
+                controller: _fields[p],
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(labelText: l.wordNumber(p + 1)),
+              ),
+              gap,
+            ],
+            ErrorLine(_error),
+            FilledButton(
+              key: const Key('confirm-continue'),
+              onPressed: _busy ? null : _continue,
+              child: Text(l.continueLabel),
+            ),
           ],
-          ErrorLine(_error),
-          FilledButton(key: const Key('confirm-continue'), onPressed: _busy ? null : _continue, child: Text(l.continueLabel)),
-        ]),
+        ),
       ),
     );
   }
