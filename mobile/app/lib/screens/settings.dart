@@ -4,6 +4,7 @@ import '../theme.dart';
 import '../wallet/session.dart';
 import 'common.dart';
 import 'create_phrase.dart';
+import 'key_status.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen(this.session, {super.key});
@@ -80,6 +81,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
             key: const Key('show-phrase'),
             title: Text(l.showPhrase),
             onTap: _showPhrase,
+          ),
+          ListTile(
+            key: const Key('key-status'),
+            title: Text(l.keyStatusTitle),
+            onTap: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => KeyStatusScreen(s))),
           ),
           ListTile(
             key: const Key('api-address'),

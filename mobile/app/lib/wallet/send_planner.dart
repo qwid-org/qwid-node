@@ -214,6 +214,19 @@ class Stuck extends KeyOffer {
   final String reason;
 }
 
+/// The schemes a chain starts with: a wallet made before any replacement is
+/// an identity of these.
+const defaultPrimaryScheme = 'Falcon-padded-512';
+const defaultSecondaryScheme = 'MAYO-2';
+
+/// The scheme pairs a phrase's identity may have been made under, as seen
+/// from network [net]: each slot's current scheme or its default. One pair
+/// on a network that never replaced a scheme, at most four.
+List<(String, String)> identityCandidates(NetworkInfo net) => [
+  for (final p in {net.primary.name, defaultPrimaryScheme})
+    for (final s in {net.secondary.name, defaultSecondaryScheme}) (p, s),
+];
+
 /// Decides which registration, if any, is on offer. Signs nothing.
 ///
 /// The spare is not offered while the wallet can sign: it stays unpublished

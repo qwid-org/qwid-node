@@ -25,6 +25,7 @@ class _RestoreScreenState extends State<RestoreScreen> {
   @override
   void dispose() {
     widget.session.s.core.setSecure(false);
+    widget.session.cancelRestore();
     _c.dispose();
     super.dispose();
   }
@@ -37,6 +38,27 @@ class _RestoreScreenState extends State<RestoreScreen> {
     });
     try {
       await widget.session.adoptPhrase(_c.text);
+      if (mounted && widget.session.candidates.isNotEmpty) {
+        setState(() => _busy = false);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = errorText(l, e);
+        });
+      }
+    }
+  }
+
+  Future<void> _choose(int i) async {
+    final l = tr(context);
+    setState(() {
+      _busy = true;
+      _error = '';
+    });
+    try {
+      await widget.session.chooseCandidate(i);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -50,6 +72,55 @@ class _RestoreScreenState extends State<RestoreScreen> {
   @override
   Widget build(BuildContext context) {
     final l = tr(context);
+    final found = widget.session.candidates;
+    if (found.isNotEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: Text(l.chooseWalletTitle)),
+        body: SafeArea(
+          child: ListView(
+            padding: pagePadding,
+            children: [
+              Text(l.chooseWalletBody),
+              gap,
+              for (final (i, c) in found.indexed)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: InkWell(
+                    key: Key('candidate-$i'),
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: _busy ? null : () => _choose(i),
+                    child: Panel(
+                      child: Column(
+                        children: [
+                          LabeledRow(
+                            l.balanceLabel,
+                            qwd(l, c.balance),
+                            selectable: false,
+                          ),
+                          LabeledRow(
+                            l.addressLabel,
+                            c.wallet.address,
+                            selectable: false,
+                          ),
+                          LabeledRow(
+                            l.schemesLabel,
+                            l.candidateSchemes(
+                              c.wallet.primaryScheme ?? l.noValue,
+                              c.wallet.secondaryScheme ?? l.noValue,
+                            ),
+                            selectable: false,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ErrorLine(_error),
+            ],
+          ),
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: Text(l.restoreTitle)),
       body: SafeArea(

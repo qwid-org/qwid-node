@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qwidchain/storage/app_store.dart';
+import 'package:qwidchain/api/models.dart';
 
 import '../fakes.dart';
 import 'pump.dart';
@@ -54,6 +55,89 @@ void main() {
     expect(find.byKey(const Key('balance')), findsOneWidget);
     expect(find.text('5 QWD'), findsOneWidget);
     await endApp(t);
+  });
+
+  group('restore after the network replaced a scheme', () {
+    // The network runs ML-DSA-44 as primary; a phrase may belong to an
+    // identity made under the default schemes or under the current ones.
+    const cur = 'addr-ML-DSA-44-MAYO-2';
+    Harness h0() {
+      final h = Harness(withWallet: false);
+      h.api.net = NetworkInfo(
+        chainTag: 'aa' * 32,
+        chainId: 23,
+        nodeHeight: 100,
+        indexedHeight: 100,
+        defaultGasPrice: 10,
+        maxGasPrice: 100000,
+        primary: const SchemeInfo('ML-DSA-44', false, 1312),
+        secondary: const SchemeInfo('MAYO-2', true, 4912),
+        blockInterval: 10,
+      );
+      h.api.keysByAddress[cur] = unopened;
+      h.api.keysByAddress[h.core.info.address] = unopened;
+      h.api.balanceByAddress[cur] = 0;
+      h.api.balanceByAddress[h.core.info.address] = 0;
+      return h;
+    }
+
+    Future<void> restore(WidgetTester t, Harness h) async {
+      await pumpApp(t, h);
+      await tapKey(t, 'restore');
+      await t.enterText(find.byKey(const Key('restore-field')), FakeCore.phrase);
+      await tapKey(t, 'restore-action');
+    }
+
+    testWidgets('the one identity with something on chain is restored without asking', (t) async {
+      final h = h0();
+      h.api.keysByAddress[h.core.info.address] = opened;
+      await restore(t, h);
+      expect(h.session.wallet!.address, h.core.info.address);
+      expect(h.session.wallet!.primaryScheme, 'Falcon-padded-512');
+      expect(h.session.wallet!.currentIds('ML-DSA-44', 'MAYO-2'), ['kid-ML-DSA-44-p', 's1']);
+      await endApp(t);
+    });
+
+    testWidgets('an identity that only holds coins counts as on chain', (t) async {
+      final h = h0();
+      h.api.balanceByAddress[h.core.info.address] = 700000000;
+      await restore(t, h);
+      expect(h.session.wallet!.address, h.core.info.address);
+      await endApp(t);
+    });
+
+    testWidgets('nothing on chain: a new wallet of the current schemes', (t) async {
+      final h = h0();
+      await restore(t, h);
+      expect(h.session.wallet!.address, cur);
+      expect(h.session.wallet!.primaryScheme, 'ML-DSA-44');
+      await endApp(t);
+    });
+
+    testWidgets('two with something on chain: the user chooses, each shown with its balance', (t) async {
+      final h = h0();
+      h.api.balanceByAddress[h.core.info.address] = 700000000;
+      h.api.balanceByAddress[cur] = 200000000;
+      await restore(t, h);
+      expect(h.session.wallet, isNull, reason: 'neither is taken silently');
+      expect(find.text('7 QWD'), findsOneWidget);
+      expect(find.text('2 QWD'), findsOneWidget);
+      final i = h.session.candidates.indexWhere((c) => c.wallet.address == h.core.info.address);
+      await tapKey(t, 'candidate-$i');
+      expect(h.session.wallet!.address, h.core.info.address);
+      await endApp(t);
+    });
+
+    testWidgets('the chain cannot be read: nothing is restored, the error is shown', (t) async {
+      final h = h0();
+      h.api.keysByAddress.remove(cur);
+      h.api.keyState = null;
+      await restore(t, h);
+      expect(h.session.wallet, isNull);
+      expect(h.secrets.stored, isNull);
+      expect(find.byKey(const Key('error')), findsOneWidget);
+      await endApp(t);
+    });
   });
 
   testWidgets('a failed self-test blocks the app with its reason', (t) async {

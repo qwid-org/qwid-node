@@ -282,5 +282,59 @@
   "errRegistrationPending": "A key registration is already on its way. Wait until it is confirmed.",
   "errNoRegistration": "There is no key to register now.",
   "errKeyStateChanged": "Your account's keys changed on the network since the review. Check again.",
-  "errStuck": "This wallet has no registered key that can sign under the network's current signature scheme, and none can be registered from the app now. Your coins are safe. Recover the key from your recovery phrase with the recoverKey tool on a computer."
+  "errStuck": "This wallet has no registered key that can sign under the network's current signature scheme, and none can be registered from the app now. Your coins are safe. Recover the key from your recovery phrase with the recoverKey tool on a computer.",
+  "kindRegisterSpare": "Register spare key",
+  "kindRegisterKey": "Register key for the new scheme",
+  "keyStatusTitle": "Keys and signature schemes",
+  "walletPrimaryScheme": "Wallet, primary",
+  "walletSecondaryScheme": "Wallet, spare",
+  "networkPrimaryScheme": "Network, primary",
+  "networkSecondaryScheme": "Network, spare",
+  "schemePaused": "{name} (paused)",
+  "@schemePaused": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "keysInForce": "Registered keys",
+  "keysInForceValue": "{primary} primary, {spare} spare",
+  "@keysInForceValue": {
+    "placeholders": {
+      "primary": {
+        "type": "String"
+      },
+      "spare": {
+        "type": "String"
+      }
+    }
+  },
+  "keysFine": "Your wallet's keys are in order. Nothing to do.",
+  "keyNoticeRefresh": "The network changed its signature scheme. Tap to prepare your wallet's keys for it.",
+  "keyNoticeSpare": "The network paused the signature scheme of your key. Tap to register your spare key and send again.",
+  "keyNoticeNewKey": "The network uses a new signature scheme. Tap to register your wallet's key for it.",
+  "keyNoticeStuck": "This wallet cannot sign under the network's current signature scheme. Tap for details.",
+  "keyRefreshBody": "The network changed one of its signature schemes since this wallet last signed. Your recovery phrase gives a key for the new scheme too. Confirm with your phone's lock to prepare it. Nothing is sent, and your address does not change.",
+  "refreshKeysAction": "Prepare keys",
+  "refreshKeysReason": "Prepare your wallet's keys for the network's new signature scheme",
+  "keySpareBody": "The network paused the signature scheme of the key this account was activated with, so the wallet cannot send. Your account committed to a spare key when it was activated. Registering it takes one transaction, signed by the spare key itself. After that the wallet signs with the spare key.",
+  "keyNewKeyBody": "The network replaced a signature scheme. Your wallet can still sign with its other key. Register your wallet's key for the new scheme now, so that it can sign once the network returns to that scheme. It takes one transaction.",
+  "voidableNote": "If the network pauses its primary signature scheme within 60480 blocks (about a week) of this registration, the network voids this key and it has to be registered again.",
+  "registrationNote": "This registers a key for your account. No coins move; you pay the fee only.",
+  "chooseWalletTitle": "Which wallet?",
+  "chooseWalletBody": "The network has changed its signature schemes, and this phrase gives more than one wallet with something on the network. Choose the one to restore.",
+  "candidateSchemes": "{primary} / {spare}",
+  "@candidateSchemes": {
+    "placeholders": {
+      "primary": {
+        "type": "String"
+      },
+      "spare": {
+        "type": "String"
+      }
+    }
+  },
+  "schemesLabel": "Signature schemes",
+  "addressLabel": "Address"
 }

@@ -54,14 +54,21 @@ class FakeApi implements ApiClient {
   @override
   Future<AccountInfo> account(String address) async {
     if (fail != null) throw ApiException(fail!);
-    return acct;
+    final b = balanceByAddress[address];
+    return b == null
+        ? acct
+        : AccountInfo(address: address, balance: b, height: 100, hasPolicy: false);
   }
+
+  /// Answers for single addresses, before the defaults [acct] and [keyState].
+  final balanceByAddress = <String, int>{};
+  final keysByAddress = <String, KeyState?>{};
 
   final keyIdsAsked = <List<String>>[];
   @override
   Future<KeyState?> keys(String address, List<String> keyIds) async {
     keyIdsAsked.add(List.of(keyIds));
-    return keyState;
+    return keysByAddress.containsKey(address) ? keysByAddress[address] : keyState;
   }
 
   ValidatorList validatorList = const ValidatorList(

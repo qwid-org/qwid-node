@@ -110,6 +110,14 @@ class Quote {
   bool get canSend => plan is Send || plan is OpenThenSend;
 }
 
+/// A wallet the phrase being restored gives, with what the chain holds.
+class RestoreCandidate {
+  const RestoreCandidate(this.wallet, this.balance, this.onChain);
+  final WalletInfo wallet;
+  final int balance;
+  final bool onChain;
+}
+
 enum SendStep { activating, waitingActivation, sending }
 
 /// The wallet's state and everything the screens ask of it.
@@ -247,19 +255,110 @@ class Session extends ChangeNotifier {
         throw const AppError('no_device_lock');
       }
       await s.core.checkPhrase(Uint8List.fromList(phrase));
-      final w = await s.core.openWallet(Uint8List.fromList(phrase));
-      await s.core.closeWallet();
-      await s.secrets.savePhrase(phrase);
-      await saveWalletInfo(s.store, w);
-      wallet = w;
-      await _bindTracker();
+      final found = await _candidatesOf(phrase);
+      final onChain = [
+        for (final c in found)
+          if (c.onChain) c,
+      ];
+      if (onChain.length > 1) {
+        // Neither is taken silently: the user chooses (chooseCandidate).
+        cancelRestore();
+        _restoring = Uint8List.fromList(phrase);
+        candidates = onChain;
+        notifyListeners();
+        return;
+      }
+      // The one with something on chain; else a wallet of the network's
+      // schemes, which is the first candidate.
+      await _adopt(
+        phrase,
+        onChain.isEmpty ? found.first.wallet : onChain.first.wallet,
+      );
+    } on AppError {
+      rethrow;
     } on CoreError catch (e) {
       throw AppError(e.code);
+    } catch (e) {
+      throw AppError(_code(e));
     } finally {
       wipe(phrase);
+      await s.core.closeWallet().catchError((_) {});
     }
     _set(Stage.ready);
     await refresh();
+  }
+
+  /// The wallets a phrase being restored gives that have something on
+  /// chain, when there is more than one; empty otherwise.
+  List<RestoreCandidate> candidates = const [];
+  Uint8List? _restoring;
+
+  /// Restores candidate [i] of [candidates].
+  Future<void> chooseCandidate(int i) async {
+    final phrase = _restoring;
+    if (phrase == null || i < 0 || i >= candidates.length) return;
+    final w = candidates[i].wallet;
+    try {
+      await _adopt(phrase, w);
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+    cancelRestore();
+    _set(Stage.ready);
+    await refresh();
+  }
+
+  /// Forgets a restore that waits for the user's choice.
+  void cancelRestore() {
+    wipe(_restoring);
+    _restoring = null;
+    if (candidates.isNotEmpty) {
+      candidates = const [];
+      notifyListeners();
+    }
+  }
+
+  Future<void> _adopt(Uint8List phrase, WalletInfo w) async {
+    await s.secrets.savePhrase(phrase);
+    await saveWalletInfo(s.store, w);
+    wallet = w;
+    await _bindTracker();
+  }
+
+  /// The identities the phrase may be, each with what the chain holds for
+  /// it. On a network of the default schemes there is one and the chain is
+  /// not asked. A state that cannot be read restores nothing
+  /// (keys_unavailable): a guess could hide the wallet that holds the coins.
+  Future<List<RestoreCandidate>> _candidatesOf(Uint8List phrase) async {
+    final n = await _network();
+    await s.core.setNetwork(n);
+    final pairs = identityCandidates(n);
+    final out = <RestoreCandidate>[];
+    for (final (p, sec) in pairs) {
+      final w = await s.core.openWallet(
+        Uint8List.fromList(phrase),
+        identityPrimary: p,
+        identitySecondary: sec,
+      );
+      if (pairs.length == 1) {
+        out.add(RestoreCandidate(w, 0, false));
+        break;
+      }
+      final keys = await api!.keys(
+        w.address,
+        w.keyIdsFor(n.primary.name, n.secondary.name),
+      );
+      if (keys == null) throw const AppError('keys_unavailable');
+      final balance = (await api!.account(w.address)).balance;
+      out.add(
+        RestoreCandidate(
+          w,
+          balance,
+          !keys.unopened || keys.hasCommitments || balance > 0,
+        ),
+      );
+    }
+    return out;
   }
 
   Future<void> unlock(String reason) async {
