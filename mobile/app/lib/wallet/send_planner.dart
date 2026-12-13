@@ -100,6 +100,12 @@ String delegatedAddress(int n) =>
 /// [amount] is positive. Reasons beside [planSend]'s: stake_minimum,
 /// stake_paced, no_position, unstake_locked, unstake_remainder,
 /// withdraw_too_much.
+/// Whether a release of [amount] can be paid for: the opening, a transaction
+/// of its own, comes out of the balance before anything is released; the
+/// release's fee may then come out of what it releases.
+bool _releaseCovers(int balance, int amount, int fee, int opening) =>
+    balance >= opening && _covers(balance - opening + amount, [fee]);
+
 SendPlan planStakeOp({
   required NetworkInfo net,
   required StakeKind kind,
@@ -153,11 +159,10 @@ SendPlan planStakeOp({
         return const CannotSend('unstake_locked');
       }
       final left = position.staked - amount;
-      if (left != 0 && (position.operational || (min != null && left < min))) {
+      if (left != 0 && min != null && left < min) {
         return const CannotSend('unstake_remainder');
       }
-      // The fee comes out of the balance with the release counted.
-      if (!_covers(acct.balance + amount, [fee, opening])) {
+      if (!_releaseCovers(acct.balance, amount, fee, opening)) {
         return const CannotSend('insufficient');
       }
     case StakeKind.withdraw:
@@ -165,7 +170,7 @@ SendPlan planStakeOp({
       if (amount > position.withdrawable) {
         return const CannotSend('withdraw_too_much');
       }
-      if (!_covers(acct.balance + amount, [fee, opening])) {
+      if (!_releaseCovers(acct.balance, amount, fee, opening)) {
         return const CannotSend('insufficient');
       }
   }

@@ -163,6 +163,25 @@ void main() {
     await endApp(t);
   });
 
+  testWidgets('a lock someone else paid into this wallet reads as received, not as money leaving', (t) async {
+    final h = harness();
+    h.api.pages = [
+      HistoryPage([
+        tx('l1', 'confirmed', direction: 'received', amount: 50000000000, kind: 'staking', recipient: h.core.info.address),
+        tx('l2', 'confirmed', direction: 'sent', amount: 20000000000, kind: 'staking', recipient: 'ab' * 20),
+        tx('bad', 'confirmed', direction: 'sent', amount: 100000000, kind: 'staking', recipient: 'zzzz${'0' * 36}'),
+      ], '')
+    ];
+    await pumpApp(t, h);
+    await tapKey(t, 'unlock');
+    expect(find.text('Locked stake received'), findsOneWidget);
+    expect(find.text('+500 QWD'), findsOneWidget);
+    expect(find.text('Locked stake sent'), findsNWidgets(2));
+    expect(find.text('−200 QWD'), findsOneWidget);
+    expect(find.text('Staked'), findsNothing);
+    await endApp(t);
+  });
+
   testWidgets('a server that cannot be read says so on the staking screen', (t) async {
     final h = harness();
     h.api.stakingFails = true;

@@ -32,9 +32,11 @@ type Fake struct {
 	positions  map[[20]byte][]account.StakingPosition
 	stakers    map[int][]account.StakerRow
 	// ValidatorsCalls and StakersCalls count the calls made.
-	ValidatorsCalls, StakersCalls int
-	Submitted                     [][]byte
-	SubmitErr                     error
+	ValidatorsCalls, StakersCalls, PositionsCalls int
+	// OnPositions, when set, runs before every Positions read.
+	OnPositions func()
+	Submitted   [][]byte
+	SubmitErr   error
 	// OnTip, when set, runs at the start of every Tip call (to change the
 	// chain between an indexer's two reads).
 	OnTip func(call int)

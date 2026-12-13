@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/cmd/api/node"
@@ -105,7 +106,9 @@ func TestValidatorsStakerPageFailureIs503(t *testing.T) {
 	if r := e.get("/v1/validators"); r.Code != 503 {
 		t.Fatalf("a failed staker page answered %d %s", r.Code, r.Raw)
 	}
-	// The failure is not cached.
+	// The failure stands only for its short pause, never as an answer.
+	defer func(d time.Duration) { valFailPause = d }(valFailPause)
+	valFailPause = 0
 	if vs := validatorsOf(t, e.get("/v1/validators")); vs[1]["totalStaked"] != "100000000000" {
 		t.Fatalf("%v", vs)
 	}

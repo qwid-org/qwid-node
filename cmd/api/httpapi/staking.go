@@ -106,14 +106,33 @@ func (sv *server) validatorsBody() (body map[string]any, retry bool, err error) 
 	return map[string]any{"height": after.Height, "indexedHeight": indexed, "window": statsWindow, "validators": list}, false, nil
 }
 
+// valFailPause is how long a failed build of the validators list stands:
+// requests waiting behind it do not each repeat it.
+var valFailPause = time.Second
+
 // validators lists every delegated account holding stake with what the
 // indexed blocks say about it. Built at most once a block interval.
 func (sv *server) validators(w http.ResponseWriter, r *http.Request) {
+	// The answer is written after the lock is released: a client that stops
+	// reading must not hold the route for everyone. A stored body is never
+	// changed, so several writers may encode it at once.
+	if body := sv.validatorsCached(); body != nil {
+		writeJSON(w, body)
+		return
+	}
+	nodeDown(w)
+}
+
+// validatorsCached is the list, built when the stored one is older than a
+// block interval, or nil when the node cannot be read now.
+func (sv *server) validatorsCached() map[string]any {
 	sv.valMu.Lock()
 	defer sv.valMu.Unlock()
 	if sv.valBody != nil && time.Since(sv.valAt) < sv.cacheInterval() {
-		writeJSON(w, sv.valBody)
-		return
+		return sv.valBody
+	}
+	if time.Since(sv.valFailAt) < valFailPause {
+		return nil
 	}
 	for try := 0; try < accountTries; try++ {
 		body, retry, err := sv.validatorsBody()
@@ -124,10 +143,10 @@ func (sv *server) validators(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		sv.valBody, sv.valAt = body, time.Now()
-		writeJSON(w, body)
-		return
+		return body
 	}
-	nodeDown(w)
+	sv.valFailAt = time.Now()
+	return nil
 }
 
 // staking answers an account's staking positions as the node holds them.

@@ -172,7 +172,9 @@ class TxTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = tr(context);
     // A staking release (negative amount) comes back to the balance.
-    final sent = t.kind == 'staking' ? t.amount > 0 : t.direction == 'sent';
+    final sent = t.kind == 'staking' && ownStakeOp(t.recipient)
+        ? t.amount > 0 && t.direction != 'received'
+        : t.direction == 'sent';
     return _ActivityRow(
       key: Key('tx-${t.hash}'),
       onTap: onTap,

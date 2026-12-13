@@ -129,14 +129,48 @@ void main() {
       isA<Send>(),
     );
   });
-  test('an operational position can only be unstaked whole', () {
+  test('an operational position follows the same remainder rule', () {
+    // The node's minimum for an operational entry is never above the user's.
     expect(
-      reason(plan(StakeKind.unstake, 100, position: pos(operational: true))),
+      plan(StakeKind.unstake, 100, position: pos(operational: true)),
+      isA<Send>(),
+    );
+    expect(
+      reason(plan(StakeKind.unstake, 4500, position: pos(operational: true))),
       'unstake_remainder',
     );
     expect(
       plan(StakeKind.unstake, 5000, position: pos(operational: true)),
       isA<Send>(),
+    );
+  });
+  test('a release from an unopened account needs the opening fee in the balance first', () {
+    // The opening is a transaction of its own, paid before anything is released.
+    for (final k in [StakeKind.unstake, StakeKind.withdraw]) {
+      final amount = k == StakeKind.unstake ? 5000 : 70;
+      expect(
+        reason(plan(k, amount, position: pos(), keys: unopened, balance: 399)),
+        'insufficient',
+        reason: '$k',
+      );
+      expect(
+        plan(k, amount, position: pos(), keys: unopened, balance: 400),
+        isA<OpenThenSend>(),
+        reason: '$k',
+      );
+    }
+    // The release must still cover its own fee after the opening.
+    expect(
+      reason(
+        plan(
+          StakeKind.withdraw,
+          29,
+          position: pos(),
+          keys: unopened,
+          balance: 400,
+        ),
+      ),
+      'insufficient',
     );
   });
   test('unstake with zero balance pays its fee from the release', () {

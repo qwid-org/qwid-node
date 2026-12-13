@@ -47,9 +47,10 @@ type server struct {
 	netAt   time.Time
 	netBody map[string]any
 
-	valMu   sync.Mutex
-	valAt   time.Time
-	valBody map[string]any
+	valMu     sync.Mutex
+	valAt     time.Time
+	valFailAt time.Time
+	valBody   map[string]any
 }
 
 // New is the API's handler.

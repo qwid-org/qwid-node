@@ -269,5 +269,7 @@
   "histStaked": "Staked",
   "histUnstaked": "Unstaked",
   "histRewards": "Rewards withdrawn",
-  "yourStake": "Your stake"
+  "yourStake": "Your stake",
+  "histLockReceived": "Locked stake received",
+  "histLockSent": "Locked stake sent"
 }

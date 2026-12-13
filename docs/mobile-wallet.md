@@ -102,6 +102,13 @@ withdraws rewards (design: `docs/superpowers/specs/2026-12-13-mobile-staking-des
   account is unresolved (also one that got no answer) the app signs no other
   stake or unstake on it; a withdrawal is a position of its own. A pending
   release is not counted as balance.
+- An unstake or withdrawal from an account that is not opened yet needs the
+  opening's fee in the balance: the opening is a transaction of its own.
+- A lock another address paid into the wallet's stake shows in the history as
+  "Locked stake received"; it is stake, not balance.
+- A staking operation that got no answer once and was refused later keeps its
+  position closed to a new stake or unstake until it can no longer be included
+  (about a day), as an unresolved transfer does.
 - A node refusal of a staking operation is one text (`stake_rule`): the node
   does not say which rule refused.
 - Not in the app: locked stake with a release schedule, staking for another

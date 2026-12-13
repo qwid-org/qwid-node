@@ -156,8 +156,12 @@ func (f *Fake) Validators() ([]Validator, error) {
 }
 
 func (f *Fake) Positions(addr [20]byte) ([]account.StakingPosition, error) {
+	if f.OnPositions != nil {
+		f.OnPositions()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.PositionsCalls++
 	if err := f.failed("Positions"); err != nil {
 		return nil, err
 	}
