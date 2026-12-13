@@ -126,4 +126,6 @@ func (sv *server) routes() {
 	sv.route("GET", "/v1/accounts/{address}", classRead, sv.account)
 	sv.route("GET", "/v1/accounts/{address}/keys", classRead, sv.keys)
 	sv.route("GET", "/v1/accounts/{address}/transactions", classRead, sv.history)
+	sv.route("POST", "/v1/transactions", classSubmit, sv.submit)
+	sv.route("GET", "/v1/transactions/{hash}", classRead, sv.status)
 }
