@@ -93,7 +93,7 @@ func TestOpeningNeedsTheAccountHoldingTheWallet(t *testing.T) {
 		t.Fatalf("%d transactions sent for an account that does not hold the wallet", n)
 	}
 	for _, name := range []string{"", "nobody@example.com"} {
-		if err := Users.RecordOpening(name, strings.Repeat("cd", 32), 7); err == nil {
+		if err := recordOpening(name, strings.Repeat("cd", 32), 7); err == nil {
 			t.Fatalf("an opening recorded under %q", name)
 		}
 	}

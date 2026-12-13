@@ -370,6 +370,9 @@ type Client interface {
 	// force is not the one the wallet was loaded with.
 	CanSign() (bool, error)
 	Height() (int64, error)
+	// Tip is the node's height and rewind sequence from one STAT reply.
+	// The sequence is odd while a rewind runs. A reply without the field is 0.
+	Tip() (height int64, rewinds uint64, err error)
 	Balance(common.Address) (int64, error)
 	// SentHistory returns how many transactions a has sent on chain (its
 	// SentCount) and the hashes of the most recent of them, oldest first:
@@ -450,15 +453,20 @@ func (c *RPCClient) request(line []byte) ([]byte, error) {
 }
 
 func (c *RPCClient) Height() (int64, error) {
+	h, _, err := c.Tip()
+	return h, err
+}
+
+func (c *RPCClient) Tip() (int64, uint64, error) {
 	reply, err := c.request([]byte("STAT"))
 	if err != nil {
-		return 0, fmt.Errorf("STAT: %w", err)
+		return 0, 0, fmt.Errorf("STAT: %w", err)
 	}
 	var st statistics.Stats
 	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
-		return 0, fmt.Errorf("STAT: %w (reply %.40q)", err, reply)
+		return 0, 0, fmt.Errorf("STAT: %w (reply %.40q)", err, reply)
 	}
-	return st.Height, nil
+	return st.Height, st.Rewinds, nil
 }
 
 func (c *RPCClient) Balance(a common.Address) (int64, error) {

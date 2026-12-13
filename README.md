@@ -292,7 +292,8 @@ In the case you are the first who run blockchain and generate genesis block you 
   they still come with their block); (2) nothing changes for what the node
   asks for - each peer it serves is answered at most 1.49 GB of bodies a
   minute; (3) eligible producers serving runs of their own (one fills the
-  hashes the node waits for, three its room for bodies) can slow its sync to
+  hashes the node waits for, one fills its own room for bodies, or three fill
+  the shared room) can slow its sync to
   about one block per 15 seconds per peer serving it (`no run room for its N
   missing transaction(s) - fetching them through the fallback slot`) for as
   long as they keep serving them. A trusted peer serving the real chain gets

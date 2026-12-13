@@ -687,8 +687,10 @@ const ExpiryMarginBlocks int64 = 10
 // (Transaction.Height) that is not on our chain at height can never be: no
 // block above stamp + MaxTransactionAgeBlocks includes it, and no block more
 // than MaxForkRewindDepth below the highest tip of a live kept record comes
-// back. Callers read the height before the status. Only then may a sender
-// build a second transaction in its place.
+// back. Callers read the height and the rewind sequence before the status
+// and the sequence again after it. A changed or odd sequence is indeterminate:
+// the height and the status are not one view. Only then may a sender build a
+// second transaction in its place.
 // Written as a difference, so a stamp near MaxInt64 cannot wrap it.
 func NeverIncludable(stamp, height int64) bool {
 	return height-stamp > MaxTransactionAgeBlocks+MaxForkRewindDepth

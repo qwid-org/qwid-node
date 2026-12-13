@@ -173,9 +173,26 @@ func TestEscrowPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 		})
 		holdAll(t, held)
 		if restart {
+			// The record is not the authority for a main transfer's height.
+			// One is stored at its signed height, another at a height neither
+			// the signature nor the including block carried.
+			if err := held[1].tx.StoreToDBPoolTx(common.EscrowPoolDBPrefix[:]); err != nil {
+				t.Fatal(err)
+			}
+			other := held[0].tx
+			other.Height = 1000
+			if err := other.StoreToDBPoolTx(common.EscrowPoolDBPrefix[:]); err != nil {
+				t.Fatal(err)
+			}
 			transactionsPool.PoolTxEscrow = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 1)
 			if err := transactionsPool.LoadEscrowPoolFromDB(); err != nil {
 				t.Fatal(err)
+			}
+			for _, h := range held {
+				got, ok := transactionsPool.PoolTxEscrow.GetTransactionByHash(h.tx.Hash.GetBytes())
+				if !ok || got.Height != h.includedAt {
+					t.Fatalf("reloaded escrow height %d, want the inclusion height %d", got.Height, h.includedAt)
+				}
 			}
 		}
 		r := escrowRun{held: poolContents(transactionsPool.PoolTxEscrow, nil)}
@@ -241,6 +258,46 @@ func TestMultisigPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 	owner, recipient := testAddress(80), testAddress(81)
 	signerA, signerB := testAddress(82), testAddress(83)
 
+	t.Run("approval record with a changed height", func(t *testing.T) {
+		defer account.TakeWriterForTest()()
+		withBalanceTestDB(t)
+		resetConsensusState()
+		transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)
+		account.SetAccountForTest(account.Account{
+			Address: owner.ByteValue, Balance: 10 * amount, MultiSignNumber: 2,
+			MultiSignAddresses: [][common.AddressLength]byte{signerA.ByteValue, signerB.ByteValue},
+		})
+		for _, s := range []common.Address{signerA, signerB} {
+			account.SetAccountForTest(account.Account{Address: s.ByteValue, Balance: amount})
+		}
+		mainTx := signedAt(t, transferTx(t, owner, recipient, amount, common.EmptyHash(), 80), 99)
+		approvalA := signedAt(t, transferTx(t, signerA, recipient, 0, mainTx.Hash, 82), 101)
+		holdAll(t, []heldTransfer{{mainTx, 100}})
+		if err := approvalA.StoreToDBPoolTx(common.TransactionDBPrefix[:]); err != nil {
+			t.Fatal(err)
+		}
+		transactionsPool.MarkTxIncluded(approvalA.Hash.GetBytes(), 101)
+		if err := ProcessTransaction(approvalA, 101, 1010); err != nil {
+			t.Fatal(err)
+		}
+		altered := approvalA
+		altered.Height = approvalA.Height + 1
+		if err := altered.StoreToDBPoolTx(common.MultiSignPoolDBPrefix[:]); err != nil {
+			t.Fatal(err)
+		}
+		transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)
+		if err := transactionsPool.LoadMultiSignPoolFromDB(); err != nil {
+			t.Fatal(err)
+		}
+		if transactionsPool.PoolTxMultiSign.HasTransaction(approvalA.Hash.GetBytes()) {
+			t.Fatal("an approval whose stored height is not its signed height was loaded")
+		}
+		rec := append(common.MultiSignPoolDBPrefix[:], approvalA.Hash.GetBytes()...)
+		if _, found, err := database.MainDB.GetOptional(rec); err != nil || !found {
+			t.Fatalf("the altered approval record was not kept (found %v, %v)", found, err)
+		}
+	})
+
 	type msRun struct {
 		held  map[[common.HashLength]byte][]byte
 		state []byte
@@ -273,9 +330,20 @@ func TestMultisigPoolAfterRestartEqualsContinuousNode(t *testing.T) {
 		}
 		key := []int64{common.GetInt64FromByte(transactionsPool.MultiSignPoolKeyFor(mainTx).GetBytes())}
 		if restart {
+			// This height expires the transfer at block 102. The block that
+			// carried the main transfer does not.
+			stored := mainTx
+			stored.Height = 102 - common.MaxTransactionInMultiSigPool - 1
+			if err := stored.StoreToDBPoolTx(common.MultiSignPoolDBPrefix[:]); err != nil {
+				t.Fatal(err)
+			}
 			transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 2)
 			if err := transactionsPool.LoadMultiSignPoolFromDB(); err != nil {
 				t.Fatal(err)
+			}
+			got, ok := transactionsPool.PoolTxMultiSign.GetTransactionByHash(mainTx.Hash.GetBytes())
+			if !ok || got.Height != 100 {
+				t.Fatalf("reloaded multisig main present=%v height=%d, want inclusion height 100", ok, got.Height)
 			}
 		}
 		r := msRun{held: poolContents(transactionsPool.PoolTxMultiSign, key)}

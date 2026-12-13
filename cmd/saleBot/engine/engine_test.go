@@ -133,6 +133,9 @@ type fakeQwid struct {
 	sentRecent     [][32]byte
 	sentErr        error
 	heightErr      error
+	// rewindSeqs is the rewind sequence each Tip call returns, in order.
+	// Empty: every Tip reports 0.
+	rewindSeqs []uint64
 
 	// voidAt: the block that voided a delivery, as RPC VOID answers it.
 	// Unset for a delivery that reads voided is an error, never a default:
@@ -226,6 +229,19 @@ func (q *fakeQwid) Height() (int64, error) {
 		return 0, q.heightErr
 	}
 	return q.height, nil
+}
+
+func (q *fakeQwid) Tip() (int64, uint64, error) {
+	h, err := q.Height()
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(q.rewindSeqs) == 0 {
+		return h, 0, nil
+	}
+	seq := q.rewindSeqs[0]
+	q.rewindSeqs = q.rewindSeqs[1:]
+	return h, seq, nil
 }
 func (q *fakeQwid) Balance(common.Address) (int64, error) { return q.balance, nil }
 func (q *fakeQwid) Location(h [32]byte) (qwid.Location, error) {
