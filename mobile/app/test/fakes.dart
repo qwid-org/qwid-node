@@ -182,13 +182,17 @@ class FakeCore implements QwidCore {
 class FakeSecrets implements SecretStore {
   Uint8List? stored;
   bool allow = true;
+  bool deviceLock = true;
   int prompts = 0;
+  @override
+  Future<bool> deviceLockSet() async => deviceLock;
   @override
   Future<bool> hasPhrase() async => stored != null;
   @override
   Future<void> savePhrase(Uint8List phrase) async => stored = Uint8List.fromList(phrase);
   @override
   Future<void> authenticate(String reason) async {
+    if (!deviceLock) throw const NoDeviceLock();
     prompts++;
     if (!allow) throw const NotAuthenticated();
   }

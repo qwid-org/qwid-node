@@ -28,6 +28,7 @@ String coreErrorText(AppLocalizations l, String code) => switch (code) {
     'other_network' => l.errOtherNetwork,
     'wallet_mismatch' => l.errWalletMismatch,
     'not_authenticated' => l.errNotAuthenticated,
+    'no_device_lock' => l.errNoDeviceLock,
     'insufficient' => l.errInsufficient,
     'policy_account' => l.errPolicyAccount,
     'bound_elsewhere' => l.errBoundElsewhere,
@@ -55,7 +56,7 @@ String refusalText(AppLocalizations l, String reason) => switch (reason) {
   };
 
 /// Every code [coreErrorText] has a text of its own for.
-const knownErrorCodes = ['phrase_word_count', 'phrase_unknown_word', 'phrase_checksum', 'recipient_format', 'recipient_reserved', 'recipient_self', 'amount_format', 'amount_range', 'gas_price_range', 'tx_field', 'wallet_closed', 'selftest_liboqs', 'selftest_vectors', 'network_invalid', 'unreachable', 'busy', 'rate_limited', 'bad_answer', 'node_unavailable', 'insecure_address', 'no_api', 'other_network', 'wallet_mismatch', 'not_authenticated', 'insufficient', 'policy_account', 'bound_elsewhere', 'scheme_paused', 'other_keys', 'keys_unavailable', 'opening_pending', 'unresolved_same', 'fee_changed'];
+const knownErrorCodes = ['phrase_word_count', 'phrase_unknown_word', 'phrase_checksum', 'recipient_format', 'recipient_reserved', 'recipient_self', 'amount_format', 'amount_range', 'gas_price_range', 'tx_field', 'wallet_closed', 'selftest_liboqs', 'selftest_vectors', 'network_invalid', 'unreachable', 'busy', 'rate_limited', 'bad_answer', 'node_unavailable', 'insecure_address', 'no_api', 'other_network', 'wallet_mismatch', 'not_authenticated', 'no_device_lock', 'insufficient', 'policy_account', 'bound_elsewhere', 'scheme_paused', 'other_keys', 'keys_unavailable', 'opening_pending', 'unresolved_same', 'fee_changed'];
 
 /// Every reason [refusalText] has a text of its own for.
 const knownRefusalReasons = ['pool_full', 'insufficient_funds', 'height_window', 'not_verified', 'banned', 'hold_fee', 'busy', 'refused', 'malformed'];

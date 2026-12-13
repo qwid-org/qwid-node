@@ -9,9 +9,18 @@ class NotAuthenticated implements Exception {
   const NotAuthenticated();
 }
 
+/// The phone has no screen lock (PIN, pattern, password or biometrics): the
+/// phrase could not be protected, so the wallet does not work without one.
+class NoDeviceLock implements Exception {
+  const NoDeviceLock();
+}
+
 /// Where the recovery phrase - the wallet's only stored secret - is kept.
 abstract class SecretStore {
   Future<bool> hasPhrase();
+
+  /// Whether the phone has a screen lock the checks below can use.
+  Future<bool> deviceLockSet();
   Future<void> savePhrase(Uint8List phrase);
 
   /// Asks for the device's biometrics or passcode first ([reason] is shown).
@@ -43,7 +52,17 @@ class DeviceSecretStore implements SecretStore {
   Future<void> savePhrase(Uint8List phrase) => _storage.write(key: _key, value: base64Encode(phrase));
 
   @override
+  Future<bool> deviceLockSet() async {
+    try {
+      return await _auth.isDeviceSupported();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
   Future<void> authenticate(String reason) async {
+    if (!await deviceLockSet()) throw const NoDeviceLock();
     bool ok;
     try {
       ok = await _auth.authenticate(localizedReason: reason);

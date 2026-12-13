@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qwidchain/api/models.dart';
+import 'package:qwidchain/l10n/app_localizations_en.dart';
+import 'package:qwidchain/l10n/error_texts.dart';
 import 'package:qwidchain/storage/app_store.dart';
 import 'package:qwidchain/wallet/pending_store.dart';
 import 'package:qwidchain/wallet/send_planner.dart';
@@ -70,6 +72,18 @@ void main() {
     expect(h.session.stage, Stage.ready);
     expect(h.core.open, false);
     expect(h.session.wallet!.address, h.core.info.address);
+  });
+
+  test('a phone without a screen lock stores no phrase and says why', () async {
+    final h = Harness(withWallet: false)..secrets.deviceLock = false;
+    await h.session.boot();
+    await expectLater(h.session.adoptPhrase(FakeCore.phrase), throwsA(isA<AppError>().having((e) => e.code, 'code', 'no_device_lock')));
+    expect(h.secrets.stored, isNull);
+    expect(h.session.stage, Stage.noWallet);
+    final h2 = Harness()..secrets.deviceLock = false;
+    await h2.session.boot();
+    await expectLater(h2.session.unlock('r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'no_device_lock')));
+    expect(coreErrorText(AppLocalizationsEn(), 'no_device_lock'), contains('screen lock'));
   });
 
   test('quote: bad input is refused with the core code', () async {

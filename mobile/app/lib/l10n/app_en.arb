@@ -139,5 +139,6 @@
   "refBanned": "The network refuses this transaction.",
   "refHoldFee": "This account's rules need a hold fee the app does not pay.",
   "refRefused": "The network refused the transaction.",
-  "refMalformed": "The server did not accept the transaction's format."
+  "refMalformed": "The server did not accept the transaction's format.",
+  "errNoDeviceLock": "Set a screen lock (PIN, pattern, password or fingerprint) on this phone first. The wallet protects your recovery phrase with it."
 }

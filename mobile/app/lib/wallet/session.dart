@@ -118,6 +118,7 @@ class Session extends ChangeNotifier {
         ApiException(:final code) => code,
         OtherNetwork() => 'other_network',
         NotAuthenticated() => 'not_authenticated',
+        NoDeviceLock() => 'no_device_lock',
         _ => 'internal',
       };
 
@@ -171,6 +172,7 @@ class Session extends ChangeNotifier {
   Future<void> adoptPhrase(String words) async {
     final phrase = Uint8List.fromList(utf8.encode(words.trim().toLowerCase().split(RegExp(r'\s+')).join(' ')));
     try {
+      if (!await s.secrets.deviceLockSet()) throw const AppError('no_device_lock');
       await s.core.checkPhrase(Uint8List.fromList(phrase));
       final w = await s.core.openWallet(Uint8List.fromList(phrase));
       await s.core.closeWallet();
