@@ -184,8 +184,8 @@ func TestPendingJournalPruneKeepsWhatARewindToTheFloorNeeds(t *testing.T) {
 	}
 }
 
-// One prune deletes at most pendingJournalPruneKeys keys, oldest first, and
-// never one above the floor; the next calls take the rest.
+// One prune deletes at most pendingJournalPruneKeys keys and never one above
+// the floor; the next calls take the rest.
 func TestPendingJournalPruneIsBounded(t *testing.T) {
 	logger.InitLogger()
 	defer withInMemoryDB(t)()
