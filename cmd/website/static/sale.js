@@ -238,6 +238,41 @@
         storePurchaseExtra(c);
     }
 
+    // Blocks one Confirmed-log query covers, per purchase. A refused query
+    // halves it for the next poll, down to one block, and it stays at the size
+    // the provider served: a provider that caps the range is asked for one it
+    // serves, never the refused size again. A one-block query cannot be too
+    // wide, so its refusal is no range limit: the span starts again at
+    // CONFIRMED_RANGE and the caller backs off.
+    const confirmedSpan = {};
+
+    // scanConfirmed reads the next window of purchase id's Confirmed logs, from
+    // confirmedFromBlock, at most its span, never past latest. The cursor moves
+    // past a window wholly below the head only: the event exists, so an empty
+    // window ending at the head means the provider's logs lag. A refused query
+    // shrinks the span and returns no events; one at a single block throws, for
+    // the caller's back-off.
+    async function scanConfirmed(c, id, latestBlock, query) {
+        const latest = await latestBlock();
+        const from = confirmedFromBlock(c, id);
+        if (from > latest) return [];
+        const span = confirmedSpan[id] || CONFIRMED_RANGE;
+        const to = Math.min(from + span - 1, latest);
+        let evs;
+        try {
+            evs = await query(from, to);
+        } catch (e) {
+            if (span <= 1) {
+                delete confirmedSpan[id];
+                throw e;
+            }
+            confirmedSpan[id] = Math.floor(span / 2);
+            return [];
+        }
+        if (to < latest) rememberConfirmedNext(c, id, to + 1);
+        return evs;
+    }
+
     // A failed Confirmed query for one purchase waits twice as long next time,
     // from the poll interval up to 10 minutes. A success starts again at the poll.
     const confirmedWait = {};
@@ -701,11 +736,9 @@
             }
         } else if (status === 3) {
             // The QWID transaction hash is kept once found. The scan starts at
-            // the later of the deployment block and the purchase block, covers
-            // CONFIRMED_RANGE blocks, and the next poll continues after it -
-            // unless the range reached the head: the event exists, so an empty
-            // tail means the provider's logs lag, and the tail is read again.
-            // A failed query backs off for this purchase; the status still shows.
+            // the later of the deployment block and the purchase block, one
+            // window a poll (scanConfirmed). A failed lookup that cannot shrink
+            // its window backs off for this purchase; the status still shows.
             const known = confirmedHashOf(cfg, id);
             if (known) {
                 qwidTxLink(row, known);
@@ -714,13 +747,8 @@
             } else {
                 let evs = [];
                 try {
-                    const latest = await provider().getBlockNumber();
-                    const from = confirmedFromBlock(cfg, id);
-                    if (from <= latest) {
-                        const to = Math.min(from + CONFIRMED_RANGE - 1, latest);
-                        evs = await sale.queryFilter(sale.filters.Confirmed(id), confirmedFromBlock(cfg, id), to);
-                        if (to < latest) rememberConfirmedNext(cfg, id, to + 1);
-                    }
+                    evs = await scanConfirmed(cfg, id, () => provider().getBlockNumber(),
+                        (from, to) => sale.queryFilter(sale.filters.Confirmed(id), from, to));
                     confirmedBackoffReset(id);
                 } catch (e) {
                     evs = [];

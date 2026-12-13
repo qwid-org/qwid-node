@@ -109,8 +109,13 @@ the store"). A `foreign` record refunded on Ethereum becomes `rejected`.
   to `settled` and confirms nothing, and alerts once per purchase (`reads
   voided but the node does not say in which block`, `reads settled but the
   node gives no clean "no void record" answer`), and `saleBot void-status`
-  fails. Attesters likewise need a node that answers `CRED`; `saleBot attest`
-  refuses on an older one.
+  fails. Attesters likewise need a node that answers `CRED` and `TIPS`;
+  `saleBot attest` refuses on an older one, and `saleBot void-status` reads
+  the height through `TIPS` too. The bot reads the node's height and rewind
+  sequence through RPC `TIPS`; an older node does not answer it, and every
+  pass ends with `saleBot: pass incomplete, retrying in ...: the node does
+  not report its rewind sequence ... - upgrade the node`: the bot then signs,
+  settles, voids, halts and confirms nothing until the node is upgraded.
 - **The bot trusts its one QWID node** for every QWID fact: a delivery's
   location, the block that voided it and the height. A node on a minority
   branch can show a cancellation the rest of the network never saw. Before
@@ -675,7 +680,7 @@ An attested deployment runs `DeployAttested` (`ethereum/sale/script/Deploy.s.sol
 
 The website's sale routes (`/api/sale/challenge`, `/api/sale/checkout`, `/api/sale/voucher`) open only for an account whose email address is confirmed, whether `SALE_VOUCHER_KEY_FILE` is set (KYC gate on) or not; any other gets 403 "Confirm your email address before buying QWD".
 
-Set `SALE_DEPLOY_BLOCK` to the Ethereum block of the QwidSale deployment (a decimal number). The website serves it as `deployBlock` in `/api/sale/config`. Unset is 0. A value that is not a decimal block number makes the sale unavailable, the same as a bad chain id. The Buy QWD page scans Confirmed logs from the later of that block and the purchase's own block, 10,000 blocks at a time, and the next refresh continues from the block after the one just scanned; a range that reached the newest block is scanned again, since a provider can list a delivery log a little after its block. Set it in production: unset, a purchase whose block the page never stored is scanned from block 0, 10,000 blocks per refresh. After a failed query that purchase waits twice as long, from 15 seconds up to 10 minutes.
+Set `SALE_DEPLOY_BLOCK` to the Ethereum block of the QwidSale deployment (a decimal number). The website serves it as `deployBlock` in `/api/sale/config`. Unset is 0. A value that is not a decimal block number makes the sale unavailable, the same as a bad chain id. The Buy QWD page scans Confirmed logs from the later of that block and the purchase's own block, at most 10,000 blocks at a time (a range the Ethereum provider refuses is halved for the next refresh, down to one block, and stays at the size the provider served), and the next refresh continues from the block after the one just scanned; a range that reached the newest block is scanned again, since a provider can list a delivery log a little after its block. Set it in production: unset, a purchase whose block the page never stored is scanned from block 0, 10,000 blocks per refresh. After a failed query of one block that purchase waits twice as long, from 15 seconds up to 10 minutes.
 
 The website signs vouchers only within `SALE_USER_BUDGET_USD`, a budget per KYC-approved website account in USD base units (8 decimals: `200000000000` is 2,000 USD).
 - While `SALE_VOUCHER_KEY_FILE` is set and the budget is unset, zero or malformed, no voucher is signed (503).

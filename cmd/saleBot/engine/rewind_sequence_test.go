@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/cmd/saleBot/qwid"
@@ -117,5 +118,39 @@ func TestRewindBetweenRecordsStopsTheLaterOne(t *testing.T) {
 	}
 	if r := h.rec(2); r.State != store.StateSigned {
 		t.Fatalf("record 2 acted on a height from before the rewind: %+v", r)
+	}
+}
+
+// An upgraded bot beside a node without TIPS (qwid.RPCClient.Tip and Height
+// fail): an expired delivery is not halted, a settled one is not stored, a
+// voided one is not halted.
+func TestOlderNodeLeavesEveryDeliveryAlone(t *testing.T) {
+	older := errors.New("TIPS: the node does not report its rewind sequence - upgrade the node")
+	cases := map[string]func(h *harness, stamp int64, hash [32]byte){
+		"expired": func(h *harness, stamp int64, hash [32]byte) {
+			h.q.loc[hash] = qwid.LocUnknown
+			h.q.height = stamp + common.MaxTransactionAgeBlocks + common.MaxForkRewindDepth + 1
+		},
+		"settled": func(h *harness, stamp int64, hash [32]byte) {
+			h.q.loc[hash] = qwid.LocSettled
+			h.q.height = stamp + qwid.EscrowDelayBlocks
+		},
+		"voided": func(h *harness, stamp int64, hash [32]byte) {
+			h.void(hash, 1000)
+			h.q.height = 1000 + common.MaxForkRewindDepth + 1
+		},
+	}
+	for name, set := range cases {
+		t.Run(name, func(t *testing.T) {
+			h, stamp := signedDelivery(t)
+			set(h, stamp, h.rec(1).QwidTxHash)
+			h.q.heightErr = older
+			if err := h.e.Step(); err == nil {
+				t.Fatal("the pass reported nothing beside a node without TIPS")
+			}
+			if r := h.rec(1); r.State != store.StateSigned || r.VoidedHeight != 0 || r.SettledHeight != 0 {
+				t.Fatalf("record changed: %+v", r)
+			}
+		})
 	}
 }

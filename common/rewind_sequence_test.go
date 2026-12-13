@@ -41,3 +41,25 @@ func TestRewindSequenceBracketsARewind(t *testing.T) {
 		t.Fatalf("after rewind sequence %d, want %d", got, before+2)
 	}
 }
+
+// A TIPS reply round-trips; an older node's answer, a STAT reply and a reply
+// during a rewind are errors, never a sequence of 0.
+func TestParseTipReply(t *testing.T) {
+	h, seq, err := ParseTipReply(TipReply(8, 1234))
+	if err != nil || h != 1234 || seq != 8 {
+		t.Fatalf("round trip: %d %d %v", h, seq, err)
+	}
+	for _, reply := range [][]byte{
+		[]byte("Invalid operation"),
+		[]byte("Invalid signature"),
+		[]byte(`ST{"height":1234}`),
+		nil,
+		TipReply(8, 1234)[:17],
+		append(TipReply(8, 1234), 0),
+		TipReply(9, 1234),
+	} {
+		if _, _, err := ParseTipReply(reply); err == nil {
+			t.Errorf("reply %q accepted", reply)
+		}
+	}
+}
