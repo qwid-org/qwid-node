@@ -78,8 +78,25 @@ func checkLibrary(schemes ...string) error {
 	return nil
 }
 
-// SelfTest checks this build on this device: liboqs, then every vector.
+// CheckRoster reports a scheme of the protocol's roster this liboqs build
+// lacks (enabled is oqs.IsSigEnabled). The chain can vote any roster scheme
+// in; a phone whose library was built without one could not sign after such
+// a vote, so the app refuses to start on it.
+func CheckRoster(enabled func(name string) bool) error {
+	for _, name := range oqs.ProtocolSchemes() {
+		if !enabled(name) {
+			return errf(CodeSelfTestLiboqs, "this build of liboqs lacks the signature scheme %s", name)
+		}
+	}
+	return nil
+}
+
+// SelfTest checks this build on this device: liboqs (its version, the whole
+// roster present, the known answers), then every vector.
 func SelfTest() error {
+	if err := CheckRoster(oqs.IsSigEnabled); err != nil {
+		return err
+	}
 	v, err := EmbeddedVectors()
 	if err != nil {
 		return err
