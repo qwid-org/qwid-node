@@ -116,3 +116,11 @@ PASS  the same bytes again: 202
 PASS  still one credit
 == result: 50 passed, 0 failed (state in <state dir>)
 ```
+
+Two later sections are not in the listing above: `g` (staking from the phone
+core: stake, the pacing refusal, reward withdrawal, unstake) and `h` (the
+phone core registers the wallet's committed spare key, signed by itself, and
+`/keys` then lists two keys in force). A full run on 2026-12-13 ended
+`result: 78 passed, 0 failed`. A pause or a replacement of a signature scheme
+cannot be voted on this harness in reasonable time: those paths are covered by
+the core's parity tests only.

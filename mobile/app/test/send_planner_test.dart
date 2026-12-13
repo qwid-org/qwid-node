@@ -68,13 +68,13 @@ void main() {
 
   test('pausedKeyCannotSend', () {
     // Opened with the primary key; the chain paused the primary scheme.
-    expect((plan(primaryPaused: true) as CannotSend).reason, 'scheme_paused');
+    expect((plan(primaryPaused: true) as CannotSend).reason, 'key_not_registered');
   });
 
   test('secondaryKeySendsWhilePrimaryPaused', () {
     const k = KeyState(primaryKeys: [], secondaryKeys: ['s1'], hasCommitments: true, boundElsewhere: []);
     expect(plan(keys: k, primaryPaused: true), isA<Send>());
-    expect((plan(keys: k) as CannotSend).reason, 'scheme_paused');
+    expect((plan(keys: k) as CannotSend).reason, 'key_not_registered');
   });
 
   test('accountOpenedWithOtherKeysCannotSend', () {

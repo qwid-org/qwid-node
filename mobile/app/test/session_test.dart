@@ -152,6 +152,214 @@ void main() {
     }
   });
 
+  group('stored identity', () {
+    String record(Harness h) => h.store.values[keyWallet]!;
+    final replaced = NetworkInfo(
+      chainTag: 'aa' * 32,
+      chainId: 23,
+      nodeHeight: 100,
+      indexedHeight: 100,
+      defaultGasPrice: 10,
+      maxGasPrice: 100000,
+      primary: const SchemeInfo('ML-DSA-44', false, 1312),
+      secondary: const SchemeInfo('MAYO-2', true, 4912),
+      blockInterval: 10,
+    );
+
+    test('a record from before scheme names learns them at the first send', () async {
+      final h = Harness();
+      final s = await h.ready();
+      expect(s.wallet!.primaryScheme, isNull);
+      await s.send(await s.quote(to, '1'), 'r');
+      expect(s.wallet!.primaryScheme, 'Falcon-padded-512');
+      expect(s.wallet!.secondaryScheme, 'MAYO-2');
+      expect(record(h), contains('"primaryScheme":"Falcon-padded-512"'));
+      expect(h.core.identities.last, 'Falcon-padded-512/MAYO-2');
+    });
+
+    test('after a scheme replacement the address stays, the schemes are found, nothing is signed yet', () async {
+      final h = Harness()..api.net = replaced;
+      final s = await h.ready();
+      final q = await s.quote(to, '1');
+      await expectLater(
+        s.send(q, 'r'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'scheme_changed')),
+      );
+      expect(h.core.calls.where((c) => c.startsWith('transfer')), isEmpty);
+      expect(s.wallet!.address, h.core.info.address);
+      expect(s.wallet!.primaryScheme, 'Falcon-padded-512');
+      expect(s.wallet!.currentIds('ML-DSA-44', 'MAYO-2'), ['kid-ML-DSA-44-p', 's1']);
+      expect(record(h), contains('ML-DSA-44/MAYO-2'));
+      expect(s.needsKeyRefresh, false);
+    });
+
+    test('a phrase that gives the stored keys under no scheme is wallet_mismatch; the record stays', () async {
+      final h = Harness()..api.net = replaced;
+      h.core.foreign = true;
+      final s = await h.ready();
+      final before = record(h);
+      await expectLater(
+        s.send(await s.quote(to, '1'), 'r'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'wallet_mismatch')),
+      );
+      expect(record(h), before);
+    });
+
+    test('a named identity on a network that replaced a scheme asks for one phrase read', () async {
+      final h = Harness();
+      h.store.values[keyWallet] =
+          '{"address":"${h.core.info.address}","primaryKeyId":"p1","secondaryKeyId":"s1","primaryScheme":"Falcon-padded-512","secondaryScheme":"MAYO-2"}';
+      h.api.net = replaced;
+      final s = await h.ready();
+      expect(s.needsKeyRefresh, true);
+      final prompts = h.secrets.prompts;
+      await s.ensureKeys('r');
+      expect(h.secrets.prompts, prompts + 1);
+      expect(s.needsKeyRefresh, false);
+      expect(s.wallet!.currentIds('ML-DSA-44', 'MAYO-2'), ['kid-ML-DSA-44-p', 's1']);
+      expect(h.core.open, false, reason: 'the keys are closed again');
+      // The keys asked of the API are the identity's and the current ones.
+      try {
+        await s.quote(to, '1');
+      } catch (_) {}
+      expect(h.api.keyIdsAsked.last, ['p1', 's1', 'kid-ML-DSA-44-p']);
+    });
+  });
+
+  group('the phone destroyed the key that sealed the phrase', () {
+    test('the wallet stays, sending says why, and the phrase entered again restores signing', () async {
+      final h = Harness()..secrets.lost = true;
+      final s = await h.ready();
+      expect(s.phraseLost, true);
+      expect(s.wallet!.address, h.core.info.address);
+      await expectLater(
+        s.quote(to, '1').then((q) => s.send(q, 'r')),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'phrase_lost')),
+      );
+      await s.reenterPhrase(FakeCore.phrase, reason: 'protect');
+      expect(s.phraseLost, false);
+      expect(h.secrets.saveReasons, ['protect']);
+      await s.send(await s.quote(to, '1'), 'r');
+      expect(h.core.calls.where((c) => c.startsWith('transfer')), hasLength(1));
+    });
+
+    test('another wallet\'s phrase is refused and nothing is stored', () async {
+      final h = Harness()..secrets.lost = true;
+      final s = await h.ready();
+      h.core.foreign = true;
+      await expectLater(
+        s.reenterPhrase(FakeCore.phrase, reason: 'protect'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'wallet_mismatch')),
+      );
+      expect(s.phraseLost, true);
+      expect(h.secrets.saveReasons, isEmpty);
+      await expectLater(
+        s.reenterPhrase('one two', reason: 'protect'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'phrase_word_count')),
+      );
+    });
+
+    test('a wallet record with no stored phrase at all asks for the phrase again', () async {
+      final h = Harness()..secrets.stored = null;
+      final s = await h.ready();
+      expect(s.phraseLost, true);
+    });
+
+    test('found only when a send reads the phrase: the flag is raised then', () async {
+      final h = Harness();
+      final s = await h.ready();
+      expect(s.phraseLost, false);
+      final q = await s.quote(to, '1');
+      h.secrets.lost = true;
+      await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'phrase_lost')));
+      expect(s.phraseLost, true);
+    });
+  });
+
+  group('key registration', () {
+    const pausedOpened = KeyState(
+      primaryKeys: ['p1'],
+      secondaryKeys: [],
+      hasCommitments: true,
+      boundElsewhere: [],
+      spareCommit: 's1',
+    );
+    Harness paused() => Harness(keys: pausedOpened)..api.net = netInfo(primaryPaused: true);
+
+    test('after a pause the spare is on offer; its registration is quoted, signed once and tracked', () async {
+      final h = paused();
+      final s = await h.ready();
+      expect(s.keyOffer, isA<OfferSpare>());
+      await expectLater(
+        s.quote(to, '1').then((q) => s.send(q, 'r')),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'key_not_registered')),
+      );
+      final q = await s.quoteRegistration();
+      expect(q.fee, 5000000);
+      expect(q.total, 5000000);
+      expect(q.registration, isA<OfferSpare>());
+      final rec = await s.send(q, 'r');
+      expect(rec.kind, 'register_spare');
+      expect(h.core.calls, contains('register_spare secondary @100'));
+      expect(h.core.calls.where((c) => c.startsWith('transfer')), isEmpty);
+      expect(s.keyOffer, isA<NoOffer>(), reason: 'none while one is unresolved');
+      await expectLater(
+        s.quoteRegistration(),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'registration_pending')),
+      );
+      // Once the chain shows the key, the wallet sends with the secondary.
+      h.api.keyState = const KeyState(
+        primaryKeys: ['p1'],
+        secondaryKeys: ['s1'],
+        hasCommitments: true,
+        boundElsewhere: [],
+        spareCommit: 's1',
+      );
+      h.api.statuses['regspare1'] = tx('regspare1', 'confirmed', confirmations: 1);
+      await s.refresh();
+      expect(s.keyOffer, isA<NoOffer>());
+      await s.send(await s.quote(to, '1'), 'r');
+      expect(h.core.calls.where((c) => c.startsWith('transfer')), hasLength(1));
+    });
+
+    test('a registration the wallet cannot pay for is refused before the keys are touched', () async {
+      final h = Harness(keys: pausedOpened, balance: 4999999)..api.net = netInfo(primaryPaused: true);
+      final s = await h.ready();
+      await expectLater(
+        s.quoteRegistration(),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'insufficient')),
+      );
+      expect(h.secrets.prompts, 1, reason: 'only the unlock');
+    });
+
+    test('the key state changed between quote and send: nothing is signed', () async {
+      final h = paused();
+      final s = await h.ready();
+      final q = await s.quoteRegistration();
+      h.api.keyState = const KeyState(
+        primaryKeys: ['p1'],
+        secondaryKeys: ['s1'],
+        hasCommitments: true,
+        boundElsewhere: [],
+        spareCommit: 's1',
+      );
+      await expectLater(
+        s.send(q, 'r'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'key_state_changed')),
+      );
+      expect(h.core.calls.where((c) => c.startsWith('register')), isEmpty);
+    });
+
+    test('nothing on offer: quoteRegistration refuses', () async {
+      final s = await Harness().ready();
+      expect(s.keyOffer, isA<NoOffer>());
+      await expectLater(
+        s.quoteRegistration(),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'no_registration')),
+      );
+    });
+  });
+
   test('quote: bad input is refused with the core code', () async {
     final s = await Harness().ready();
     Future<void> bad(String to, String amount, String code) => expectLater(

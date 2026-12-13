@@ -47,6 +47,7 @@ class FakeApi implements ApiClient {
 
   @override
   Future<NetworkInfo> network() async {
+    networkCalls++;
     if (fail != null) throw ApiException(fail!);
     return net;
   }
@@ -54,11 +55,23 @@ class FakeApi implements ApiClient {
   @override
   Future<AccountInfo> account(String address) async {
     if (fail != null) throw ApiException(fail!);
-    return acct;
+    final b = balanceByAddress[address];
+    return b == null
+        ? acct
+        : AccountInfo(address: address, balance: b, height: 100, hasPolicy: false);
   }
 
+  /// Answers for single addresses, before the defaults [acct] and [keyState].
+  final balanceByAddress = <String, int>{};
+  final keysByAddress = <String, KeyState?>{};
+
+  int networkCalls = 0;
+  final keyIdsAsked = <List<String>>[];
   @override
-  Future<KeyState?> keys(String address, List<String> keyIds) async => keyState;
+  Future<KeyState?> keys(String address, List<String> keyIds) async {
+    keyIdsAsked.add(List.of(keyIds));
+    return keysByAddress.containsKey(address) ? keysByAddress[address] : keyState;
+  }
 
   ValidatorList validatorList = const ValidatorList(
     height: 1,
@@ -107,7 +120,9 @@ NetworkInfo netInfo({
   bool primaryPaused = false,
   int height = 100,
   int maxGasPrice = 100000,
+  DateTime? serverTime,
 }) => NetworkInfo(
+  serverTime: serverTime,
   chainTag: tag * 32,
   chainId: 23,
   nodeHeight: height,
@@ -163,6 +178,7 @@ class FakeCore implements QwidCore {
 
   @override
   Future<int> setNetwork(NetworkInfo n) async {
+    net = n;
     open = false;
     return n.maxGasPrice;
   }
@@ -179,11 +195,100 @@ class FakeCore implements QwidCore {
   }
 
   @override
-  Future<WalletInfo> openWallet(Uint8List p) async {
+  Future<WalletInfo> openWallet(
+    Uint8List p, {
+    String? identityPrimary,
+    String? identitySecondary,
+  }) async {
     calls.add('open');
     open = true;
-    return info;
+    final n = net ?? netInfo();
+    final ip = identityPrimary ?? n.primary.name;
+    final isec = identitySecondary ?? n.secondary.name;
+    identities.add('$ip/$isec');
+    final own = ip == defaultPrimary && isec == defaultSecondary && !foreign;
+    final w = WalletInfo(
+      address: own ? info.address : 'addr-$ip-$isec',
+      primaryKeyId: keyId(ip, true),
+      secondaryKeyId: keyId(isec, false),
+      primaryScheme: ip,
+      secondaryScheme: isec,
+    );
+    return ip == n.primary.name && isec == n.secondary.name
+        ? w
+        : w.withCurrent(
+            n.primary.name,
+            n.secondary.name,
+            keyId(n.primary.name, true),
+            keyId(n.secondary.name, false),
+          );
   }
+
+  static const defaultPrimary = 'Falcon-padded-512';
+  static const defaultSecondary = 'MAYO-2';
+
+  /// The network last set, the identity schemes of every open, and whether
+  /// the phrase is one that gives the stored keys under no scheme.
+  NetworkInfo? net;
+  final identities = <String>[];
+  bool foreign = false;
+
+  /// The key id the fake phrase gives for a scheme and slot.
+  String keyId(String scheme, bool primary) => scheme == defaultPrimary && primary
+      ? info.primaryKeyId
+      : scheme == defaultSecondary && !primary
+      ? info.secondaryKeyId
+      : 'kid-$scheme-${primary ? 'p' : 's'}';
+
+  @override
+  Future<(String, String)> findIdentitySchemes(
+    Uint8List p,
+    String primaryKeyId,
+    String secondaryKeyId,
+  ) async {
+    if (foreign ||
+        primaryKeyId != info.primaryKeyId ||
+        secondaryKeyId != info.secondaryKeyId) {
+      throw const CoreError('wallet_mismatch');
+    }
+    return (defaultPrimary, defaultSecondary);
+  }
+
+  @override
+  Future<SignedTx> buildRegistration({
+    required bool vouched,
+    required bool slotPrimary,
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  }) async {
+    if (!open) throw const CoreError('wallet_closed');
+    calls.add(
+      '${vouched ? 'register_key' : 'register_spare'} ${slotPrimary ? 'primary' : 'secondary'} @$height',
+    );
+    gasPrices.add(gasPrice);
+    return SignedTx(
+      bytes: Uint8List.fromList([4, vouched ? 1 : 0]),
+      hash: vouched ? 'regkey1' : 'regspare1',
+      fee: await registrationFee(
+        vouched: vouched,
+        slotPrimary: slotPrimary,
+        gasPrice: gasPrice,
+      ),
+      gas: 0,
+      height: height,
+    );
+  }
+
+  @override
+  Future<int> registrationFee({
+    required bool vouched,
+    required bool slotPrimary,
+    required int gasPrice,
+    String? identityPrimary,
+    String? identitySecondary,
+  }) async => (vouched ? 250000 : 500000) * gasPrice;
 
   @override
   Future<SignedTx> buildTransfer({
@@ -287,8 +392,17 @@ class FakeSecrets implements SecretStore {
   @override
   Future<bool> hasPhrase() async => stored != null;
   @override
-  Future<void> savePhrase(Uint8List phrase) async =>
-      stored = Uint8List.fromList(phrase);
+  Future<void> savePhrase(Uint8List phrase, {String reason = ''}) async {
+    saveReasons.add(reason);
+    stored = Uint8List.fromList(phrase);
+    lost = false;
+  }
+
+  /// The keystore destroyed the key: the stored copy cannot be read.
+  bool lost = false;
+  final saveReasons = <String>[];
+  @override
+  Future<bool> phraseLost() async => lost;
   @override
   Future<void> authenticate(String reason) async {
     if (!deviceLock) throw const NoDeviceLock();
@@ -298,6 +412,7 @@ class FakeSecrets implements SecretStore {
 
   @override
   Future<Uint8List> readPhrase(String reason) async {
+    if (lost || stored == null) throw const PhraseLost();
     await authenticate(reason);
     return Uint8List.fromList(stored!);
   }
@@ -306,11 +421,13 @@ class FakeSecrets implements SecretStore {
   Future<void> delete() async => stored = null;
 }
 
+/// An account opened with its primary key: the other key's id is its spare.
 const opened = KeyState(
   primaryKeys: ['p1'],
   secondaryKeys: [],
   hasCommitments: true,
   boundElsewhere: [],
+  spareCommit: 's1',
 );
 const unopened = KeyState(
   primaryKeys: [],

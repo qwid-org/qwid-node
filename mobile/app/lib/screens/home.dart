@@ -3,10 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import '../api/models.dart';
 import '../theme.dart';
 import '../wallet/pending_store.dart';
+import '../wallet/send_tracker.dart';
 import '../wallet/session.dart';
 import 'common.dart';
 import 'history.dart';
+import 'key_status.dart';
 import 'receive.dart';
+import 'restore.dart';
 import 'send.dart';
 import 'settings.dart';
 import 'staking.dart';
@@ -129,6 +132,48 @@ class HomeScreen extends StatelessWidget {
                 ),
               ],
             ),
+            if (s.phraseLost) ...[
+              const SizedBox(height: 12),
+              InkWell(
+                key: const Key('reenter-phrase'),
+                borderRadius: BorderRadius.circular(16),
+                onTap: () => _go(context, RestoreScreen(s, reenter: true)),
+                child: Panel(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.lock_reset_outlined, size: 20),
+                      const SizedBox(width: 12),
+                      Expanded(child: Text(l.phraseLostNotice)),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            if (keyNotice(s)) ...[
+              const SizedBox(height: 12),
+              InkWell(
+                key: const Key('key-banner'),
+                borderRadius: BorderRadius.circular(16),
+                onTap: () => _go(context, KeyStatusScreen(s)),
+                child: Panel(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.key_outlined, size: 20),
+                      const SizedBox(width: 12),
+                      Expanded(child: Text(keyNoticeText(l, s))),
+                    ],
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             OutlinedButton.icon(
               key: const Key('staking'),
@@ -198,7 +243,9 @@ class PendingTile extends StatelessWidget {
       key: Key('pending-${p.hash}'),
       onTap: onTap,
       icon: Icons.schedule,
-      title: p.kind != null
+      title: SendTracker.registrationKinds.contains(p.kind)
+          ? registrationText(l, vouched: p.kind == 'register_key')
+          : p.kind != null
           ? stakingText(l, p.amount, p.to)
           : p.isOpening
           ? l.kindOpening

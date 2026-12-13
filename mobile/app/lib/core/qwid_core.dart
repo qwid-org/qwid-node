@@ -40,8 +40,44 @@ abstract class QwidCore {
   Future<Uint8List> newPhrase();
   Future<void> checkPhrase(Uint8List phrase);
 
-  /// Derives the keys. The caller overwrites [phrase] afterwards.
-  Future<WalletInfo> openWallet(Uint8List phrase);
+  /// Derives the keys of the identity the phrase gives under the named
+  /// schemes (null: the network's), for the network set. The answer names
+  /// the identity's schemes and, when the network runs others, the key ids
+  /// of the network's. The caller overwrites [phrase] afterwards.
+  Future<WalletInfo> openWallet(
+    Uint8List phrase, {
+    String? identityPrimary,
+    String? identitySecondary,
+  });
+
+  /// The schemes under which the phrase gives the two key ids, as
+  /// (primary, secondary); wallet_mismatch when none of the protocol's does.
+  Future<(String, String)> findIdentitySchemes(
+    Uint8List phrase,
+    String primaryKeyId,
+    String secondaryKeyId,
+  );
+
+  /// A key registration: the identity key of the slot signed by itself
+  /// ([vouched] false: the committed spare), or the slot's key of the
+  /// network's scheme vouched for by the other slot's key.
+  Future<SignedTx> buildRegistration({
+    required bool vouched,
+    required bool slotPrimary,
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  });
+
+  /// Its fee, without the keys: for an identity of the named schemes.
+  Future<int> registrationFee({
+    required bool vouched,
+    required bool slotPrimary,
+    required int gasPrice,
+    String? identityPrimary,
+    String? identitySecondary,
+  });
   Future<SignedTx> buildTransfer({
     required String to,
     required int amount,
@@ -128,14 +164,85 @@ class ChannelQwidCore implements QwidCore {
       _call<void>('checkPhrase', phrase);
 
   @override
-  Future<WalletInfo> openWallet(Uint8List phrase) async {
-    final m = await _call<Map<Object?, Object?>>('openWallet', phrase);
-    return WalletInfo(
+  Future<WalletInfo> openWallet(
+    Uint8List phrase, {
+    String? identityPrimary,
+    String? identitySecondary,
+  }) async {
+    final m = await _call<Map<Object?, Object?>>('openWallet', {
+      'phrase': phrase,
+      'identityPrimary': identityPrimary ?? '',
+      'identitySecondary': identitySecondary ?? '',
+    });
+    final w = WalletInfo(
       address: m['address'] as String,
       primaryKeyId: m['primaryKeyId'] as String,
       secondaryKeyId: m['secondaryKeyId'] as String,
+      primaryScheme: m['primaryScheme'] as String,
+      secondaryScheme: m['secondaryScheme'] as String,
     );
+    final np = m['networkPrimary'] as String;
+    final ns = m['networkSecondary'] as String;
+    return np == w.primaryScheme && ns == w.secondaryScheme
+        ? w
+        : w.withCurrent(
+            np,
+            ns,
+            m['currentPrimaryKeyId'] as String,
+            m['currentSecondaryKeyId'] as String,
+          );
   }
+
+  @override
+  Future<(String, String)> findIdentitySchemes(
+    Uint8List phrase,
+    String primaryKeyId,
+    String secondaryKeyId,
+  ) async {
+    final v = await _call<String>('findIdentitySchemes', {
+      'phrase': phrase,
+      'primaryKeyId': primaryKeyId,
+      'secondaryKeyId': secondaryKeyId,
+    });
+    final i = v.indexOf(',');
+    return (v.substring(0, i), v.substring(i + 1));
+  }
+
+  @override
+  Future<SignedTx> buildRegistration({
+    required bool vouched,
+    required bool slotPrimary,
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  }) async => _tx(
+    await _call<Map<Object?, Object?>>(
+      vouched ? 'buildRegisterVouched' : 'buildRegisterSpare',
+      {
+        'slotPrimary': slotPrimary,
+        'gasPrice': gasPrice,
+        'height': height,
+        'sendingTime': sendingTime,
+        'nonce': nonce,
+      },
+    ),
+  );
+
+  @override
+  Future<int> registrationFee({
+    required bool vouched,
+    required bool slotPrimary,
+    required int gasPrice,
+    String? identityPrimary,
+    String? identitySecondary,
+  }) => _call<int>('registrationFee', {
+    'vouched': vouched,
+    'slotPrimary': slotPrimary,
+    'gasPrice': gasPrice,
+    'identityPrimary': identityPrimary ?? '',
+    'identitySecondary': identitySecondary ?? '',
+  });
 
   @override
   Future<SignedTx> buildTransfer({

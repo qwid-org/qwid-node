@@ -53,7 +53,7 @@ class _StakeFormScreenState extends State<StakeFormScreen> {
       final q = await widget.session.quoteStakeOp(
         widget.kind,
         widget.account,
-        _amount.text,
+        normalAmount(_amount.text),
         gasPriceText: _gas.text,
       );
       if (!mounted) return;

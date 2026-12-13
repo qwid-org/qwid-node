@@ -1,6 +1,7 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
 
@@ -15,27 +16,151 @@ class NoDeviceLock implements Exception {
   const NoDeviceLock();
 }
 
+/// The phone's keystore destroyed the key that sealed the phrase (the screen
+/// lock was removed, or the store was damaged): the app's copy of the phrase
+/// cannot be read any more. The wallet stays; the phrase is entered again.
+class PhraseLost implements Exception {
+  const PhraseLost();
+}
+
+/// The sealed store did not give back what was written to it.
+class VaultFault implements Exception {
+  const VaultFault();
+}
+
 /// Where the recovery phrase - the wallet's only stored secret - is kept.
 abstract class SecretStore {
   Future<bool> hasPhrase();
 
   /// Whether the phone has a screen lock the checks below can use.
   Future<bool> deviceLockSet();
-  Future<void> savePhrase(Uint8List phrase);
+
+  /// Stores the phrase; may ask for the device's lock check ([reason]).
+  Future<void> savePhrase(Uint8List phrase, {String reason = ''});
 
   /// Asks for the device's biometrics or passcode first ([reason] is shown).
   Future<Uint8List> readPhrase(String reason);
+
+  /// The stored copy can never be read again (see [PhraseLost]).
+  Future<bool> phraseLost();
 
   /// The device's biometric or passcode check alone.
   Future<void> authenticate(String reason);
   Future<void> delete();
 }
 
-/// The platform's secure store: the iOS Keychain (this device only, readable
-/// while unlocked) or Android Keystore-encrypted preferences. Every read is
-/// gated by the device's own biometric or passcode prompt. The item is in no
-/// cloud or device backup.
-class DeviceSecretStore implements SecretStore {
+enum VaultState { empty, sealed, lost }
+
+/// The phrase sealed by a key of the phone's keystore that works only after
+/// the device's lock check. [seal] and [open] ask for that check themselves.
+abstract class PhraseVault {
+  Future<VaultState> state();
+  Future<void> seal(Uint8List phrase, String reason);
+  Future<Uint8List> open(String reason);
+  Future<void> clear();
+}
+
+/// The copy an earlier version of the app stored (encrypted, but readable
+/// without the lock check).
+abstract class LegacyPhrase {
+  Future<Uint8List?> read();
+  Future<void> delete();
+}
+
+bool _equal(Uint8List a, Uint8List b) {
+  if (a.length != b.length) return false;
+  var d = 0;
+  for (var i = 0; i < a.length; i++) {
+    d |= a[i] ^ b[i];
+  }
+  return d == 0;
+}
+
+/// A [SecretStore] over a [PhraseVault], moving an earlier copy into it at
+/// the first read: read old, seal, open and compare, and only then delete
+/// the old copy - whatever interrupts it, one readable copy remains.
+class VaultSecretStore implements SecretStore {
+  VaultSecretStore(
+    this._vault,
+    this._legacy,
+    this._authenticate,
+    this._lockSet,
+  );
+  final PhraseVault _vault;
+  final LegacyPhrase _legacy;
+  final Future<void> Function(String reason) _authenticate;
+  final Future<bool> Function() _lockSet;
+
+  @override
+  Future<bool> hasPhrase() async =>
+      await _vault.state() != VaultState.empty || await _old() != null;
+
+  @override
+  Future<bool> phraseLost() async =>
+      await _vault.state() == VaultState.lost && await _old() == null;
+
+  /// The earlier copy, or null: a store that cannot be read holds nothing
+  /// the app can use, and must not stand in the way of the sealed copy.
+  Future<Uint8List?> _old() async {
+    try {
+      return await _legacy.read();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> deviceLockSet() => _lockSet();
+
+  @override
+  Future<void> authenticate(String reason) => _authenticate(reason);
+
+  @override
+  Future<void> savePhrase(Uint8List phrase, {String reason = ''}) async {
+    await _vault.seal(phrase, reason);
+    await _legacy.delete();
+  }
+
+  @override
+  Future<Uint8List> readPhrase(String reason) async {
+    final st = await _vault.state();
+    final old = await _old();
+    if (st == VaultState.sealed) {
+      // With both present the sealed one is the newer; the old copy goes
+      // only after this read succeeded.
+      try {
+        final p = await _vault.open(reason);
+        if (old != null) await _legacy.delete();
+        return p;
+      } on PhraseLost {
+        // The ciphertext does not open under the key any more: the old
+        // copy, if there is one, is moved again below.
+        if (old == null) rethrow;
+      }
+    }
+    // Nothing readable is stored: the phrase has to be entered again.
+    if (old == null) throw const PhraseLost();
+    await _vault.seal(old, reason);
+    final back = await _vault.open(reason);
+    if (!_equal(back, old)) {
+      await _vault.clear();
+      throw const VaultFault();
+    }
+    await _legacy.delete();
+    return back;
+  }
+
+  @override
+  Future<void> delete() async {
+    await _vault.clear();
+    await _legacy.delete();
+  }
+}
+
+/// The copy of app versions before the vault: flutter_secure_storage, the
+/// iOS Keychain (this device only, readable while unlocked) or Android
+/// Keystore-encrypted preferences.
+class StoredLegacyPhrase implements LegacyPhrase {
   static const _key = 'qwidchain.phrase.v1';
   final _storage = const FlutterSecureStorage(
     // resetOnError off: the package's default deletes everything when a read
@@ -46,44 +171,125 @@ class DeviceSecretStore implements SecretStore {
       synchronizable: false,
     ),
   );
-  final _auth = LocalAuthentication();
 
   @override
-  Future<bool> hasPhrase() => _storage.containsKey(key: _key);
+  Future<Uint8List?> read() async {
+    final v = await _storage.read(key: _key);
+    return v == null ? null : base64Decode(v);
+  }
 
-  @override
-  Future<void> savePhrase(Uint8List phrase) =>
+  Future<void> write(Uint8List phrase) =>
       _storage.write(key: _key, value: base64Encode(phrase));
 
   @override
-  Future<bool> deviceLockSet() async {
-    try {
-      return await _auth.isDeviceSupported();
-    } catch (_) {
-      return false;
-    }
-  }
-
-  @override
-  Future<void> authenticate(String reason) async {
-    if (!await deviceLockSet()) throw const NoDeviceLock();
-    bool ok;
-    try {
-      ok = await _auth.authenticate(localizedReason: reason);
-    } catch (_) {
-      ok = false;
-    }
-    if (!ok) throw const NotAuthenticated();
-  }
-
-  @override
-  Future<Uint8List> readPhrase(String reason) async {
-    await authenticate(reason);
-    final v = await _storage.read(key: _key);
-    if (v == null) throw const NotAuthenticated();
-    return base64Decode(v);
-  }
-
-  @override
   Future<void> delete() => _storage.delete(key: _key);
+}
+
+/// Android: the phrase encrypted under an AES key of the Android Keystore
+/// that needs the device's lock check (MainActivity's PhraseVault, channel
+/// "qwidchain/vault"). The key is in no backup and never leaves the
+/// keystore.
+class ChannelPhraseVault implements PhraseVault {
+  static const _ch = MethodChannel('qwidchain/vault');
+
+  Future<T> _call<T>(String method, [Object? args]) async {
+    try {
+      return (await _ch.invokeMethod<T>(method, args)) as T;
+    } on PlatformException catch (e) {
+      throw switch (e.code) {
+        'phrase_lost' => const PhraseLost(),
+        'no_device_lock' => const NoDeviceLock(),
+        'not_authenticated' => const NotAuthenticated(),
+        _ => const VaultFault(),
+      };
+    }
+  }
+
+  @override
+  Future<VaultState> state() async =>
+      VaultState.values.byName(await _call<String>('state'));
+
+  @override
+  Future<void> seal(Uint8List phrase, String reason) =>
+      _call<void>('seal', {'phrase': phrase, 'reason': reason});
+
+  @override
+  Future<Uint8List> open(String reason) =>
+      _call<Uint8List>('open', {'reason': reason});
+
+  @override
+  Future<void> clear() => _call<void>('clear');
+
+  /// The keystore's own description of the key, for the device test.
+  Future<Map<String, Object?>> keyInfo() async =>
+      (await _call<Map<Object?, Object?>>('keyInfo')).cast<String, Object?>();
+}
+
+/// iOS, until its vault is written: the Keychain item behind the app's own
+/// lock check, as before.
+class _KeychainVault implements PhraseVault {
+  _KeychainVault(this._item, this._authenticate);
+  final StoredLegacyPhrase _item;
+  final Future<void> Function(String) _authenticate;
+  @override
+  Future<VaultState> state() async =>
+      await _item.read() == null ? VaultState.empty : VaultState.sealed;
+  @override
+  Future<void> seal(Uint8List phrase, String reason) => _item.write(phrase);
+  @override
+  Future<Uint8List> open(String reason) async {
+    await _authenticate(reason);
+    final v = await _item.read();
+    if (v == null) throw const NotAuthenticated();
+    return v;
+  }
+
+  @override
+  Future<void> clear() => _item.delete();
+}
+
+class _NoLegacy implements LegacyPhrase {
+  @override
+  Future<Uint8List?> read() async => null;
+  @override
+  Future<void> delete() async {}
+}
+
+final _auth = LocalAuthentication();
+
+Future<bool> _deviceLockSet() async {
+  try {
+    return await _auth.isDeviceSupported();
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<void> _authenticate(String reason) async {
+  if (!await _deviceLockSet()) throw const NoDeviceLock();
+  bool ok;
+  try {
+    ok = await _auth.authenticate(localizedReason: reason);
+  } catch (_) {
+    ok = false;
+  }
+  if (!ok) throw const NotAuthenticated();
+}
+
+/// The store the app runs with.
+SecretStore deviceSecretStore() {
+  final item = StoredLegacyPhrase();
+  return defaultTargetPlatform == TargetPlatform.android
+      ? VaultSecretStore(
+          ChannelPhraseVault(),
+          item,
+          _authenticate,
+          _deviceLockSet,
+        )
+      : VaultSecretStore(
+          _KeychainVault(item, _authenticate),
+          _NoLegacy(),
+          _authenticate,
+          _deviceLockSet,
+        );
 }

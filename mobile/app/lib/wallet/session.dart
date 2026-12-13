@@ -78,6 +78,7 @@ class Quote {
     required this.plan,
     this.kind,
     this.account,
+    this.registration,
   });
 
   /// The recipient; for a staking operation the delegated account's address.
@@ -86,6 +87,10 @@ class Quote {
   /// Null for a transfer; else the staking operation and its account.
   final StakeKind? kind;
   final int? account;
+
+  /// Set for a key registration: the offer it carries out. Its recipient is
+  /// the wallet itself and it moves nothing.
+  final KeyOffer? registration;
   final int amount;
   final int gasPrice;
   final int fee;
@@ -103,6 +108,14 @@ class Quote {
   /// What leaves the balance: a release pays its fees only.
   int get total => (signedAmount > 0 ? amount : 0) + fee + openingFee;
   bool get canSend => plan is Send || plan is OpenThenSend;
+}
+
+/// A wallet the phrase being restored gives, with what the chain holds.
+class RestoreCandidate {
+  const RestoreCandidate(this.wallet, this.balance, this.onChain);
+  final WalletInfo wallet;
+  final int balance;
+  final bool onChain;
 }
 
 enum SendStep { activating, waitingActivation, sending }
@@ -146,6 +159,7 @@ class Session extends ChangeNotifier {
     OtherNetwork() => 'other_network',
     NotAuthenticated() => 'not_authenticated',
     NoDeviceLock() => 'no_device_lock',
+    PhraseLost() => 'phrase_lost',
     _ => 'internal',
   };
 
@@ -177,6 +191,16 @@ class Session extends ChangeNotifier {
       return _set(Stage.blocked, _code(e));
     }
     await _bindTracker();
+    if (wallet != null) {
+      // Also a wallet record with no stored phrase at all (a delete that was
+      // interrupted, a sealing that never completed).
+      try {
+        phraseLost =
+            await s.secrets.phraseLost() || !await s.secrets.hasPhrase();
+      } catch (_) {
+        phraseLost = false;
+      }
+    }
     _set(wallet == null ? Stage.noWallet : Stage.locked);
   }
 
@@ -233,28 +257,177 @@ class Session extends ChangeNotifier {
 
   /// Makes [words] this phone's wallet: checked, keys derived once for the
   /// address, the phrase stored in the device's secure store.
-  Future<void> adoptPhrase(String words) async {
-    final phrase = Uint8List.fromList(
-      utf8.encode(words.trim().toLowerCase().split(RegExp(r'\s+')).join(' ')),
-    );
+  /// Whether the app is on screen; the app's lifecycle observer sets it.
+  bool inFront = true;
+
+  /// The phone's clock against the server's, at the last network read.
+  Duration? _clockSkew;
+
+  /// The phone's clock differs from the server's by more than a minute: a
+  /// transaction is stamped with the phone's time, and the network refuses
+  /// one stamped too far from its own.
+  bool get clockOff =>
+      (_clockSkew?.abs() ?? Duration.zero) > const Duration(seconds: 60);
+
+  /// The phone's keystore destroyed the key that sealed the phrase (its
+  /// screen lock was removed): the wallet is shown, nothing can be signed
+  /// until the phrase is entered again ([reenterPhrase]).
+  bool phraseLost = false;
+
+  Future<Uint8List> _readPhrase(String reason) async {
+    try {
+      return await s.secrets.readPhrase(reason);
+    } on PhraseLost {
+      phraseLost = true;
+      notifyListeners();
+      throw const AppError('phrase_lost');
+    }
+  }
+
+  static Uint8List _normal(String words) => Uint8List.fromList(
+    utf8.encode(words.trim().toLowerCase().split(RegExp(r'\s+')).join(' ')),
+  );
+
+  /// Stores the phrase again for the wallet already on this phone. A phrase
+  /// that does not give this wallet's keys is wallet_mismatch and nothing
+  /// changes.
+  Future<void> reenterPhrase(String words, {String reason = ''}) async {
+    final phrase = _normal(words);
     try {
       if (!await s.secrets.deviceLockSet()) {
         throw const AppError('no_device_lock');
       }
       await s.core.checkPhrase(Uint8List.fromList(phrase));
-      final w = await s.core.openWallet(Uint8List.fromList(phrase));
-      await s.core.closeWallet();
-      await s.secrets.savePhrase(phrase);
-      await saveWalletInfo(s.store, w);
-      wallet = w;
-      await _bindTracker();
-    } on CoreError catch (e) {
-      throw AppError(e.code);
+      await _learnKeys(phrase, await _network());
+      await s.secrets.savePhrase(phrase, reason: reason);
+      phraseLost = false;
+    } on AppError {
+      rethrow;
+    } catch (e) {
+      throw AppError(_code(e));
     } finally {
       wipe(phrase);
+      await s.core.closeWallet().catchError((_) {});
+    }
+    notifyListeners();
+  }
+
+  /// [reason] is shown by the lock check that seals the phrase.
+  Future<void> adoptPhrase(String words, {String reason = ''}) async {
+    final phrase = _normal(words);
+    try {
+      if (!await s.secrets.deviceLockSet()) {
+        throw const AppError('no_device_lock');
+      }
+      await s.core.checkPhrase(Uint8List.fromList(phrase));
+      final found = await _candidatesOf(phrase);
+      final onChain = [
+        for (final c in found)
+          if (c.onChain) c,
+      ];
+      if (onChain.length > 1) {
+        // Neither is taken silently: the user chooses (chooseCandidate).
+        cancelRestore();
+        _restoring = Uint8List.fromList(phrase);
+        _restoreReason = reason;
+        candidates = onChain;
+        notifyListeners();
+        return;
+      }
+      // The one with something on chain; else a wallet of the network's
+      // schemes, which is the first candidate.
+      await _adopt(
+        phrase,
+        onChain.isEmpty ? found.first.wallet : onChain.first.wallet,
+        reason,
+      );
+    } on AppError {
+      rethrow;
+    } on CoreError catch (e) {
+      throw AppError(e.code);
+    } catch (e) {
+      throw AppError(_code(e));
+    } finally {
+      wipe(phrase);
+      await s.core.closeWallet().catchError((_) {});
     }
     _set(Stage.ready);
     await refresh();
+  }
+
+  /// The wallets a phrase being restored gives that have something on
+  /// chain, when there is more than one; empty otherwise.
+  List<RestoreCandidate> candidates = const [];
+  Uint8List? _restoring;
+  String _restoreReason = '';
+
+  /// Restores candidate [i] of [candidates].
+  Future<void> chooseCandidate(int i) async {
+    final phrase = _restoring;
+    if (phrase == null || i < 0 || i >= candidates.length) return;
+    final w = candidates[i].wallet;
+    try {
+      await _adopt(phrase, w, _restoreReason);
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+    cancelRestore();
+    _set(Stage.ready);
+    await refresh();
+  }
+
+  /// Forgets a restore that waits for the user's choice.
+  void cancelRestore() {
+    wipe(_restoring);
+    _restoring = null;
+    if (candidates.isNotEmpty) {
+      candidates = const [];
+      notifyListeners();
+    }
+  }
+
+  Future<void> _adopt(Uint8List phrase, WalletInfo w, String reason) async {
+    await s.secrets.savePhrase(phrase, reason: reason);
+    phraseLost = false;
+    await saveWalletInfo(s.store, w);
+    wallet = w;
+    await _bindTracker();
+  }
+
+  /// The identities the phrase may be, each with what the chain holds for
+  /// it. On a network of the default schemes there is one and the chain is
+  /// not asked. A state that cannot be read restores nothing
+  /// (keys_unavailable): a guess could hide the wallet that holds the coins.
+  Future<List<RestoreCandidate>> _candidatesOf(Uint8List phrase) async {
+    final n = await _network();
+    await s.core.setNetwork(n);
+    final pairs = identityCandidates(n);
+    final out = <RestoreCandidate>[];
+    for (final (p, sec) in pairs) {
+      final w = await s.core.openWallet(
+        Uint8List.fromList(phrase),
+        identityPrimary: p,
+        identitySecondary: sec,
+      );
+      if (pairs.length == 1) {
+        out.add(RestoreCandidate(w, 0, false));
+        break;
+      }
+      final keys = await api!.keys(
+        w.address,
+        w.keyIdsFor(n.primary.name, n.secondary.name),
+      );
+      if (keys == null) throw const AppError('keys_unavailable');
+      final balance = (await api!.account(w.address)).balance;
+      out.add(
+        RestoreCandidate(
+          w,
+          balance,
+          !keys.unopened || keys.hasCommitments || balance > 0,
+        ),
+      );
+    }
+    return out;
   }
 
   Future<void> unlock(String reason) async {
@@ -286,6 +459,8 @@ class Session extends ChangeNotifier {
   Future<NetworkInfo> _network() async {
     final n = await NetworkGuard(api!, s.store).check();
     net = n;
+    final at = n.serverTime;
+    _clockSkew = at == null ? null : s.now().difference(at);
     return n;
   }
 
@@ -297,6 +472,7 @@ class Session extends ChangeNotifier {
       final n = await _network();
       await tracker!.tick(n.nodeHeight);
       account = await api!.account(w.address);
+      await _readKeys(n);
       final page = await api!.history(w.address);
       history = page.transactions;
       historyNext = page.next;
@@ -352,7 +528,10 @@ class Session extends ChangeNotifier {
     }
     final acct = await api!.account(w.address);
     account = acct;
-    final keys = await api!.keys(w.address, w.keyIds);
+    final keys = await api!.keys(
+      w.address,
+      w.keyIdsFor(n.primary.name, n.secondary.name),
+    );
     final spendable = AccountInfo(
       address: acct.address,
       balance: available,
@@ -537,7 +716,9 @@ class Session extends ChangeNotifier {
     if (_sending) throw const AppError('send_in_progress');
     _sending = true;
     try {
-      return await _send(q, reason, onStep);
+      return q.registration != null
+          ? await _sendRegistration(q, reason)
+          : await _send(q, reason, onStep);
     } finally {
       _sending = false;
     }
@@ -573,10 +754,17 @@ class Session extends ChangeNotifier {
         throw const AppError('fee_changed');
       }
 
-      phrase = await s.secrets.readPhrase(reason);
-      await s.core.setNetwork(n);
-      final opened = await s.core.openWallet(phrase);
-      if (opened.address != w.address) throw const AppError('wallet_mismatch');
+      phrase = await _readPhrase(reason);
+      // The plan above was made for the key ids the record gave; if this
+      // phrase read learned others (a scheme was replaced), plan again.
+      final planned = w.currentIds(n.primary.name, n.secondary.name);
+      final learned = await _learnKeys(phrase, n);
+      if (!_same(
+        planned,
+        learned.currentIds(n.primary.name, n.secondary.name),
+      )) {
+        throw const AppError('scheme_changed');
+      }
 
       if (plan is OpenThenSend) {
         onStep?.call(SendStep.activating);
@@ -604,6 +792,16 @@ class Session extends ChangeNotifier {
         final until = s.now().add(s.openingWait);
         while (true) {
           await Future<void>.delayed(s.pollInterval);
+          // Not in front: ask nothing and sign nothing until the user is
+          // back (the transfer would otherwise be signed unseen).
+          // Away past the wait: end it, so the keys do not stay in memory
+          // and no payment is signed when the user comes back much later.
+          if (!inFront) {
+            if (!s.now().isBefore(until)) {
+              throw const AppError('opening_pending');
+            }
+            continue;
+          }
           n = await _network();
           await tracker!.tick(n.nodeHeight);
           if (rec.state == SendState.refused ||
@@ -678,10 +876,237 @@ class Session extends ChangeNotifier {
     }
   }
 
+  /// The chain's key state for the wallet, as last read (null: not read, or
+  /// the read failed), and the registration on offer.
+  KeyState? keyState;
+  KeyOffer keyOffer = const NoOffer();
+
+  Future<KeyOffer> _readKeys(NetworkInfo n) async {
+    final w = wallet!;
+    keyState = await api!.keys(
+      w.address,
+      w.keyIdsFor(n.primary.name, n.secondary.name),
+    );
+    return keyOffer = planKeys(
+      net: n,
+      keys: keyState,
+      wallet: w,
+      acct: account!,
+      registrationPending: tracker!.blocksRegistration,
+    );
+  }
+
+  /// What the registration on offer costs. Signs nothing; no_registration
+  /// when none is on offer.
+  Future<Quote> quoteRegistration({String gasPriceText = ''}) async {
+    final w = wallet!;
+    try {
+      final n = await _network();
+      final gp = gasPriceFor(n, gasPriceText);
+      if (tracker!.blocksRegistration) {
+        throw const AppError('registration_pending');
+      }
+      account = await api!.account(w.address);
+      final offer = await _readKeys(n);
+      final (vouched, slotPrimary) = switch (offer) {
+        OfferSpare(:final slotPrimary) => (false, slotPrimary),
+        OfferNewKey(:final slotPrimary) => (true, slotPrimary),
+        Stuck(:final reason) => throw AppError(reason),
+        NoOffer() => throw const AppError('no_registration'),
+      };
+      await s.core.setNetwork(n);
+      final fee = await s.core.registrationFee(
+        vouched: vouched,
+        slotPrimary: slotPrimary,
+        gasPrice: gp,
+        identityPrimary: w.primaryScheme,
+        identitySecondary: w.secondaryScheme,
+      );
+      if (available < fee) throw const AppError('insufficient');
+      notifyListeners();
+      return Quote(
+        to: w.address,
+        amount: 0,
+        gasPrice: gp,
+        fee: fee,
+        openingFee: 0,
+        plan: const Send(),
+        registration: offer,
+      );
+    } on AppError {
+      rethrow;
+    } on OtherNetwork {
+      _set(Stage.blocked, 'other_network');
+      throw const AppError('other_network');
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+  }
+
+  Future<PendingSend> _sendRegistration(Quote q, String reason) async {
+    final w = wallet!;
+    Uint8List? phrase;
+    try {
+      // Decide again on fresh state before the keys are touched.
+      final n = await _network();
+      account = await api!.account(w.address);
+      final offer = await _readKeys(n);
+      final same = switch ((q.registration!, offer)) {
+        (OfferSpare(slotPrimary: final a), OfferSpare(slotPrimary: final b)) =>
+          a == b,
+        (
+          OfferNewKey(slotPrimary: final a),
+          OfferNewKey(slotPrimary: final b),
+        ) =>
+          a == b,
+        _ => false,
+      };
+      if (!same) throw const AppError('key_state_changed');
+      if (available < q.fee) throw const AppError('insufficient');
+      final vouched = offer is OfferNewKey;
+      final slotPrimary = switch (offer) {
+        OfferSpare(:final slotPrimary) => slotPrimary,
+        OfferNewKey(:final slotPrimary) => slotPrimary,
+        _ => false,
+      };
+      phrase = await _readPhrase(reason);
+      final planned = w.currentIds(n.primary.name, n.secondary.name);
+      final learned = await _learnKeys(phrase, n);
+      if (!_same(
+        planned,
+        learned.currentIds(n.primary.name, n.secondary.name),
+      )) {
+        throw const AppError('scheme_changed');
+      }
+      final t = await s.core.buildRegistration(
+        vouched: vouched,
+        slotPrimary: slotPrimary,
+        gasPrice: q.gasPrice,
+        height: n.nodeHeight,
+        sendingTime: _unix(),
+        nonce: _nonce(),
+      );
+      if (t.fee != q.fee) throw const AppError('fee_changed');
+      final rec = await tracker!.start(
+        bytes: t.bytes,
+        hash: t.hash,
+        height: t.height,
+        amount: 0,
+        fee: t.fee,
+        to: w.address,
+        kind: vouched ? 'register_key' : 'register_spare',
+      );
+      keyOffer = const NoOffer();
+      notifyListeners();
+      if (rec.state == SendState.refused) {
+        throw AppError(rec.reason ?? 'refused', refusal: true);
+      }
+      return rec;
+    } on AppError {
+      rethrow;
+    } on OtherNetwork {
+      _set(Stage.blocked, 'other_network');
+      throw const AppError('other_network');
+    } on DuplicateSend {
+      throw const AppError('registration_pending');
+    } catch (e) {
+      throw AppError(_code(e));
+    } finally {
+      wipe(phrase);
+      await s.core.closeWallet().catchError((_) {});
+    }
+  }
+
+  static bool _same(List<String>? a, List<String>? b) =>
+      a != null &&
+      b != null &&
+      a.length == b.length &&
+      [for (var i = 0; i < a.length; i++) a[i] == b[i]].every((x) => x);
+
+  /// The network runs a scheme pair whose key ids this wallet has not
+  /// derived yet: [ensureKeys] (one authenticated phrase read) learns them.
+  /// Until then nothing can be planned or signed.
+  bool get needsKeyRefresh {
+    final w = wallet, n = net;
+    return w != null &&
+        n != null &&
+        w.currentIds(n.primary.name, n.secondary.name) == null;
+  }
+
+  /// One authenticated phrase read that completes the wallet record: the
+  /// identity's scheme names (a record from before they were stored) and the
+  /// key ids of the network's schemes. The address never changes: a phrase
+  /// that does not give it is wallet_mismatch and the record stays.
+  Future<void> ensureKeys(String reason) async {
+    Uint8List? phrase;
+    try {
+      final n = await _network();
+      phrase = await _readPhrase(reason);
+      await _learnKeys(phrase, n);
+    } on AppError {
+      rethrow;
+    } catch (e) {
+      throw AppError(_code(e));
+    } finally {
+      wipe(phrase);
+      await s.core.closeWallet().catchError((_) {});
+    }
+    notifyListeners();
+  }
+
+  /// Opens the core's wallet for the stored identity on network [n] and
+  /// stores what that teaches. Leaves the core's wallet open.
+  Future<WalletInfo> _learnKeys(Uint8List phrase, NetworkInfo n) async {
+    final w = wallet!;
+    await s.core.setNetwork(n);
+    WalletInfo o;
+    if (w.hasSchemes) {
+      o = await s.core.openWallet(
+        phrase,
+        identityPrimary: w.primaryScheme,
+        identitySecondary: w.secondaryScheme,
+      );
+    } else {
+      // A record from before scheme names: created under the network's
+      // schemes unless one was replaced since - then search the roster.
+      o = await s.core.openWallet(phrase);
+      if (o.address != w.address) {
+        final (p, sec) = await s.core.findIdentitySchemes(
+          phrase,
+          w.primaryKeyId,
+          w.secondaryKeyId,
+        );
+        o = await s.core.openWallet(
+          phrase,
+          identityPrimary: p,
+          identitySecondary: sec,
+        );
+      }
+    }
+    if (o.address != w.address ||
+        o.primaryKeyId != w.primaryKeyId ||
+        o.secondaryKeyId != w.secondaryKeyId) {
+      throw const AppError('wallet_mismatch');
+    }
+    final merged = WalletInfo(
+      address: w.address,
+      primaryKeyId: w.primaryKeyId,
+      secondaryKeyId: w.secondaryKeyId,
+      primaryScheme: o.primaryScheme,
+      secondaryScheme: o.secondaryScheme,
+      current: {...w.current, ...o.current},
+    );
+    if (!w.hasSchemes || merged.current.length != w.current.length) {
+      await saveWalletInfo(s.store, merged);
+    }
+    wallet = merged;
+    return merged;
+  }
+
   /// The phrase's words, after the device's lock check.
   Future<String> revealPhrase(String reason) async {
     try {
-      final b = await s.secrets.readPhrase(reason);
+      final b = await _readPhrase(reason);
       final words = utf8.decode(b);
       wipe(b);
       return words;

@@ -5,6 +5,7 @@ import '../theme.dart';
 import '../wallet/send_planner.dart';
 import '../wallet/session.dart';
 import 'common.dart';
+import 'key_status.dart';
 import 'staking.dart';
 
 /// Everything the send costs, before the phone's lock check signs it.
@@ -80,13 +81,22 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
             Panel(
               child: Column(
                 children: [
-                  if (q.kind == null)
+                  if (q.registration != null)
+                    LabeledRow(
+                      l.operationRow,
+                      registrationText(
+                        l,
+                        vouched: q.registration is OfferNewKey,
+                      ),
+                    )
+                  else if (q.kind == null)
                     LabeledRow(l.toLabel, q.to)
                   else ...[
                     LabeledRow(l.operationRow, stakeKindText(l, q.kind!)),
                     LabeledRow(l.accountRow, l.accountN(q.account!)),
                   ],
-                  LabeledRow(l.amountRow, qwd(l, q.amount)),
+                  if (q.registration == null)
+                    LabeledRow(l.amountRow, qwd(l, q.amount)),
                   LabeledRow(
                     l.feeRow,
                     qwd(l, q.fee),
@@ -113,6 +123,18 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
                 ],
               ),
             ),
+            if (q.registration != null) ...[
+              gap,
+              Text(l.registrationNote),
+              if (q.registration case OfferNewKey(voidable: true)) ...[
+                gap,
+                Text(l.voidableNote, key: const Key('voidable-note')),
+              ],
+            ],
+            if (widget.session.clockOff) ...[
+              gap,
+              Text(l.clockNote, key: const Key('clock-note')),
+            ],
             if (blocked.isNotEmpty) ErrorLine(errorText(l, AppError(blocked))),
             ErrorLine(_error),
             gap,

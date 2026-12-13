@@ -325,6 +325,29 @@ api 1 GET /v1/accounts/$MW
 check "the stake is back in the balance, less the fee" ".balance == \"$((B2 + 100000000000 - FU))\"" "$BODY"
 api 1 GET "/v1/accounts/$MW/transactions"
 check "history, newest first: unstake, withdrawal, stake" "[.transactions[0:3][].hash] == [\"$HU\",\"$HW\",\"$H1S\"] and ([.transactions[0:3][].kind] | unique) == [\"staking\"]" "$BODY"
+
+say "h. the phone wallet registers its committed spare key, signed by itself"
+# regop <register-spare|register-vouched> <slot>: sets HS, CODE, BODY
+regop() {
+  api 1 GET /v1/network
+  local out; out=$(core "$1" -slot "$2" -height "$(field .nodeHeight)")
+  HS=$(printf '%s\n' "$out" | awk '/^HASH/{print $2}'); FS=$(printf '%s\n' "$out" | awk '/^FEE/{print $2}')
+  api 1 POST /v1/transactions "{\"raw\":\"$(printf '%s\n' "$out" | awk '/^BYTES/{print $2}')\"}"
+}
+api 1 GET /v1/accounts/$MW; BR=$(field .balance)
+regop register-spare secondary; HR=$HS; FR=$FS
+[ "$CODE" = 202 ] && pass "the spare's own registration is accepted while the primary is live (202)" || fail "register-spare: HTTP $CODE $BODY $(cat "$D/qwidcore.err")"
+until_true 90 state_is 1 $HR confirmed && pass "it is confirmed" || fail "spare registration not confirmed: $BODY"
+api 1 GET "/v1/accounts/$MW/keys?keyId=${MK%,*}&keyId=${MK#*,}"
+check "both keys are in force: the primary, then the committed spare" ".hasPrimary and .hasSecondary and (.keys | length == 2) and .keys[0].keyId == \"${MK%,*}\" and .keys[1].keyId == \"${MK#*,}\" and .keys[1].primary == false and .spareCommit == \"${MK#*,}\"" "$BODY"
+api 1 GET /v1/accounts/$MW
+check "it cost its fee only" ".balance == \"$((BR - FR))\"" "$BODY"
+regop register-spare secondary
+[ "$CODE" = 422 ] && pass "registering the same key again is refused (422)" || fail "second register-spare: HTTP $CODE $BODY"
+api 1 GET /v1/network
+out=$(core transfer -to $R3 -amount 1 -height "$(field .nodeHeight)"); HT2=$(printf '%s\n' "$out" | awk '/^HASH/{print $2}')
+api 1 POST /v1/transactions "{\"raw\":\"$(printf '%s\n' "$out" | awk '/^BYTES/{print $2}')\"}"
+until_true 90 state_is 1 $HT2 confirmed && pass "a transfer still works with two keys in force" || fail "transfer after the registration: $CODE $BODY"
 rm -f "$D/phrase"
 
 say "result: $PASSED passed, $FAILED failed (state in $D)"
