@@ -122,4 +122,8 @@ func (sv *server) block(w http.ResponseWriter, r *http.Request) {
 }
 
 // routes registers the routes of the later files.
-func (sv *server) routes() {}
+func (sv *server) routes() {
+	sv.route("GET", "/v1/accounts/{address}", classRead, sv.account)
+	sv.route("GET", "/v1/accounts/{address}/keys", classRead, sv.keys)
+	sv.route("GET", "/v1/accounts/{address}/transactions", classRead, sv.history)
+}

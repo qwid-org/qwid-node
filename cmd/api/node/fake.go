@@ -14,15 +14,18 @@ import (
 // transactions with settable locations, credits and accounts, and injected
 // failures. It is used by the tests of cmd/api's other packages too.
 type Fake struct {
-	mu        sync.Mutex
-	tag       [32]byte
-	seq       uint64
-	blocks    []blocks.Block // index = height; block 0 made by NewFake
-	salt      byte
-	txs       map[[32]byte]transactionsDefinition.Transaction
-	locs      map[[32]byte]Location
-	credits   map[[32]byte]Credit
-	accounts  map[[20]byte]account.Account
+	mu       sync.Mutex
+	tag      [32]byte
+	seq      uint64
+	blocks   []blocks.Block // index = height; block 0 made by NewFake
+	salt     byte
+	txs      map[[32]byte]transactionsDefinition.Transaction
+	locs     map[[32]byte]Location
+	credits  map[[32]byte]Credit
+	accounts map[[20]byte]account.Account
+	keys     map[[20]byte]wallet.RegisteredKeys
+	// KeysAsked is the key ids of the last Keys call.
+	KeysAsked [][20]byte
 	fail      map[string][]error
 	Submitted [][]byte
 	SubmitErr error
@@ -222,7 +225,18 @@ func (f *Fake) Keys(identity [20]byte, keyIDs [][20]byte) (wallet.RegisteredKeys
 	if err := f.failed("Keys"); err != nil {
 		return wallet.RegisteredKeys{}, err
 	}
-	return wallet.RegisteredKeys{}, nil
+	f.KeysAsked = keyIDs
+	return f.keys[identity], nil
+}
+
+// SetKeys sets what Keys answers for identity.
+func (f *Fake) SetKeys(identity [20]byte, k wallet.RegisteredKeys) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.keys == nil {
+		f.keys = map[[20]byte]wallet.RegisteredKeys{}
+	}
+	f.keys[identity] = k
 }
 
 func (f *Fake) ChainTag() ([32]byte, error) { return f.tag, nil }
