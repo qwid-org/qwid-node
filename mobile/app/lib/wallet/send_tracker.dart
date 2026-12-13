@@ -52,7 +52,7 @@ class SendTracker {
       // leaves by age, and a confirmed one stays until it is final.
       final kept = [
         for (final p in _all)
-          if (!_ended(p) || _now().difference(p.createdAt) <= keepEnded) p,
+          if (!ended(p) || _now().difference(p.createdAt) <= keepEnded) p,
       ];
       if (kept.length != _all.length) {
         _all = kept;
@@ -63,7 +63,11 @@ class SendTracker {
 
   /// How long a record that reached its end is kept.
   static const keepEnded = Duration(days: 7);
-  static bool _ended(PendingSend p) =>
+
+  /// The record reached an end no fork can undo: only such a one leaves the
+  /// list (by age or by the user). A confirmed one may still be rewound, and
+  /// the tracker must then send its bytes again.
+  static bool ended(PendingSend p) =>
       p.state == SendState.finalized ||
       p.state == SendState.refused ||
       p.state == SendState.expired;
@@ -73,7 +77,7 @@ class SendTracker {
   Future<bool> dismiss(String hash) => _serial(() async {
     await load();
     final i = _all.indexWhere((p) => p.hash == hash);
-    if (i < 0 || _all[i].unresolved) return false;
+    if (i < 0 || !ended(_all[i])) return false;
     _all.removeAt(i);
     await _store.save(_all);
     return true;

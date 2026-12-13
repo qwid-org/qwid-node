@@ -367,6 +367,18 @@ void main() {
     expect(p.unresolved, true);
     expect(await t.dismiss('h2'), false);
     expect(t.sends, hasLength(1));
+    // Confirmed but not final: a fork may still undo it, and the tracker
+    // must be there to send it again. Not dismissable either.
+    api.statuses['h2'] = tx('h2', 'confirmed', confirmations: 1);
+    await t.tick(101);
+    expect(p.state, SendState.confirmed);
+    expect(SendTracker.ended(p), false);
+    expect(await t.dismiss('h2'), false);
+    expect(t.sends, hasLength(1));
+    api.statuses['h2'] = tx('h2', 'confirmed', confirmations: 200, isFinal: true);
+    await t.tick(400);
+    expect(p.state, SendState.finalized);
+    expect(await t.dismiss('h2'), true);
   });
 
   test('records that ended more than a week ago leave at load; open and recent ones stay', () async {

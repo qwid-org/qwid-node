@@ -116,3 +116,11 @@ public.
 It never retries a submission, never answers a failed node read as "not
 found" or "zero", and never repeats the node's own refusal text to a client
 (it goes to the log).
+
+## Behind nginx on a host that already serves a site
+
+`www/deploy/nginx-wallet-api-location.conf` is a `location /v1/` block for a
+server that already has TLS (the testnet's `wallet.qwid.org`, which serves the
+website): the API stays on `127.0.0.1:8091`, runs with `TRUST_PROXY=true`, and
+needs no certificate or open port of its own.
+
