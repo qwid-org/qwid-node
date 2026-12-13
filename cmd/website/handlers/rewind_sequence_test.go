@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -18,8 +19,12 @@ type statStep struct {
 	raw     []byte
 }
 
+// scriptedDETS is the DETS reply scriptedStatNode gives: an unknown
+// transaction unless a test sets another.
+var scriptedDETS = []byte("TX")
+
 // scriptedStatNode answers TIPS from steps (the last step repeats) and DETS
-// with an unknown transaction.
+// with scriptedDETS.
 func scriptedStatNode(t *testing.T, steps []statStep) func() []string {
 	t.Helper()
 	if len(steps) == 0 {
@@ -56,7 +61,7 @@ func scriptedStatNode(t *testing.T, steps []statStep) func() []string {
 				case "TIPS":
 					clientrpc.OutRPC <- replies[i]
 				case "DETS":
-					clientrpc.OutRPC <- []byte("TX")
+					clientrpc.OutRPC <- scriptedDETS
 				default:
 					clientrpc.OutRPC <- []byte("Timeout")
 				}
@@ -150,6 +155,19 @@ func TestWelcomeKeptWhenRewindSequenceOdd(t *testing.T) {
 func TestWelcomeKeptWhenHeightFalls(t *testing.T) {
 	h := pastWelcomeWindow()
 	keepBoth(t, []statStep{{height: h, rewinds: 4}, {height: h - 1, rewinds: 4}}, "TIPS,DETS,TIPS")
+}
+
+// A DETS reply that is not exactly a bare "TX" or a whole location is no
+// answer: the claim and the opening record stay, however old the claim.
+func TestWelcomeKeptOnMalformedDETS(t *testing.T) {
+	h := pastWelcomeWindow()
+	for _, r := range []string{"TX\x00", "TX\x05", "TX\x0cconfirmed", "Timeout"} {
+		t.Run(fmt.Sprintf("%q", r), func(t *testing.T) {
+			scriptedDETS = []byte(r)
+			t.Cleanup(func() { scriptedDETS = []byte("TX") })
+			keepBoth(t, []statStep{{height: h, rewinds: 4}}, "TIPS,DETS")
+		})
+	}
 }
 
 // An upgraded website beside an older node: TIPS is an unknown operation
