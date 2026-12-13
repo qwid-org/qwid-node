@@ -284,7 +284,11 @@ mobile/build/device-test.sh` runs it against an API on another local port.
 - No DEX, tokens, escrow, multisig,
   key recovery (bind/reveal), QR
   payment requests with amounts, notifications.
-- The release build is signed with the debug key; the application id
-  `org.qwid.qwidchain` and the launcher icon are placeholders.
+- Without `android/key.properties` the release build is signed with the
+  debug key; the application id `org.qwid.qwidchain` is a placeholder.
+- The launcher icon is the website's mark alone (no word mark), on the
+  site's paper ground: `mobile/build/icon.py` draws it (adaptive icon, a
+  monochrome layer for themed icons, `mobile/app/store/icon-512.png` for the
+  store listing).
 - A Dart string holding the phrase while it is shown cannot be wiped from
   memory.
