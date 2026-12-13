@@ -22,6 +22,8 @@ class PendingSend {
     this.confirmations = 0,
     this.attempts = 0,
     this.nextPostAt,
+    this.kind,
+    this.account,
   });
 
   final String hash;
@@ -30,9 +32,21 @@ class PendingSend {
   /// The height stamped into it: it cannot be included more than 8,768
   /// blocks later.
   final int height;
+
+  /// Signed for a staking operation: negative for an unstake and a reward
+  /// withdrawal, which release coins instead of spending them.
   final int amount;
   final int fee;
   final String to;
+
+  /// 'stake', 'unstake' or 'withdraw' with the delegated [account]; null for
+  /// a transfer or an opening (and for records of the app before staking).
+  final String? kind;
+  final int? account;
+
+  /// What it may still take from the balance: a release takes nothing, as
+  /// the node's pool counts it.
+  int get spend => amount + fee < 0 ? 0 : amount + fee;
   final bool isOpening;
   final DateTime createdAt;
 
@@ -70,6 +84,8 @@ class PendingSend {
     'confirmations': confirmations,
     'attempts': attempts,
     'nextPostAt': nextPostAt?.toUtc().toIso8601String(),
+    'kind': kind,
+    'account': account,
   };
 
   factory PendingSend.fromJson(Map<String, dynamic> j) => PendingSend(
@@ -90,6 +106,8 @@ class PendingSend {
     nextPostAt: j['nextPostAt'] == null
         ? null
         : DateTime.parse(j['nextPostAt'] as String),
+    kind: j['kind'] as String?,
+    account: j['account'] as int?,
   );
 }
 

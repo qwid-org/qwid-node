@@ -21,7 +21,12 @@ class FakeApi implements ApiClient {
   bool statusFails = false;
 
   NetworkInfo net = netInfo();
-  AccountInfo acct = const AccountInfo(address: 'aa', balance: 0, height: 1, hasPolicy: false);
+  AccountInfo acct = const AccountInfo(
+    address: 'aa',
+    balance: 0,
+    height: 1,
+    hasPolicy: false,
+  );
   KeyState? keyState;
   List<HistoryPage> pages = [const HistoryPage([], '')];
   String? fail;
@@ -40,7 +45,6 @@ class FakeApi implements ApiClient {
     return statuses[hash];
   }
 
-
   @override
   Future<NetworkInfo> network() async {
     if (fail != null) throw ApiException(fail!);
@@ -56,8 +60,18 @@ class FakeApi implements ApiClient {
   @override
   Future<KeyState?> keys(String address, List<String> keyIds) async => keyState;
 
-  ValidatorList validatorList = const ValidatorList(height: 1, indexedHeight: 1, window: 1000, validators: []);
-  StakingInfo stakingInfo = const StakingInfo(height: 1, pacingBlocks: 36, minStake: 100000000000, positions: []);
+  ValidatorList validatorList = const ValidatorList(
+    height: 1,
+    indexedHeight: 1,
+    window: 1000,
+    validators: [],
+  );
+  StakingInfo stakingInfo = const StakingInfo(
+    height: 1,
+    pacingBlocks: 36,
+    minStake: 100000000000,
+    positions: [],
+  );
   bool stakingFails = false;
   int validatorCalls = 0, stakingCalls = 0;
   @override
@@ -75,7 +89,11 @@ class FakeApi implements ApiClient {
   }
 
   @override
-  Future<HistoryPage> history(String address, {String? cursor, int limit = 50}) async {
+  Future<HistoryPage> history(
+    String address, {
+    String? cursor,
+    int limit = 50,
+  }) async {
     if (fail != null) throw ApiException(fail!);
     return pages[cursor == null || cursor.isEmpty ? 0 : int.parse(cursor)];
   }
@@ -84,40 +102,54 @@ class FakeApi implements ApiClient {
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
-NetworkInfo netInfo({String tag = 'aa', bool primaryPaused = false, int height = 100, int maxGasPrice = 100000}) =>
-    NetworkInfo(
-      chainTag: tag * 32,
-      chainId: 23,
-      nodeHeight: height,
-      indexedHeight: height,
-      defaultGasPrice: 10,
-      maxGasPrice: maxGasPrice,
-      primary: SchemeInfo('Falcon-padded-512', primaryPaused, 897),
-      secondary: SchemeInfo('MAYO-2', !primaryPaused, 4912),
-      blockInterval: 10,
-    );
+NetworkInfo netInfo({
+  String tag = 'aa',
+  bool primaryPaused = false,
+  int height = 100,
+  int maxGasPrice = 100000,
+}) => NetworkInfo(
+  chainTag: tag * 32,
+  chainId: 23,
+  nodeHeight: height,
+  indexedHeight: height,
+  defaultGasPrice: 10,
+  maxGasPrice: maxGasPrice,
+  primary: SchemeInfo('Falcon-padded-512', primaryPaused, 897),
+  secondary: SchemeInfo('MAYO-2', !primaryPaused, 4912),
+  blockInterval: 10,
+);
 
-TxInfo tx(String hash, String state, {int confirmations = 0, bool isFinal = false, String direction = '', int amount = 5}) =>
-    TxInfo(
-      hash: hash,
-      kind: 'transfer',
-      state: state,
-      sender: 's',
-      recipient: 'r',
-      amount: amount,
-      fee: 300000,
-      height: state == 'pending' ? -1 : 10,
-      confirmations: confirmations,
-      isFinal: isFinal,
-      direction: direction,
-    );
+TxInfo tx(
+  String hash,
+  String state, {
+  int confirmations = 0,
+  bool isFinal = false,
+  String direction = '',
+  int amount = 5,
+}) => TxInfo(
+  hash: hash,
+  kind: 'transfer',
+  state: state,
+  sender: 's',
+  recipient: 'r',
+  amount: amount,
+  fee: 300000,
+  height: state == 'pending' ? -1 : 10,
+  confirmations: confirmations,
+  isFinal: isFinal,
+  direction: direction,
+);
 
 /// A core that signs nothing real and records what it was asked.
 class FakeCore implements QwidCore {
   String? selfTestError;
   static const phrase =
       'w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24';
-  WalletInfo info = WalletInfo(address: 'ab' * 20, primaryKeyId: 'p1', secondaryKeyId: 's1');
+  WalletInfo info = WalletInfo(
+    address: 'ab' * 20,
+    primaryKeyId: 'p1',
+    secondaryKeyId: 's1',
+  );
   final List<String> calls = [];
   bool open = false;
   int openingFee_ = (30000 + 100 * (897 + 40)) * 10;
@@ -134,7 +166,8 @@ class FakeCore implements QwidCore {
   }
 
   @override
-  Future<Uint8List> newPhrase() async => Uint8List.fromList(phrase.codeUnits).asUnmodifiableView();
+  Future<Uint8List> newPhrase() async =>
+      Uint8List.fromList(phrase.codeUnits).asUnmodifiableView();
 
   @override
   Future<void> checkPhrase(Uint8List p) async {
@@ -161,14 +194,31 @@ class FakeCore implements QwidCore {
   }) async {
     if (!open) throw const CoreError('wallet_closed');
     calls.add('transfer $to $amount @$height');
-    return SignedTx(bytes: Uint8List.fromList([2, amount % 256]), hash: 'tx1', fee: 30000 * gasPrice, gas: 30000, height: height);
+    return SignedTx(
+      bytes: Uint8List.fromList([2, amount % 256]),
+      hash: 'tx1',
+      fee: 30000 * gasPrice,
+      gas: 30000,
+      height: height,
+    );
   }
 
   @override
-  Future<SignedTx> buildOpening({required int gasPrice, required int height, required int sendingTime, required int nonce}) async {
+  Future<SignedTx> buildOpening({
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  }) async {
     if (!open) throw const CoreError('wallet_closed');
     calls.add('opening @$height');
-    return SignedTx(bytes: Uint8List.fromList([1]), hash: 'open1', fee: openingFee_, gas: 0, height: height);
+    return SignedTx(
+      bytes: Uint8List.fromList([1]),
+      hash: 'open1',
+      fee: openingFee_,
+      gas: 0,
+      height: height,
+    );
   }
 
   @override
@@ -183,7 +233,13 @@ class FakeCore implements QwidCore {
   }) async {
     if (!open) throw const CoreError('wallet_closed');
     calls.add('${kind.name} $account $amount @$height');
-    return SignedTx(bytes: Uint8List.fromList([3, kind.index, account]), hash: '${kind.name}$account', fee: 30000 * gasPrice, gas: 30000, height: height);
+    return SignedTx(
+      bytes: Uint8List.fromList([3, kind.index, account]),
+      hash: '${kind.name}$account',
+      fee: 30000 * gasPrice,
+      gas: 30000,
+      height: height,
+    );
   }
 
   @override
@@ -204,8 +260,9 @@ class FakeCore implements QwidCore {
   }
 
   @override
-  Future<String> validRecipient(String to, String from) async =>
-      to == from ? 'recipient_self' : (RegExp(r'^[0-9a-f]{40}$').hasMatch(to) ? '' : 'recipient_format');
+  Future<String> validRecipient(String to, String from) async => to == from
+      ? 'recipient_self'
+      : (RegExp(r'^[0-9a-f]{40}$').hasMatch(to) ? '' : 'recipient_format');
 
   bool secure = false;
   @override
@@ -222,7 +279,8 @@ class FakeSecrets implements SecretStore {
   @override
   Future<bool> hasPhrase() async => stored != null;
   @override
-  Future<void> savePhrase(Uint8List phrase) async => stored = Uint8List.fromList(phrase);
+  Future<void> savePhrase(Uint8List phrase) async =>
+      stored = Uint8List.fromList(phrase);
   @override
   Future<void> authenticate(String reason) async {
     if (!deviceLock) throw const NoDeviceLock();
@@ -240,24 +298,46 @@ class FakeSecrets implements SecretStore {
   Future<void> delete() async => stored = null;
 }
 
-const opened = KeyState(primaryKeys: ['p1'], secondaryKeys: [], hasCommitments: true, boundElsewhere: []);
-const unopened = KeyState(primaryKeys: [], secondaryKeys: [], hasCommitments: false, boundElsewhere: []);
+const opened = KeyState(
+  primaryKeys: ['p1'],
+  secondaryKeys: [],
+  hasCommitments: true,
+  boundElsewhere: [],
+);
+const unopened = KeyState(
+  primaryKeys: [],
+  secondaryKeys: [],
+  hasCommitments: false,
+  boundElsewhere: [],
+);
 
 /// Everything a Session needs, faked; [withWallet] seeds a stored wallet.
 class Harness {
-  Harness({bool withWallet = true, int balance = 500000000, KeyState? keys = opened}) {
-    api.acct = AccountInfo(address: core.info.address, balance: balance, height: 100, hasPolicy: false);
+  Harness({
+    bool withWallet = true,
+    int balance = 500000000,
+    KeyState? keys = opened,
+  }) {
+    api.acct = AccountInfo(
+      address: core.info.address,
+      balance: balance,
+      height: 100,
+      hasPolicy: false,
+    );
     api.keyState = keys;
     if (withWallet) {
       secrets.stored = Uint8List.fromList(FakeCore.phrase.codeUnits);
-      store.values[keyWallet] = '{"address":"${core.info.address}","primaryKeyId":"p1","secondaryKeyId":"s1"}';
+      store.values[keyWallet] =
+          '{"address":"${core.info.address}","primaryKeyId":"p1","secondaryKeyId":"s1"}';
     }
     services = Services(
       core: core,
       secrets: secrets,
       store: store,
       apiFor: (u) {
-        if (!baseUrlAllowed(u, debug: false)) throw const ApiException('insecure_address');
+        if (!baseUrlAllowed(u, debug: false)) {
+          throw const ApiException('insecure_address');
+        }
         return api;
       },
       defaultApi: 'https://api.example',

@@ -18,7 +18,8 @@ class _BrokenStore implements AppStore {
   @override
   Future<String?> get(String key) async => throw const StoreUnreadable();
   @override
-  Future<void> set(String key, String? value) async => throw const StoreUnreadable();
+  Future<void> set(String key, String? value) async =>
+      throw const StoreUnreadable();
 }
 
 void main() {
@@ -46,35 +47,62 @@ void main() {
 
   test('noServerAddressAsksForOne; http is refused', () async {
     final h = Harness();
-    final s = Session(Services(core: h.core, secrets: h.secrets, store: h.store, apiFor: h.services.apiFor));
+    final s = Session(
+      Services(
+        core: h.core,
+        secrets: h.secrets,
+        store: h.store,
+        apiFor: h.services.apiFor,
+      ),
+    );
     await s.boot();
     expect(s.stage, Stage.needsApi);
-    await expectLater(s.setApiAddress('http://evil.example'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'insecure_address')));
+    await expectLater(
+      s.setApiAddress('http://evil.example'),
+      throwsA(
+        isA<AppError>().having((e) => e.code, 'code', 'insecure_address'),
+      ),
+    );
     expect(h.store.values.containsKey(keyApiBase), false);
     await s.setApiAddress('https://api.example');
     expect(s.stage, Stage.locked);
   });
 
-  test('a stored wallet starts locked; a failed lock check keeps it locked', () async {
-    final h = Harness();
-    await h.session.boot();
-    expect(h.session.stage, Stage.locked);
-    h.secrets.allow = false;
-    await expectLater(h.session.unlock('r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'not_authenticated')));
-    expect(h.session.stage, Stage.locked);
-    h.secrets.allow = true;
-    await h.session.unlock('r');
-    expect(h.session.stage, Stage.ready);
-    expect(h.session.account!.balance, 500000000);
-  });
+  test(
+    'a stored wallet starts locked; a failed lock check keeps it locked',
+    () async {
+      final h = Harness();
+      await h.session.boot();
+      expect(h.session.stage, Stage.locked);
+      h.secrets.allow = false;
+      await expectLater(
+        h.session.unlock('r'),
+        throwsA(
+          isA<AppError>().having((e) => e.code, 'code', 'not_authenticated'),
+        ),
+      );
+      expect(h.session.stage, Stage.locked);
+      h.secrets.allow = true;
+      await h.session.unlock('r');
+      expect(h.session.stage, Stage.ready);
+      expect(h.session.account!.balance, 500000000);
+    },
+  );
 
   test('adoptPhrase stores the phrase, keeps no keys open', () async {
     final h = Harness(withWallet: false);
     await h.session.boot();
     expect(h.session.stage, Stage.noWallet);
-    await expectLater(h.session.adoptPhrase('one two'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'phrase_word_count')));
+    await expectLater(
+      h.session.adoptPhrase('one two'),
+      throwsA(
+        isA<AppError>().having((e) => e.code, 'code', 'phrase_word_count'),
+      ),
+    );
     expect(h.secrets.stored, isNull);
-    await h.session.adoptPhrase('  ${FakeCore.phrase.toUpperCase().replaceAll(' ', '  ')} ');
+    await h.session.adoptPhrase(
+      '  ${FakeCore.phrase.toUpperCase().replaceAll(' ', '  ')} ',
+    );
     expect(String.fromCharCodes(h.secrets.stored!), FakeCore.phrase);
     expect(h.session.stage, Stage.ready);
     expect(h.core.open, false);
@@ -84,49 +112,68 @@ void main() {
   test('a phone without a screen lock stores no phrase and says why', () async {
     final h = Harness(withWallet: false)..secrets.deviceLock = false;
     await h.session.boot();
-    await expectLater(h.session.adoptPhrase(FakeCore.phrase), throwsA(isA<AppError>().having((e) => e.code, 'code', 'no_device_lock')));
+    await expectLater(
+      h.session.adoptPhrase(FakeCore.phrase),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'no_device_lock')),
+    );
     expect(h.secrets.stored, isNull);
     expect(h.session.stage, Stage.noWallet);
     final h2 = Harness()..secrets.deviceLock = false;
     await h2.session.boot();
-    await expectLater(h2.session.unlock('r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'no_device_lock')));
-    expect(coreErrorText(AppLocalizationsEn(), 'no_device_lock'), contains('screen lock'));
+    await expectLater(
+      h2.session.unlock('r'),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'no_device_lock')),
+    );
+    expect(
+      coreErrorText(AppLocalizationsEn(), 'no_device_lock'),
+      contains('screen lock'),
+    );
   });
 
   test('quote: bad input is refused with the core code', () async {
     final s = await Harness().ready();
-    Future<void> bad(String to, String amount, String code) =>
-        expectLater(s.quote(to, amount), throwsA(isA<AppError>().having((e) => e.code, 'code', code)));
+    Future<void> bad(String to, String amount, String code) => expectLater(
+      s.quote(to, amount),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', code)),
+    );
     await bad('xyz', '1', 'recipient_format');
     await bad('ab' * 20, '1', 'recipient_self');
     await bad(to, 'abc', 'amount_format');
     await bad(to, '0', 'amount_range');
   });
 
-  test('send from an opened account: one lock check, one transfer, keys closed', () async {
-    final h = Harness();
-    final s = await h.ready();
-    final prompts = h.secrets.prompts;
-    final q = await s.quote(to, '1.5');
-    expect(q.plan, isA<Send>());
-    expect(q.fee, 300000);
-    expect(q.openingFee, 0);
-    expect(q.total, 150300000);
-    expect(h.core.calls, isEmpty, reason: 'a quote opens no keys');
-    final rec = await s.send(q, 'r');
-    expect(h.secrets.prompts, prompts + 1);
-    expect(h.core.calls, ['open', 'transfer $to 150000000 @100', 'close']);
-    expect(h.api.posted.length, 1);
-    expect(rec.state, SendState.pending);
-    expect(s.available, 500000000 - 150300000);
-  });
+  test(
+    'send from an opened account: one lock check, one transfer, keys closed',
+    () async {
+      final h = Harness();
+      final s = await h.ready();
+      final prompts = h.secrets.prompts;
+      final q = await s.quote(to, '1.5');
+      expect(q.plan, isA<Send>());
+      expect(q.fee, 300000);
+      expect(q.openingFee, 0);
+      expect(q.total, 150300000);
+      expect(h.core.calls, isEmpty, reason: 'a quote opens no keys');
+      final rec = await s.send(q, 'r');
+      expect(h.secrets.prompts, prompts + 1);
+      expect(h.core.calls, ['open', 'transfer $to 150000000 @100', 'close']);
+      expect(h.api.posted.length, 1);
+      expect(rec.state, SendState.pending);
+      expect(s.available, 500000000 - 150300000);
+    },
+  );
 
   test('a failed lock check signs nothing', () async {
     final h = Harness();
     final s = await h.ready();
     final q = await s.quote(to, '1');
     h.secrets.allow = false;
-    await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'not_authenticated')));
+    await expectLater(
+      s.send(q, 'r'),
+      throwsA(
+        isA<AppError>().having((e) => e.code, 'code', 'not_authenticated'),
+      ),
+    );
     expect(h.core.calls, isEmpty);
     expect(h.api.posted, isEmpty);
   });
@@ -135,8 +182,15 @@ void main() {
     final h = Harness();
     final s = await h.ready();
     final q = await s.quote(to, '1');
-    h.core.info = WalletInfo(address: 'ee' * 20, primaryKeyId: 'x', secondaryKeyId: 'y');
-    await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'wallet_mismatch')));
+    h.core.info = WalletInfo(
+      address: 'ee' * 20,
+      primaryKeyId: 'x',
+      secondaryKeyId: 'y',
+    );
+    await expectLater(
+      s.send(q, 'r'),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'wallet_mismatch')),
+    );
     expect(h.api.posted, isEmpty);
     expect(h.core.open, false);
   });
@@ -188,7 +242,17 @@ void main() {
       a.flushMicrotasks();
       s.send(q2, 'r').catchError((Object e) {
         err = e;
-        return first ?? PendingSend(hash: '', bytes: Uint8List(0), height: 0, amount: 0, fee: 0, to: '', isOpening: false, createdAt: h.now);
+        return first ??
+            PendingSend(
+              hash: '',
+              bytes: Uint8List(0),
+              height: 0,
+              amount: 0,
+              fee: 0,
+              to: '',
+              isOpening: false,
+              createdAt: h.now,
+            );
       });
       a.elapse(const Duration(seconds: 6));
       expect((err as AppError).code, 'send_in_progress');
@@ -197,21 +261,30 @@ void main() {
     });
   });
 
-  test('a new server address is stored only if it serves the wallet network', () async {
-    final h = Harness();
-    final s = await h.ready();
-    h.api.net = netInfo(tag: 'bb');
-    await expectLater(s.setApiAddress('https://other.example'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'other_network')));
-    expect(h.store.values.containsKey(keyApiBase), false);
-    expect(s.stage, Stage.ready);
-    h.api.net = netInfo();
-    h.api.fail = 'unreachable';
-    await expectLater(s.setApiAddress('https://other.example'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'unreachable')));
-    expect(h.store.values.containsKey(keyApiBase), false);
-    h.api.fail = null;
-    await s.setApiAddress('https://other.example');
-    expect(h.store.values[keyApiBase], 'https://other.example');
-  });
+  test(
+    'a new server address is stored only if it serves the wallet network',
+    () async {
+      final h = Harness();
+      final s = await h.ready();
+      h.api.net = netInfo(tag: 'bb');
+      await expectLater(
+        s.setApiAddress('https://other.example'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'other_network')),
+      );
+      expect(h.store.values.containsKey(keyApiBase), false);
+      expect(s.stage, Stage.ready);
+      h.api.net = netInfo();
+      h.api.fail = 'unreachable';
+      await expectLater(
+        s.setApiAddress('https://other.example'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'unreachable')),
+      );
+      expect(h.store.values.containsKey(keyApiBase), false);
+      h.api.fail = null;
+      await s.setApiAddress('https://other.example');
+      expect(h.store.values[keyApiBase], 'https://other.example');
+    },
+  );
 
   test('after a network restart the wallet can be moved to the new network behind the lock check', () async {
     final h = Harness();
@@ -229,13 +302,24 @@ void main() {
     expect(h.secrets.stored, isNotNull);
   });
 
-  test('an unreadable settings file blocks instead of starting empty', () async {
-    final h = Harness();
-    final s = Session(Services(core: h.core, secrets: h.secrets, store: _BrokenStore(), apiFor: h.services.apiFor, defaultApi: 'https://api.example'));
-    await s.boot();
-    expect(s.stage, Stage.blocked);
-    expect(s.blockCode, 'store_unreadable');
-  });
+  test(
+    'an unreadable settings file blocks instead of starting empty',
+    () async {
+      final h = Harness();
+      final s = Session(
+        Services(
+          core: h.core,
+          secrets: h.secrets,
+          store: _BrokenStore(),
+          apiFor: h.services.apiFor,
+          defaultApi: 'https://api.example',
+        ),
+      );
+      await s.boot();
+      expect(s.stage, Stage.blocked);
+      expect(s.blockCode, 'store_unreadable');
+    },
+  );
 
   test('a refusal is reported with the API reason', () async {
     final h = Harness();
@@ -243,8 +327,13 @@ void main() {
     h.api.submits = [const Refused('pool_full')];
     final q = await s.quote(to, '1');
     await expectLater(
-        s.send(q, 'r'),
-        throwsA(isA<AppError>().having((e) => e.code, 'code', 'pool_full').having((e) => e.refusal, 'refusal', true)));
+      s.send(q, 'r'),
+      throwsA(
+        isA<AppError>()
+            .having((e) => e.code, 'code', 'pool_full')
+            .having((e) => e.refusal, 'refusal', true),
+      ),
+    );
     expect(s.available, 500000000);
   });
 
@@ -269,19 +358,41 @@ void main() {
       expect(h.api.posted.length, 1);
       h.api.statuses['open1'] = tx('open1', 'pending');
       a.elapse(const Duration(seconds: 11));
-      expect(h.core.calls.where((c) => c.startsWith('transfer')), isEmpty, reason: 'the key is not in force yet');
+      expect(
+        h.core.calls.where((c) => c.startsWith('transfer')),
+        isEmpty,
+        reason: 'the key is not in force yet',
+      );
       expect(h.core.open, true);
 
       h.api.statuses['open1'] = tx('open1', 'confirmed', confirmations: 1);
       h.api.keyState = opened;
       h.api.net = netInfo(height: 103);
-      h.api.acct = AccountInfo(address: h.core.info.address, balance: 500000000 - 1237000, height: 103, hasPolicy: false);
+      h.api.acct = AccountInfo(
+        address: h.core.info.address,
+        balance: 500000000 - 1237000,
+        height: 103,
+        hasPolicy: false,
+      );
       a.elapse(const Duration(seconds: 5));
-      expect(h.core.calls, ['open', 'opening @100', 'transfer $to 100000000 @103', 'close']);
+      expect(h.core.calls, [
+        'open',
+        'opening @100',
+        'transfer $to 100000000 @103',
+        'close',
+      ]);
       expect(rec!.hash, 'tx1');
-      expect(steps, [SendStep.activating, SendStep.waitingActivation, SendStep.sending]);
+      expect(steps, [
+        SendStep.activating,
+        SendStep.waitingActivation,
+        SendStep.sending,
+      ]);
       expect(h.api.posted.length, 2);
-      expect(h.secrets.prompts, 2, reason: 'unlock + one check for both transactions');
+      expect(
+        h.secrets.prompts,
+        2,
+        reason: 'unlock + one check for both transactions',
+      );
     });
   });
 
@@ -297,7 +408,16 @@ void main() {
       Object? err;
       s.send(q, 'r').catchError((Object e) {
         err = e;
-        return PendingSend(hash: '', bytes: Uint8List(0), height: 0, amount: 0, fee: 0, to: '', isOpening: false, createdAt: h.now);
+        return PendingSend(
+          hash: '',
+          bytes: Uint8List(0),
+          height: 0,
+          amount: 0,
+          fee: 0,
+          to: '',
+          isOpening: false,
+          createdAt: h.now,
+        );
       });
       for (var i = 0; i < 8; i++) {
         h.now = h.now.add(const Duration(seconds: 5));
@@ -319,25 +439,39 @@ void main() {
     final s = await h.ready();
     h.api.submits = [const Refused('insufficient_funds')];
     final q = await s.quote(to, '1');
-    await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'insufficient_funds')));
+    await expectLater(
+      s.send(q, 'r'),
+      throwsA(
+        isA<AppError>().having((e) => e.code, 'code', 'insufficient_funds'),
+      ),
+    );
     expect(h.core.calls, ['open', 'opening @100', 'close']);
   });
 
-  test('an opening whose real fee differs from the quote is not posted', () async {
-    final h = Harness(keys: unopened);
-    final s = await h.ready();
-    final q = await s.quote(to, '1');
-    h.core.openingFee_ += 1;
-    await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'fee_changed')));
-    expect(h.api.posted, isEmpty);
-  });
+  test(
+    'an opening whose real fee differs from the quote is not posted',
+    () async {
+      final h = Harness(keys: unopened);
+      final s = await h.ready();
+      final q = await s.quote(to, '1');
+      h.core.openingFee_ += 1;
+      await expectLater(
+        s.send(q, 'r'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'fee_changed')),
+      );
+      expect(h.api.posted, isEmpty);
+    },
+  );
 
   test('the server moving to another network mid-run blocks the app', () async {
     final h = Harness();
     final s = await h.ready();
     final q = await s.quote(to, '1');
     h.api.net = netInfo(tag: 'bb');
-    await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'other_network')));
+    await expectLater(
+      s.send(q, 'r'),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'other_network')),
+    );
     expect(s.stage, Stage.blocked);
     expect(h.core.calls, isEmpty);
     expect(h.api.posted, isEmpty);
@@ -354,6 +488,156 @@ void main() {
     expect(s.stage, Stage.noWallet);
     expect(s.tracker, isNull);
     await s.adoptPhrase(FakeCore.phrase);
-    expect(((await s.quote(to, '1')).plan as CannotSend).reason, 'unresolved_same');
+    expect(
+      ((await s.quote(to, '1')).plan as CannotSend).reason,
+      'unresolved_same',
+    );
+  });
+
+  group('staking', () {
+    StakePosition pos({int nextChangeAt = 0}) => StakePosition(
+      id: 4,
+      staked: 300000000000,
+      withdrawable: 4140000,
+      locked: 0,
+      lastStakeHeight: 0,
+      nextChangeAt: nextChangeAt,
+      operational: false,
+    );
+
+    test('a stake: quoted, signed once with the core, tracked with its kind and account', () async {
+      final h = Harness(balance: 250000000000);
+      final s = await h.ready();
+      final q = await s.quoteStakeOp(StakeKind.stake, 4, '1000');
+      expect(
+        [q.kind, q.account, q.amount, q.fee, q.total],
+        [StakeKind.stake, 4, 100000000000, 300000, 100000300000],
+      );
+      expect(q.to, '0004${'0' * 36}');
+      final rec = await s.sendStakeOp(q, 'r');
+      expect(h.core.calls.where((c) => c.startsWith('stake')), [
+        'stake 4 100000000000 @${h.api.net.nodeHeight}',
+      ]);
+      expect(
+        [rec.kind, rec.account, rec.amount, rec.to],
+        ['stake', 4, 100000000000, '0004${'0' * 36}'],
+      );
+      expect(h.core.open, false);
+      expect(h.secrets.prompts, 2); // unlock, then this send
+      // A second operation on the stake is not signed while this one is unresolved.
+      await expectLater(
+        s
+            .quoteStakeOp(StakeKind.unstake, 4, '1000')
+            .then((q) => (q.plan as CannotSend).reason),
+        completion('stake_pending'),
+      );
+    });
+
+    test('an unstake with nothing liquid: total is the fee, the pending release is not counted as balance', () async {
+      final h = Harness(balance: 0);
+      h.api.stakingInfo = StakingInfo(
+        height: 100,
+        pacingBlocks: 36,
+        minStake: 100000000000,
+        positions: [pos()],
+      );
+      final s = await h.ready();
+      final q = await s.quoteStakeOp(StakeKind.unstake, 4, '3000');
+      expect(q.canSend, true);
+      expect(q.total, 300000);
+      final rec = await s.sendStakeOp(q, 'r');
+      expect(rec.amount, -300000000000);
+      expect(
+        h.core.calls,
+        contains('unstake 4 300000000000 @${h.api.net.nodeHeight}'),
+      );
+      h.api.acct = AccountInfo(
+        address: h.core.info.address,
+        balance: 1000000,
+        height: 100,
+        hasPolicy: false,
+      );
+      await s.refresh();
+      expect(
+        s.available,
+        1000000,
+        reason: 'a pending release adds nothing and takes nothing',
+      );
+    });
+
+    test('a pending stake is taken off the available balance', () async {
+      final h = Harness(balance: 250000000000);
+      final s = await h.ready();
+      await s.sendStakeOp(
+        await s.quoteStakeOp(StakeKind.stake, 4, '1000'),
+        'r',
+      );
+      expect(s.available, 250000000000 - 100000000000 - 300000);
+    });
+
+    test('a withdrawal above the rewards and a paced unstake are refused with their codes', () async {
+      final h = Harness();
+      h.api.stakingInfo = StakingInfo(
+        height: 100,
+        pacingBlocks: 36,
+        minStake: 100000000000,
+        positions: [pos(nextChangeAt: 9999)],
+      );
+      final s = await h.ready();
+      expect(
+        ((await s.quoteStakeOp(StakeKind.withdraw, 4, '1')).plan as CannotSend)
+            .reason,
+        'withdraw_too_much',
+      );
+      expect(
+        ((await s.quoteStakeOp(StakeKind.unstake, 4, '3000')).plan
+                as CannotSend)
+            .reason,
+        'stake_paced',
+      );
+      expect(
+        (await s.quoteStakeOp(StakeKind.withdraw, 4, '0.0414')).canSend,
+        true,
+      );
+      await expectLater(
+        s.quoteStakeOp(StakeKind.stake, 0, '1000'),
+        throwsA(
+          isA<AppError>().having((e) => e.code, 'code', 'stake_account_range'),
+        ),
+      );
+    });
+
+    test('the node refusing a staking operation surfaces its reason', () async {
+      final h = Harness(balance: 250000000000);
+      h.api.submits = [const Refused('stake_rule')];
+      final s = await h.ready();
+      final q = await s.quoteStakeOp(StakeKind.stake, 4, '1000');
+      await expectLater(
+        s.sendStakeOp(q, 'r'),
+        throwsA(
+          isA<AppError>()
+              .having((e) => e.code, 'code', 'stake_rule')
+              .having((e) => e.refusal, 'refusal', true),
+        ),
+      );
+    });
+
+    test('refreshStaking loads positions and validators; a failure keeps the old data and names the error', () async {
+      final h = Harness();
+      h.api.stakingInfo = StakingInfo(
+        height: 100,
+        pacingBlocks: 36,
+        positions: [pos()],
+      );
+      final s = await h.ready();
+      await s.refreshStaking();
+      expect(s.staking!.positions.single.id, 4);
+      expect(s.validators, isNotNull);
+      expect(s.stakingError, '');
+      h.api.stakingFails = true;
+      await s.refreshStaking();
+      expect(s.staking!.positions.single.id, 4);
+      expect(s.stakingError, 'unreachable');
+    });
   });
 }

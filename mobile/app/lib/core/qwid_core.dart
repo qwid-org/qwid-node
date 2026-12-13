@@ -56,6 +56,7 @@ abstract class QwidCore {
     required int sendingTime,
     required int nonce,
   });
+
   /// A stake into, an unstake from or a reward withdrawal from delegated
   /// account [account] (1..255); [amount] is positive. Its fee is
   /// [transferFee].
