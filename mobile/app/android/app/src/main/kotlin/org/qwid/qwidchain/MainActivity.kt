@@ -1,0 +1,110 @@
+package org.qwid.qwidchain
+
+import android.os.Handler
+import android.os.Looper
+import android.system.Os
+import android.view.WindowManager
+import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
+import org.qwid.core.qwidmobile.Network
+import org.qwid.core.qwidmobile.Qwidmobile
+import org.qwid.core.qwidmobile.SignedTx
+import org.qwid.core.qwidmobile.Wallet
+
+/**
+ * Hosts the Flutter UI and the Go wallet core (qwidmobile.aar) behind the
+ * method channel "qwidchain/core". Keys live only in the Go core's memory;
+ * nothing secret is logged here. A FragmentActivity because the biometric
+ * prompt (local_auth) needs one.
+ */
+class MainActivity : FlutterFragmentActivity() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var network: Network? = null
+    private var wallet: Wallet? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        // The Go core's liboqs binding logs under $HOME/.qwid/logs if it ever
+        // logs: give it the app's private directory before the library loads.
+        try {
+            Os.setenv("HOME", filesDir.absolutePath, true)
+        } catch (_: Exception) {
+        }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "qwidchain/core").setMethodCallHandler { call, result ->
+            if (call.method == "setSecure") {
+                val on = call.arguments as Boolean
+                if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                result.success(null)
+            } else {
+                worker.execute {
+                    try {
+                        val v = handle(call)
+                        main.post { result.success(v) }
+                    } catch (e: Exception) {
+                        // The core's errors read "<code>: <detail>".
+                        val msg = e.message ?: "internal: no message"
+                        val code = msg.substringBefore(": ", "internal")
+                        main.post { result.error(code, msg.substringAfter(": ", msg), null) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun tx(t: SignedTx): Map<String, Any> =
+        mapOf("bytes" to t.bytes(), "hash" to t.hash(), "fee" to t.fee(), "gas" to t.gas(), "height" to t.height())
+
+    private fun long(call: MethodCall, name: String): Long = (call.argument<Number>(name))!!.toLong()
+
+    private fun handle(call: MethodCall): Any? {
+        return when (call.method) {
+            "selfTest" -> { Qwidmobile.selfTest(); null }
+            "setNetwork" -> {
+                val n = Qwidmobile.newNetwork(
+                    call.argument<String>("chainTag"), long(call, "chainId"),
+                    call.argument<String>("primary"), call.argument<String>("secondary"),
+                    call.argument<Boolean>("primaryPaused")!!, long(call, "maxGasPrice"))
+                wallet?.close(); wallet = null
+                network = n
+                n.maxGasPrice()
+            }
+            "newPhrase" -> Qwidmobile.newPhrase()
+            "checkPhrase" -> { Qwidmobile.checkPhrase(call.arguments as ByteArray); null }
+            "openWallet" -> {
+                val phrase = call.arguments as ByteArray
+                try {
+                    val net = network ?: throw Exception("network_invalid: no network set")
+                    val w = Qwidmobile.openWallet(net, phrase)
+                    wallet?.close()
+                    wallet = w
+                    val ids = w.keyIDs().split(",")
+                    mapOf("address" to w.address(), "primaryKeyId" to ids[0], "secondaryKeyId" to ids[1])
+                } finally {
+                    phrase.fill(0)
+                }
+            }
+            "buildTransfer" -> tx((wallet ?: throw Exception("wallet_closed: no wallet")).buildTransfer(
+                call.argument<String>("to"), long(call, "amount"), long(call, "gasPrice"),
+                long(call, "height"), long(call, "sendingTime"), long(call, "nonce")))
+            "buildOpening" -> tx((wallet ?: throw Exception("wallet_closed: no wallet")).buildOpening(
+                long(call, "gasPrice"), long(call, "height"), long(call, "sendingTime"), long(call, "nonce")))
+            "openingFee" -> (wallet ?: throw Exception("wallet_closed: no wallet")).openingFee((call.arguments as Number).toLong())
+            "transferFee" -> Qwidmobile.transferFee((call.arguments as Number).toLong())
+            "closeWallet" -> { wallet?.close(); wallet = null; null }
+            "parseAmount" -> Qwidmobile.parseAmount(call.arguments as String)
+            "validRecipient" -> Qwidmobile.validRecipient(call.argument<String>("to"), call.argument<String>("from"))
+            else -> throw Exception("internal: unknown method ${call.method}")
+        }
+    }
+
+    override fun onDestroy() {
+        wallet?.close()
+        wallet = null
+        super.onDestroy()
+    }
+}

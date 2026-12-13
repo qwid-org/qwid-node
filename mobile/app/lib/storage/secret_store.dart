@@ -1,0 +1,58 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:local_auth/local_auth.dart';
+
+/// Thrown when the user did not pass the device's biometric or passcode check.
+class NotAuthenticated implements Exception {
+  const NotAuthenticated();
+}
+
+/// Where the recovery phrase - the wallet's only stored secret - is kept.
+abstract class SecretStore {
+  Future<bool> hasPhrase();
+  Future<void> savePhrase(Uint8List phrase);
+
+  /// Asks for the device's biometrics or passcode first ([reason] is shown).
+  Future<Uint8List> readPhrase(String reason);
+  Future<void> delete();
+}
+
+/// The platform's secure store: the iOS Keychain (this device only, readable
+/// while unlocked) or Android Keystore-encrypted preferences. Every read is
+/// gated by the device's own biometric or passcode prompt. The item is in no
+/// cloud or device backup.
+class DeviceSecretStore implements SecretStore {
+  static const _key = 'qwidchain.phrase.v1';
+  final _storage = const FlutterSecureStorage(
+    // resetOnError off: the package's default deletes everything when a read
+    // fails, and the phrase is the user's only copy inside the app.
+    aOptions: AndroidOptions(resetOnError: false),
+    iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device, synchronizable: false),
+  );
+  final _auth = LocalAuthentication();
+
+  @override
+  Future<bool> hasPhrase() => _storage.containsKey(key: _key);
+
+  @override
+  Future<void> savePhrase(Uint8List phrase) => _storage.write(key: _key, value: base64Encode(phrase));
+
+  @override
+  Future<Uint8List> readPhrase(String reason) async {
+    bool ok;
+    try {
+      ok = await _auth.authenticate(localizedReason: reason);
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok) throw const NotAuthenticated();
+    final v = await _storage.read(key: _key);
+    if (v == null) throw const NotAuthenticated();
+    return base64Decode(v);
+  }
+
+  @override
+  Future<void> delete() => _storage.delete(key: _key);
+}
