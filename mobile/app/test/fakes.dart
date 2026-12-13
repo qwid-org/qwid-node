@@ -179,6 +179,7 @@ class FakeCore implements QwidCore {
   @override
   Future<int> setNetwork(NetworkInfo n) async {
     net = n;
+    networkSet = true;
     open = false;
     return n.maxGasPrice;
   }
@@ -230,6 +231,13 @@ class FakeCore implements QwidCore {
   /// The network last set, the identity schemes of every open, and whether
   /// the phrase is one that gives the stored keys under no scheme.
   NetworkInfo? net;
+  bool networkSet = false;
+
+  @override
+  Future<List<String>> wordsWithPrefix(String prefix) async => [
+    for (final w in const ['abandon', 'ability', 'able', 'zone', 'zoo'])
+      if (prefix.length >= 2 && w.startsWith(prefix.toLowerCase())) w,
+  ];
   final identities = <String>[];
   bool foreign = false;
 

@@ -126,6 +126,18 @@ class PendingDetailScreen extends StatelessWidget {
                   LabeledRow(l.toLabel, p.to),
                   LabeledRow(l.confirmationsLabel, '${p.confirmations}'),
                   LabeledRow(l.hashLabel, p.hash),
+                  if (!p.unresolved) ...[
+                    gap,
+                    OutlinedButton(
+                      key: const Key('dismiss'),
+                      onPressed: () async {
+                        final nav = Navigator.of(context);
+                        await session.dismissPending(p.hash);
+                        nav.pop();
+                      },
+                      child: Text(l.dismissRecord),
+                    ),
+                  ],
                 ],
               ),
       );

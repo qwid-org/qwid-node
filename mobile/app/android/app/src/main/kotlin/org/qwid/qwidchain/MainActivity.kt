@@ -95,6 +95,7 @@ class MainActivity : FlutterFragmentActivity() {
                 n.maxGasPrice()
             }
             "newPhrase" -> Qwidmobile.newPhrase()
+            "wordsWithPrefix" -> Qwidmobile.wordsWithPrefix(call.arguments as String, 6)
             "checkPhrase" -> { Qwidmobile.checkPhrase(call.arguments as ByteArray); null }
             "openWallet" -> {
                 val phrase = call.argument<ByteArray>("phrase")!!

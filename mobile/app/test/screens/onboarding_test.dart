@@ -57,6 +57,24 @@ void main() {
     await endApp(t);
   });
 
+  testWidgets('restore suggests words for the one being typed; a tap completes it', (t) async {
+    final h = Harness(withWallet: false);
+    await pumpApp(t, h);
+    await tapKey(t, 'restore');
+    await t.enterText(find.byKey(const Key('restore-field')), 'w1 w2 ab');
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('word-abandon')), findsOneWidget);
+    expect(find.byKey(const Key('word-ability')), findsOneWidget);
+    await tapKey(t, 'word-ability');
+    expect(t.widget<EditableText>(find.descendant(of: find.byKey(const Key('restore-field')), matching: find.byType(EditableText))).controller.text, 'w1 w2 ability ');
+    expect(find.byKey(const Key('word-abandon')), findsNothing);
+    // A finished word (a space after it) suggests nothing.
+    await t.enterText(find.byKey(const Key('restore-field')), 'ab ');
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('word-abandon')), findsNothing);
+    await endApp(t);
+  });
+
   group('restore after the network replaced a scheme', () {
     // The network runs ML-DSA-44 as primary; a phrase may belong to an
     // identity made under the default schemes or under the current ones.
@@ -162,7 +180,7 @@ void main() {
   });
 
   testWidgets('a blocked app offers a way to change the server', (t) async {
-    final h = Harness()..api.fail = 'unreachable';
+    final h = Harness()..api.fail = 'bad_answer';
     await pumpApp(t, h);
     expect(find.byKey(const Key('blocked-reason')), findsOneWidget);
     await tapKey(t, 'change-server');

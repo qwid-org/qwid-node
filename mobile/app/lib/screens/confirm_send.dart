@@ -128,7 +128,12 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
               Text(l.registrationNote),
               if (q.registration case OfferNewKey(voidable: true)) ...[
                 gap,
-                Text(l.voidableNote, key: const Key('voidable-note')),
+                Text(
+                  l.voidableNote(
+                    '${(widget.session.net?.nodeHeight ?? 0) + 60480}',
+                  ),
+                  key: const Key('voidable-note'),
+                ),
               ],
             ],
             if (widget.session.clockOff) ...[

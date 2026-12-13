@@ -99,9 +99,12 @@ class _GasPriceFieldState extends State<GasPriceField> {
 /// not an amount - never guessed at.
 String normalAmount(String text) {
   final t = text.trim();
-  return !t.contains('.') && ','.allMatches(t).length == 1
-      ? t.replaceFirst(',', '.')
-      : t;
+  if (t.contains('.') || ','.allMatches(t).length != 1) return t;
+  // "1,000": a thousand, or one with three decimals? Not guessed. "0,125"
+  // can only be a fraction.
+  final i = t.indexOf(',');
+  if (t.length - i - 1 == 3 && t.substring(0, i) != '0') return t;
+  return t.replaceFirst(',', '.');
 }
 
 class LabeledRow extends StatelessWidget {

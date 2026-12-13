@@ -40,6 +40,9 @@ abstract class QwidCore {
   Future<Uint8List> newPhrase();
   Future<void> checkPhrase(Uint8List phrase);
 
+  /// A few words of the phrase word list starting with [prefix].
+  Future<List<String>> wordsWithPrefix(String prefix);
+
   /// Derives the keys of the identity the phrase gives under the named
   /// schemes (null: the network's), for the network set. The answer names
   /// the identity's schemes and, when the network runs others, the key ids
@@ -162,6 +165,12 @@ class ChannelQwidCore implements QwidCore {
   @override
   Future<void> checkPhrase(Uint8List phrase) =>
       _call<void>('checkPhrase', phrase);
+
+  @override
+  Future<List<String>> wordsWithPrefix(String prefix) async {
+    final v = await _call<String>('wordsWithPrefix', prefix);
+    return v.isEmpty ? const [] : v.split(',');
+  }
 
   @override
   Future<WalletInfo> openWallet(

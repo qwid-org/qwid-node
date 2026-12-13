@@ -48,8 +48,36 @@ class SendTracker {
     if (!_loaded) {
       _all = await _store.load();
       _loaded = true;
+      // Records that ended long ago leave; one that may still land never
+      // leaves by age, and a confirmed one stays until it is final.
+      final kept = [
+        for (final p in _all)
+          if (!_ended(p) || _now().difference(p.createdAt) <= keepEnded) p,
+      ];
+      if (kept.length != _all.length) {
+        _all = kept;
+        await _store.save(_all);
+      }
     }
   }
+
+  /// How long a record that reached its end is kept.
+  static const keepEnded = Duration(days: 7);
+  static bool _ended(PendingSend p) =>
+      p.state == SendState.finalized ||
+      p.state == SendState.refused ||
+      p.state == SendState.expired;
+
+  /// Removes a record the user no longer wants to see. One that may still
+  /// land stays: forgetting it would let the same payment be signed twice.
+  Future<bool> dismiss(String hash) => _serial(() async {
+    await load();
+    final i = _all.indexWhere((p) => p.hash == hash);
+    if (i < 0 || _all[i].unresolved) return false;
+    _all.removeAt(i);
+    await _store.save(_all);
+    return true;
+  });
 
   PendingSend? get pendingOpening {
     for (final p in _all) {
