@@ -15,3 +15,12 @@ func codeOf(err error) core.Code {
 	}
 	return ""
 }
+
+func stringsContains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}

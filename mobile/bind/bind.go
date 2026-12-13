@@ -1,0 +1,129 @@
+// Package qwidmobile is the surface of mobile/core that gomobile binds for
+// the QWIDChain app: only strings, byte slices, int64 and bool cross it.
+// Every error text starts with a code of core.Code and a colon; the app shows
+// its own text for the code. Secrets cross only as byte slices, which the
+// caller overwrites.
+package qwidmobile
+
+import (
+	"encoding/hex"
+
+	"github.com/qwid-org/qwid-node/mobile/core"
+)
+
+// Network is the chain a wallet signs for.
+type Network struct{ n *core.Network }
+
+// NewNetwork takes what GET /v1/network answered. maxGasPrice 0 when the API
+// does not serve it.
+func NewNetwork(chainTagHex string, chainId int64, primaryName, secondaryName string, primaryPaused bool, maxGasPrice int64) (*Network, error) {
+	tag, err := hex.DecodeString(chainTagHex)
+	if err != nil {
+		return nil, &core.Error{Code: core.CodeNetworkInvalid, Detail: "the chain tag is not hex"}
+	}
+	n, err := core.NewNetwork(tag, chainId, primaryName, secondaryName, primaryPaused, maxGasPrice)
+	if err != nil {
+		return nil, err
+	}
+	return &Network{n}, nil
+}
+
+// MaxGasPrice is the highest gas price the wallet signs at.
+func (n *Network) MaxGasPrice() int64 { return n.n.MaxGasPrice }
+
+// NewPhrase is a fresh 24-word recovery phrase. Overwrite it after use.
+func NewPhrase() ([]byte, error) { return core.NewPhrase() }
+
+// CheckPhrase says whether a typed phrase is a valid recovery phrase.
+func CheckPhrase(phrase []byte) error {
+	seed, err := core.SeedFromPhrase(phrase)
+	core.Zero(seed)
+	return err
+}
+
+// Wallet holds the keys of one phrase in memory until Close.
+type Wallet struct{ w *core.Wallet }
+
+// OpenWallet derives the wallet's keys. Overwrite the phrase after the call.
+func OpenWallet(net *Network, phrase []byte) (*Wallet, error) {
+	if net == nil {
+		return nil, &core.Error{Code: core.CodeNetworkInvalid, Detail: "no network"}
+	}
+	w, err := core.OpenWallet(net.n, phrase)
+	if err != nil {
+		return nil, err
+	}
+	return &Wallet{w}, nil
+}
+
+// Address is the wallet's address, 40 hex digits.
+func (w *Wallet) Address() string { a := w.w.Address(); return hex.EncodeToString(a[:]) }
+
+// KeyIDs is "primaryKeyId,secondaryKeyId" in hex, for the API's /keys query.
+func (w *Wallet) KeyIDs() string {
+	p, s := w.w.KeyIDs()
+	return hex.EncodeToString(p[:]) + "," + hex.EncodeToString(s[:])
+}
+
+// SignedTx is a signed transaction.
+type SignedTx struct{ t *core.Tx }
+
+func (t *SignedTx) Bytes() []byte { return append([]byte(nil), t.t.Bytes...) }
+func (t *SignedTx) Hash() string  { return hex.EncodeToString(t.t.Hash[:]) }
+func (t *SignedTx) Fee() int64    { return t.t.Fee }
+func (t *SignedTx) Gas() int64    { return t.t.Gas }
+func (t *SignedTx) Height() int64 { return t.t.Height }
+
+// BuildTransfer signs a transfer of amount base units.
+func (w *Wallet) BuildTransfer(recipientHex string, amount, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	to, err := core.ParseAddress(recipientHex)
+	if err != nil {
+		return nil, err
+	}
+	t, err := w.w.Transfer(to, amount, gasPrice, height, sendingTime, nonce)
+	if err != nil {
+		return nil, err
+	}
+	return &SignedTx{t}, nil
+}
+
+// BuildOpening signs the registration that opens the wallet's account.
+func (w *Wallet) BuildOpening(gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	t, err := w.w.Opening(gasPrice, height, sendingTime, nonce)
+	if err != nil {
+		return nil, err
+	}
+	return &SignedTx{t}, nil
+}
+
+// TransferFee is what a transfer costs at a gas price, without signing one.
+func TransferFee(gasPrice int64) int64 { return core.TransferGas * gasPrice }
+
+// OpeningFee is what this wallet's opening costs at a gas price.
+func (w *Wallet) OpeningFee(gasPrice int64) int64 { return w.w.OpeningGas() * gasPrice }
+
+// Close wipes the keys.
+func (w *Wallet) Close() { w.w.Close() }
+
+// SelfTest checks liboqs and the built-in known answers on this device.
+func SelfTest() error { return core.SelfTest() }
+
+// ParseAmount turns "1.5" into base units.
+func ParseAmount(text string) (int64, error) { return core.ParseAmount(text) }
+
+// FormatAmount turns base units into "1.5".
+func FormatAmount(units int64) string { return core.FormatAmount(units) }
+
+// ValidRecipient is "" when coins may be sent from senderHex to recipientHex,
+// else the code of the reason.
+func ValidRecipient(recipientHex, senderHex string) string {
+	to, err := core.ParseAddress(recipientHex)
+	if err != nil {
+		return string(core.CodeRecipientFormat)
+	}
+	from, err := core.ParseAddress(senderHex)
+	if err != nil {
+		return string(core.CodeRecipientFormat)
+	}
+	return string(core.RecipientRefusal(to, from))
+}

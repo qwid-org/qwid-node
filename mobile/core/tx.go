@@ -10,6 +10,18 @@ const (
 	gasPerByte = 100
 )
 
+// TransferGas is the gas a plain transfer declares.
+const TransferGas = baseGas
+
+// OpeningGas is the gas this wallet's opening declares.
+func (w *Wallet) OpeningGas() int64 {
+	key := w.pub[0]
+	if w.net.PrimaryPaused {
+		key = w.pub[1]
+	}
+	return int64(baseGas + gasPerByte*(40+len(key)))
+}
+
 // Tx is a signed transaction ready for POST /v1/transactions.
 type Tx struct {
 	Bytes  []byte   // the wire encoding (Transaction.GetBytes)
