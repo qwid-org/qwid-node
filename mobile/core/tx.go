@@ -156,3 +156,54 @@ func (w *Wallet) Opening(gasPrice, height, sendingTime, nonce int64) (*Tx, error
 	return w.build(fields{recipient: recoveryCommitAddress, optData: append(partner[:], c[:]...), key: key, delegatedForLocking: one},
 		gasPrice, height, sendingTime, nonce)
 }
+
+// DelegatedAddress is the address of delegated account n: the id as two
+// big-endian bytes, then zeros (common.GetDelegatedAccountAddress). Staking
+// accounts are 1..255; the reward account of n is n+256.
+func DelegatedAddress(n int) (a [20]byte) {
+	a[0], a[1] = byte(n>>8), byte(n)
+	return a
+}
+
+// maxStakeAmount bounds a staking amount in the core; the node judges it
+// against the supply.
+const maxStakeAmount = 1 << 62
+
+// stakeOp builds a staking transaction as the node's front ends do: to the
+// delegated account, the amount signed, nothing else set but the unused
+// locking field, which they fill with delegated account 1.
+func (w *Wallet) stakeOp(n, recipient int, signed, gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
+	if n < 1 || n > 255 {
+		return nil, errf(CodeStakeAccountRange, "a staking account is 1..255")
+	}
+	if signed == 0 || signed <= -maxStakeAmount || signed >= maxStakeAmount {
+		return nil, errf(CodeAmountRange, "the amount must be above zero")
+	}
+	return w.build(fields{recipient: DelegatedAddress(recipient), amount: signed, delegatedForLocking: DelegatedAddress(1)},
+		gasPrice, height, sendingTime, nonce)
+}
+
+func positive(amount int64) int64 {
+	if amount <= 0 {
+		return 0 // refused by stakeOp
+	}
+	return amount
+}
+
+// Stake builds and signs a stake of amount base units into delegated
+// account n (1..255).
+func (w *Wallet) Stake(n int, amount, gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
+	return w.stakeOp(n, n, positive(amount), gasPrice, height, sendingTime, nonce)
+}
+
+// Unstake builds and signs the release of amount base units of the wallet's
+// stake in delegated account n. The amount is given positive.
+func (w *Wallet) Unstake(n int, amount, gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
+	return w.stakeOp(n, n, -positive(amount), gasPrice, height, sendingTime, nonce)
+}
+
+// WithdrawRewards builds and signs the withdrawal of amount base units of
+// the wallet's rewards in delegated account n. The amount is given positive.
+func (w *Wallet) WithdrawRewards(n int, amount, gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
+	return w.stakeOp(n, n+256, -positive(amount), gasPrice, height, sendingTime, nonce)
+}

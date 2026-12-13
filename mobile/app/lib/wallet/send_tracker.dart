@@ -61,7 +61,24 @@ class SendTracker {
   /// A send to the same recipient of the same amount that is not resolved:
   /// the UI warns before it lets the user sign another.
   bool blocksNewSendTo(String to, int amount) => _all.any(
-    (p) => !p.isOpening && p.unresolved && p.to == to && p.amount == amount,
+    (p) =>
+        !p.isOpening &&
+        p.kind == null &&
+        p.unresolved &&
+        p.to == to &&
+        p.amount == amount,
+  );
+
+  /// An unresolved operation on the same staking position: a stake or an
+  /// unstake of [account] blocks both, a reward withdrawal blocks a
+  /// withdrawal. The node pools one operation per position, and a second
+  /// one signed while the first may still land would act twice.
+  bool blocksStakeOp(StakeKind kind, int account) => _all.any(
+    (p) =>
+        p.unresolved &&
+        p.account == account &&
+        p.kind != null &&
+        (p.kind == StakeKind.withdraw.name) == (kind == StakeKind.withdraw),
   );
 
   /// Records the signed transaction, THEN posts it.
@@ -73,14 +90,29 @@ class SendTracker {
     required int fee,
     required String to,
     bool isOpening = false,
+    String? kind,
+    int? account,
   }) => _serial(() async {
     await load();
     // Checked here, in one step with the insert: two callers cannot both
     // pass.
-    if (isOpening ? pendingOpening != null : blocksNewSendTo(to, amount)) {
-      throw const DuplicateSend();
-    }
-    return _start(bytes, hash, height, amount, fee, to, isOpening);
+    final blocked = kind != null
+        ? blocksStakeOp(StakeKind.values.byName(kind), account!)
+        : isOpening
+        ? pendingOpening != null
+        : blocksNewSendTo(to, amount);
+    if (blocked) throw const DuplicateSend();
+    return _start(
+      bytes,
+      hash,
+      height,
+      amount,
+      fee,
+      to,
+      isOpening,
+      kind,
+      account,
+    );
   });
 
   Future<PendingSend> _start(
@@ -91,6 +123,8 @@ class SendTracker {
     int fee,
     String to,
     bool isOpening,
+    String? kind,
+    int? account,
   ) async {
     final p = PendingSend(
       hash: hash,
@@ -101,6 +135,8 @@ class SendTracker {
       to: to,
       isOpening: isOpening,
       createdAt: _now(),
+      kind: kind,
+      account: account,
     );
     _all.insert(0, p);
     await _store.save(_all);

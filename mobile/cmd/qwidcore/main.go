@@ -6,6 +6,7 @@
 //	qwidcore selftest
 //	qwidcore address  -phrase-file F -chain-tag H [-chain-id N] [-primary S] [-secondary S]
 //	qwidcore opening  ... -gas-price P -height H
+//	qwidcore stake|unstake|withdraw ... -account N -amount 1000 -gas-price P -height H
 //	qwidcore transfer ... -to ADDR -amount 1.5 -gas-price P -height H
 //
 // Output lines: "ADDRESS <hex>", "KEYIDS <hex>,<hex>", "HASH <hex>",
@@ -33,7 +34,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: qwidcore selftest|address|opening|transfer [flags]")
+		return fmt.Errorf("usage: qwidcore selftest|address|opening|transfer|stake|unstake|withdraw [flags]")
 	}
 	cmd := args[0]
 	if cmd == "selftest" {
@@ -51,7 +52,8 @@ func run(args []string) error {
 	secondary := fs.String("secondary", "MAYO-2", "secondary scheme")
 	paused := fs.Bool("primary-paused", false, "the primary scheme is paused")
 	to := fs.String("to", "", "recipient address (transfer)")
-	amount := fs.String("amount", "", "amount in QWD (transfer)")
+	amount := fs.String("amount", "", "amount in QWD (transfer, stake, unstake, withdraw)")
+	stakeAccount := fs.Int("account", 0, "delegated account 1..255 (stake, unstake, withdraw)")
 	gasPrice := fs.Int64("gas-price", 10, "gas price")
 	height := fs.Int64("height", -1, "the node's height (GET /v1/network)")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -94,6 +96,14 @@ func run(args []string) error {
 			return perr
 		}
 		tx, err = w.BuildTransfer(*to, units, *gasPrice, *height, now, nonce)
+	case "stake", "unstake", "withdraw":
+		units, perr := qwidmobile.ParseAmount(*amount)
+		if perr != nil {
+			return perr
+		}
+		build := map[string]func(int, int64, int64, int64, int64, int64) (*qwidmobile.SignedTx, error){
+			"stake": w.BuildStake, "unstake": w.BuildUnstake, "withdraw": w.BuildWithdraw}[cmd]
+		tx, err = build(*stakeAccount, units, *gasPrice, *height, now, nonce)
 	default:
 		return fmt.Errorf("unknown command %q", cmd)
 	}

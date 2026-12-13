@@ -106,6 +106,26 @@ class ApiClient {
     }
   }
 
+  /// Every delegated account holding stake, with its statistics.
+  Future<ValidatorList> validators() async {
+    final (j, _) = await _get(_u('/validators'));
+    try {
+      return ValidatorList.fromJson(j);
+    } catch (_) {
+      throw const ApiException('bad_answer', 200);
+    }
+  }
+
+  /// The staking positions of an address.
+  Future<StakingInfo> staking(String address) async {
+    final (j, _) = await _get(_u('/accounts/$address/staking'));
+    try {
+      return StakingInfo.fromJson(j);
+    } catch (_) {
+      throw const ApiException('bad_answer', 200);
+    }
+  }
+
   /// The key state, or null when the API cannot tell (a 503, any error, an
   /// answer that does not parse): the caller then opens nothing and sends
   /// nothing.

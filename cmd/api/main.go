@@ -69,7 +69,7 @@ func readGenesis(path string) ([32]byte, *httpapi.GenesisInfo, error) {
 	if err != nil {
 		return tag, nil, err
 	}
-	return tag, &httpapi.GenesisInfo{BlockInterval: g.BlockTimeInterval, MaxGasPrice: g.MaxGasPrice}, nil
+	return tag, &httpapi.GenesisInfo{BlockInterval: g.BlockTimeInterval, MaxGasPrice: g.MaxGasPrice, MinStake: g.MinStakingUser}, nil
 }
 
 // readAPIKeys reads "<sha256 hex of the key> <consumer name>" lines; empty

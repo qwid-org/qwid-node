@@ -26,10 +26,17 @@ type Fake struct {
 	accounts map[[20]byte]account.Account
 	keys     map[[20]byte]wallet.RegisteredKeys
 	// KeysAsked is the key ids of the last Keys call.
-	KeysAsked [][20]byte
-	fail      map[string][]error
-	Submitted [][]byte
-	SubmitErr error
+	KeysAsked  [][20]byte
+	fail       map[string][]error
+	validators []Validator
+	positions  map[[20]byte][]account.StakingPosition
+	stakers    map[int][]account.StakerRow
+	// ValidatorsCalls and StakersCalls count the calls made.
+	ValidatorsCalls, StakersCalls, PositionsCalls int
+	// OnPositions, when set, runs before every Positions read.
+	OnPositions func()
+	Submitted   [][]byte
+	SubmitErr   error
 	// OnTip, when set, runs at the start of every Tip call (to change the
 	// chain between an indexer's two reads).
 	OnTip func(call int)
@@ -75,6 +82,25 @@ func (f *Fake) AddBlock(txs ...transactionsDefinition.Transaction) int64 {
 		if _, set := f.locs[tx.Hash]; !set {
 			f.locs[tx.Hash] = LocConfirmed
 		}
+	}
+	return h
+}
+
+// AddBlockWith appends a block produced by delegated account producer with
+// the operator share (per mille) and one embedded attestation per id of
+// attesters (repeats included, as given).
+func (f *Fake) AddBlockWith(producer int, share int16, attesters []int, txs ...transactionsDefinition.Transaction) int64 {
+	h := f.AddBlock(txs...)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b := &f.blocks[h]
+	b.BaseBlock.BaseHeader.DelegatedAccount = common.GetDelegatedAccountAddress(int16(producer))
+	b.BaseBlock.RewardPercentage = share
+	for _, id := range attesters {
+		tx := transactionsDefinition.EmptyTransaction()
+		tx.TxData.Recipient = common.GetDelegatedAccountAddress(int16(id))
+		tx.Height = h
+		b.BaseBlock.Attestations = append(b.BaseBlock.Attestations, tx.GetBytes())
 	}
 	return h
 }

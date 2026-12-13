@@ -80,6 +80,13 @@ type Node interface {
 	// nothing sent. Otherwise the node's answer as an error
 	// (clientrpc.TransactionAccepted), for keyactions.DefiniteRefusal.
 	Submit(raw []byte) error
+	// Validators: every delegated account holding stake (VALS).
+	Validators() ([]Validator, error)
+	// Positions: a staker's positions, ascending by delegated account (ACCS).
+	Positions(addr [20]byte) ([]account.StakingPosition, error)
+	// Stakers: one page (limit 1..200) of a delegated account's stakers
+	// after the cursor address, ascending (STKR).
+	Stakers(id int, after [20]byte, limit int) (rows []account.StakerRow, more bool, err error)
 }
 
 func noAnswer(what string, reply []byte) error {

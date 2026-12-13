@@ -9,7 +9,24 @@ type BlockRow struct {
 	Time         int64
 	Producer     [20]byte
 	TxHashes     [][32]byte
+	// RewardPerMille is the operator's share the producer wrote into the
+	// block (0..500).
+	RewardPerMille int16
 }
+
+// ValidatorStats is what the indexed blocks of a window say about one
+// delegated account.
+type ValidatorStats struct {
+	Blocks, Attestations           int
+	LastBlockHeight, LastBlockTime int64 // 0: no block in the window
+	LastAttestationHeight          int64
+	// The operator's share over the account's last up to ShareSample blocks
+	// of the window, per mille; ShareBlocks 0: none.
+	ShareBlocks, ShareLast, ShareMin, ShareMax int
+}
+
+// ShareSample is how many of an account's latest blocks the share covers.
+const ShareSample = 50
 
 // TxRow is an indexed transaction.
 type TxRow struct {
@@ -69,6 +86,9 @@ type Change struct {
 	SetWaiting   []Waiting
 	ClearWaiting [][32]byte
 	UpdateTx     []TxRow // state, credit, decision and pool of earlier rows, by hash
+	// Attesters: the delegated accounts (1..255) whose attestation the block
+	// embeds; an account counts once per block.
+	Attesters []int
 }
 
 var (
@@ -105,5 +125,8 @@ type Store interface {
 	// transfer at or below it that settled or was voided above it is held
 	// and waiting again.
 	Rollback(toHeight int64) error
+	// Stats: per delegated account id, over the blocks above
+	// indexed-window (block 0 never counts), with the indexed height.
+	Stats(window int64) (stats map[int]ValidatorStats, indexed int64, err error)
 	Close() error
 }

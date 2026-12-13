@@ -172,6 +172,73 @@ there is no credit. Pass `next` as `cursor` for the following page; an empty
 `next` is the end. Pending transactions are not in the history (read them by
 hash).
 
+### GET /v1/accounts/{address}/staking
+
+The account's staking positions as the node holds them at `height`, ascending
+by delegated account.
+
+```json
+{"height": 5600, "pacingBlocks": 36, "minStake": "100000000000",
+ "positions": [{"id": 1, "address": "0001000000000000000000000000000000000000",
+   "staked": "200000000000", "withdrawable": "4140000", "locked": "0",
+   "lastStakeHeight": 5500, "nextChangeAt": 5536, "operational": false, "locks": []}]}
+```
+
+- `withdrawable` is the settled plus the accrued rewards: the most a reward
+  withdrawal may take.
+- `locked` is what an unstake may not take now; `locks` lists each lock
+  (`amount`, `releasePerBlock`, `height`, `sender`).
+- `nextChangeAt` is the first block height at which an own stake or unstake on
+  the position is accepted (`lastStakeHeight + pacingBlocks`); 0 when nothing
+  paces it. Reward withdrawals are not paced.
+- `minStake` (the least a stake transaction stakes, and the least an unstake
+  leaves unless it leaves nothing) is a genesis value: served only when the
+  service runs with `-genesis`.
+- A position with `staked` "0" is listed while it still holds rewards or
+  paces a new stake.
+- 503 when the node does not answer; never an empty list for a reply that
+  could not be read.
+
+A stake is a transaction to delegated account `id` (address: the id as two
+big-endian bytes, then 18 zero bytes) with a positive amount; an unstake the
+same with a negative amount; a reward withdrawal a negative amount to the
+address of `id + 256`.
+
+### GET /v1/validators
+
+Every delegated account that holds stake, ascending by id, with what the
+indexed blocks say about it. Built at most once a block interval.
+
+```json
+{"height": 5600, "indexedHeight": 5600, "window": 1000,
+ "validators": [{"id": 1, "address": "0001000000000000000000000000000000000000",
+   "operator": "9c0f...", "hasOperator": true,
+   "totalStaked": "100000000000000", "totalStakedApproximate": false, "stakerCount": 3,
+   "stats": {"blocksProduced": 998, "lastBlockHeight": 5600, "lastBlockTime": 1797000000,
+     "attestations": 0, "lastAttestationHeight": 0,
+     "rewardShare": {"blocks": 50, "last": 200, "min": 200, "max": 200}}}]}
+```
+
+- `stats` cover the `window` blocks up to `indexedHeight` (block 0 never
+  counts); everything else is the node's view at `height`.
+- `blocksProduced`: blocks of the window this account produced.
+  `attestations`: blocks of the window that EMBED an attestation of this
+  account. Whether the chain counted and paid each one (its second-signature
+  and pause rules) is not judged here: "included", not "paid".
+- `rewardShare`: the operator's share, per mille (0..500), that the producer
+  wrote into this account's last up to 50 blocks of the window. It is history:
+  the producer sets it per block and may change it in the next one. It applies
+  to produced blocks only; attestation pay has no operator share. Absent when
+  the account produced no block in the window.
+- `totalStaked` is the exact sum of the account's stakers. For an account of
+  more than 10,000 stakers it is the node's own decimal figure, which the node
+  makes from a float, and `totalStakedApproximate` is true.
+- `operator` is "" and `hasOperator` false when the account has none;
+  `pendingOperator` / `pendingOperatorFrom` appear while a change is recorded.
+- There is no "eligible" flag: the node exposes neither the rank nor the
+  matured stake its rule needs. What an account did is in `stats`.
+- An account without stake is not listed; it can still be staked into.
+
 ### POST /v1/transactions
 
 Body `{"raw":"<hex of exactly one signed transaction>"}`.
@@ -184,7 +251,11 @@ Body `{"raw":"<hex of exactly one signed transaction>"}`.
   it. `reason` is one of `pool_full` (sign again at a higher gas price),
   `insufficient_funds`, `height_window` (stamp it with the current height),
   `not_verified` (bad signature, unregistered key, or an account not opened
-  yet), `banned`, `hold_fee`, `busy` (send it again later), `refused`.
+  yet), `banned`, `hold_fee`, `stake_rule` (the chain does not allow this
+  staking operation now: 36 blocks after the position's last stake change,
+  the minimum, a withdrawal above the rewards, or an operation of the
+  position already pending - the node does not say which), `busy` (send it
+  again later), `refused`.
   Sign a **new** transaction (a higher gas price, a new height) only if no
   earlier submission of the refused bytes ended in `outcome_unknown`: such a
   submission may have reached other nodes.

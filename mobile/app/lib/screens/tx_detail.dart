@@ -27,7 +27,37 @@ String sendStateText(AppLocalizations l, SendState s) => switch (s) {
   SendState.expired => l.stateExpired,
 };
 
-String directionText(AppLocalizations l, TxInfo t) => switch (t.direction) {
+/// The delegated account id an address names, or -1.
+int delegatedId(String address) =>
+    address.length == 40 && address.substring(4) == '0' * 36
+    ? int.tryParse(address.substring(0, 4), radix: 16) ?? -1
+    : -1;
+
+/// Whether a staking transaction is one of the wallet's own operations on a
+/// position (to a delegated or reward account); otherwise it is a lock paid
+/// into an address's stake.
+bool ownStakeOp(String recipient) {
+  final id = delegatedId(recipient);
+  return id >= 1 && id < 512;
+}
+
+/// What a staking transaction did, from its sign and recipient.
+String stakingText(AppLocalizations l, int amount, String recipient) =>
+    amount > 0
+    ? l.histStaked
+    : delegatedId(recipient) >= 256
+    ? l.histRewards
+    : l.histUnstaked;
+
+String directionText(AppLocalizations l, TxInfo t) => t.kind != 'staking'
+    ? _directionText(l, t)
+    : ownStakeOp(t.recipient) && t.direction != 'received'
+    ? stakingText(l, t.amount, t.recipient)
+    : t.direction == 'received'
+    ? l.histLockReceived
+    : l.histLockSent;
+
+String _directionText(AppLocalizations l, TxInfo t) => switch (t.direction) {
   'sent' =>
     t.kind == 'transfer' || t.kind.isEmpty ? l.directionSent : l.kindOpening,
   'received' => l.directionReceived,

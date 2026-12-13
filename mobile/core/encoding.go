@@ -26,6 +26,7 @@ const (
 	CodeRecipientSelf     Code = "recipient_self"
 	CodeAmountFormat      Code = "amount_format"
 	CodeAmountRange       Code = "amount_range"
+	CodeStakeAccountRange Code = "stake_account_range"
 	CodeGasPriceRange     Code = "gas_price_range"
 	CodeTxField           Code = "tx_field"
 	CodeWalletClosed      Code = "wallet_closed"

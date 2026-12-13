@@ -29,6 +29,39 @@
         "hash": "4930c38f81d9c51d53e65ecf6b5e8f5fddc4e34f4022d0c7d0744274b0b6fc30",
         "gas": 123700,
         "fee": 1237000
+      },
+      "stake": {
+        "account": 3,
+        "amount": 100000000000,
+        "gasPrice": 10,
+        "height": 2000,
+        "sendingTime": 1797100001,
+        "nonce": 11,
+        "hash": "e1677366e1fc3037a94a0be42453e6df5ccc32b17dfe24282ce598d20060669e",
+        "gas": 30000,
+        "fee": 300000
+      },
+      "unstake": {
+        "account": 3,
+        "amount": 40000000000,
+        "gasPrice": 10,
+        "height": 2000,
+        "sendingTime": 1797100001,
+        "nonce": 12,
+        "hash": "700b51022f70780dbdb5801f526b5c668930e0a4b42c39dda013610e4c8eeac7",
+        "gas": 30000,
+        "fee": 300000
+      },
+      "withdraw": {
+        "account": 3,
+        "amount": 4140000,
+        "gasPrice": 10,
+        "height": 2000,
+        "sendingTime": 1797100001,
+        "nonce": 13,
+        "hash": "8d6ffc0e40f62e872b921d7e480990e0d2291fe405de25acf85934c7d2fa1ddc",
+        "gas": 30000,
+        "fee": 300000
       }
     },
     {
@@ -56,6 +89,39 @@
         "hash": "487bd8b27f29325d4a50eb4053c97099221b3c174a7157eef65b3614217724c6",
         "gas": 123700,
         "fee": 1237000
+      },
+      "stake": {
+        "account": 203,
+        "amount": 100000000001,
+        "gasPrice": 10,
+        "height": 2001,
+        "sendingTime": 1797100001,
+        "nonce": 11,
+        "hash": "b2c37c1ce44663cc0572acef825f362dbb5d0fdfce017b4195bb4c6234fe5a05",
+        "gas": 30000,
+        "fee": 300000
+      },
+      "unstake": {
+        "account": 203,
+        "amount": 40000000001,
+        "gasPrice": 10,
+        "height": 2001,
+        "sendingTime": 1797100001,
+        "nonce": 12,
+        "hash": "d4a344adb494b172db4ce535cccfc5a28f286675dfc674ab07cd998fdeb6bba3",
+        "gas": 30000,
+        "fee": 300000
+      },
+      "withdraw": {
+        "account": 203,
+        "amount": 4140001,
+        "gasPrice": 10,
+        "height": 2001,
+        "sendingTime": 1797100001,
+        "nonce": 13,
+        "hash": "51317b136c6a5940b571cc5b4ee8fb4d8e0a685cf0ff991b19a8617786579889",
+        "gas": 30000,
+        "fee": 300000
       }
     }
   ]

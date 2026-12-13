@@ -74,6 +74,46 @@ Design: docs/superpowers/specs/2026-12-13-mobile-wallet-design.md.
   that exists and does not parse blocks the app instead of being read as
   empty.
 
+## Staking
+
+The app stakes into a delegated account of the user's choice, unstakes and
+withdraws rewards (design: `docs/superpowers/specs/2026-12-13-mobile-staking-design.md`).
+
+- **The list** (`GET /v1/validators`) shows every delegated account that holds
+  stake, largest first, with what the chain shows about it over the last 1,000
+  indexed blocks: blocks produced, attestations included, and the operator's
+  share in its recent blocks. There is no recommendation and no "eligible"
+  mark. The share is history - a producer sets it per block - and applies to
+  block rewards only; an attestation counted here was embedded in a block,
+  which is not the same as paid.
+- **The three operations** are transactions to the delegated account (the
+  reward account, id + 256, for a withdrawal) with a signed amount; the core
+  builds them (`Wallet.Stake`, `Unstake`, `WithdrawRewards`), pinned to the
+  node's encoding by `mobile/core/parity_stake_test.go` and by vectors the
+  phone replays at start. Each costs a transfer's fee.
+- **Rules checked before signing** (`planStakeOp`, the node stays the judge):
+  a stake is at least the minimum (when the API runs with `-genesis`; without
+  it the app leaves the minimum to the node); a stake or unstake waits 36
+  blocks after the position's last stake change, a withdrawal does not; an
+  unstake takes at most the unlocked stake and leaves nothing or at least the
+  minimum; a withdrawal takes at most the rewards; an unstake or withdrawal
+  may pay its fee out of what it releases, so it works with a zero balance.
+- **One operation per position at a time**: while a stake or unstake of an
+  account is unresolved (also one that got no answer) the app signs no other
+  stake or unstake on it; a withdrawal is a position of its own. A pending
+  release is not counted as balance.
+- An unstake or withdrawal from an account that is not opened yet needs the
+  opening's fee in the balance: the opening is a transaction of its own.
+- A lock another address paid into the wallet's stake shows in the history as
+  "Locked stake received"; it is stake, not balance.
+- A staking operation that got no answer once and was refused later keeps its
+  position closed to a new stake or unstake until it can no longer be included
+  (about a day), as an unresolved transfer does.
+- A node refusal of a staking operation is one text (`stake_rule`): the node
+  does not say which rule refused.
+- Not in the app: locked stake with a release schedule, staking for another
+  address, operator mode, yield forecasts.
+
 ## Look
 
 The app follows the QWID website (`www2/design.css`, `www2/brand.css`): paper
@@ -109,6 +149,9 @@ After a protocol change that moves the encodings, `go test ./mobile/core` fails
 until the core follows; regenerate its vectors with
 `go test ./mobile/core -run TestVectorsMatchNode -update-mobile-vectors` only for such a
 deliberate change, then rebuild the binding.
+
+The on-device test needs an API with the staking routes: `QWID_API_PORT=<port>
+mobile/build/device-test.sh` runs it against an API on another local port.
 
 ## Not done, not verified
 

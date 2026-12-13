@@ -53,6 +53,18 @@ func TestBindEqualsVectors(t *testing.T) {
 	if err != nil || op.Hash() != x.Opening.Hash || w.OpeningFee(x.Opening.GasPrice) != x.Opening.Fee {
 		t.Fatal("opening differs from the vectors", err)
 	}
+	for _, s := range []struct {
+		v     core.VectorTx
+		build func(account int, amount, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error)
+	}{{x.Stake, w.BuildStake}, {x.Unstake, w.BuildUnstake}, {x.Withdraw, w.BuildWithdraw}} {
+		tx, err := s.build(s.v.Account, s.v.Amount, s.v.GasPrice, s.v.Height, s.v.SendingTime, s.v.Nonce)
+		if err != nil || tx.Hash() != s.v.Hash || tx.Fee() != TransferFee(s.v.GasPrice) || tx.Fee() != s.v.Fee {
+			t.Fatal("a staking transaction differs from the vectors", err)
+		}
+	}
+	if _, err := w.BuildStake(0, 5, 10, 5, 1, 1); err == nil || !strings.HasPrefix(err.Error(), "stake_account_range:") {
+		t.Fatal("stake into account 0:", err)
+	}
 	if n.MaxGasPrice() != core.DefaultMaxGasPrice {
 		t.Fatal("max gas price default")
 	}

@@ -43,10 +43,19 @@ class ErrorLine extends StatelessWidget {
 }
 
 class LabeledRow extends StatelessWidget {
-  const LabeledRow(this.label, this.value, {super.key, this.strong = false});
+  const LabeledRow(
+    this.label,
+    this.value, {
+    super.key,
+    this.strong = false,
+    this.selectable = true,
+  });
   final String label;
   final String value;
   final bool strong;
+
+  /// False inside a card that is itself tapped: selectable text takes the tap.
+  final bool selectable;
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 6),
@@ -62,11 +71,21 @@ class LabeledRow extends StatelessWidget {
         ),
         Expanded(
           flex: 3,
-          child: SelectableText(
-            value,
-            textAlign: TextAlign.end,
-            style: strong ? Theme.of(context).textTheme.titleMedium : null,
-          ),
+          child: selectable
+              ? SelectableText(
+                  value,
+                  textAlign: TextAlign.end,
+                  style: strong
+                      ? Theme.of(context).textTheme.titleMedium
+                      : null,
+                )
+              : Text(
+                  value,
+                  textAlign: TextAlign.end,
+                  style: strong
+                      ? Theme.of(context).textTheme.titleMedium
+                      : null,
+                ),
         ),
       ],
     ),

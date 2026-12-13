@@ -21,15 +21,26 @@ void main() {
     t = SendTracker(api, store, now: () => now);
   });
 
-  Future<PendingSend> start({bool opening = false}) =>
-      t.start(bytes: bytes, hash: 'h1', height: 100, amount: 5, fee: 300000, to: 'r', isOpening: opening);
+  Future<PendingSend> start({bool opening = false}) => t.start(
+    bytes: bytes,
+    hash: 'h1',
+    height: 100,
+    amount: 5,
+    fee: 300000,
+    to: 'r',
+    isOpening: opening,
+  );
   void later(int seconds) => now = now.add(Duration(seconds: seconds));
 
   test('storedBeforeFirstPost', () async {
     var storedAtPost = -1;
     api.onSubmit = () => storedAtPost = store.saves;
     await start();
-    expect(storedAtPost, 1, reason: 'the send must be on disk before its bytes leave');
+    expect(
+      storedAtPost,
+      1,
+      reason: 'the send must be on disk before its bytes leave',
+    );
     expect((await store.load()).single.hash, 'h1');
   });
 
@@ -43,7 +54,12 @@ void main() {
     await t.tick(104);
     expect(p.state, SendState.confirmed);
     expect(p.confirmations, 3);
-    api.statuses['h1'] = tx('h1', 'confirmed', confirmations: 129, isFinal: true);
+    api.statuses['h1'] = tx(
+      'h1',
+      'confirmed',
+      confirmations: 129,
+      isFinal: true,
+    );
     await t.tick(230);
     expect(p.state, SendState.finalized);
     expect(api.posted.length, 1);
@@ -75,7 +91,11 @@ void main() {
     expect(p.state, SendState.pending);
     later(600);
     await t.tick(102);
-    expect(api.posted.length, 1, reason: 'the node holds it: nothing more is posted');
+    expect(
+      api.posted.length,
+      1,
+      reason: 'the node holds it: nothing more is posted',
+    );
   });
 
   test('refusalOnFirstPostIsRefused', () async {
@@ -93,7 +113,11 @@ void main() {
     later(5);
     await t.tick(101);
     expect(api.posted.length, 2);
-    expect(p.state, SendState.pending, reason: 'the first post may have gone through');
+    expect(
+      p.state,
+      SendState.pending,
+      reason: 'the first post may have gone through',
+    );
     expect(p.unresolved, true);
     expect(p.reason, 'height_window');
     expect(t.blocksNewSendTo('r', 5), true);
@@ -189,8 +213,16 @@ void main() {
     await t2.load();
     expect(t2.sends.single.state, SendState.sending);
     await t2.tick(101);
-    expect(api.posted.length, 1, reason: 'the same bytes are posted when the app is back');
-    expect(t2.sends.single.everUnanswered, true, reason: 'the lost post may have gone through');
+    expect(
+      api.posted.length,
+      1,
+      reason: 'the same bytes are posted when the app is back',
+    );
+    expect(
+      t2.sends.single.everUnanswered,
+      true,
+      reason: 'the lost post may have gone through',
+    );
     expect(t2.sends.single.state, SendState.pending);
   });
 
@@ -209,8 +241,16 @@ void main() {
   test('sameUnresolvedPaymentIsNotStartedTwice', () async {
     await start();
     await expectLater(
-        t.start(bytes: Uint8List.fromList([9]), hash: 'h2', height: 100, amount: 5, fee: 300000, to: 'r'),
-        throwsA(isA<DuplicateSend>()));
+      t.start(
+        bytes: Uint8List.fromList([9]),
+        hash: 'h2',
+        height: 100,
+        amount: 5,
+        fee: 300000,
+        to: 'r',
+      ),
+      throwsA(isA<DuplicateSend>()),
+    );
     expect(api.posted.length, 1);
     expect(t.sends.length, 1);
   });
@@ -234,5 +274,98 @@ void main() {
     later(5);
     await t2.tick(101);
     expect(api.posted.length, 2);
+  });
+
+  Future<PendingSend> op(
+    String kind,
+    int account,
+    String hash, {
+    int amount = 5,
+  }) => t.start(
+    bytes: bytes,
+    hash: hash,
+    height: 100,
+    amount: amount,
+    fee: 300000,
+    to: 'd$account',
+    kind: kind,
+    account: account,
+  );
+
+  test('a second stake or unstake on an account is refused while the first is unresolved', () async {
+    await op('stake', 1, 's1');
+    expect(t.blocksStakeOp(StakeKind.stake, 1), true);
+    expect(t.blocksStakeOp(StakeKind.unstake, 1), true);
+    await expectLater(
+      op('unstake', 1, 's2', amount: -5),
+      throwsA(isA<DuplicateSend>()),
+    );
+    expect(api.posted.length, 1);
+    // Another account, and a withdrawal on the same one, are other positions.
+    expect(t.blocksStakeOp(StakeKind.stake, 2), false);
+    expect(t.blocksStakeOp(StakeKind.withdraw, 1), false);
+    await op('withdraw', 1, 'w1', amount: -3);
+    expect(t.blocksStakeOp(StakeKind.withdraw, 1), true);
+    await expectLater(
+      op('withdraw', 1, 'w2', amount: -3),
+      throwsA(isA<DuplicateSend>()),
+    );
+  });
+
+  test(
+    'an unanswered stake still blocks the next one; a confirmed one does not',
+    () async {
+      api.submits = [const Unknown()];
+      final p = await op('stake', 1, 's1');
+      expect(p.state, SendState.sending);
+      await expectLater(
+        op('unstake', 1, 's2', amount: -5),
+        throwsA(isA<DuplicateSend>()),
+      );
+      api.statuses['s1'] = tx('s1', 'confirmed', confirmations: 2);
+      await t.tick(103);
+      expect(t.blocksStakeOp(StakeKind.unstake, 1), false);
+    },
+  );
+
+  test('a staking record does not block a transfer of the same amount, nor the reverse', () async {
+    await op('stake', 1, 's1');
+    expect(t.blocksNewSendTo('d1', 5), false);
+    await start();
+    expect(t.blocksStakeOp(StakeKind.stake, 1), true);
+    expect(t.blocksStakeOp(StakeKind.stake, 3), false);
+  });
+
+  test('a record of the earlier app, without kind and account, loads as a transfer', () async {
+    final old =
+        PendingSend(
+            hash: 'o',
+            bytes: bytes,
+            height: 1,
+            amount: 9,
+            fee: 1,
+            to: 'r',
+            isOpening: false,
+            createdAt: now,
+          ).toJson()
+          ..remove('kind')
+          ..remove('account');
+    final p = PendingSend.fromJson(old);
+    expect([p.kind, p.account], [null, null]);
+    final q = PendingSend.fromJson(
+      PendingSend(
+        hash: 'n',
+        bytes: bytes,
+        height: 1,
+        amount: -9,
+        fee: 1,
+        to: 'd7',
+        isOpening: false,
+        createdAt: now,
+        kind: 'unstake',
+        account: 7,
+      ).toJson(),
+    );
+    expect([q.kind, q.account, q.amount], ['unstake', 7, -9]);
   });
 }

@@ -28,7 +28,12 @@ type Config struct {
 }
 
 // GenesisInfo is what only genesis.json tells.
-type GenesisInfo struct{ BlockInterval, MaxGasPrice int64 }
+type GenesisInfo struct {
+	BlockInterval, MaxGasPrice int64
+	// MinStake is min_staking_user: the least a stake transaction stakes
+	// and the least an unstake leaves. 0: not known.
+	MinStake int64
+}
 
 type server struct {
 	n      node.Node
@@ -41,6 +46,11 @@ type server struct {
 	netMu   sync.Mutex
 	netAt   time.Time
 	netBody map[string]any
+
+	valMu     sync.Mutex
+	valAt     time.Time
+	valFailAt time.Time
+	valBody   map[string]any
 }
 
 // New is the API's handler.

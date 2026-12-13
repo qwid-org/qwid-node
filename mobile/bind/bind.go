@@ -96,6 +96,31 @@ func (w *Wallet) BuildOpening(gasPrice, height, sendingTime, nonce int64) (*Sign
 	return &SignedTx{t}, nil
 }
 
+func signed(t *core.Tx, err error) (*SignedTx, error) {
+	if err != nil {
+		return nil, err
+	}
+	return &SignedTx{t}, nil
+}
+
+// BuildStake signs a stake of amount base units into delegated account n
+// (1..255). Its fee is TransferFee.
+func (w *Wallet) BuildStake(account int, amount, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	return signed(w.w.Stake(account, amount, gasPrice, height, sendingTime, nonce))
+}
+
+// BuildUnstake signs the release of amount base units of the wallet's stake
+// in delegated account n.
+func (w *Wallet) BuildUnstake(account int, amount, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	return signed(w.w.Unstake(account, amount, gasPrice, height, sendingTime, nonce))
+}
+
+// BuildWithdraw signs the withdrawal of amount base units of the wallet's
+// rewards in delegated account n.
+func (w *Wallet) BuildWithdraw(account int, amount, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	return signed(w.w.WithdrawRewards(account, amount, gasPrice, height, sendingTime, nonce))
+}
+
 // TransferFee is what a transfer costs at a gas price, without signing one.
 func TransferFee(gasPrice int64) int64 { return core.TransferGas * gasPrice }
 

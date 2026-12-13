@@ -76,8 +76,16 @@ class Quote {
     required this.fee,
     required this.openingFee,
     required this.plan,
+    this.kind,
+    this.account,
   });
+
+  /// The recipient; for a staking operation the delegated account's address.
   final String to;
+
+  /// Null for a transfer; else the staking operation and its account.
+  final StakeKind? kind;
+  final int? account;
   final int amount;
   final int gasPrice;
   final int fee;
@@ -85,7 +93,15 @@ class Quote {
   /// 0 unless the account is activated first.
   final int openingFee;
   final SendPlan plan;
-  int get total => amount + fee + openingFee;
+
+  /// As the chain sees it: negative for an unstake and a withdrawal.
+  int get signedAmount =>
+      kind == StakeKind.unstake || kind == StakeKind.withdraw
+      ? -amount
+      : amount;
+
+  /// What leaves the balance: a release pays its fees only.
+  int get total => (signedAmount > 0 ? amount : 0) + fee + openingFee;
   bool get canSend => plan is Send || plan is OpenThenSend;
 }
 
@@ -262,7 +278,7 @@ class Session extends ChangeNotifier {
   int get available {
     var v = account?.balance ?? 0;
     for (final p in tracker?.sends ?? const <PendingSend>[]) {
-      if (p.unresolved) v -= p.amount + p.fee;
+      if (p.unresolved) v -= p.spend;
     }
     return v < 0 ? 0 : v;
   }
@@ -323,30 +339,135 @@ class Session extends ChangeNotifier {
     int fee,
     int openingFee, {
     bool ignoreOpening = false,
+    StakeKind? kind,
+    int? stakeAccount,
   }) async {
     final w = wallet!;
-    if (tracker!.blocksNewSendTo(to, amount)) {
+    if (kind != null) {
+      if (tracker!.blocksStakeOp(kind, stakeAccount!)) {
+        return const CannotSend('stake_pending');
+      }
+    } else if (tracker!.blocksNewSendTo(to, amount)) {
       return const CannotSend('unresolved_same');
     }
     final acct = await api!.account(w.address);
     account = acct;
     final keys = await api!.keys(w.address, w.keyIds);
+    final spendable = AccountInfo(
+      address: acct.address,
+      balance: available,
+      height: acct.height,
+      hasPolicy: acct.hasPolicy,
+    );
+    final openingPending = !ignoreOpening && tracker!.pendingOpening != null;
+    if (kind != null) {
+      final st = await api!.staking(w.address);
+      staking = st;
+      return planStakeOp(
+        net: n,
+        kind: kind,
+        amount: amount,
+        fee: fee,
+        openingFee: openingFee,
+        acct: spendable,
+        keys: keys,
+        wallet: w,
+        position: st.position(stakeAccount!),
+        staking: st,
+        nextHeight: n.nodeHeight + 1,
+        openingPending: openingPending,
+      );
+    }
     return planSend(
       net: n,
-      acct: AccountInfo(
-        address: acct.address,
-        balance: available,
-        height: acct.height,
-        hasPolicy: acct.hasPolicy,
-      ),
+      acct: spendable,
       keys: keys,
       wallet: w,
       amount: amount,
       fee: fee,
       openingFee: openingFee,
-      openingPending: !ignoreOpening && tracker!.pendingOpening != null,
+      openingPending: openingPending,
     );
   }
+
+  /// The wallet's staking positions and the list of delegated accounts, as
+  /// last read; null before the first read.
+  StakingInfo? staking;
+  ValidatorList? validators;
+  String stakingError = '';
+
+  /// Reads positions and validators. A failure keeps what was read before
+  /// and names the error.
+  Future<void> refreshStaking() async {
+    final w = wallet;
+    if (w == null || api == null) return;
+    try {
+      await _network();
+      staking = await api!.staking(w.address);
+      validators = await api!.validators();
+      stakingError = '';
+    } on OtherNetwork {
+      return _set(Stage.blocked, 'other_network');
+    } catch (e) {
+      stakingError = _code(e);
+    }
+    notifyListeners();
+  }
+
+  /// What a stake into, an unstake from or a reward withdrawal from
+  /// delegated account [stakeAccount] costs and whether it can be made.
+  /// Signs nothing.
+  Future<Quote> quoteStakeOp(
+    StakeKind kind,
+    int stakeAccount,
+    String amountText,
+  ) async {
+    if (stakeAccount < 1 || stakeAccount > 255) {
+      throw const AppError('stake_account_range');
+    }
+    try {
+      final amount = await s.core.parseAmount(amountText.trim());
+      if (amount <= 0) throw const AppError('amount_range');
+      final n = await _network();
+      final gp = n.defaultGasPrice;
+      final fee = await s.core.transferFee(gp);
+      final opening = openingFeeFor(n, gp);
+      final to = delegatedAddress(
+        kind == StakeKind.withdraw ? stakeAccount + 256 : stakeAccount,
+      );
+      final plan = await _plan(
+        n,
+        to,
+        amount,
+        fee,
+        opening,
+        kind: kind,
+        stakeAccount: stakeAccount,
+      );
+      notifyListeners();
+      return Quote(
+        to: to,
+        amount: amount,
+        gasPrice: gp,
+        fee: fee,
+        openingFee: plan is OpenThenSend ? opening : 0,
+        plan: plan,
+        kind: kind,
+        account: stakeAccount,
+      );
+    } on AppError {
+      rethrow;
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+  }
+
+  /// Signs and sends the staking operation [q] quoted; as [send].
+  Future<PendingSend> sendStakeOp(
+    Quote q,
+    String reason, {
+    void Function(SendStep)? onStep,
+  }) => send(q, reason, onStep: onStep);
 
   /// Checks the recipient and amount and says what the send costs.
   /// Throws [AppError] for input the core refuses or a server that cannot
@@ -423,6 +544,8 @@ class Session extends ChangeNotifier {
         q.amount,
         q.fee,
         openingFeeFor(n, q.gasPrice),
+        kind: q.kind,
+        stakeAccount: q.account,
       );
       if (plan is CannotSend) throw AppError(plan.reason);
       if (plan is TryAgain) throw AppError(plan.reason);
@@ -467,7 +590,16 @@ class Session extends ChangeNotifier {
               rec.state == SendState.expired) {
             throw AppError(rec.reason ?? 'refused', refusal: true);
           }
-          plan = await _plan(n, q.to, q.amount, q.fee, 0, ignoreOpening: true);
+          plan = await _plan(
+            n,
+            q.to,
+            q.amount,
+            q.fee,
+            0,
+            ignoreOpening: true,
+            kind: q.kind,
+            stakeAccount: q.account,
+          );
           if (plan is Send) break;
           if (plan is CannotSend && plan.reason != 'insufficient') {
             throw AppError(plan.reason);
@@ -477,22 +609,34 @@ class Session extends ChangeNotifier {
       }
 
       onStep?.call(SendStep.sending);
-      final t = await s.core.buildTransfer(
-        to: q.to,
-        amount: q.amount,
-        gasPrice: q.gasPrice,
-        height: n.nodeHeight,
-        sendingTime: _unix(),
-        nonce: _nonce(),
-      );
+      final t = q.kind == null
+          ? await s.core.buildTransfer(
+              to: q.to,
+              amount: q.amount,
+              gasPrice: q.gasPrice,
+              height: n.nodeHeight,
+              sendingTime: _unix(),
+              nonce: _nonce(),
+            )
+          : await s.core.buildStakeOp(
+              kind: q.kind!,
+              account: q.account!,
+              amount: q.amount,
+              gasPrice: q.gasPrice,
+              height: n.nodeHeight,
+              sendingTime: _unix(),
+              nonce: _nonce(),
+            );
       if (t.fee != q.fee) throw const AppError('fee_changed');
       final rec = await tracker!.start(
         bytes: t.bytes,
         hash: t.hash,
         height: t.height,
-        amount: q.amount,
+        amount: q.signedAmount,
         fee: t.fee,
         to: q.to,
+        kind: q.kind?.name,
+        account: q.account,
       );
       notifyListeners();
       if (rec.state == SendState.refused) {
@@ -505,7 +649,7 @@ class Session extends ChangeNotifier {
       _set(Stage.blocked, 'other_network');
       throw const AppError('other_network');
     } on DuplicateSend {
-      throw const AppError('unresolved_same');
+      throw AppError(q.kind == null ? 'unresolved_same' : 'stake_pending');
     } catch (e) {
       throw AppError(_code(e));
     } finally {

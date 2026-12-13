@@ -142,6 +142,173 @@ class KeyState {
   }
 }
 
+/// One delegated account of GET /v1/validators.
+class ValidatorInfo {
+  const ValidatorInfo({
+    required this.id,
+    required this.address,
+    required this.operator,
+    required this.hasOperator,
+    required this.totalStaked,
+    required this.totalApproximate,
+    required this.stakerCount,
+    required this.blocksProduced,
+    required this.attestations,
+    required this.lastBlockHeight,
+    required this.lastBlockTime,
+    required this.lastAttestationHeight,
+    this.shareBlocks,
+    this.shareLast,
+    this.shareMin,
+    this.shareMax,
+    this.pendingOperator,
+    this.pendingOperatorFrom,
+  });
+  final int id;
+  final String address;
+  final String operator;
+  final bool hasOperator;
+  final int totalStaked;
+  final bool totalApproximate;
+  final int stakerCount;
+
+  /// Over the list's window of blocks.
+  final int blocksProduced;
+  final int attestations;
+  final int lastBlockHeight;
+  final int lastBlockTime;
+  final int lastAttestationHeight;
+
+  /// The operator's share, per mille, in the account's recent blocks; null
+  /// when it produced none in the window.
+  final int? shareBlocks;
+  final int? shareLast;
+  final int? shareMin;
+  final int? shareMax;
+  final String? pendingOperator;
+  final int? pendingOperatorFrom;
+
+  factory ValidatorInfo.fromJson(Map<String, dynamic> j) {
+    final st = j['stats'] as Map<String, dynamic>;
+    final sh = st['rewardShare'] as Map<String, dynamic>?;
+    return ValidatorInfo(
+      id: j['id'] as int,
+      address: j['address'] as String,
+      operator: j['operator'] as String,
+      hasOperator: j['hasOperator'] as bool,
+      totalStaked: int.parse(j['totalStaked'] as String),
+      totalApproximate: j['totalStakedApproximate'] as bool,
+      stakerCount: j['stakerCount'] as int,
+      blocksProduced: st['blocksProduced'] as int,
+      attestations: st['attestations'] as int,
+      lastBlockHeight: st['lastBlockHeight'] as int,
+      lastBlockTime: st['lastBlockTime'] as int,
+      lastAttestationHeight: st['lastAttestationHeight'] as int,
+      shareBlocks: sh == null ? null : sh['blocks'] as int,
+      shareLast: sh == null ? null : sh['last'] as int,
+      shareMin: sh == null ? null : sh['min'] as int,
+      shareMax: sh == null ? null : sh['max'] as int,
+      pendingOperator: j['pendingOperator'] as String?,
+      pendingOperatorFrom: j['pendingOperatorFrom'] as int?,
+    );
+  }
+}
+
+class ValidatorList {
+  const ValidatorList({
+    required this.height,
+    required this.indexedHeight,
+    required this.window,
+    required this.validators,
+  });
+  final int height;
+  final int indexedHeight;
+  final int window;
+  final List<ValidatorInfo> validators;
+
+  factory ValidatorList.fromJson(Map<String, dynamic> j) => ValidatorList(
+    height: j['height'] as int,
+    indexedHeight: j['indexedHeight'] as int,
+    window: j['window'] as int,
+    validators: [
+      for (final v in j['validators'] as List<dynamic>)
+        ValidatorInfo.fromJson(v as Map<String, dynamic>),
+    ],
+  );
+}
+
+/// One staking position of GET /v1/accounts/{address}/staking.
+class StakePosition {
+  const StakePosition({
+    required this.id,
+    required this.staked,
+    required this.withdrawable,
+    required this.locked,
+    required this.lastStakeHeight,
+    required this.nextChangeAt,
+    required this.operational,
+  });
+  final int id;
+  final int staked;
+
+  /// The most a reward withdrawal may take.
+  final int withdrawable;
+
+  /// What an unstake may not take now.
+  final int locked;
+  final int lastStakeHeight;
+
+  /// The first height an own stake or unstake is accepted; 0: not paced.
+  final int nextChangeAt;
+  final bool operational;
+
+  factory StakePosition.fromJson(Map<String, dynamic> j) => StakePosition(
+    id: j['id'] as int,
+    staked: int.parse(j['staked'] as String),
+    withdrawable: int.parse(j['withdrawable'] as String),
+    locked: int.parse(j['locked'] as String),
+    lastStakeHeight: j['lastStakeHeight'] as int,
+    nextChangeAt: j['nextChangeAt'] as int,
+    operational: j['operational'] as bool,
+  );
+}
+
+class StakingInfo {
+  const StakingInfo({
+    required this.height,
+    required this.pacingBlocks,
+    required this.positions,
+    this.minStake,
+  });
+  final int height;
+  final int pacingBlocks;
+
+  /// The least a stake stakes and the least an unstake leaves; null when the
+  /// API does not know it (it then leaves the rule to the node).
+  final int? minStake;
+  final List<StakePosition> positions;
+
+  StakePosition? position(int id) {
+    for (final p in positions) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  factory StakingInfo.fromJson(Map<String, dynamic> j) => StakingInfo(
+    height: j['height'] as int,
+    pacingBlocks: j['pacingBlocks'] as int,
+    minStake: j['minStake'] == null ? null : int.parse(j['minStake'] as String),
+    positions: [
+      for (final p in j['positions'] as List<dynamic>)
+        StakePosition.fromJson(p as Map<String, dynamic>),
+    ],
+  );
+}
+
+/// The three staking operations.
+enum StakeKind { stake, unstake, withdraw }
+
 /// A transaction of the history or a status answer.
 class TxInfo {
   const TxInfo({

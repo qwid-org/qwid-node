@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
 	"github.com/qwid-org/qwid-node/cmd/api/node"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
 // Crediter decides what a block credits. OnBlock gets the block being
@@ -164,7 +166,8 @@ func (ix *Indexer) readBlock(h int64) (*Change, map[[32]byte]node.Location, bool
 		}
 	}
 	c := &Change{Block: BlockRow{Height: h, Hash: b.BlockHash, Parent: hd.PreviousHash,
-		Time: b.BaseBlock.BlockTimeStamp, Producer: hd.DelegatedAccount.ByteValue}}
+		Time: b.BaseBlock.BlockTimeStamp, Producer: hd.DelegatedAccount.ByteValue,
+		RewardPerMille: b.BaseBlock.RewardPercentage}, Attesters: attesters(b.BaseBlock.Attestations, h)}
 	locs := make(map[[32]byte]node.Location, len(b.TransactionsHashes))
 	for i, hash := range b.TransactionsHashes {
 		loc, tx, err := ix.n.Tx(hash)
@@ -221,4 +224,29 @@ func (ix *Indexer) Run(ctx context.Context) {
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// attesters lists the delegated accounts whose attestation a block embeds:
+// each item is a validator nonce whose recipient is its delegated account
+// (blocks.freshNonceAccountOf). The index is no validator: an item that does
+// not decode, or names no delegated account, is skipped, and whether the node
+// counted and paid each one is not judged here.
+func attesters(items [][]byte, height int64) []int {
+	seen := map[int]bool{}
+	var out []int
+	for _, raw := range items {
+		var tx transactionsDefinition.Transaction
+		tx, rest, err := tx.GetFromBytes(raw)
+		if err != nil || len(rest) != 0 || tx.Height != height {
+			continue
+		}
+		id, err := common.GetIDFromDelegatedAccountAddress(tx.TxData.Recipient)
+		if err != nil || id < 1 || id > 255 || seen[int(id)] {
+			continue
+		}
+		seen[int(id)] = true
+		out = append(out, int(id))
+	}
+	sort.Ints(out)
+	return out
 }

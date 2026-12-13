@@ -88,3 +88,91 @@ SendPlan planSend({
   }
   return const Send();
 }
+
+/// The address of delegated account [n] (the reward account of n is n+256):
+/// the id as two big-endian bytes, then zeros.
+String delegatedAddress(int n) =>
+    n.toRadixString(16).padLeft(4, '0') + '0' * 36;
+
+/// Decides a staking operation from what the API answered. Signs nothing.
+/// The rules are the chain's; the node stays the judge.
+///
+/// [amount] is positive. Reasons beside [planSend]'s: stake_minimum,
+/// stake_paced, no_position, unstake_locked, unstake_remainder,
+/// withdraw_too_much.
+/// Whether a release of [amount] can be paid for: the opening, a transaction
+/// of its own, comes out of the balance before anything is released; the
+/// release's fee may then come out of what it releases.
+bool _releaseCovers(int balance, int amount, int fee, int opening) =>
+    balance >= opening && _covers(balance - opening + amount, [fee]);
+
+SendPlan planStakeOp({
+  required NetworkInfo net,
+  required StakeKind kind,
+  required int amount,
+  required int fee,
+  required int openingFee,
+  required AccountInfo acct,
+  required KeyState? keys,
+  required WalletInfo wallet,
+  required StakePosition? position,
+  required StakingInfo staking,
+  required int nextHeight,
+  required bool openingPending,
+}) {
+  // Who may sign at all: the transfer's rules, with nothing to pay yet.
+  final base = planSend(
+    net: net,
+    acct: AccountInfo(
+      address: acct.address,
+      balance: 1 << 62,
+      height: acct.height,
+      hasPolicy: acct.hasPolicy,
+    ),
+    keys: keys,
+    wallet: wallet,
+    amount: 0,
+    fee: 0,
+    openingFee: 0,
+    openingPending: openingPending,
+  );
+  if (base is CannotSend || base is TryAgain) return base;
+  final opening = base is OpenThenSend ? openingFee : 0;
+  final min = staking.minStake;
+  final paced =
+      position != null &&
+      position.nextChangeAt > 0 &&
+      nextHeight < position.nextChangeAt;
+  switch (kind) {
+    case StakeKind.stake:
+      if (min != null && amount < min) return const CannotSend('stake_minimum');
+      if (paced) return const CannotSend('stake_paced');
+      if (!_covers(acct.balance, [amount, fee, opening])) {
+        return const CannotSend('insufficient');
+      }
+    case StakeKind.unstake:
+      if (position == null || position.staked <= 0) {
+        return const CannotSend('no_position');
+      }
+      if (paced) return const CannotSend('stake_paced');
+      if (amount > position.staked - position.locked) {
+        return const CannotSend('unstake_locked');
+      }
+      final left = position.staked - amount;
+      if (left != 0 && min != null && left < min) {
+        return const CannotSend('unstake_remainder');
+      }
+      if (!_releaseCovers(acct.balance, amount, fee, opening)) {
+        return const CannotSend('insufficient');
+      }
+    case StakeKind.withdraw:
+      if (position == null) return const CannotSend('no_position');
+      if (amount > position.withdrawable) {
+        return const CannotSend('withdraw_too_much');
+      }
+      if (!_releaseCovers(acct.balance, amount, fee, opening)) {
+        return const CannotSend('insufficient');
+      }
+  }
+  return base is OpenThenSend ? OpenThenSend(openingFee) : const Send();
+}
