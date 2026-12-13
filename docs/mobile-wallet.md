@@ -92,6 +92,7 @@ go test ./mobile/...                      # the core, against the node's own cod
 flutter test && flutter analyze
 flutter build apk --release --dart-define=QWID_API=https://<your API>
 mobile/build/device-test.sh               # on an emulator, against cmd/api on localhost:8091
+mobile/build/run-emulator.sh              # an emulator WINDOW with the app, against cmd/api on localhost:8091 (PIN 1234)
 ```
 
 After a protocol change that moves the encodings, `go test ./mobile/core` fails
