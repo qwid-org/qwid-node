@@ -132,3 +132,82 @@ func TestPendingJournalEntryNotUndoneStops(t *testing.T) {
 		})
 	}
 }
+
+// Pruning to the journal floor F keeps every entry a rewind can still need:
+// a rewind to F after the prune brings the pools back to F exactly.
+func TestPendingJournalPruneKeepsWhatARewindToTheFloorNeeds(t *testing.T) {
+	logger.InitLogger()
+	defer withInMemoryDB(t)()
+	a, b, c, d := buildEscrowTx(61), buildEscrowTx(62), buildEscrowTx(63), buildEscrowTx(64)
+	t.Cleanup(func() {
+		for _, tx := range []transactionsDefinition.Transaction{a, b, c, d} {
+			PoolTxEscrow.RemoveTransactionByHash(tx.GetHash().GetBytes())
+		}
+	})
+	block := func(h int64, f func()) {
+		if err := BeginPendingPoolJournal(h); err != nil {
+			t.Fatal(err)
+		}
+		f()
+		EndPendingPoolJournal()
+	}
+	block(8, func() { AddEscrowTransaction(a) })
+	block(9, func() { AddEscrowTransaction(b) })
+	block(10, func() { RemoveEscrowTransaction(a.GetHash().GetBytes()); AddEscrowTransaction(c) })
+	block(11, func() { RemoveEscrowTransaction(b.GetHash().GetBytes()); AddEscrowTransaction(d) })
+
+	const floor = 9
+	n, err := PrunePendingPoolJournal(floor)
+	if err != nil || n != 2 {
+		t.Fatalf("pruned %d, %v; want the 2 entries of heights 8 and 9", n, err)
+	}
+	for _, h := range []int64{8, 9} {
+		if _, found := stored(t, journalKey(h, 0)); found {
+			t.Fatalf("entry at height %d kept", h)
+		}
+	}
+	for _, k := range [][]byte{journalKey(10, 0), journalKey(10, 1), journalKey(11, 0), journalKey(11, 1)} {
+		if _, found := stored(t, k); !found {
+			t.Fatalf("entry %x above the floor pruned", k)
+		}
+	}
+	if err := UndoPendingPoolsAbove(floor); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []struct {
+		tx   transactionsDefinition.Transaction
+		want bool
+	}{{a, true}, {b, true}, {c, false}, {d, false}} {
+		if p, db := inEscrow(w.tx); p != w.want || db != w.want {
+			t.Fatalf("after the rewind to the floor tx %d in pool=%v db=%v, want %v", w.tx.TxParam.Nonce, p, db, w.want)
+		}
+	}
+}
+
+// One prune deletes at most pendingJournalPruneKeys keys, oldest first, and
+// never one above the floor; the next calls take the rest.
+func TestPendingJournalPruneIsBounded(t *testing.T) {
+	logger.InitLogger()
+	defer withInMemoryDB(t)()
+	if n, err := PrunePendingPoolJournal(-1); err != nil || n != 0 {
+		t.Fatalf("floor -1 pruned %d, %v", n, err)
+	}
+	const extra = 3
+	b := database.NewBatch()
+	for i := range pendingJournalPruneKeys + extra {
+		b.Put(journalKey(1+int64(i%4), uint32(i)), []byte{1})
+	}
+	above := journalKey(5, 0)
+	b.Put(above, []byte{1})
+	if err := database.MainDB.CommitBatch(b); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int{pendingJournalPruneKeys, extra, 0} {
+		if n, err := PrunePendingPoolJournal(4); err != nil || n != want {
+			t.Fatalf("call %d pruned %d, %v; want %d", i+1, n, err, want)
+		}
+	}
+	if _, found := stored(t, above); !found {
+		t.Fatal("the entry above the floor was pruned")
+	}
+}

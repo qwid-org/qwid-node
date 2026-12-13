@@ -10,6 +10,7 @@ import (
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
 // ErrLocalStorage marks a failure of this node's own storage while applying,
@@ -93,6 +94,9 @@ func PersistStateOrDie(height int64) {
 	StateMutex.Unlock()
 	if _, err := pruneJournalAtPersist(floor); err != nil {
 		logger.GetLogger().Printf("WARNING: pruning the key-registry journal up to height %d failed (retried at the next persist point): %v", floor, err)
+	}
+	if _, err := transactionsPool.PrunePendingPoolJournal(floor); err != nil {
+		logger.GetLogger().Printf("WARNING: pruning the pending-pool journal up to height %d failed (retried at the next persist point): %v", floor, err)
 	}
 }
 

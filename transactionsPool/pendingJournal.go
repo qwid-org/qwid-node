@@ -358,3 +358,43 @@ func clearRewoundVoid(b *database.Batch, hash []byte, height int64, reason byte)
 	}
 	return nil
 }
+
+// pendingJournalPruneKeys is how many journal keys one PrunePendingPoolJournal
+// call deletes at most: four blocks' worth of transactions, above the two
+// entries (held, then settled or voided) a transaction writes on average.
+const pendingJournalPruneKeys = 4 * int(common.MaxTransactionsPerBlock)
+
+// PrunePendingPoolJournal deletes the oldest journal entries at heights at or
+// below floor - the EVM journal floor F: no rewind targets a height below F
+// and an undo reads only the heights above its target, so no such entry is
+// read again. Keys sort by height, so it reads from the first key and deletes
+// at most pendingJournalPruneKeys of them in one batch, a key of any length
+// below the first key of height floor+1 included. It returns how many it
+// deleted. PersistStateOrDie runs it at every persist point, so the journal
+// keeps about the rewindable window instead of the chain's whole history.
+func PrunePendingPoolJournal(floor int64) (int, error) {
+	if database.MainDB == nil || floor < 0 || floor == math.MaxInt64 {
+		return 0, nil
+	}
+	keys, err := database.MainDB.KeysAfter(common.PendingPoolJournalDBPrefix[:], nil, pendingJournalPruneKeys)
+	if err != nil {
+		return 0, fmt.Errorf("pending-pool journal scan failed: %w", err)
+	}
+	end := pendingJournalPrefix(floor + 1)
+	b := database.NewBatch()
+	n := 0
+	for _, k := range keys {
+		if bytes.Compare(k, end) >= 0 {
+			break
+		}
+		b.Delete(k)
+		n++
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	if err := database.MainDB.CommitBatch(b); err != nil {
+		return 0, fmt.Errorf("pruning the pending-pool journal to height %d: %w", floor, err)
+	}
+	return n, nil
+}
