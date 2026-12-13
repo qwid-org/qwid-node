@@ -64,6 +64,9 @@ type keyNode struct {
 	ops  []string
 	// tranReply, when set, answers every TRAN and records nothing.
 	tranReply []byte
+	// during, when set, runs after the reply is chosen and before it is
+	// sent, so a test can change the registry between two steps of one request.
+	during func(op string)
 }
 
 func startKeyNode(t *testing.T, puba string) *keyNode {
@@ -105,6 +108,8 @@ func startKeyNode(t *testing.T, puba string) *keyNode {
 					n.mu.Unlock()
 				case "STAT":
 					reply = statBytes
+				case "TIPS":
+					reply = common.TipReply(2, st.Height)
 				case "ACCS", "VALS":
 					n.mu.Lock()
 					if r := map[string][]byte{"ACCS": n.accs, "VALS": n.vals}[op]; r != nil {
@@ -138,6 +143,12 @@ func startKeyNode(t *testing.T, puba string) *keyNode {
 							reply = []byte("transaction sent")
 						}
 					}
+				}
+				n.mu.Lock()
+				during := n.during
+				n.mu.Unlock()
+				if during != nil {
+					during(op)
 				}
 				select {
 				case clientrpc.OutRPC <- reply:

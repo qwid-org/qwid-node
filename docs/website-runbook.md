@@ -22,6 +22,17 @@ Operating the multi-user public wallet website. Environment variables are listed
 - Welcome payments are signed at gas price `WELCOME_GAS_PRICE` (empty: 10; a whole number from 1
   to 100000, anything else stops the start). Raise it when the node's pool is full of transactions
   paying more: the paying wallet must then hold the welcome amount plus that larger fee.
+- Run the website against a node of the same release. Before it retries a welcome payment or an
+  account opening it reads the node's height and rewind sequence with RPC `TIPS`; an older node does
+  not answer `TIPS`, so the website keeps every welcome claim and opening record and retries none
+  until the node is upgraded.
+- `SALE_DEPLOY_BLOCK` is the Ethereum block of the QwidSale deployment (a decimal number; unset is 0).
+  The Buy QWD page scans delivery logs from the later of that block and the purchase's own block,
+  at most 10,000 blocks at a time (a range the provider refuses is halved for the next poll, down
+  to one block); a range that reached the newest block is scanned again. Set it in
+  production: unset, a purchase whose block the page never stored is scanned from block 0. A value
+  that is not a decimal block number makes the sale unavailable.
+  The other `SALE_*` variables are listed in CLAUDE.md.
 - The website listens on 127.0.0.1 and expects a TLS reverse proxy in front (`TRUST_PROXY=true`
   there). Set `WEBSITE_PUBLIC_URL` to the site's public https URL, or have the proxy set
   `X-Forwarded-Proto` and pass the public Host (nginx: `proxy_set_header X-Forwarded-Proto $scheme;`

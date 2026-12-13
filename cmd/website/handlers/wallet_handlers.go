@@ -226,6 +226,12 @@ func ChangePassword(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, "Session ended. Please log in again.", http.StatusUnauthorized)
 		return
 	}
+	// A second rotation would replace the only pending hash. Leave the pair
+	// for a login that can sync the wallet directory.
+	if e := Users.GetEntry(sess.Username); e != nil && e.PendingPasswordHash != "" {
+		JsonError(w, "Your previous password change is not finished yet. Log out and log in again, then change the password.", http.StatusConflict)
+		return
+	}
 
 	releaseKDF := acquireKDF(r.Context(), true) // a session: the reserved slot (WEB-04)
 	if releaseKDF == nil {

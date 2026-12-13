@@ -378,8 +378,9 @@ func TestRotationStopsWhenThePendingHashIsNotDurable(t *testing.T) {
 }
 
 // The wallet file is renamed into place but its directory does not sync (it
-// cannot be opened to sync it): the new hash is not committed, both stay, and
-// the login with the password the file is under settles the rotation.
+// cannot be opened to sync it): the new hash is not committed, both stay.
+// A login while the directory still does not sync leaves both hashes; once
+// the directory syncs, the login with the password the file is under settles.
 func TestRotationKeepsBothHashesWhenTheWalletIsNotDurable(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root opens a directory without read permission")
@@ -393,9 +394,6 @@ func TestRotationKeepsBothHashesWhenTheWalletIsNotDurable(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	rr := m3ChangePassword(sess, m3Old, m3New)
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	if rr.Code == http.StatusOK {
 		t.Fatalf("password change reported done although the wallet is not durable: %s", rr.Body.String())
 	}
@@ -403,9 +401,53 @@ func TestRotationKeepsBothHashesWhenTheWalletIsNotDurable(t *testing.T) {
 		bcrypt.CompareHashAndPassword([]byte(e.PasswordHash), []byte(m3Old)) != nil {
 		t.Fatal("the rotation was committed although the wallet is not durable")
 	}
+	// The directory stays unopenable through the next login.
+	m3Restart(t)
+	if code, _ := m3Login(t, m3User, m3New); code != http.StatusOK {
+		t.Fatalf("login while the wallet directory does not sync: status %d, want 200", code)
+	}
+	if e := m3DiskEntry(t); e.PendingPasswordHash == "" ||
+		bcrypt.CompareHashAndPassword([]byte(e.PasswordHash), []byte(m3Old)) != nil {
+		t.Fatal("a login whose wallet directory did not sync must keep both hashes")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	m3Restart(t)
 	m3OnePasswordWorks(t, m3New, m3Old)
 	if e := m3DiskEntry(t); e.PendingPasswordHash != "" {
-		t.Fatal("the login with the new password must finish the rotation")
+		t.Fatal("the login with the new password must finish the rotation once the directory syncs")
+	}
+}
+
+// A second change while one is still pending would replace the only hash
+// that opens the file. It is refused and the pending hash stays.
+func TestSecondChangeWhilePendingIsRefused(t *testing.T) {
+	newRotationEnv(t)
+	m3Register(t, m3User, m3Old)
+	_, sess := m3Login(t, m3User, m3Old)
+	m3CrashAt(stagePendingSaved)
+	m3ChangePassword(sess, m3Old, m3New)
+	rotationStageHook = nil
+	e := Users.GetEntry(m3User)
+	if e == nil || e.PendingPasswordHash == "" {
+		t.Fatal("setup: the first change left no pending hash")
+	}
+	pending := e.PendingPasswordHash
+	const third = "third-password-3"
+	rr := m3ChangePassword(sess, m3Old, third)
+	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(),
+		"Your previous password change is not finished yet. Log out and log in again, then change the password.") {
+		t.Fatalf("second change while one is pending: %d %s", rr.Code, rr.Body.String())
+	}
+	e = Users.GetEntry(m3User)
+	if e == nil || e.PendingPasswordHash != pending {
+		t.Fatal("the pending hash changed")
+	}
+	if bcrypt.CompareHashAndPassword([]byte(e.PasswordHash), []byte(m3Old)) != nil {
+		t.Fatal("the login hash changed")
+	}
+	if !m3WalletOpens(t, m3Old) || m3WalletOpens(t, m3New) || m3WalletOpens(t, third) {
+		t.Fatal("the wallet file changed while a change was pending")
 	}
 }

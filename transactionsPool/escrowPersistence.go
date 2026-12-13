@@ -12,17 +12,14 @@ import (
 
 // onChain is the reload check of a persisted escrow or multisig entry: a block
 // of our stored chain carried it - its inclusion mark IX (R2-COORD-01; the TT
-// body archive outlives a rewind). A failed read does not load it: the entry
-// stays quarantined. Its signature is NOT re-verified. It was verified when
-// its block was applied, and re-judging it under the node's scheme of the
-// moment made a node that restarted after a scheme change skip settlements
-// every other node performs (audit 2026-11-12 F-POOL-02).
-func onChain(tx *transactionsDefinition.Transaction) (bool, error) {
-	_, included, err := LookupIncludedTxHeight(tx.GetHash().GetBytes())
-	if err != nil {
-		return false, err
-	}
-	return included, nil
+// body archive outlives a rewind). It returns that block's height. A failed
+// read does not load it: the entry stays quarantined. Its signature is NOT
+// re-verified. It was verified when its block was applied, and re-judging it
+// under the node's scheme of the moment made a node that restarted after a
+// scheme change skip settlements every other node performs (audit 2026-11-12
+// F-POOL-02).
+func onChain(tx *transactionsDefinition.Transaction) (int64, bool, error) {
+	return LookupIncludedTxHeight(tx.GetHash().GetBytes())
 }
 
 var verifyPersistedEscrow = onChain
@@ -59,8 +56,10 @@ const (
 // the network at the next settlement (audit 2026-10-07 F3-08). An entry whose
 // body is not the signed one is now checked against the signed original, kept
 // in the confirmed-transaction DB: the two may differ in Height and nothing
-// else, and the original's signature must verify.
-func checkPersistedPendingTx(key, bt []byte, prefixLen int, verify func(*transactionsDefinition.Transaction) (bool, error)) (transactionsDefinition.Transaction, int, string, error) {
+// else. A main entry is loaded at the inclusion height, whatever height the
+// record holds. An approval is loaded only when the record is its signed
+// body; any other body, a different height included, is kept and not loaded.
+func checkPersistedPendingTx(key, bt []byte, prefixLen int, verify func(*transactionsDefinition.Transaction) (int64, bool, error)) (transactionsDefinition.Transaction, int, string, error) {
 	mt := &transactionsDefinition.Transaction{}
 	tx, rest, err := mt.GetFromBytes(bt)
 	if err != nil {
@@ -72,13 +71,22 @@ func checkPersistedPendingTx(key, bt []byte, prefixLen int, verify func(*transac
 	if len(key) != prefixLen+common.HashLength || !bytes.Equal(key[prefixLen:], tx.GetHash().GetBytes()) {
 		return tx, pendingEntryDrop, "hash does not match database key", nil
 	}
+	if tx.IsApproval() && !tx.HashMatchesBody() {
+		if _, _, verr := verify(&tx); verr != nil {
+			return tx, 0, "", verr
+		}
+		return tx, pendingEntryQuarantine, "approval body differs from its signed original", nil
+	}
 	if tx.HashMatchesBody() {
-		on, verr := verify(&tx)
+		included, on, verr := verify(&tx)
 		if verr != nil {
 			return tx, 0, "", verr
 		}
 		if !on {
 			return tx, pendingEntryQuarantine, "no block carried it", nil
+		}
+		if !tx.IsApproval() {
+			tx = loadAtInclusion(tx, included)
 		}
 		return tx, pendingEntryLoad, "", nil
 	}
@@ -99,14 +107,26 @@ func checkPersistedPendingTx(key, bt []byte, prefixLen int, verify func(*transac
 	if !bytes.Equal(held.GetBytes(), orig.GetBytes()) {
 		return tx, pendingEntryQuarantine, "differs from its signed original in more than its height", nil
 	}
-	on, verr := verify(&orig)
+	included, on, verr := verify(&orig)
 	if verr != nil {
 		return tx, 0, "", verr
 	}
 	if !on {
 		return tx, pendingEntryQuarantine, "no block carried it", nil
 	}
-	return tx, pendingEntryLoad, "", nil
+	return loadAtInclusion(tx, included), pendingEntryLoad, "", nil
+}
+
+// loadAtInclusion returns tx at the height of the block that carried it.
+// The record's own height is not used. A record that says otherwise is left
+// as stored; the next load reads the inclusion height again.
+func loadAtInclusion(tx transactionsDefinition.Transaction, included int64) transactionsDefinition.Transaction {
+	if tx.Height != included {
+		logger.GetLogger().Printf("WARNING: pending pool entry %x is stored at height %d, the block that carried it is %d",
+			tx.GetHash().GetBytes(), tx.Height, included)
+		tx.Height = included
+	}
+	return tx
 }
 
 // LoadEscrowPoolFromDB repopulates the in-memory escrow pool from persisted

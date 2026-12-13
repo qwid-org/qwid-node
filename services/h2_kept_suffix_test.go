@@ -74,10 +74,16 @@ func linkedBlock(t *testing.T, h int64, prev common.Hash, supply int64, tag byte
 // application, which is the sync path's own.
 func withKeptSuffixChain(t *testing.T) [][]byte {
 	t.Helper()
+	return withKeptSuffixChainTop(t, 10)
+}
+
+// withKeptSuffixChainTop is withKeptSuffixChain for a chain 0..top.
+func withKeptSuffixChainTop(t *testing.T, top int64) [][]byte {
+	t.Helper()
 	logger.InitLogger()
 	withTempDB(t)
 	blocks.InitStateDB()
-	hashes := storeKeptTestChain(t, 10, 0xA)
+	hashes := storeKeptTestChain(t, top, 0xA)
 	saved := applyKeptBlock
 	applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error { return bl.StoreBlock() }
 	savedHeight := common.GetHeight()
@@ -85,7 +91,7 @@ func withKeptSuffixChain(t *testing.T) [][]byte {
 		applyKeptBlock = saved
 		common.SetHeight(savedHeight)
 	})
-	common.SetHeight(10)
+	common.SetHeight(top)
 	return hashes
 }
 

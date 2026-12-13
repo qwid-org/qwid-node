@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"sort"
 	"sync"
 
@@ -172,10 +173,25 @@ func removePending(pool *TransactionPool, hash []byte, poolByte byte, prefix [2]
 	pool.RemoveTransactionByHash(hash)
 }
 
+// pendingJournalPage is how many journal keys a rewind holds at a time. It
+// undoes one page, newest first, before it reads the next older one.
+const pendingJournalPage = 64
+
+// notePendingJournalReadForTest, when set, is called with each journal key
+// UndoPendingPoolsAbove reads. Tests use it to show keys at or below the
+// target are not read.
+var notePendingJournalReadForTest func([]byte)
+
 // UndoPendingPoolsAbove reverts every journalled pool change of the blocks
-// above target, newest first, and drops those journal entries. It is called on
-// every rewind and at startup, where a block cut short by a crash may have
-// changed the pools without being stored.
+// above target, newest first, and drops those journal entries. It reads only
+// the keys of those heights, a page at a time from the newest, and undoes
+// each page before it reads the next. It is called on every rewind and at
+// startup, where a block cut short by a crash may have changed the pools
+// without being stored. A key of the wrong length, an entry whose body does
+// not decode exactly, one naming no known pool change, or a restore the pool
+// refuses stops the undo and is left in place: the rewind or the start stops
+// with that error, and the next one stops on the same entry. Newer entries
+// already undone stay undone.
 //
 // Each entry is undone in one batch with the deletion of its journal key: the
 // restored or removed pool record and, for a restored transaction, the
@@ -189,11 +205,36 @@ func UndoPendingPoolsAbove(target int64) error {
 	if database.MainDB == nil {
 		return nil // no database, nothing journalled
 	}
-	keys, err := database.MainDB.LoadAllKeys(common.PendingPoolJournalDBPrefix[:])
-	if err != nil {
-		return fmt.Errorf("pending-pool journal scan failed: %w", err)
+	if target == math.MaxInt64 {
+		return nil // no height is above the target
 	}
-	return undoJournalKeys(keys, func(h int64) bool { return h > target })
+	prefix := common.PendingPoolJournalDBPrefix[:]
+	// First key of the next height. Byte order is height order, so every
+	// key at or below the target sorts before this and is not returned.
+	first := target + 1
+	if first < 0 {
+		first = 0 // heights are never negative; a uint64 seek key must not wrap
+	}
+	floor := pendingJournalPrefix(first)
+	var before []byte // nil: from the newest entry
+	for {
+		page, err := database.MainDB.KeysDescending(prefix, floor, before, pendingJournalPage)
+		if err != nil {
+			return fmt.Errorf("pending-pool journal scan failed: %w", err)
+		}
+		for _, k := range page {
+			if notePendingJournalReadForTest != nil {
+				notePendingJournalReadForTest(k)
+			}
+		}
+		if err := undoJournalKeys(page); err != nil {
+			return err
+		}
+		if len(page) < pendingJournalPage {
+			return nil
+		}
+		before = page[len(page)-1]
+	}
 }
 
 func undoPendingPoolsAt(height int64) error {
@@ -204,20 +245,21 @@ func undoPendingPoolsAt(height int64) error {
 	if err != nil {
 		return fmt.Errorf("pending-pool journal scan failed at height %d: %w", height, err)
 	}
-	return undoJournalKeys(keys, func(int64) bool { return true })
+	return undoJournalKeys(keys)
 }
 
 // pendingUndoBatchTag labels the batch that undoes one journal entry
 // (database.SetBatchFaultForTest).
 const pendingUndoBatchTag = "pending-pool-undo"
 
-func undoJournalKeys(keys [][]byte, undo func(height int64) bool) error {
+func undoJournalKeys(keys [][]byte) error {
 	const keyLen = 2 + 8 + 4
-	sel := keys[:0]
+	sel := make([][]byte, 0, len(keys))
 	for _, k := range keys {
-		if len(k) == keyLen && undo(int64(binary.BigEndian.Uint64(k[2:10]))) {
-			sel = append(sel, k)
+		if len(k) != keyLen {
+			return fmt.Errorf("pending-pool journal key %x has length %d", k, len(k))
 		}
+		sel = append(sel, k)
 	}
 	if len(sel) == 0 {
 		return nil
@@ -241,16 +283,22 @@ func undoJournalKeys(keys [][]byte, undo func(height int64) bool) error {
 		}
 		b := database.NewBatch()
 		b.SetTag(pendingUndoBatchTag)
-		if found && len(v) > 2 {
-			mt := &transactionsDefinition.Transaction{}
-			if tx, _, derr := mt.GetFromBytes(v[2:]); derr == nil {
-				if err := undoPendingChange(b, v[0], v[1], tx, int64(binary.BigEndian.Uint64(k[2:10]))); err != nil {
-					return err
-				}
-				undone++
-			} else {
-				logger.GetLogger().Println("undecodable pending-pool journal entry dropped:", derr)
+		if found {
+			if len(v) <= 2 {
+				return fmt.Errorf("pending-pool journal entry %x does not decode", k)
 			}
+			mt := &transactionsDefinition.Transaction{}
+			tx, rest, derr := mt.GetFromBytes(v[2:])
+			if derr == nil && len(rest) != 0 {
+				derr = fmt.Errorf("%d bytes after the transaction", len(rest))
+			}
+			if derr != nil {
+				return fmt.Errorf("pending-pool journal entry %x does not decode: %v", k, derr)
+			}
+			if err := undoPendingChange(b, v[0], v[1], tx, int64(binary.BigEndian.Uint64(k[2:10]))); err != nil {
+				return fmt.Errorf("pending-pool journal entry %x: %w", k, err)
+			}
+			undone++
 		}
 		b.Delete(k)
 		if err := database.MainDB.CommitBatch(b); err != nil {
@@ -263,7 +311,9 @@ func undoJournalKeys(keys [][]byte, undo func(height int64) bool) error {
 // undoPendingChange reverts one journalled change in memory and adds its
 // database writes to b, as AddEscrowTransaction and the other three helpers
 // would write them. A transaction already pooled is added again with ok, so
-// an undo done again after a failed batch writes its record too.
+// an undo done again after a failed batch writes its record too. A change of
+// no known pool and kind, or a restore the pool refuses, is an error and
+// changes nothing: the caller keeps the journal entry.
 func undoPendingChange(b *database.Batch, pool, kind byte, tx transactionsDefinition.Transaction, height int64) error {
 	hash := tx.GetHash().GetBytes()
 	switch {
@@ -271,9 +321,10 @@ func undoPendingChange(b *database.Batch, pool, kind byte, tx transactionsDefini
 		PoolTxEscrow.RemoveTransactionByHash(hash)
 		b.Delete(append(common.EscrowPoolDBPrefix[:], hash...))
 	case pool == journalEscrow && kind == journalRemoved:
-		if PoolTxEscrow.AddTransaction(tx, tx.GetHash()) {
-			b.Put(append(common.EscrowPoolDBPrefix[:], hash...), tx.GetBytes())
+		if !PoolTxEscrow.AddTransaction(tx, tx.GetHash()) {
+			return fmt.Errorf("the escrow pool refused to restore %x", hash[:8])
 		}
+		b.Put(append(common.EscrowPoolDBPrefix[:], hash...), tx.GetBytes())
 		for _, reason := range []byte{common.VoidedCancelled, common.VoidedExpired} {
 			if err := clearRewoundVoid(b, hash, height, reason); err != nil {
 				return err
@@ -283,10 +334,13 @@ func undoPendingChange(b *database.Batch, pool, kind byte, tx transactionsDefini
 		PoolTxMultiSign.RemoveTransactionByHash(hash)
 		b.Delete(append(common.MultiSignPoolDBPrefix[:], hash...))
 	case pool == journalMultiSig && kind == journalRemoved:
-		if PoolTxMultiSign.AddTransaction(tx, MultiSignPoolKeyFor(tx)) {
-			b.Put(append(common.MultiSignPoolDBPrefix[:], hash...), tx.GetBytes())
+		if !PoolTxMultiSign.AddTransaction(tx, MultiSignPoolKeyFor(tx)) {
+			return fmt.Errorf("the multisig pool refused to restore %x", hash[:8])
 		}
+		b.Put(append(common.MultiSignPoolDBPrefix[:], hash...), tx.GetBytes())
 		return clearRewoundVoid(b, hash, height, common.VoidedExpired)
+	default:
+		return fmt.Errorf("unknown pool change %q%q", pool, kind)
 	}
 	return nil
 }
@@ -303,4 +357,41 @@ func clearRewoundVoid(b *database.Batch, hash []byte, height int64, reason byte)
 		b.Delete(key)
 	}
 	return nil
+}
+
+// pendingJournalPruneKeys is how many journal keys one PrunePendingPoolJournal
+// call deletes at most: four blocks' worth of transactions, above the two
+// entries (held, then settled or voided) a transaction writes on average.
+const pendingJournalPruneKeys = 4 * int(common.MaxTransactionsPerBlock)
+
+// PrunePendingPoolJournal deletes journal entries at heights at or below
+// floor - the EVM journal floor F: no rewind targets a height below F and an
+// undo reads only the heights above its target, so no such entry is read
+// again. It reads only keys below the first key of height floor+1, a key of
+// any length included, newest first, and deletes at most
+// pendingJournalPruneKeys of them in one batch; it returns how many.
+// PersistStateOrDie runs it at every persist point, so the journal keeps
+// about the rewindable window instead of the chain's whole history.
+// ponytail: the backward read also steps over the tombstones of keys deleted
+// since RocksDB last compacted the prefix; keep a pruned-to mark if that shows.
+func PrunePendingPoolJournal(floor int64) (int, error) {
+	if database.MainDB == nil || floor < 0 || floor == math.MaxInt64 {
+		return 0, nil
+	}
+	prefix := common.PendingPoolJournalDBPrefix[:]
+	keys, err := database.MainDB.KeysDescending(prefix, prefix, pendingJournalPrefix(floor+1), pendingJournalPruneKeys)
+	if err != nil {
+		return 0, fmt.Errorf("pending-pool journal scan failed: %w", err)
+	}
+	if len(keys) == 0 {
+		return 0, nil
+	}
+	b := database.NewBatch()
+	for _, k := range keys {
+		b.Delete(k)
+	}
+	if err := database.MainDB.CommitBatch(b); err != nil {
+		return 0, fmt.Errorf("pruning the pending-pool journal to height %d: %w", floor, err)
+	}
+	return len(keys), nil
 }

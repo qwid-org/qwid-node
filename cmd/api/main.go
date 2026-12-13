@@ -1,0 +1,261 @@
+// Command api is the public QWID API: an indexer that follows one node over
+// its loopback RPC into a SQLite index, and the /v1 HTTP interface on both
+// (docs/api-v1.md, docs/api-runbook.md). It holds no key and signs nothing.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/qwid-org/qwid-node/cmd/api/httpapi"
+	"github.com/qwid-org/qwid-node/cmd/api/index"
+	"github.com/qwid-org/qwid-node/cmd/api/node"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/genesis"
+	"github.com/qwid-org/qwid-node/logger"
+	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
+)
+
+// deps are the parts of start-up a test replaces.
+type deps struct {
+	// connect reaches the node at ip and returns once its chain tag is
+	// known.
+	connect func(ip string) (node.Node, error)
+	// genesis reads the chain tag and the two values only genesis.json
+	// tells.
+	genesis func(path string) ([32]byte, *httpapi.GenesisInfo, error)
+	// ready is called with the listener's address once the API serves.
+	ready func(addr string)
+}
+
+const connectWait = 30 * time.Second
+
+func connectNode(ip string) (node.Node, error) {
+	go clientrpc.ConnectRPC(ip)
+	var err error
+	for deadline := time.Now().Add(connectWait); ; time.Sleep(time.Second) {
+		if err = clientrpc.EnsureChainTag(); err == nil {
+			return node.NewRPC(), nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("the node at %s did not answer its chain tag: %v", ip, err)
+		}
+	}
+}
+
+func readGenesis(path string) ([32]byte, *httpapi.GenesisInfo, error) {
+	tag, err := genesis.ChainTagFromFile(path)
+	if err != nil {
+		return tag, nil, err
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return tag, nil, err
+	}
+	g, err := genesis.DecodeConfig(content)
+	if err != nil {
+		return tag, nil, err
+	}
+	return tag, &httpapi.GenesisInfo{BlockInterval: g.BlockTimeInterval, MaxGasPrice: g.MaxGasPrice, MinStake: g.MinStakingUser}, nil
+}
+
+// readAPIKeys reads "<sha256 hex of the key> <consumer name>" lines; empty
+// lines and lines starting with # are skipped.
+func readAPIKeys(path string) (map[string]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	keys := map[string]string{}
+	sc := bufio.NewScanner(f)
+	for line := 1; sc.Scan(); line++ {
+		text := strings.TrimSpace(sc.Text())
+		if text == "" || strings.HasPrefix(text, "#") {
+			continue
+		}
+		fields := strings.Fields(text)
+		sum, err := hex.DecodeString(fields[0])
+		if len(fields) != 2 || err != nil || len(sum) != 32 {
+			return nil, fmt.Errorf("API keys file %s, line %d: want \"<64 hex characters: the SHA-256 of the key> <name>\"", path, line)
+		}
+		keys[strings.ToLower(fields[0])] = fields[1]
+	}
+	return keys, sc.Err()
+}
+
+func defaultDB() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "index.db"
+	}
+	return filepath.Join(home, ".qwid", "api", "index.db")
+}
+
+// run starts the service and serves until ctx ends. An error is a start-up
+// refusal or a listener failure.
+func run(ctx context.Context, args []string, d deps) error {
+	fs := flag.NewFlagSet("api", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	nodeIP := fs.String("node", "127.0.0.1", "IP of the node whose RPC this service reads")
+	listen := fs.String("listen", "127.0.0.1:8091", "address the HTTP API listens on")
+	dbPath := fs.String("db", defaultDB(), "the index file")
+	genesisPath := fs.String("genesis", "", "the network's genesis.json (adds blockInterval and maxGasPrice to /v1/network)")
+	keysPath := fs.String("api-keys", "", "file of API keys: \"<sha256 hex> <name>\" per line")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	cfg := httpapi.Config{TrustProxy: os.Getenv("TRUST_PROXY") == "true"}
+	for _, o := range strings.Split(os.Getenv("CORS_ALLOWED_ORIGINS"), ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			cfg.CORSOrigins = append(cfg.CORSOrigins, o)
+		}
+	}
+	if *keysPath != "" {
+		keys, err := readAPIKeys(*keysPath)
+		if err != nil {
+			return err
+		}
+		cfg.APIKeyHashes = keys
+	}
+	if h := os.Getenv("BIND_ADDRESS"); h != "" {
+		_, port, err := net.SplitHostPort(*listen)
+		if err != nil {
+			return fmt.Errorf("-listen %s: %v", *listen, err)
+		}
+		*listen = net.JoinHostPort(h, port)
+	}
+
+	// 1. The node and its network.
+	n, err := d.connect(*nodeIP)
+	if err != nil {
+		return err
+	}
+	tag, err := n.ChainTag()
+	if err != nil {
+		return fmt.Errorf("the node did not answer its chain tag: %v", err)
+	}
+	// 2. The signature schemes in force: blocks and transactions decode
+	// under them.
+	if _, _, err := n.Schemes(); err != nil {
+		return fmt.Errorf("the node did not answer its signature schemes: %v", err)
+	}
+	// 3. The genesis file must be this network's.
+	if *genesisPath != "" {
+		fileTag, info, err := d.genesis(*genesisPath)
+		if err != nil {
+			return fmt.Errorf("genesis file %s: %v", *genesisPath, err)
+		}
+		if fileTag != tag {
+			return fmt.Errorf("genesis file %s is of chain tag %x, the node answers %x", *genesisPath, fileTag, tag)
+		}
+		cfg.Genesis = info
+	}
+	// 4. The index, bound to this network.
+	if err := os.MkdirAll(filepath.Dir(*dbPath), 0o700); err != nil {
+		return err
+	}
+	store, err := index.OpenSQLite(*dbPath)
+	if errors.Is(err, index.ErrLocked) {
+		return fmt.Errorf("another cmd/api holds %s", *dbPath)
+	}
+	if err != nil {
+		return fmt.Errorf("index %s: %v", *dbPath, err)
+	}
+	defer store.Close()
+	if err := store.Pin(tag); err != nil {
+		if errors.Is(err, index.ErrOtherChain) {
+			held, _, _, _ := store.Meta()
+			return fmt.Errorf("index %s belongs to chain tag %x, the node answers %x: start with a new -db file", *dbPath, held, tag)
+		}
+		return fmt.Errorf("index %s: %v", *dbPath, err)
+	}
+
+	// 5. Follow and serve.
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	work, stop := context.WithCancel(ctx)
+	ix := index.NewIndexer(n, store, index.NewCrediter(n, store))
+	indexerDone := make(chan struct{})
+	go func() { ix.Run(work); close(indexerDone) }()
+	go refreshSchemes(work, n, cfg.Genesis)
+
+	srv := &http.Server{
+		Handler:           httpapi.New(n, store, ix, cfg),
+		ReadTimeout:       15 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	logger.GetLogger().Printf("api: serving /v1 on %s, node %s, index %s, chain tag %x", ln.Addr(), *nodeIP, *dbPath, tag[:8])
+	if d.ready != nil {
+		d.ready(ln.Addr().String())
+	}
+
+	select {
+	case err = <-served:
+	case <-ctx.Done():
+		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		srv.Shutdown(shut)
+		cancel()
+		err = nil
+	}
+	// The indexer finishes its block before the store closes.
+	stop()
+	<-indexerDone
+	return err
+}
+
+// refreshSchemes re-reads the schemes in force once a block interval: a
+// chain vote can replace one, and later blocks decode under the new one.
+func refreshSchemes(ctx context.Context, n node.Node, g *httpapi.GenesisInfo) {
+	every := 10 * time.Second
+	if g != nil && g.BlockInterval > 0 {
+		every = time.Duration(g.BlockInterval) * time.Second
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			n.Schemes()
+		}
+	}
+}
+
+func main() {
+	oqs.RequireLibraryVersion()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := run(ctx, os.Args[1:], deps{connect: connectNode, genesis: readGenesis}); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(os.Stderr, "usage: api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/index.db] [-genesis <file>] [-api-keys <file>]")
+			os.Exit(2)
+		}
+		fmt.Fprintln(os.Stderr, "FATAL:", err)
+		os.Exit(1)
+	}
+}

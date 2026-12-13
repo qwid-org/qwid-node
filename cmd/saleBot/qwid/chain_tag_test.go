@@ -15,12 +15,10 @@ import (
 // network, checked before the call and again after it (a reconnection during
 // the call may reach a node of another network).
 func TestRPCClientReadsRefusedOffNetwork(t *testing.T) {
-	st, _ := common.Marshal(struct {
-		Height int64 `json:"height"`
-	}{77}, common.StatDBPrefix)
+	st := common.TipReply(4, 77)
 	acc := account.Account{Address: [20]byte{1, 2}, Balance: 5000}
 	moved := fmt.Errorf("%w (test)", clientrpc.ErrNodeOnAnotherNetwork)
-	replies := map[string][]byte{"STAT": st, "DETS": append([]byte("AC"), acc.ReplyBytes()...)}
+	replies := map[string][]byte{"TIPS": st, "DETS": append([]byte("AC"), acc.ReplyBytes()...)}
 
 	// Refused before the call: nothing is even asked.
 	f := &fakeCall{replies: replies}

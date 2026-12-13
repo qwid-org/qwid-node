@@ -435,6 +435,57 @@ func (tp *TransactionPool) RunRoomShort(floor bool) bool {
 	return runTotalCap(floor)-tp.runTotal <= RunPayerBytes()/int(common.NumberOfHashesInBucket+1)
 }
 
+// blockBodyBytes is the body bytes of one maximal block, the amount
+// RunRoomShort compares with the run's remaining room. A run allowance
+// smaller than a batch (a test) still counts as one byte, so a payer
+// already at its cap is short.
+func blockBodyBytes() int {
+	n := RunPayerBytes() / int(common.NumberOfHashesInBucket+1)
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+// PayerRoomShort reports whether payer cannot take the bodies of one
+// maximal block on the tally storeChargedBody would charge: the verified
+// run when run is set, otherwise the fallback slots. For the run the block
+// is blockBodyBytes, and a free provisional mark is required too, because a
+// provisional body is passed over without one. For a slot the block is
+// FallbackPayerBytes, that payer's whole allowance. floor is a configured
+// server's batch (the run's mark bound).
+func (tp *TransactionPool) PayerRoomShort(payer int, run, floor bool) bool {
+	tp.rwmutex.RLock()
+	defer tp.rwmutex.RUnlock()
+	by, _, payerCap, _ := tp.tallyLocked(run, floor)
+	need := blockBodyBytes()
+	if !run {
+		need = FallbackPayerBytes()
+	}
+	if by[payer]+need > payerCap {
+		return true
+	}
+	return run && !tp.runMarkRoomLocked(payer, floor)
+}
+
+// ClearBodyChargesForTest drops run and fallback byte charges and run
+// provisional marks. Tests share one pool, and a charge left by an earlier
+// test is room a later one does not have.
+func (tp *TransactionPool) ClearBodyChargesForTest() {
+	tp.rwmutex.Lock()
+	defer tp.rwmutex.Unlock()
+	tp.fallbackCharges = make(map[[common.HashLength]byte]fallbackCharge)
+	tp.fallbackByPayer = make(map[int]int)
+	tp.runByPayer = make(map[int]int)
+	tp.fallbackTotal, tp.runTotal = 0, 0
+	tp.provisionalRunByPayer = make(map[int]int)
+	for h, m := range tp.provisional {
+		if !m.FromSlot {
+			delete(tp.provisional, h)
+		}
+	}
+}
+
 type fallbackCharge struct {
 	payer int
 	bytes int

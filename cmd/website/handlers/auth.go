@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -210,6 +211,18 @@ func Register(w http.ResponseWriter, r *http.Request) {
 	if err := wl.StoreJSON(); err != nil {
 		logger.GetLogger().Println("registration: cannot store the wallet:", err)
 		JsonError(w, "Failed to store wallet", http.StatusInternalServerError)
+		return
+	}
+	// StoreJSON counts a directory that did not sync as written. The account
+	// is recorded only once the wallet directory and its parent both synced.
+	if err := wallet.SyncDir(walletDir); err != nil {
+		logger.GetLogger().Println("registration: wallet directory not durable:", err)
+		JsonError(w, "Registration failed - please try again", http.StatusInternalServerError)
+		return
+	}
+	if err := wallet.SyncDir(filepath.Dir(walletDir)); err != nil {
+		logger.GetLogger().Println("registration: wallet parent directory not durable:", err)
+		JsonError(w, "Registration failed - please try again", http.StatusInternalServerError)
 		return
 	}
 
@@ -446,16 +459,18 @@ func Login(w http.ResponseWriter, r *http.Request) {
 
 	// Settle an interrupted rotation by the password that opened the wallet:
 	// the pending one means the wallet was re-encrypted (finish it), the old
-	// one that it never was (abandon it). A save error keeps both hashes,
-	// which is still consistent; the next login retries.
+	// one that it never was (abandon it). The load rewrites the file and
+	// counts a directory that did not sync as written, so settle only after
+	// this directory sync succeeds. A failed sync or a failed save keeps both
+	// hashes; the login still succeeds and the next one retries.
 	if entry.PendingPasswordHash != "" {
-		var serr error
-		if viaPending {
-			serr = Users.CommitPendingPassword(req.Username, entry.PendingPasswordHash)
-		} else {
-			serr = Users.AbandonPendingPassword(req.Username, entry.PendingPasswordHash)
-		}
-		if serr != nil {
+		if serr := wallet.SyncDir(userWallet.HomePath); serr != nil {
+			logger.GetLogger().Printf("login of %s: wallet directory not synced, password change stays pending: %v", req.Username, serr)
+		} else if viaPending {
+			if serr := Users.CommitPendingPassword(req.Username, entry.PendingPasswordHash); serr != nil {
+				logger.GetLogger().Println("login: settling the interrupted password change of", req.Username, "not persisted:", serr)
+			}
+		} else if serr := Users.AbandonPendingPassword(req.Username, entry.PendingPasswordHash); serr != nil {
 			logger.GetLogger().Println("login: settling the interrupted password change of", req.Username, "not persisted:", serr)
 		}
 	}
@@ -654,6 +669,18 @@ func nodeHeight() (int64, error) {
 	return st.Height, nil
 }
 
+// nodeTip reads the node's height and rewind sequence with TIPS. A node
+// without TIPS, or one rewinding, is an error: the caller keeps the claim or
+// the opening record. Never the shared account-view cache: a cached reply
+// would pair a height from before a rewind with a status read after it.
+func nodeTip() (int64, uint64, error) {
+	reply := clientrpc.Call(SignMessage([]byte("TIPS")))
+	if bytes.Equal(reply, []byte("Timeout")) {
+		return 0, 0, errors.New("timeout reading the node's tip")
+	}
+	return common.ParseTipReply(reply)
+}
+
 // lookupWelcomeTx: DETS on the hash answers "TX" + location + bytes for a
 // transaction the node holds (pool or chain) and a bare "TX" for an unknown
 // one. Both answers count only while the node is confirmed to serve this
@@ -675,17 +702,25 @@ func lookupWelcomeTx(h common.Hash) (string, int64, error) {
 }
 
 func readWelcomeTx(h common.Hash) (string, int64, error) {
-	reply := clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...)))
-	if bytes.Equal(reply, []byte("Timeout")) || len(reply) < 2 || string(reply[:2]) != "TX" {
-		return "", 0, fmt.Errorf("unexpected DETS reply: %.40q", reply)
-	}
-	loc := ""
-	if len(reply) > 3 && len(reply) >= 3+int(reply[2]) {
-		loc = string(reply[3 : 3+int(reply[2])])
-	}
-	height, err := nodeHeight()
+	// Height and rewind sequence first, then status, then the sequence again.
+	// A changed or odd sequence, or a node that does not report it, is
+	// indeterminate. The caller keeps the claim or the opening record.
+	height, seq, err := nodeTip()
 	if err != nil {
 		return "", 0, err
+	}
+	// Only a bare "TX" is absent; a truncated or unexpected reply is an
+	// error and the caller keeps the claim or the opening record.
+	loc, err := common.DETSLocation(clientrpc.Call(SignMessage(append([]byte("DETS"), h.GetBytes()...))))
+	if err != nil {
+		return "", 0, err
+	}
+	height2, seq2, err := nodeTip()
+	if err != nil {
+		return "", 0, err
+	}
+	if seq != seq2 || height2 < height {
+		return "", 0, errors.New("the node rewound while the transaction was checked")
 	}
 	return loc, height, nil
 }

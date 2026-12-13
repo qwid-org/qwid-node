@@ -126,9 +126,11 @@ func ensureAccountOpen(name string, wl *wallet.Wallet, price int64) (string, err
 		return "", nil
 	}
 	hash, err := openOnce(wl.MainAddress.ByteValue, func() (string, error) {
-		if e := Users.GetEntry(name); e == nil || e.Address != wl.MainAddress.GetHex() {
+		e := Users.GetEntry(name)
+		if e == nil || e.Address != wl.MainAddress.GetHex() {
 			return "", fmt.Errorf("cannot record the key registration: the account %q does not hold this wallet", name)
 		}
+		gen, addr, prev := e.CreatedAt, e.Address, e.OpeningTxHash
 		if hash, err := pendingOpening(name); err != nil || hash != "" {
 			return hash, err
 		}
@@ -142,17 +144,20 @@ func ensureAccountOpen(name string, wl *wallet.Wallet, price int64) (string, err
 		}
 		// Recorded before it is sent (as the welcome claim, AUD-M2): a stop
 		// in between leaves a record of nothing sent, which only waits out
-		// its window - never a second opening beside a first.
-		if err := Users.RecordOpening(name, tx.Hash.GetHex(), tx.Height); err != nil {
+		// its window - never a second opening beside a first. The record
+		// matches the account checked above, so a name registered again in
+		// between is left untouched and this opening is not sent.
+		recorded := tx.Hash.GetHex()
+		if err := Users.RecordOpening(name, recorded, tx.Height, gen, addr, prev); err != nil {
 			return "", fmt.Errorf("cannot record the key registration: %w", err)
 		}
 		if refused, err := sendKeyAction(tx); err != nil {
 			if refused {
-				_ = Users.RecordOpening(name, "", 0)
+				_ = Users.RecordOpening(name, "", 0, gen, addr, recorded)
 			}
 			return "", err
 		}
-		return tx.Hash.GetHex(), nil
+		return recorded, nil
 	})
 	if err == nil && hash != "" {
 		logger.GetLogger().Println("opened account", wl.MainAddress.GetHex(), "with key registration", hash)

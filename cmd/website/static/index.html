@@ -474,8 +474,25 @@ function setAlert(id, text, isError) {
     el.appendChild(div);
 }
 
+// The page keeps no password it no longer needs: a password leaves its field
+// when it is read, and every password field is emptied on logout or when the
+// server answers 401, so nobody at the window can read it or send it again.
+function takeSecret(id) {
+    const field = document.getElementById(id);
+    const value = field.value;
+    field.value = '';
+    return value;
+}
+
+function clearPasswordFields() {
+    for (const id of ['auth-password', 'keys-complete-password', 'pwd-current', 'pwd-new', 'pwd-confirm']) {
+        document.getElementById(id).value = '';
+    }
+}
+
 async function api(url, opts) {
     const res = await fetch(url, opts);
+    if (res.status === 401) clearPasswordFields();
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Request failed');
     return data;
@@ -504,7 +521,7 @@ function truncAddr(addr) {
 // --- Auth ---
 async function login() {
     const username = document.getElementById('auth-username').value.trim();
-    const password = document.getElementById('auth-password').value;
+    const password = takeSecret('auth-password');
     if (!username || !password) { setAlert('auth-alert', 'Enter your email and password', true); return; }
     try {
         let data = await api('/api/login', {
@@ -533,7 +550,7 @@ async function login() {
 
 async function register() {
     const email = document.getElementById('auth-username').value.trim();
-    const password = document.getElementById('auth-password').value;
+    const password = takeSecret('auth-password');
     if (!email || !password) { setAlert('auth-alert', 'Enter your email and password', true); return; }
     if (!email.includes('@')) { setAlert('auth-alert', 'Enter a valid email address - you receive 15 test QWD once it is confirmed', true); return; }
     if (password.length < 8) { setAlert('auth-alert', 'Password must be at least 8 characters', true); return; }
@@ -550,6 +567,7 @@ async function register() {
 }
 
 async function logout() {
+    clearPasswordFields();
     try { await api('/api/logout', {method: 'POST'}); } catch(e) {}
     currentUser = null;
     accountData = null;
@@ -583,23 +601,21 @@ function updateKeysBanner() {
 }
 
 async function completeWallet() {
-    const pw = document.getElementById('keys-complete-password');
-    if (!pw.value) { showMessage('Enter your password to complete the wallet', true); return; }
+    const password = takeSecret('keys-complete-password');
+    if (!password) { showMessage('Enter your password to complete the wallet', true); return; }
     if (!confirm(currentUser.completionNotice + '\n\nComplete the wallet now?')) { return; }
     try {
         const data = await api('/api/login', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({username: currentUser.username, password: pw.value, completeWallet: true})
+            body: JSON.stringify({username: currentUser.username, password, completeWallet: true})
         });
-        pw.value = '';
         Object.assign(currentUser, {address: data.address, keysIncomplete: !!data.keysIncomplete,
             completionNotice: data.completionNotice});
         if (data.migrationNotice) { alert(data.migrationNotice); }
         updateKeysBanner();
         loadDashboard();
     } catch(e) {
-        pw.value = '';
         showMessage(e.message, true);
     }
 }

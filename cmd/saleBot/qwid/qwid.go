@@ -20,7 +20,6 @@ import (
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
-	"github.com/qwid-org/qwid-node/statistics"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
@@ -116,17 +115,13 @@ func ParseVOID(reply []byte) (height int64, voided bool, err error) {
 // never LocUnknown: "unknown" is what lets a caller conclude a broadcast was
 // lost.
 func ParseDETSLocation(reply []byte) (Location, error) {
-	if len(reply) < 2 || string(reply[:2]) != "TX" {
-		return LocUnknown, fmt.Errorf("unexpected DETS reply: %.40q", reply)
+	loc, err := common.DETSLocation(reply)
+	if err != nil {
+		return LocUnknown, err
 	}
-	if len(reply) == 2 {
+	switch loc {
+	case "":
 		return LocUnknown, nil
-	}
-	n := int(reply[2])
-	if n == 0 || len(reply) < 3+n {
-		return LocUnknown, fmt.Errorf("malformed DETS location: %.40q", reply)
-	}
-	switch string(reply[3 : 3+n]) {
 	case "pool_db", "memory_main":
 		return LocPending, nil
 	case "confirmed_db+escrow", "memory_escrow":
@@ -370,6 +365,10 @@ type Client interface {
 	// force is not the one the wallet was loaded with.
 	CanSign() (bool, error)
 	Height() (int64, error)
+	// Tip is the node's height and rewind sequence from one TIPS reply. A
+	// rewind under way, or a node without TIPS, is an error: the bot decides
+	// nothing on a height it cannot pair with the sequence.
+	Tip() (height int64, rewinds uint64, err error)
 	Balance(common.Address) (int64, error)
 	// SentHistory returns how many transactions a has sent on chain (its
 	// SentCount) and the hashes of the most recent of them, oldest first:
@@ -450,15 +449,19 @@ func (c *RPCClient) request(line []byte) ([]byte, error) {
 }
 
 func (c *RPCClient) Height() (int64, error) {
-	reply, err := c.request([]byte("STAT"))
+	h, _, err := c.Tip()
+	return h, err
+}
+
+// Tip asks TIPS, which reads no block and no supply totals. An older node
+// answers something else and Tip fails: beside it the bot stamps, halts and
+// settles nothing (node and bot ship together).
+func (c *RPCClient) Tip() (int64, uint64, error) {
+	reply, err := c.request([]byte("TIPS"))
 	if err != nil {
-		return 0, fmt.Errorf("STAT: %w", err)
+		return 0, 0, fmt.Errorf("TIPS: %w", err)
 	}
-	var st statistics.Stats
-	if err := common.Unmarshal(reply, common.StatDBPrefix, &st); err != nil {
-		return 0, fmt.Errorf("STAT: %w (reply %.40q)", err, reply)
-	}
-	return st.Height, nil
+	return common.ParseTipReply(reply)
 }
 
 func (c *RPCClient) Balance(a common.Address) (int64, error) {

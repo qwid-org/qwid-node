@@ -12,7 +12,8 @@
 //   - a delivery still not on chain once the QWID height is past its stamp +
 //     8640 + common.MaxForkRewindDepth can never be included, not even by a
 //     block a fork rewind brings back: it is Halted ("safe to ownerRefund")
-//     with an alert, never re-signed;
+//     with an alert, never re-signed. That height is paired with the status
+//     only while the rewind sequence read with it is still that even value;
 //   - a delivery's state comes from Location(hash) alone, never from amounts
 //     or the (truncated) pending list;
 //   - a delivery is built only once accept() is final (the purchase reads
@@ -658,10 +659,28 @@ func (e *Engine) accepted() error {
 // signed follows each stored delivery by its hash.
 func (e *Engine) signed() error {
 	var errs []error
-	// The QWID height, read at most once per pass and only when a delivery
-	// is not on chain.
+	// The QWID height and rewind sequence, read once per pass immediately
+	// before the first delivery status, and not at all when the pass reads
+	// no status. A height taken after the status can be from a later chain.
+	// Every decision that pairs this height with a status reads the sequence
+	// again, after that record's status: an odd or changed sequence leaves the
+	// record as it was. One read per decision, not per pass - a rewind that
+	// begins between two records must stop the later one.
 	var height int64
+	var seq uint64
 	haveHeight := false
+	refuse := func(id uint64) bool {
+		_, now, err := e.q.Tip()
+		if err == nil && now%2 == 0 && now == seq {
+			return false
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("purchase %d: rewind sequence: %w", id, err))
+		} else {
+			errs = append(errs, fmt.Errorf("purchase %d: the node's rewind sequence changed; not acting this pass", id))
+		}
+		return true
+	}
 	var matures map[[32]byte]int64 // escrowDeadline's PEND read, once per pass
 	for _, r := range e.st.ByState(store.StateSigned) {
 		e.AlertDeadlines() // a slow pass must not hold the deadline alert back (N2)
@@ -669,6 +688,13 @@ func (e *Engine) signed() error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("purchase %d status: %w", r.ID, err))
 			continue
+		}
+		if !haveHeight {
+			if height, seq, err = e.q.Tip(); err != nil {
+				errs = append(errs, fmt.Errorf("height: %w", err))
+				continue
+			}
+			haveHeight = true
 		}
 		loc, err := e.q.Location(r.QwidTxHash)
 		if err != nil {
@@ -705,12 +731,9 @@ func (e *Engine) signed() error {
 					loc = qwid.LocInEscrow // cannot show the escrow delay has passed
 				}
 			} else {
-				if !haveHeight {
-					if height, err = e.q.Height(); err != nil {
-						errs = append(errs, fmt.Errorf("height: %w", err))
-						continue
-					}
-					haveHeight = true
+				useHeight := loc == qwid.LocSettled || common.NeverIncludable(stamped, height) || height >= stamped+eth.InclusionAllowanceBlocks
+				if useHeight && refuse(r.ID) {
+					continue
 				}
 				if loc == qwid.LocSettled {
 					// Never settled before stamp + the escrow delay (M6).
@@ -815,6 +838,9 @@ func (e *Engine) signed() error {
 				continue
 			}
 			// height was read above, for the escrow-delay check.
+			if refuse(r.ID) {
+				continue
+			}
 			if r.VoidedHeight != 0 {
 				// The pass's height can lie below the fork that undid the
 				// void: count from the tip as it is after this DETS read
@@ -840,6 +866,9 @@ func (e *Engine) signed() error {
 			}
 			haveHeight = true
 			c, voided, err := e.q.VoidHeight(r.QwidTxHash)
+			if refuse(r.ID) {
+				continue
+			}
 			if err == nil && !voided {
 				err = errors.New("DETS reads it voided, VOID finds no void record")
 			}

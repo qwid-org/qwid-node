@@ -235,12 +235,21 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// record cannot be stored is refused here, with nothing touched yet: the
 	// caller stays on its chain, marks nothing abandoned and charges nobody.
 	if err := keepSuffixBeforeRewind(height, adopt); err != nil {
-		logger.GetLogger().Println("LOCAL STORAGE FAULT: the fork rewind to", height, "is refused:", err)
+		// A fork past the kept record's old tip is already logged there, with
+		// that tip. It is a refused rewind, not a storage fault.
+		if !errors.Is(err, errForkBelowKeptTip) {
+			logger.GetLogger().Println("LOCAL STORAGE FAULT: the fork rewind to", height, "is refused:", err)
+		}
 		return resetRefused
 	}
 
 	// From here on the state is touched: a failure is fatal (R1), the
-	// checks above having said every load will succeed.
+	// checks above having said every load will succeed. The sequence stays
+	// odd until this function returns, which is after the new height is
+	// published. A fatal path that returns under a test hook ends it too;
+	// a fatal stop of the process is a new sequence on the next start.
+	common.BeginRewind()
+	defer common.EndRewind()
 	hb, err := blocks.LastHeightStoredInBlocks()
 	if err != nil {
 		blocks.StateFatal(fmt.Sprintf("FATAL: cannot find block tip for rewind to %d: %v", height, err) + blocks.StateFatalStep)
@@ -309,6 +318,11 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	// branch's attestation and nonce of the same validator and height.
 	DropAbandonedNonceRecords(height)
 
+	// After the blocks above the target are gone, before the new height is
+	// published. Nil in production.
+	if rewindBeforeHeightPublish != nil {
+		rewindBeforeHeightPublish()
+	}
 	common.SetHeight(height)
 	if fault := blocks.GuardLocalFault(func() {
 		transactionsPool.PoolsTx.PruneDeadReveals(height, common.MaxProtectedReveals)
@@ -317,4 +331,13 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 	}
 	logger.GetLogger().Println("reset to ", height, " is successful")
 	return resetDone
+}
+
+// rewindBeforeHeightPublish, nil in production, runs after the blocks above
+// the target are removed and before the new height is published.
+var rewindBeforeHeightPublish func()
+
+// SetRewindBeforeHeightPublishForTest sets rewindBeforeHeightPublish.
+func SetRewindBeforeHeightPublishForTest(f func()) {
+	rewindBeforeHeightPublish = f
 }

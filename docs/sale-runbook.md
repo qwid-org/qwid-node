@@ -109,8 +109,13 @@ the store"). A `foreign` record refunded on Ethereum becomes `rejected`.
   to `settled` and confirms nothing, and alerts once per purchase (`reads
   voided but the node does not say in which block`, `reads settled but the
   node gives no clean "no void record" answer`), and `saleBot void-status`
-  fails. Attesters likewise need a node that answers `CRED`; `saleBot attest`
-  refuses on an older one.
+  fails. Attesters likewise need a node that answers `CRED` and `TIPS`;
+  `saleBot attest` refuses on an older one, and `saleBot void-status` reads
+  the height through `TIPS` too. The bot reads the node's height and rewind
+  sequence through RPC `TIPS`; an older node does not answer it, and every
+  pass ends with `saleBot: pass incomplete, retrying in ...: the node does
+  not report its rewind sequence ... - upgrade the node`: the bot then signs,
+  settles, voids, halts and confirms nothing until the node is upgraded.
 - **The bot trusts its one QWID node** for every QWID fact: a delivery's
   location, the block that voided it and the height. A node on a minority
   branch can show a cancellation the rest of the network never saw. Before
@@ -516,8 +521,10 @@ the web UI or explorer history.
   itself whose OptData names the delivery). Then run
   `go run ./cmd/saleBot void-status -hash <delivery hash> [-node IP]` (pass
   the bot's own `-node` when the bot runs with one; it reads the node's RPCs
-  `STAT`, `DETS` and `VOID` only - unsigned, no wallet -, runs beside the bot
-  and opens no store): it prints
+  `TIPS`, `DETS` and `VOID` only - unsigned, no wallet -, runs beside the bot
+  and opens no store; it reads the tip and rewind sequence before and after
+  the two status reads, and a rewind between them prints `the node rewound
+  while the delivery was read ...: run it again`, no verdict): it prints
   the block c the node holds the cancellation in, the node's height and the
   earliest safe refund height c + 129 (about 22 minutes after c). The
   explorer's "height" of the delivery is its signing height, not c. Refund
@@ -675,10 +682,12 @@ An attested deployment runs `DeployAttested` (`ethereum/sale/script/Deploy.s.sol
 
 The website's sale routes (`/api/sale/challenge`, `/api/sale/checkout`, `/api/sale/voucher`) open only for an account whose email address is confirmed, whether `SALE_VOUCHER_KEY_FILE` is set (KYC gate on) or not; any other gets 403 "Confirm your email address before buying QWD".
 
+Set `SALE_DEPLOY_BLOCK` to the Ethereum block of the QwidSale deployment (a decimal number). The website serves it as `deployBlock` in `/api/sale/config`. Unset is 0. A value that is not a decimal block number makes the sale unavailable, the same as a bad chain id. The Buy QWD page scans Confirmed logs from the later of that block and the purchase's own block, at most 10,000 blocks at a time (a range the Ethereum provider refuses is halved for the next refresh, down to one block, and stays at the size the provider served), and the next refresh continues from the block after the one just scanned; a range that reached the newest block is scanned again, since a provider can list a delivery log a little after its block. Set it in production: unset, a purchase whose block the page never stored is scanned from block 0, 10,000 blocks per refresh. After a failed query of one block that purchase waits twice as long, from 15 seconds up to 10 minutes.
+
 The website signs vouchers only within `SALE_USER_BUDGET_USD`, a budget per KYC-approved website account in USD base units (8 decimals: `200000000000` is 2,000 USD).
 - While `SALE_VOUCHER_KEY_FILE` is set and the budget is unset, zero or malformed, no voucher is signed (503).
 - Each voucher's `maxUsd` is charged to the account's `sale_voucher_usd` in `users.json` and saved before the voucher is returned. The page asks for the quoted price plus 2%, and only for an order within the contract's purchase limits: it reads `minUsd`, `maxUsd` and `priceUsd` from the contract at every quote and refuses an amount surely outside them before it asks for a voucher or a USDC approval. When it cannot read them it says so and goes on; the contract decides at the purchase. The website server does not check the limits: it does not read the contract, so a client that skips the page's check can still spend its own account's budget on a voucher the contract will refuse. A request above what is left is refused, with the amount left. The charge checks the account's `kyc_approved` again.
-- The website never gives budget back. A voucher that expired or was never used, a voucher withheld because `users.json` could not be made durable (docs/website-runbook.md, "Files"), and a cancelled or refunded purchase, all stay charged. The page says so, and a retry from the same page (same wallet and recipient, an amount the voucher covers) uses its last voucher again while it has more than 5 minutes left - also after the purchase reverted on chain (outside the limits, slippage, a pause, the cap), which leaves the voucher unused. The page drops it once a purchase used it or the contract refused the voucher itself (expired, used, wrong signer or amount).
+- The website never gives budget back. A voucher that expired or was never used, a voucher withheld because `users.json` could not be made durable (docs/website-runbook.md, "Files"), and a cancelled or refunded purchase, all stay charged. The page says so, and a retry from the same page (same wallet and recipient, an amount the voucher covers) uses its last voucher again while it has more than 5 minutes left - also after the purchase reverted on chain (outside the limits, slippage, a pause, the cap), which leaves the voucher unused. The page drops it once a mined receipt carries the purchase, including the receipt a wallet speed-up attaches when it replaces the original transaction, or the contract refused the voucher itself (expired, used, wrong signer or amount). It shows the purchase number before storing it. When the browser cannot store the number, the same message tells the buyer to note it.
 - Because of the 2% headroom, about the last 2% of a budget cannot be spent.
 - To grant more: stop the website, lower the account's `sale_voucher_usd` (a whole number of USD base units, quoted or not) or delete it, or raise `SALE_USER_BUDGET_USD` for every account, then start it again. Any other value refuses that account's vouchers as unreadable.
 - Before rolling the website back to a version without the budget, keep a copy of `users.json`: that version drops `sale_voucher_usd` at its first save. After rolling forward again, stop the website and restore each account's `sale_voucher_usd` from the copy.

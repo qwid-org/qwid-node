@@ -16,6 +16,7 @@ import (
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/internal/journal"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/wallet"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -521,9 +522,12 @@ func (u *UserRegistry) OpeningOf(name string) (string, int64) {
 }
 
 // RecordOpening records the opening sent for account name (hash "" clears
-// it). An empty or unknown name is an error: the opening is not sent without
-// its record.
-func (u *UserRegistry) RecordOpening(name, hash string, height int64) error {
+// it) only while that account is still the one the caller checked: generation
+// gen, address, and opening hash prevHash. A different account under the
+// name, or a newer opening, is left as it is and an error is returned, so
+// the opening is not sent. An empty or unknown name is an error too: the
+// opening is not sent without its record.
+func (u *UserRegistry) RecordOpening(name, hash string, height int64, gen, address, prevHash string) error {
 	if u == nil {
 		return fmt.Errorf("no user registry to record the opening in")
 	}
@@ -533,7 +537,10 @@ func (u *UserRegistry) RecordOpening(name, hash string, height int64) error {
 	if name == "" || !ok {
 		return fmt.Errorf("no account %q to record the opening under", name)
 	}
-	prevHash, prevHeight := e.OpeningTxHash, e.OpeningTxHeight
+	if e.CreatedAt != gen || e.Address != address || e.OpeningTxHash != prevHash {
+		return fmt.Errorf("account %q changed before its opening was recorded", name)
+	}
+	prevHeight := e.OpeningTxHeight
 	e.OpeningTxHash, e.OpeningTxHeight = hash, height
 	if err := u.saveForAct(name); err != nil {
 		if !errors.Is(err, errNotDurable) {
@@ -784,6 +791,12 @@ func newWalletDir(base string) (string, error) {
 		}
 		err := os.Mkdir(dir, 0700)
 		if err == nil {
+			// The new directory's entry lives in its parent. A power cut
+			// before that parent is synced drops the directory.
+			if serr := wallet.SyncDir(filepath.Dir(dir)); serr != nil {
+				_ = os.Remove(dir)
+				return "", serr
+			}
 			return dir, nil
 		}
 		if !os.IsExist(err) {

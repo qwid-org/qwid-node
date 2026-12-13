@@ -87,7 +87,7 @@ func TestAChangeWritesIndependentOfRegistrySize(t *testing.T) {
 		// The registry starts folded, so this first change starts a new
 		// journal and cannot reach its fold size.
 		b, folded := writtenBy(t, func() {
-			if err := Users.RecordOpening("user000000@example.com", strings.Repeat("cd", 32), 7); err != nil {
+			if err := recordOpening("user000000@example.com", strings.Repeat("cd", 32), 7); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -121,7 +121,7 @@ func TestManyChangesWriteAtMostTwiceTheirRecords(t *testing.T) {
 		}
 		name := fmt.Sprintf("user%06d@example.com", k%1_000)
 		b, folded := writtenBy(t, func() {
-			if err := Users.RecordOpening(name, fmt.Sprintf("%064x", k), int64(1_000_000+k)); err != nil {
+			if err := recordOpening(name, fmt.Sprintf("%064x", k), int64(1_000_000+k)); err != nil {
 				t.Fatal(err)
 			}
 		})

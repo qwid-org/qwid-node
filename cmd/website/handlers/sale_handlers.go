@@ -77,11 +77,15 @@ type saleConfig struct {
 	// add up to (USD base units, 8 decimals; R3-WEB-03). Nil when unset,
 	// zero or malformed: then no voucher is signed.
 	budget *big.Int
+	// deployBlock is SALE_DEPLOY_BLOCK: the sale contract's deployment
+	// block. 0 when unset.
+	deployBlock uint64
 }
 
 // loadSaleConfig reads SALE_CONTRACT, SALE_CHAIN_ID, SALE_USDC,
-// SALE_VOUCHER_KEY_FILE and SALE_USER_BUDGET_USD; it fails when the sale is
-// not (validly) configured.
+// SALE_VOUCHER_KEY_FILE, SALE_USER_BUDGET_USD and SALE_DEPLOY_BLOCK; it
+// fails when the sale is not (validly) configured. An empty deploy block is
+// 0. Any other value that is not a decimal block number is misconfigured.
 func loadSaleConfig() (*saleConfig, error) {
 	contract := strings.TrimSpace(os.Getenv("SALE_CONTRACT"))
 	chain := strings.TrimSpace(os.Getenv("SALE_CHAIN_ID"))
@@ -96,14 +100,33 @@ func loadSaleConfig() (*saleConfig, error) {
 	if err != nil || id == 0 {
 		return nil, fmt.Errorf("sale misconfigured: bad chain id")
 	}
+	deploy, err := saleDeployBlock()
+	if err != nil {
+		return nil, err
+	}
 	budget, _ := parseSaleUsd(os.Getenv("SALE_USER_BUDGET_USD"))
 	return &saleConfig{
-		contract: ethcommon.HexToAddress(contract),
-		chainID:  new(big.Int).SetUint64(id),
-		usdc:     ethcommon.HexToAddress(usdc),
-		keyFile:  strings.TrimSpace(os.Getenv("SALE_VOUCHER_KEY_FILE")),
-		budget:   budget,
+		contract:    ethcommon.HexToAddress(contract),
+		chainID:     new(big.Int).SetUint64(id),
+		usdc:        ethcommon.HexToAddress(usdc),
+		keyFile:     strings.TrimSpace(os.Getenv("SALE_VOUCHER_KEY_FILE")),
+		budget:      budget,
+		deployBlock: deploy,
 	}, nil
+}
+
+// saleDeployBlock reads SALE_DEPLOY_BLOCK: empty is 0, otherwise a decimal
+// block number.
+func saleDeployBlock() (uint64, error) {
+	s := strings.TrimSpace(os.Getenv("SALE_DEPLOY_BLOCK"))
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("sale misconfigured: bad deploy block")
+	}
+	return n, nil
 }
 
 // voucherBudgetRefusal is the one judgement of a sale voucher against an
@@ -273,11 +296,12 @@ func GetSaleConfig(w http.ResponseWriter, r *http.Request) {
 		historyKey = hex.EncodeToString(ethcommon.HexToAddress(e.Address).Bytes())
 	}
 	JsonResponse(w, map[string]interface{}{
-		"contract":   cfg.contract.Hex(),
-		"chainId":    cfg.chainID.Uint64(),
-		"usdc":       cfg.usdc.Hex(),
-		"historyKey": historyKey,
-		"gateOn":     cfg.keyFile != "",
+		"contract":    cfg.contract.Hex(),
+		"chainId":     cfg.chainID.Uint64(),
+		"usdc":        cfg.usdc.Hex(),
+		"historyKey":  historyKey,
+		"gateOn":      cfg.keyFile != "",
+		"deployBlock": cfg.deployBlock,
 	})
 }
 

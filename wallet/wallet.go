@@ -936,6 +936,10 @@ var syncDir = func(dir string) error {
 	return d.Sync()
 }
 
+// SyncDir makes a rename in dir durable, through syncDir. A test replaces it
+// to fail one caller's sync and leave a wallet file's own write alone.
+var SyncDir = func(dir string) error { return syncDir(dir) }
+
 // StoreJSONReplacing writes the wallet file after keeping a copy of the file
 // it replaces, if one exists, labelled label, whatever it holds. It returns
 // the copy's path ("" when there was no file). For tools that knowingly

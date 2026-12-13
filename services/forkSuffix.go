@@ -37,9 +37,11 @@ import (
 // written is refused (FORKCHOICE-01). Every rewind below the record's fork point
 // first extends the record downwards (the blocks between are still the old
 // chain's), so a deeper rewind - another fork, the startup consistency check -
-// never strands it. The restore is idempotent: it rewinds to the fork point
-// and re-applies, and clears the record last, so a crash mid-restore restarts
-// it on the next round.
+// never strands it, unless that record's old tip is already behind our chain
+// (it is dropped) or the fork's common ancestor lies more than
+// common.MaxForkRewindDepth below the old tip (the rewind is refused). The
+// restore is idempotent: it rewinds to the fork point and re-applies, and
+// clears the record last, so a crash mid-restore restarts it on the next round.
 
 // ForkAdoptionWindow is how long an adopted branch may go without advancing
 // before the kept blocks are re-applied.
@@ -171,6 +173,21 @@ func HasKeptSuffix() bool {
 	return ok
 }
 
+// KeptSuffixOldTip returns the old tip of the live kept-suffix record.
+// The bool is false when there is no record, or the record cannot be read.
+func KeptSuffixOldTip() (int64, bool) {
+	m, ok, err := loadKeptMeta()
+	if err != nil || !ok {
+		return 0, false
+	}
+	return m.OldTip, true
+}
+
+// errForkBelowKeptTip refuses a fork rewind whose common ancestor lies more
+// than MaxForkRewindDepth below the live kept record's old tip. Nothing has
+// been touched. It is not a storage fault.
+var errForkBelowKeptTip = errors.New("fork rewind refused")
+
 // keptSuffixBatchTag labels storeKept's batch for the test fault hook.
 const keptSuffixBatchTag = "kept-suffix"
 
@@ -212,8 +229,12 @@ func clearKeptSuffix() {
 // deleted. With a record present it extends the record down to target when
 // the rewind goes below its fork point, and a fork rewind (adopt != nil)
 // re-targets it at the newly adopted branch: the old tip, and so the height to
-// pass, stay those of our original chain. Without a record, a fork rewind
-// starts one keeping every block above target.
+// pass, stay those of our original chain. A record whose old tip our chain
+// has already passed is cleared first, and this rewind then continues as if
+// there were none. A fork rewind whose common ancestor, adopt.ForkHeight-1,
+// lies more than common.MaxForkRewindDepth below the record's old tip is
+// refused. Without a record, a fork rewind starts one keeping every block
+// above target.
 //
 // A fork rewind whose record cannot be written is refused (the error; H2,
 // FORKCHOICE-01): the old branch would be gone at the next fault or restart.
@@ -242,6 +263,30 @@ func keepSuffixBeforeRewind(target int64, adopt *ForkAdoption) error {
 		return nil
 	}
 	if ok {
+		// A chain that has passed the record's old tip will not bring those
+		// blocks back. Drop the record and go on as if it had never been there.
+		tip, terr := blocks.LastHeightStoredInBlocks()
+		if terr != nil {
+			if adopt != nil {
+				return fmt.Errorf("cannot find our tip: %w", terr)
+			}
+			logger.GetLogger().Printf("WARNING: cannot read our tip: %v - rewinding without clearing a kept suffix", terr)
+		} else if tip > m.OldTip {
+			logger.GetLogger().Printf("kept suffix from old tip %d is behind our tip %d - dropping it", m.OldTip, tip)
+			clearKeptSuffix()
+			ok = false
+		}
+	}
+	if ok {
+		if adopt != nil {
+			ancestor := adopt.ForkHeight - 1
+			if m.OldTip-ancestor > common.MaxForkRewindDepth {
+				logger.GetLogger().Printf("fork rewind refused: the common ancestor %d lies more than %d blocks below the kept suffix's old tip %d",
+					ancestor, common.MaxForkRewindDepth, m.OldTip)
+				return fmt.Errorf("%w: the common ancestor %d lies more than %d blocks below the kept suffix's old tip %d",
+					errForkBelowKeptTip, ancestor, common.MaxForkRewindDepth, m.OldTip)
+			}
+		}
 		from := m.ForkParent
 		if target < from {
 			m.ForkParent, m.ParentHash = target, parentHash
@@ -421,8 +466,20 @@ func saveKeptMeta(m keptSuffixMeta) {
 }
 
 func restoreKeptSuffixLocked(m keptSuffixMeta, now time.Time) bool {
-	ourParent, err := blocks.LoadHashOfBlock(m.ForkParent)
-	if err != nil || !bytes.Equal(ourParent, m.ParentHash) {
+	ourParent, found, err := database.MainDB.GetOptional(append(common.BlockByHeightDBPrefix[:], common.GetByteInt64(m.ForkParent)...))
+	if err != nil {
+		// This node's storage failed, not the blocks: the record is the only
+		// local copy of them, so it stays, and the retry waits one window,
+		// as a refused rewind does below.
+		if r, ok := loadKeptMetaOrLog(); ok {
+			r.ProgressAt, r.LocalFault = now.Unix(), true
+			saveKeptMeta(r)
+		}
+		logger.GetLogger().Printf("WARNING: cannot read the kept blocks' parent %d: %v - keeping them, retrying in %v; check this node's disk and database",
+			m.ForkParent, err, ForkAdoptionWindow)
+		return false
+	}
+	if !found || !bytes.Equal(ourParent, m.ParentHash) {
 		logger.GetLogger().Println("our chain no longer holds the kept blocks' parent", m.ForkParent, "- dropping them")
 		clearKeptSuffix()
 		return false
@@ -508,16 +565,22 @@ var applyKeptBlock = func(bl *blocks.Block, parent blocks.Block) error {
 // snapshots every NumberOfHashesInBucket blocks and at the end, like sync. A block that fails stops it: the
 // state goes back to the last stored one and sync takes over from there.
 func reapplyKept(base, top int64) (applied int, localFault bool) {
-	parent, err := blocks.LoadBlock(base)
-	if err != nil {
+	parent, found, err := blocks.LoadBlockOptional(base)
+	if err != nil || !found {
 		logger.GetLogger().Println("cannot load block", base, "to re-apply the kept blocks:", err)
-		return 0, false
+		// A read fault wraps ErrLocalStorage. A confirmed absence, or a
+		// block that does not decode, stops the re-application as before.
+		return 0, errors.Is(err, blocks.ErrLocalStorage)
 	}
 	stored := int64(-1) // a height is a persist point at most once
 	for h := base + 1; h <= top; h++ {
-		raw, err := database.MainDB.Get(keptBlockKey(h))
-		if err != nil || len(raw) == 0 {
-			logger.GetLogger().Println("kept block", h, "is missing:", err)
+		raw, ok, err := database.MainDB.GetOptional(keptBlockKey(h))
+		if err != nil {
+			logger.GetLogger().Println("cannot read kept block", h, ":", err)
+			return applied, true
+		}
+		if !ok || len(raw) == 0 {
+			logger.GetLogger().Println("kept block", h, "is missing")
 			break
 		}
 		bl, err := (&blocks.Block{}).GetFromBytes(raw)

@@ -1,6 +1,7 @@
 package database
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"github.com/qwid-org/qwid-node/logger"
@@ -477,6 +478,70 @@ func (db *BlockchainDB) KeysAfter(prefix, after []byte, limit int) ([][]byte, er
 		return nil, err
 	}
 	return keys, nil
+}
+
+// KeysDescending returns at most limit keys k under prefix with
+// floor <= k < before, largest first; a nil before starts at the last key
+// under prefix. Nothing below floor is returned. Callers walk a large prefix
+// backwards a page at a time, passing the last key returned as before.
+func (db *BlockchainDB) KeysDescending(prefix, floor, before []byte, limit int) ([][]byte, error) {
+	if db == nil {
+		return nil, fmt.Errorf("database is nil")
+	}
+	if len(prefix) == 0 {
+		return nil, errors.New("prefix cannot be empty")
+	}
+	db.mutex.RLock()
+	defer db.mutex.RUnlock()
+	if db.db == nil {
+		return nil, fmt.Errorf("database is closed")
+	}
+	ro := gorocksdb.NewDefaultReadOptions()
+	defer ro.Destroy()
+	iter := db.db.NewIterator(ro)
+	defer iter.Close()
+	switch end := prefixEnd(prefix); {
+	case before != nil:
+		iter.SeekForPrev(before)
+	case end != nil:
+		iter.SeekForPrev(end)
+	default:
+		iter.SeekToLast()
+	}
+	keys := [][]byte{}
+	for ; iter.Valid() && len(keys) < limit; iter.Prev() {
+		k := iter.Key().Data()
+		if before != nil && bytes.Compare(k, before) >= 0 {
+			continue // SeekForPrev lands on before itself
+		}
+		if !bytes.HasPrefix(k, prefix) {
+			if bytes.Compare(k, prefix) > 0 {
+				continue // the key just past the prefix
+			}
+			break
+		}
+		if bytes.Compare(k, floor) < 0 {
+			break
+		}
+		keys = append(keys, append([]byte(nil), k...))
+	}
+	if err := iter.Err(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// prefixEnd is the first key after every key under prefix, nil when there is
+// none (a prefix of 0xff bytes).
+func prefixEnd(prefix []byte) []byte {
+	end := append([]byte(nil), prefix...)
+	for i := len(end) - 1; i >= 0; i-- {
+		if end[i] < 0xff {
+			end[i]++
+			return end[:i+1]
+		}
+	}
+	return nil
 }
 
 func (db *BlockchainDB) LoadAll(prefix []byte) ([][]byte, error) {

@@ -183,6 +183,35 @@ func TestSaleConfigUsesSessionAddress(t *testing.T) {
 	})
 }
 
+// SALE_DEPLOY_BLOCK is the sale contract's deployment block. Unset is 0.
+// A value that is not a decimal block number makes the sale unavailable.
+func TestSaleConfigDeployBlock(t *testing.T) {
+	env := newSaleTestEnv(t)
+	t.Run("unset", func(t *testing.T) {
+		t.Setenv("SALE_DEPLOY_BLOCK", "")
+		m := decodeJSON(t, saleRequest(t, "/api/sale/config", "GET", nil, env.cookie))
+		if m["deployBlock"] != float64(0) {
+			t.Fatalf("unset deployBlock = %v, want 0", m["deployBlock"])
+		}
+	})
+	t.Run("set", func(t *testing.T) {
+		t.Setenv("SALE_DEPLOY_BLOCK", "12345678")
+		rec := saleRequest(t, "/api/sale/config", "GET", nil, env.cookie)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("config: %d %s", rec.Code, rec.Body.String())
+		}
+		if decodeJSON(t, rec)["deployBlock"] != float64(12345678) {
+			t.Fatalf("deployBlock = %v, want 12345678", decodeJSON(t, rec)["deployBlock"])
+		}
+	})
+	t.Run("invalid", func(t *testing.T) {
+		t.Setenv("SALE_DEPLOY_BLOCK", "nope")
+		if rec := saleRequest(t, "/api/sale/config", "GET", nil, env.cookie); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("invalid deploy block: %d, want 503", rec.Code)
+		}
+	})
+}
+
 func TestVoucherRefusedWithoutKyc(t *testing.T) {
 	env := newSaleTestEnv(t)
 	body := map[string]string{"buyer": saleTestBuyer, "maxUsd": "100000000000"}

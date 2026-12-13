@@ -136,7 +136,7 @@ var (
 	MaxMessageSizeBytes            int32 = 151126018           // should be adjusted to maximal message sent
 	DefaultWalletHomePath                = "/.qwid/wallet/"
 	DefaultBlockchainHomePath            = "/.qwid/db/blockchain/"
-	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("SHIS"), []byte("STKR"), []byte("ADEX"), []byte("PUBA"), []byte("RBND"), []byte("HELO"), []byte("VALS"), []byte("CHTG"), []byte("BHAT"), []byte("VOID"), []byte("CRED")}
+	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("SHIS"), []byte("STKR"), []byte("ADEX"), []byte("PUBA"), []byte("RBND"), []byte("HELO"), []byte("VALS"), []byte("CHTG"), []byte("BHAT"), []byte("VOID"), []byte("CRED"), []byte("TIPS")}
 	CurrentHeightOfNetwork         int64 = 23
 
 	// SyncedTolerance is how many blocks behind the observed network height this
@@ -685,9 +685,12 @@ const ExpiryMarginBlocks int64 = 10
 
 // NeverIncludable reports whether a transaction stamped at stamp
 // (Transaction.Height) that is not on our chain at height can never be: no
-// block above stamp + MaxTransactionAgeBlocks includes it, and a fork rewind
-// removes at most MaxForkRewindDepth blocks, so none can bring back a block
-// that does. Only then may a sender build a second transaction in its place.
+// block above stamp + MaxTransactionAgeBlocks includes it, and no block more
+// than MaxForkRewindDepth below the highest tip of a live kept record comes
+// back. Callers read the height and the rewind sequence before the status
+// and the sequence again after it. A changed or odd sequence is indeterminate:
+// the height and the status are not one view. Only then may a sender build a
+// second transaction in its place.
 // Written as a difference, so a stamp near MaxInt64 cannot wrap it.
 func NeverIncludable(stamp, height int64) bool {
 	return height-stamp > MaxTransactionAgeBlocks+MaxForkRewindDepth
