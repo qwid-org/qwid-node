@@ -26,10 +26,15 @@ type Fake struct {
 	accounts map[[20]byte]account.Account
 	keys     map[[20]byte]wallet.RegisteredKeys
 	// KeysAsked is the key ids of the last Keys call.
-	KeysAsked [][20]byte
-	fail      map[string][]error
-	Submitted [][]byte
-	SubmitErr error
+	KeysAsked  [][20]byte
+	fail       map[string][]error
+	validators []Validator
+	positions  map[[20]byte][]account.StakingPosition
+	stakers    map[int][]account.StakerRow
+	// ValidatorsCalls and StakersCalls count the calls made.
+	ValidatorsCalls, StakersCalls int
+	Submitted                     [][]byte
+	SubmitErr                     error
 	// OnTip, when set, runs at the start of every Tip call (to change the
 	// chain between an indexer's two reads).
 	OnTip func(call int)
