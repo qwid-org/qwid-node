@@ -15,6 +15,10 @@ class FakeVault implements PhraseVault {
   int? failOpenAt;
   int opens = 0;
 
+  /// The stored ciphertext no longer opens under the key (a key made anew
+  /// while an old ciphertext stayed): state says sealed, open says lost.
+  bool stale = false;
+
   /// What a broken seal would store instead of the phrase.
   Uint8List? corrupt;
 
@@ -28,13 +32,14 @@ class FakeVault implements PhraseVault {
     if (!allow) throw const NotAuthenticated();
     sealed = corrupt ?? Uint8List.fromList(phrase);
     keyGone = false;
+    stale = false;
   }
 
   @override
   Future<Uint8List> open(String reason) async {
     log.add('open');
     opens++;
-    if (keyGone) throw const PhraseLost();
+    if (keyGone || stale) throw const PhraseLost();
     if (!allow) throw const NotAuthenticated();
     if (failOpenAt == opens) throw StateError('killed');
     return Uint8List.fromList(sealed!);
@@ -51,8 +56,10 @@ class FakeLegacy implements LegacyPhrase {
   FakeLegacy(this.log, [this.value]);
   final List<String> log;
   Uint8List? value;
+  bool broken = false;
   @override
   Future<Uint8List?> read() async {
+    if (broken) throw StateError('legacy store unreadable');
     if (value != null) log.add('read v1');
     return value == null ? null : Uint8List.fromList(value!);
   }
@@ -163,11 +170,36 @@ void main() {
     expect(legacy.value, b('old words'));
   });
 
+  test('a sealed copy that no longer opens, old copy present: the old copy is moved again', () async {
+    make(v1: 'old words');
+    vault.sealed = b('x');
+    vault.stale = true;
+    expect(await store.readPhrase('r'), b('old words'));
+    expect(vault.sealed, b('old words'));
+    expect(legacy.value, isNull);
+  });
+
+  test('a sealed copy that no longer opens and no old copy: lost', () async {
+    make();
+    vault.sealed = b('x');
+    vault.stale = true;
+    await expectLater(store.readPhrase('r'), throwsA(isA<PhraseLost>()));
+  });
+
+  test('the old store cannot be read at all: a good sealed phrase is still read', () async {
+    make();
+    await store.savePhrase(b('words'), reason: 'r');
+    legacy.broken = true;
+    expect(await store.hasPhrase(), true);
+    expect(await store.phraseLost(), false);
+    expect(await store.readPhrase('r'), b('words'));
+  });
+
   test('nothing stored: no phrase, not lost; delete clears both', () async {
     make();
     expect(await store.hasPhrase(), false);
     expect(await store.phraseLost(), false);
-    await expectLater(store.readPhrase('r'), throwsA(isA<NotAuthenticated>()));
+    await expectLater(store.readPhrase('r'), throwsA(isA<PhraseLost>()));
     make(v1: 'old');
     vault.sealed = b('new');
     await store.delete();

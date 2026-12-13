@@ -32,8 +32,9 @@ Design: docs/superpowers/specs/2026-12-13-mobile-wallet-design.md.
   storage" below. A phone without a screen lock stores no phrase. The keys
   exist in memory only while a transaction is being signed - for a first
   send, from the activation until its transfer is signed (up to three
-  minutes of time in front; the wait stops while the app is in the
-  background and asks the server nothing).
+  minutes; while the app is in the background the wait asks the server
+  nothing and signs nothing, and once the three minutes have passed it ends
+  and the keys are closed).
 - **Opening.** An unopened account's first send is two transactions: the
   opening (key, the other key's id as the spare, the recovery commitment),
   then - once the API shows the key in force - the transfer. Both fees are

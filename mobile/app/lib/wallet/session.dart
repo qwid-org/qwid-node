@@ -192,7 +192,14 @@ class Session extends ChangeNotifier {
     }
     await _bindTracker();
     if (wallet != null) {
-      phraseLost = await s.secrets.phraseLost().catchError((_) => false);
+      // Also a wallet record with no stored phrase at all (a delete that was
+      // interrupted, a sealing that never completed).
+      try {
+        phraseLost =
+            await s.secrets.phraseLost() || !await s.secrets.hasPhrase();
+      } catch (_) {
+        phraseLost = false;
+      }
     }
     _set(wallet == null ? Stage.noWallet : Stage.locked);
   }
@@ -787,7 +794,14 @@ class Session extends ChangeNotifier {
           await Future<void>.delayed(s.pollInterval);
           // Not in front: ask nothing and sign nothing until the user is
           // back (the transfer would otherwise be signed unseen).
-          if (!inFront) continue;
+          // Away past the wait: end it, so the keys do not stay in memory
+          // and no payment is signed when the user comes back much later.
+          if (!inFront) {
+            if (!s.now().isBefore(until)) {
+              throw const AppError('opening_pending');
+            }
+            continue;
+          }
           n = await _network();
           await tracker!.tick(n.nodeHeight);
           if (rec.state == SendState.refused ||

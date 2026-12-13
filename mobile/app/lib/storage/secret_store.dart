@@ -93,11 +93,21 @@ class VaultSecretStore implements SecretStore {
 
   @override
   Future<bool> hasPhrase() async =>
-      await _vault.state() != VaultState.empty || await _legacy.read() != null;
+      await _vault.state() != VaultState.empty || await _old() != null;
 
   @override
   Future<bool> phraseLost() async =>
-      await _vault.state() == VaultState.lost && await _legacy.read() == null;
+      await _vault.state() == VaultState.lost && await _old() == null;
+
+  /// The earlier copy, or null: a store that cannot be read holds nothing
+  /// the app can use, and must not stand in the way of the sealed copy.
+  Future<Uint8List?> _old() async {
+    try {
+      return await _legacy.read();
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
   Future<bool> deviceLockSet() => _lockSet();
@@ -114,19 +124,22 @@ class VaultSecretStore implements SecretStore {
   @override
   Future<Uint8List> readPhrase(String reason) async {
     final st = await _vault.state();
-    final old = await _legacy.read();
+    final old = await _old();
     if (st == VaultState.sealed) {
       // With both present the sealed one is the newer; the old copy goes
       // only after this read succeeded.
-      final p = await _vault.open(reason);
-      if (old != null) await _legacy.delete();
-      return p;
+      try {
+        final p = await _vault.open(reason);
+        if (old != null) await _legacy.delete();
+        return p;
+      } on PhraseLost {
+        // The ciphertext does not open under the key any more: the old
+        // copy, if there is one, is moved again below.
+        if (old == null) rethrow;
+      }
     }
-    if (old == null) {
-      throw st == VaultState.lost
-          ? const PhraseLost()
-          : const NotAuthenticated();
-    }
+    // Nothing readable is stored: the phrase has to be entered again.
+    if (old == null) throw const PhraseLost();
     await _vault.seal(old, reason);
     final back = await _vault.open(reason);
     if (!_equal(back, old)) {

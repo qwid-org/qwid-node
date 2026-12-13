@@ -7,13 +7,15 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
-import android.security.keystore.StrongBoxUnavailableException
+import android.security.keystore.UserNotAuthenticatedException
 import android.util.Base64
 import androidx.biometric.BiometricManager.Authenticators
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -73,17 +75,22 @@ class PhraseVault(private val activity: FragmentActivity) {
                 return k
             } catch (_: KeyPermanentlyInvalidatedException) {
                 store.deleteEntry(ALIAS)
-            } catch (_: android.security.keystore.UserNotAuthenticatedException) {
+            } catch (_: UserNotAuthenticatedException) {
                 return k
             }
         }
+        // A new key opens nothing sealed before: drop the old ciphertext with
+        // the old key, so the vault reads "empty", never "sealed" with a
+        // ciphertext that cannot be opened.
+        prefs.edit().remove(IV).remove(CT).commit()
         val hasStrongBox = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             activity.packageManager.hasSystemFeature("android.hardware.strongbox_keystore")
         if (hasStrongBox) {
             try {
                 return newKey(true)
-            } catch (e: Exception) {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || e !is StrongBoxUnavailableException) throw e
+            } catch (_: Exception) {
+                // StrongBoxUnavailableException, and whatever else a phone's
+                // StrongBox throws: the ordinary keystore is the fallback.
             }
         }
         return newKey(false)
@@ -112,6 +119,11 @@ class PhraseVault(private val activity: FragmentActivity) {
      */
     private fun <T> withCipher(reason: String, init: (Cipher) -> Unit, use: (Cipher) -> T, done: (Result<T>) -> Unit) {
         if (!deviceSecure()) return done(Result.failure(VaultException("no_device_lock")))
+        // A prompt asked for while the activity is stopped never answers
+        // (androidx.biometric drops it): refuse at once instead of hanging.
+        if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || activity.supportFragmentManager.isStateSaved) {
+            return done(Result.failure(VaultException("not_authenticated")))
+        }
         val cipher = Cipher.getInstance(TRANSFORM)
         try {
             if (perUse) init(cipher)
@@ -132,6 +144,13 @@ class PhraseVault(private val activity: FragmentActivity) {
                     Result.success(use(c))
                 } catch (_: KeyPermanentlyInvalidatedException) {
                     Result.failure(VaultException("phrase_lost"))
+                } catch (_: AEADBadTagException) {
+                    // The ciphertext is not of this key.
+                    Result.failure(VaultException("phrase_lost"))
+                } catch (_: UserNotAuthenticatedException) {
+                    // Android 8-10: the check passed with something the
+                    // keystore does not count (a weak biometric).
+                    Result.failure(VaultException("not_authenticated"))
                 } catch (e: VaultException) {
                     Result.failure(e)
                 } catch (_: Exception) {

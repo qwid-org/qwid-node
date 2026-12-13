@@ -412,7 +412,7 @@ class FakeSecrets implements SecretStore {
 
   @override
   Future<Uint8List> readPhrase(String reason) async {
-    if (lost) throw const PhraseLost();
+    if (lost || stored == null) throw const PhraseLost();
     await authenticate(reason);
     return Uint8List.fromList(stored!);
   }

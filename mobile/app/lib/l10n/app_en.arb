@@ -277,7 +277,7 @@
   "gasPriceNote": "Leave empty for the network's default. A higher price raises the fee and matters only when the network is full. A transaction already sent cannot be sped up: sending it again would pay twice.",
   "errSchemeChanged": "The network changed its signature scheme. Your wallet's keys for it are ready now - review and send again.",
   "errSchemeReplaced": "The network replaced the signature scheme this account's key is of. This key can no longer be registered.",
-  "errKeyNotRegistered": "This wallet's key for the network's current signature scheme is not registered yet. Register it first (see the notice on the home screen).",
+  "errKeyNotRegistered": "This wallet's key for the network's current signature scheme is not registered, so it cannot sign now. See the notice on the home screen for what can be done.",
   "errKeysRefresh": "The network changed its signature scheme. Unlock your wallet's keys for it first (see the notice on the home screen).",
   "errRegistrationPending": "A key registration is already on its way. Wait until it is confirmed.",
   "errNoRegistration": "There is no key to register now.",
@@ -342,5 +342,5 @@
   "reenterTitle": "Enter your phrase again",
   "reenterBody": "The phone's screen lock was removed or changed, and the phone destroyed the key that protected your recovery phrase. Your wallet and coins are untouched. Enter the 24 words of this wallet to store them again.",
   "protectPhraseReason": "Confirm your screen lock to protect the recovery phrase",
-  "clockNote": "Your phone's clock differs from the network's by more than a minute. The network may refuse this transaction. Set the phone's date and time to automatic."
+  "clockNote": "Your phone's clock differs from the server's by more than a minute. Set the phone's date and time to automatic."
 }

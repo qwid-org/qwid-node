@@ -132,6 +132,28 @@ void main() {
     await endApp(t);
   });
 
+  testWidgets('away past the activation wait: the send ends, the keys close, and nothing is signed on return', (t) async {
+    final h = Harness(keys: unopened);
+    await review(t, h, '1');
+    await t.tap(find.byKey(const Key('confirm-send')));
+    await t.pump();
+    await t.pump(const Duration(seconds: 6));
+    toBackground(t);
+    h.api.statuses['open1'] = tx('open1', 'confirmed', confirmations: 1);
+    h.api.keyState = opened;
+    final asked = h.api.networkCalls;
+    h.now = h.now.add(const Duration(minutes: 10));
+    await t.pump(const Duration(seconds: 5));
+    await t.pump(const Duration(seconds: 5));
+    expect(h.api.networkCalls, asked);
+    expect(h.core.calls.last, 'close', reason: 'the keys do not stay in memory while away');
+    toFront(t);
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    expect(h.core.calls.where((c) => c.startsWith('transfer')), isEmpty);
+    await endApp(t);
+  });
+
   testWidgets('not enough QWD: the reason is shown and there is no confirm button', (t) async {
     final h = Harness(balance: 100000000);
     await review(t, h, '1');

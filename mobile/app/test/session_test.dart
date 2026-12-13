@@ -259,6 +259,12 @@ void main() {
       );
     });
 
+    test('a wallet record with no stored phrase at all asks for the phrase again', () async {
+      final h = Harness()..secrets.stored = null;
+      final s = await h.ready();
+      expect(s.phraseLost, true);
+    });
+
     test('found only when a send reads the phrase: the flag is raised then', () async {
       final h = Harness();
       final s = await h.ready();
