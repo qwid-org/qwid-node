@@ -35,7 +35,7 @@ CREATE INDEX IF NOT EXISTS events_address ON events (address, seq);
 CREATE INDEX IF NOT EXISTS events_height ON events (height) WHERE type = 'credit' AND reverted = 0;
 CREATE TABLE IF NOT EXISTS waiting (
   tx BLOB PRIMARY KEY, reason TEXT NOT NULL, height INTEGER NOT NULL,
-  due INTEGER NOT NULL, decide_by INTEGER NOT NULL);
+  due INTEGER NOT NULL, decide_by INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT -1);
 CREATE INDEX IF NOT EXISTS waiting_due ON waiting (due) WHERE due > 0;
 CREATE INDEX IF NOT EXISTS waiting_decide ON waiting (decide_by) WHERE decide_by > 0;
 `
@@ -261,7 +261,7 @@ func (s *sqliteStore) Events(addrs [][20]byte, afterSeq int64, limit int) ([]Eve
 }
 
 func (s *sqliteStore) waitingRows(q string, args ...any) ([]Waiting, error) {
-	rows, err := s.db.Query(`SELECT tx, reason, height, due, decide_by FROM waiting `+q, args...)
+	rows, err := s.db.Query(`SELECT tx, reason, height, due, decide_by, seq FROM waiting `+q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +270,7 @@ func (s *sqliteStore) waitingRows(q string, args ...any) ([]Waiting, error) {
 	for rows.Next() {
 		var w Waiting
 		var tx []byte
-		if err := rows.Scan(&tx, &w.Reason, &w.Height, &w.DueHeight, &w.DecideBy); err != nil {
+		if err := rows.Scan(&tx, &w.Reason, &w.Height, &w.DueHeight, &w.DecideBy, &w.Seq); err != nil {
 			return nil, err
 		}
 		copy(w.TxHash[:], tx)
@@ -312,9 +312,9 @@ func namesArg(n [32]byte) any {
 }
 
 func setWaiting(tx *sql.Tx, w Waiting) error {
-	_, err := tx.Exec(`INSERT INTO waiting (tx, reason, height, due, decide_by) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (tx) DO UPDATE SET reason = excluded.reason, due = excluded.due, decide_by = excluded.decide_by`,
-		w.TxHash[:], w.Reason, w.Height, w.DueHeight, w.DecideBy)
+	_, err := tx.Exec(`INSERT INTO waiting (tx, reason, height, due, decide_by, seq) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (tx) DO UPDATE SET reason = excluded.reason, due = excluded.due, decide_by = excluded.decide_by, seq = excluded.seq`,
+		w.TxHash[:], w.Reason, w.Height, w.DueHeight, w.DecideBy, w.Seq)
 	return err
 }
 
@@ -408,6 +408,9 @@ func (s *sqliteStore) Rollback(to int64) (err error) {
 			WHERE type = 'credit' AND reverted = 0 AND height > ? ORDER BY seq`, []any{to}},
 		{`UPDATE events SET reverted = 1 WHERE type = 'credit' AND reverted = 0 AND height > ?`, []any{to}},
 		{`DELETE FROM waiting WHERE height > ?`, []any{to}},
+		// What a kept row's decision height rested on was read on the chain
+		// that is leaving.
+		{`UPDATE waiting SET seq = -1`, nil},
 		{`DELETE FROM txs WHERE height > ?`, []any{to}},
 		{`DELETE FROM blocks WHERE height > ?`, []any{to}},
 		// A held transfer that stays, whose settlement or void lay above

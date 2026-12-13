@@ -68,11 +68,15 @@ Log lines start `api:` (the HTTP side) or `index:` (the indexer).
   fork. Normal; credits above N got `revert` events.
 - `index: <error>` repeating: a pass failed and is retried every second. `no
   answer` errors mean the node is busy, restarting or rewinding.
+- The node is **behind the index on the same chain** (it restarted from its
+  last persist point, or its database was deleted and it resyncs): the indexer
+  waits, `lag` is 0 and `indexed` is above `nodeHeight` until the node is back.
+  Nothing is rolled back.
 - `index: stopped: the node's chain left the index more than 128 blocks back`:
-  the node's history differs from the index deeper than any rewind the node
-  performs - the node's database was replaced or resynced onto another branch.
-  The indexer does not continue. Check that the node is on the right chain,
-  then move the index file away and start on a new one.
+  the node's chain differs from the index deeper than any rewind the node
+  performs - the node's database was replaced by another branch's. The indexer
+  does not continue, also after a restart. Check that the node is on the right
+  chain, then move the index file away and start on a new one.
 - A block or transaction that never decodes (the same `index:` error for one
   height, the node healthy): the block was made under signature schemes the
   node no longer runs - history from before a voted scheme replacement, read

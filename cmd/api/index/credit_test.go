@@ -5,7 +5,6 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/cmd/api/node"
-	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
@@ -203,6 +202,9 @@ func TestEscrowSenderPlainBeforePolicy(t *testing.T) {
 	c.block(tx) // sent before the policy took force: never held, no CRED
 	c.blocks(490)
 	c.sync()
+	c.wantCredits() // one read decides nothing
+	c.blocks(persistMargin)
+	c.sync()
 	c.wantCredits([2]int64{10, 70})
 	if r := c.row(tx); r.Pool != "" {
 		t.Fatalf("%+v", r)
@@ -226,20 +228,6 @@ func TestEscrowBareCRNearTipWaits(t *testing.T) {
 	c.wantCredits([2]int64{6, 70})
 }
 
-func TestEscrowBareCRBecomesPlainAfterFinalityDepth(t *testing.T) {
-	c := newChain(t)
-	c.blocks(4)
-	tx := mkTx(t, escrowSender, payee, 70)
-	c.block(tx) // 5, near the tip, no CRED ever: it was sent before the policy
-	c.sync()
-	c.blocks(int(common.MaxForkRewindDepth))
-	c.sync()
-	c.wantCredits() // tip - 5 == 128: not yet
-	c.blocks(1)
-	c.sync()
-	c.wantCredits([2]int64{5, 70})
-}
-
 func TestMultisigLiveSettlesAtApproval(t *testing.T) {
 	c := newChain(t)
 	c.blocks(9)
@@ -252,6 +240,9 @@ func TestMultisigLiveSettlesAtApproval(t *testing.T) {
 	c.wantCredits()
 	c.f.SetLocation(tx.Hash, node.LocConfirmed)
 	c.block(approval(t, 22, tx)) // 12: settles
+	c.sync()
+	c.wantCredits() // the read may hold a block that still fails
+	c.blocks(1)
 	c.sync()
 	c.wantCredits([2]int64{12, 70})
 	if r := c.row(tx); r.State != StateConfirmed || r.CreditHeight != 12 || r.Pool != "multisig" {
@@ -278,6 +269,8 @@ func TestMultisigSettledWhileIndexerLags(t *testing.T) {
 	}
 	c.wantCredits()
 	c.ix.maxBlocks = 256
+	c.sync()
+	c.blocks(1)
 	c.sync()
 	c.wantCredits([2]int64{12, 70})
 }
@@ -319,6 +312,9 @@ func TestMultisigHistoricDeferred(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	c.sync()
+	c.wantCredits() // indexed 500 = the node's height of the read: one more block
+	c.blocks(1)
+	c.sync()
 	c.wantCredits([2]int64{14, 70})
 	if r := c.row(tx); r.State != StateConfirmed || r.Pool != "multisig" {
 		t.Fatalf("%+v", r)
@@ -331,6 +327,9 @@ func TestMultisigSenderPlainBeforePolicy(t *testing.T) {
 	tx := mkTx(t, multiSender, payee, 70)
 	c.block(tx) // 10, no approval ever names it
 	c.blocks(490)
+	c.sync()
+	c.wantCredits()
+	c.blocks(1)
 	c.sync()
 	c.wantCredits([2]int64{10, 70})
 	if r := c.row(tx); r.Pool != "" || r.State != StateConfirmed {
@@ -424,7 +423,7 @@ func TestNoCreditAboveIndexAndNoneMoved(t *testing.T) {
 	c.f.SetCredit(e.Hash, node.Credit{Settled: 9, SettledTime: 1, Included: 4, IncludedTime: 1})
 	c.f.SetLocation(m.Hash, node.LocConfirmed)
 	c.block(approval(t, 22, m)) // 10
-	c.blocks(5)
+	c.blocks(7)
 	c.ix.maxBlocks = 1
 	for {
 		n, err := c.ix.Pass()
@@ -450,5 +449,8 @@ func TestNoCreditAboveIndexAndNoneMoved(t *testing.T) {
 			break
 		}
 	}
+	c.blocks(1) // the multisig decision waits for the index to pass the node's height of its read
+	c.ix.maxBlocks = 256
+	c.sync()
 	c.wantCredits([2]int64{4, 3}, [2]int64{9, 1}, [2]int64{10, 2})
 }

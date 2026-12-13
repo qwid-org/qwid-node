@@ -38,18 +38,18 @@ only:
 
 ## Recorded run
 
-2026-12-13, branch `feat/public-api`, liboqs 0.13.0-dev, Docker on Linux
-x86-64. Exit status 0.
+2026-12-13, branch `feat/public-api` (after the review fixes), liboqs
+0.13.0-dev, Docker on Linux x86-64. Exit status 0.
 
 ```
 == build (<state dir>)
 == wallets and genesis
-chain tag: b3a764f053010c11d46117f961ffc36ddb4439c35e8161ef18260b8ccb3c0956
+chain tag: d11f8d1857529292516e9ef16a30a7da271e03026a4e8bf62300843429e8725d
 == three nodes and two APIs
 == sync
 PASS  both APIs indexed their node to its tip
 == a. network
-PASS  chain tag equals genesisTool's (b3a764f053010c11d46117f961ffc36ddb4439c35e8161ef18260b8ccb3c0956)
+PASS  chain tag equals genesisTool's (d11f8d1857529292516e9ef16a30a7da271e03026a4e8bf62300843429e8725d)
 PASS  validator 2's liquid balance is its genesis grant
 PASS  its history is the genesis transfer, credited at block 0
 PASS  its two genesis keys are registered
@@ -73,18 +73,18 @@ PASS  submitted to the cut-off node
 PASS  the cut-off node included it
 PASS  API 1 credited it on its branch
 PASS  with its node frozen the API reports node:false and keeps answering
-PASS  nodes 2 and 3 are past block 22
+PASS  nodes 2 and 3 are past block 20
 PASS  the majority branch does not know the transfer
 PASS  after healing the feed continues with a revert of that credit
-PASS  blocks 15, 16, 17, 21 are the same on both APIs
+PASS  blocks 13, 14, 15, 19 are the same on both APIs
 PASS  the node's balance of the recipient is 0 again
-      status of the orphaned transfer on API 1: 404 {"error":{"code":"not_found","message":"the node knows no transaction with that hash - a pending transaction is lost when the node restarts"}}
+      status of the orphaned transfer on API 1: 200 {"amount":"777","confirmations":0,"fee":"300000","final":false,"hash":"3795e8bb5785fcadf6974747fc745c8d1604c6bc17ccdef15589f888e6a9b357","kind":"transfer","reci
 PASS  resent after the fork: a new credit follows the revert
 PASS  the whole feed for that address: credit, revert, credit
 == e. restart of the API
 PASS  the API is back at its node's tip
 PASS  the old cursor is accepted and returns nothing new
-PASS  same index id, same position (c0bfc83d64acbc5e.3)
+PASS  same index id, same position (cc9f83ff5adb9497.3)
 PASS  the feed from the start is the same event with the same seq
 == result: 33 passed, 0 failed (state in <state dir>)
 ```

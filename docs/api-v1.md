@@ -83,10 +83,15 @@ its recipient. The index records when the value actually reached the balance:
 - **Transfer from a multisig account**: `held` until enough signers approved;
   `creditHeight` is the block of the settling approval. Unapproved in time:
   `expired`, never a credit.
-- When the index reads old history it cannot always tell at once whether a
-  transfer of an escrow or multisig account was held. It then shows `held` and
-  decides later. A credit may therefore appear **late**, never early and never
-  twice.
+- The index decides nothing about a transfer of an escrow or multisig account
+  from a single read of the node. A settlement or a void is recorded when the
+  block that made it is indexed, so its credit or its `cancelled`/`expired`
+  state appears one block after that block at the earliest. A transfer such an
+  account sent before its policy took force was never held; the index shows it
+  `held` until it is sure - one block for a multisig account, about 64 blocks
+  for an escrow account - and then credits it at its own block. A credit may
+  therefore appear **late**; the rules are built so that it is never early and
+  never given twice.
 - A transfer carrying a lock (its amount goes into the recipient's stake, not
   its balance; kind `staking`) and a transfer to oneself credit nothing.
 
@@ -180,6 +185,9 @@ Body `{"raw":"<hex of exactly one signed transaction>"}`.
   `insufficient_funds`, `height_window` (stamp it with the current height),
   `not_verified` (bad signature, unregistered key, or an account not opened
   yet), `banned`, `hold_fee`, `busy` (send it again later), `refused`.
+  Sign a **new** transaction (a higher gas price, a new height) only if no
+  earlier submission of the refused bytes ended in `outcome_unknown`: such a
+  submission may have reached other nodes.
 - **504 `outcome_unknown`**, `"resend": false`: the node did not confirm it. It
   may be pending. **Do not sign another**: there is no replacement by fee, and a
   second transaction would pay twice. Read `GET /v1/transactions/{hash}` until

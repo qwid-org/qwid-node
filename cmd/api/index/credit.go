@@ -5,7 +5,6 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/cmd/api/node"
-	"github.com/qwid-org/qwid-node/common"
 )
 
 // Reasons a transfer waits (Waiting.Reason).
@@ -19,6 +18,11 @@ const (
 const (
 	dueBatch   = 500 // waiting rows read again per block because their height came
 	sweepBatch = 50  // waiting rows read again per block in rotation
+
+	// persistMargin: node blocks after which a state the node answered is in
+	// its last persist point (a sync batch persists at its end, at most 21
+	// blocks), with room to spare.
+	persistMargin = 64
 )
 
 // crediter decides credits by the rules of the design ("What counts as a
@@ -27,8 +31,18 @@ const (
 // early or missing is not.
 //
 // The indexer reads a block and runs OnBlock between two TIPS reads that
-// agree in sequence and height, so every node read here saw the node at
-// nodeTip.
+// agree in sequence and height. That does not mean every read saw the chain
+// at nodeTip: the node shows a block's effects (pool removals, void markers,
+// a settled location) while it applies it, before it publishes its height,
+// and that block may still fail. So a read may hold block nodeTip+1, and
+// nothing is decided from a single read:
+//   - a void counts from its own block (RPC VOID), once that block is indexed;
+//   - an escrow credit counts from its CRED record's block, once indexed;
+//   - "settled" read for a multisig transfer is acted on only when the index
+//     has passed nodeTip+1 of that read, the node has not rewound since (its
+//     rewind sequence, and no rollback of ours), and it still reads settled;
+//   - "never held" for an escrow sender's transfer likewise, persistMargin
+//     blocks after the read (CRED answers from the node's last persist point).
 type crediter struct {
 	n     node.Node
 	s     Store
@@ -43,6 +57,7 @@ type pass struct {
 	c       *Change
 	h       int64 // the block being written
 	nodeTip int64
+	seq     int64
 	senders map[[20]byte]account.Account
 	seen    map[[32]byte]bool // waiting rows already read again in this block
 }
@@ -51,8 +66,8 @@ func creditable(r *TxRow) bool {
 	return r.Kind == KindTransfer && r.Amount > 0 && r.Sender != r.Recipient
 }
 
-func (cr *crediter) OnBlock(c *Change, locs map[[32]byte]node.Location, nodeTip int64) error {
-	p := &pass{cr: cr, c: c, h: c.Block.Height, nodeTip: nodeTip,
+func (cr *crediter) OnBlock(c *Change, locs map[[32]byte]node.Location, tip node.Tip) error {
+	p := &pass{cr: cr, c: c, h: c.Block.Height, nodeTip: tip.Height, seq: int64(tip.Seq),
 		senders: map[[20]byte]account.Account{}, seen: map[[32]byte]bool{}}
 	for i := range c.Txs {
 		if err := p.first(&c.Txs[i], locs[c.Txs[i].Hash]); err != nil {
@@ -108,8 +123,11 @@ func (p *pass) sender(a [20]byte) (account.Account, error) {
 }
 
 func (p *pass) wait(r *TxRow, reason string, due, decideBy int64) {
-	p.c.SetWaiting = append(p.c.SetWaiting, Waiting{TxHash: r.Hash, Reason: reason, Height: r.Height, DueHeight: due, DecideBy: decideBy})
+	p.c.SetWaiting = append(p.c.SetWaiting, Waiting{TxHash: r.Hash, Reason: reason, Height: r.Height,
+		DueHeight: due, DecideBy: decideBy, Seq: p.seq})
 }
+
+func (p *pass) done(r *TxRow) { p.c.ClearWaiting = append(p.c.ClearWaiting, r.Hash) }
 
 // credit records r's credit at height (<= the block being written).
 func (p *pass) credit(r *TxRow, height int64) {
@@ -117,21 +135,33 @@ func (p *pass) credit(r *TxRow, height int64) {
 	p.c.Credits = append(p.c.Credits, Event{Type: EventCredit, Address: r.Recipient, TxHash: r.Hash, Amount: r.Amount, Height: height})
 }
 
-// void records that a held transfer was cancelled or expired. DecidedAt is
-// the node's height, an upper bound of the voiding block: a rollback below
-// it opens the transfer again.
-func (p *pass) void(r *TxRow, st State) {
-	r.State, r.DecidedAt = st, p.nodeTip
+// voided handles a transfer the node shows cancelled or expired. It is
+// recorded only when the node's void record names a block the index holds;
+// until then it stays held and is read again at that block.
+func (p *pass) voided(r *TxRow, st State) error {
 	if r.Pool == "" {
-		r.Pool = waitEscrow
-		if st == StateExpired {
-			r.Pool = waitMultisig
+		acc, err := p.sender(r.Sender)
+		if err != nil {
+			return err
+		}
+		r.Pool = waitMultisig
+		if acc.TransactionDelay > 0 {
+			r.Pool = waitEscrow
 		}
 	}
+	at, found, err := p.cr.n.Void(r.Hash)
+	if err != nil {
+		return err
+	}
+	if found && at <= p.h {
+		r.State, r.CreditHeight, r.DecidedAt = st, -1, at
+		p.done(r)
+		return nil
+	}
+	r.State = StateHeld
+	p.wait(r, r.Pool, max(at, p.h+1), 0)
+	return nil
 }
-
-// multisigWindowEnd: no approval naming a transfer of block h lies above it.
-func multisigWindowEnd(h int64) int64 { return h + common.MaxTransactionInMultiSigPool }
 
 // first decides a transaction of the block being written.
 func (p *pass) first(r *TxRow, loc node.Location) error {
@@ -149,11 +179,9 @@ func (p *pass) first(r *TxRow, loc node.Location) error {
 		p.wait(r, waitMultisig, 0, 0)
 		return nil
 	case node.LocCancelled:
-		p.void(r, StateCancelled)
-		return nil
+		return p.voided(r, StateCancelled)
 	case node.LocExpired:
-		p.void(r, StateExpired)
-		return nil
+		return p.voided(r, StateExpired)
 	}
 	// confirmed_db: the value of a transfer moved - now, or when it settled.
 	if !creditable(r) {
@@ -165,48 +193,62 @@ func (p *pass) first(r *TxRow, loc node.Location) error {
 	}
 	switch {
 	case acc.TransactionDelay > 0:
-		return p.escrowConfirmed(r, false)
+		return p.escrowConfirmed(r, nil)
 	case acc.MultiSignNumber > 0:
 		// Held and settled, or sent before the policy took force: the
-		// approvals naming it, all at or below the node's height, tell.
-		r.State = StateHeld
-		p.wait(r, waitDeferred, 0, max(min(multisigWindowEnd(r.Height), p.nodeTip), p.h+1))
+		// approvals naming it tell, once all of them are indexed.
+		p.deferMultisig(r)
 		return nil
 	}
 	p.credit(r, r.Height)
 	return nil
 }
 
+// deferMultisig: a multisig sender's transfer reads settled. If it was held,
+// its settling approval is at or below nodeTip+1; it is decided when the
+// index is there.
+func (p *pass) deferMultisig(r *TxRow) {
+	r.State = StateHeld
+	p.wait(r, waitDeferred, 0, p.nodeTip+1)
+}
+
 // escrowConfirmed decides a transfer of an escrow sender that reads
-// confirmed. seenHeld: the index saw it in the escrow pool.
-func (p *pass) escrowConfirmed(r *TxRow, seenHeld bool) error {
+// confirmed. w is its waiting row, nil at its first read.
+func (p *pass) escrowConfirmed(r *TxRow, w *Waiting) error {
 	c, found, err := p.cr.n.Credit(r.Hash)
 	if err != nil {
 		return err
 	}
+	seenHeld := w != nil && w.Reason == waitEscrow
 	switch {
 	case found && c.Settled <= p.h:
 		r.Pool = waitEscrow
 		p.credit(r, c.Settled)
-		p.c.ClearWaiting = append(p.c.ClearWaiting, r.Hash)
+		p.done(r)
 	case found:
 		// Settled above the block being written: its credit waits for it.
 		r.State, r.Pool = StateHeld, waitEscrow
 		p.wait(r, waitEscrow, c.Settled, 0)
-	case !seenHeld && p.nodeTip-r.Height > common.MaxForkRewindDepth:
-		// No record this deep: it was never held (sent before the policy
-		// took force).
-		p.credit(r, r.Height)
-		p.c.ClearWaiting = append(p.c.ClearWaiting, r.Hash)
-	default:
-		// Settled above the node's last persist point, or never held:
-		// undecided until the record appears or the depth is reached.
+	case seenHeld:
+		// It left the pool; its record is not at the node's persist point
+		// yet.
 		r.State = StateHeld
-		reason := waitUnsure
-		if seenHeld {
-			reason = waitEscrow
-		}
-		p.wait(r, reason, p.h+1, 0)
+		p.wait(r, waitEscrow, p.h+1, 0)
+	case w != nil && w.Reason == waitUnsure && w.Seq == p.seq && w.DecideBy <= p.h:
+		// Still no record persistMargin blocks after the first read, on
+		// the same chain: it was never held (sent before the policy took
+		// force).
+		p.credit(r, r.Height)
+		p.done(r)
+	case w != nil && w.Reason == waitUnsure && w.Seq == p.seq:
+		// Undecided; read again at the next block for its record.
+		r.State = StateHeld
+		p.c.SetWaiting = append(p.c.SetWaiting, Waiting{TxHash: r.Hash, Reason: waitUnsure, Height: r.Height,
+			DueHeight: p.h + 1, DecideBy: w.DecideBy, Seq: w.Seq})
+	default:
+		// First read, or the chain changed since it.
+		r.State = StateHeld
+		p.wait(r, waitUnsure, p.h+1, p.nodeTip+persistMargin)
 	}
 	return nil
 }
@@ -229,7 +271,7 @@ func (p *pass) decideDeferred(r *TxRow) error {
 	} else {
 		p.credit(r, r.Height) // never held
 	}
-	p.c.ClearWaiting = append(p.c.ClearWaiting, r.Hash)
+	p.done(r)
 	return nil
 }
 
@@ -239,8 +281,8 @@ func (p *pass) again(w Waiting) error {
 		return nil
 	}
 	p.seen[w.TxHash] = true
-	if w.Reason == waitDeferred && w.DecideBy > p.h {
-		return nil // approvals up to DecideBy are not all indexed yet
+	if w.Reason == waitDeferred && w.DecideBy > p.h && w.Seq == p.seq {
+		return nil // the approvals up to DecideBy are not all indexed yet
 	}
 	row, found, err := p.cr.s.Tx(w.TxHash)
 	if err != nil {
@@ -266,41 +308,34 @@ func (p *pass) again(w Waiting) error {
 		if w.Reason != waitMultisig {
 			p.wait(r, waitMultisig, 0, 0)
 		}
-	case node.LocCancelled, node.LocExpired:
-		st := StateCancelled
-		if loc == node.LocExpired {
-			st = StateExpired
-		}
-		p.void(r, st)
-		p.c.ClearWaiting = append(p.c.ClearWaiting, r.Hash)
+	case node.LocCancelled:
+		err = p.voided(r, StateCancelled)
+	case node.LocExpired:
+		err = p.voided(r, StateExpired)
 	case node.LocConfirmed:
 		switch {
 		case !creditable(r):
 			r.State = StateConfirmed
-			p.c.ClearWaiting = append(p.c.ClearWaiting, r.Hash)
+			p.done(r)
 		case w.Reason == waitEscrow || w.Reason == waitUnsure:
-			// An "escrow" row was seen in the pool or has a CRED record.
-			if err := p.escrowConfirmed(r, w.Reason == waitEscrow); err != nil {
-				return err
+			err = p.escrowConfirmed(r, &w)
+		case w.Reason == waitDeferred && w.Seq == p.seq:
+			// Due, the node has not rewound since the read, and it still
+			// reads settled.
+			err = p.decideDeferred(r)
+		default:
+			// Seen leaving the multisig pool, or the chain changed since
+			// the read the decision height rested on.
+			if w.Reason == waitMultisig {
+				r.Pool = waitMultisig
 			}
-		case w.Reason == waitMultisig:
-			// It settled at or below the node's height: the approvals up
-			// to there decide its block.
-			r.Pool = waitMultisig
-			if p.nodeTip <= p.h {
-				if err := p.decideDeferred(r); err != nil {
-					return err
-				}
-			} else {
-				p.wait(r, waitDeferred, 0, p.nodeTip)
-			}
-		default: // deferred, due
-			if err := p.decideDeferred(r); err != nil {
-				return err
-			}
+			p.deferMultisig(r)
 		}
 	default:
 		return fmt.Errorf("%w: waiting transfer %x is at %q", node.ErrNoAnswer, w.TxHash[:4], loc)
+	}
+	if err != nil {
+		return err
 	}
 	if row.State != before.State || row.CreditHeight != before.CreditHeight || row.DecidedAt != before.DecidedAt || row.Pool != before.Pool {
 		p.c.UpdateTx = append(p.c.UpdateTx, row)

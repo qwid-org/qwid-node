@@ -67,6 +67,9 @@ type Node interface {
 	BlockHash(height int64) (h [32]byte, found bool, err error)
 	Tx(hash [32]byte) (Location, transactionsDefinition.Transaction, error)
 	Credit(hash [32]byte) (c Credit, found bool, err error)
+	// Void: the height of the block that cancelled or expired a held
+	// transfer, when the node holds a void record for it.
+	Void(hash [32]byte) (height int64, found bool, err error)
 	Account(addr [20]byte) (a account.Account, sent, received int64, err error)
 	Keys(identity [20]byte, keyIDs [][20]byte) (wallet.RegisteredKeys, error)
 	ChainTag() ([32]byte, error)
@@ -137,6 +140,16 @@ func parseCredit(reply []byte) (Credit, bool, error) {
 		return Credit{Settled: v(0), SettledTime: v(1), Included: v(2), IncludedTime: v(3)}, true, nil
 	}
 	return Credit{}, false, noAnswer("CRED", reply)
+}
+
+func parseVoid(reply []byte) (int64, bool, error) {
+	if string(reply) == "CX" {
+		return 0, false, nil
+	}
+	if len(reply) == 11 && string(reply[:2]) == "CX" {
+		return common.GetInt64FromByte(reply[2:10]), true, nil
+	}
+	return 0, false, noAnswer("VOID", reply)
 }
 
 func parseBlockHash(reply []byte) ([32]byte, bool, error) {

@@ -14,10 +14,10 @@ import (
 
 // Crediter decides what a block credits. OnBlock gets the block being
 // written and its transactions in c, their locations as the node gave them,
-// and the node's height; it fills c.Credits, c.SetWaiting, c.ClearWaiting
+// and the node's tip; it fills c.Credits, c.SetWaiting, c.ClearWaiting
 // and c.UpdateTx, and may change the State, Pool and CreditHeight of c.Txs.
 type Crediter interface {
-	OnBlock(c *Change, locs map[[32]byte]node.Location, nodeTip int64) error
+	OnBlock(c *Change, locs map[[32]byte]node.Location, tip node.Tip) error
 }
 
 // ErrRewindTooDeep: the node's chain and the index share no block within
@@ -79,7 +79,7 @@ func (ix *Indexer) Pass() (advanced int, err error) {
 	}
 	ix.note(indexed, tip.Height)
 	if indexed >= 0 {
-		rolled, err := ix.rollbackIfForked(indexed)
+		rolled, err := ix.rollbackIfForked(indexed, tip.Height)
 		if err != nil || rolled {
 			return 0, err
 		}
@@ -89,7 +89,7 @@ func (ix *Indexer) Pass() (advanced int, err error) {
 		if err != nil || !ok {
 			return advanced, err
 		}
-		if err := ix.cr.OnBlock(c, locs, tip.Height); err != nil {
+		if err := ix.cr.OnBlock(c, locs, tip); err != nil {
 			return advanced, err
 		}
 		after, err := ix.n.Tip()
@@ -112,10 +112,12 @@ func (ix *Indexer) Pass() (advanced int, err error) {
 	return advanced, nil
 }
 
-// rollbackIfForked compares the indexed tip with the node's block at that
-// height and, when they differ, rolls the index back to the highest block
-// both hold.
-func (ix *Indexer) rollbackIfForked(indexed int64) (bool, error) {
+// rollbackIfForked compares the index with the node and, when the node is on
+// another branch, rolls the index back to the highest block both hold. A
+// node that is only behind on the same chain - restarted from its last
+// persist point, or resyncing from scratch - is no fork: the index waits for
+// it (rolled is true, nothing written).
+func (ix *Indexer) rollbackIfForked(indexed, nodeHeight int64) (rolled bool, err error) {
 	same := func(h int64) (bool, error) {
 		ours, _, err := ix.s.BlockHash(h)
 		if err != nil {
@@ -124,10 +126,13 @@ func (ix *Indexer) rollbackIfForked(indexed int64) (bool, error) {
 		theirs, found, err := ix.n.BlockHash(h)
 		return found && theirs == ours, err
 	}
-	if ok, err := same(indexed); err != nil || ok {
+	top := min(indexed, nodeHeight)
+	if ok, err := same(top); err != nil {
 		return false, err
+	} else if ok {
+		return top < indexed, nil
 	}
-	for h := indexed - 1; h >= 0 && indexed-h <= common.MaxForkRewindDepth; h-- {
+	for h := top - 1; h >= 0 && indexed-h <= common.MaxForkRewindDepth; h-- {
 		ok, err := same(h)
 		if err != nil {
 			return false, err

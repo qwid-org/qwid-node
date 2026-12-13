@@ -12,7 +12,7 @@ import (
 // noCredits is a Crediter that decides nothing.
 type noCredits struct{}
 
-func (noCredits) OnBlock(*Change, map[[32]byte]node.Location, int64) error { return nil }
+func (noCredits) OnBlock(*Change, map[[32]byte]node.Location, node.Tip) error { return nil }
 
 var txSerial int64
 
@@ -225,7 +225,14 @@ func TestRollbackWhenNodeIsShorter(t *testing.T) {
 	}
 	ix, s := newIndexer(t, f, noCredits{})
 	drain(t, ix)
+	// Only behind, on the same chain: the index waits.
 	f.Rewind(7)
+	drain(t, ix)
+	if _, _, indexed, _ := s.Meta(); indexed != 10 {
+		t.Fatal("rolled back to a node that is only behind: indexed", indexed)
+	}
+	// It grows another block 8: a fork.
+	f.AddBlock()
 	drain(t, ix)
 	sameChain(t, f, s)
 }

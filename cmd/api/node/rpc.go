@@ -76,6 +76,14 @@ func (n *rpcNode) Credit(hash [32]byte) (Credit, bool, error) {
 	return parseCredit(r)
 }
 
+func (n *rpcNode) Void(hash [32]byte) (int64, bool, error) {
+	r, err := n.request("VOID", hash[:])
+	if err != nil {
+		return 0, false, err
+	}
+	return parseVoid(r)
+}
+
 func (n *rpcNode) Account(addr [20]byte) (account.Account, int64, int64, error) {
 	r, err := n.request("DETS", addr[:])
 	if err != nil {

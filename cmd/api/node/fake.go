@@ -22,6 +22,7 @@ type Fake struct {
 	txs      map[[32]byte]transactionsDefinition.Transaction
 	locs     map[[32]byte]Location
 	credits  map[[32]byte]Credit
+	voids    map[[32]byte]int64
 	accounts map[[20]byte]account.Account
 	keys     map[[20]byte]wallet.RegisteredKeys
 	// KeysAsked is the key ids of the last Keys call.
@@ -98,8 +99,43 @@ func (f *Fake) BumpSeq(by uint64) { f.mu.Lock(); f.seq += by; f.mu.Unlock() }
 
 func (f *Fake) SetLocation(hash [32]byte, loc Location) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.locs[hash] = loc
-	f.mu.Unlock()
+	if f.voids == nil {
+		f.voids = map[[32]byte]int64{}
+	}
+	// A void location comes with the node's void record, of the next
+	// block unless SetVoid says otherwise.
+	if loc == LocCancelled || loc == LocExpired {
+		f.voids[hash] = int64(len(f.blocks))
+	} else {
+		delete(f.voids, hash)
+	}
+}
+
+// SetVoid sets the height of hash's void record; a negative height removes
+// the record.
+func (f *Fake) SetVoid(hash [32]byte, height int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.voids == nil {
+		f.voids = map[[32]byte]int64{}
+	}
+	if height < 0 {
+		delete(f.voids, hash)
+		return
+	}
+	f.voids[hash] = height
+}
+
+func (f *Fake) Void(hash [32]byte) (int64, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.failed("Void"); err != nil {
+		return 0, false, err
+	}
+	h, ok := f.voids[hash]
+	return h, ok, nil
 }
 
 // SetTx makes the node know tx at loc without a block holding it (a pooled

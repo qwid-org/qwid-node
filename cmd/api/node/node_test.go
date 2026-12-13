@@ -109,6 +109,20 @@ func TestParseCredit(t *testing.T) {
 	}
 }
 
+func TestParseVoid(t *testing.T) {
+	if _, found, err := parseVoid([]byte("CX")); found || err != nil {
+		t.Fatal(found, err)
+	}
+	if h, found, err := parseVoid(append([]byte("CX"), common.VoidedRecord(77, 1)...)); !found || err != nil || h != 77 {
+		t.Fatal(h, found, err)
+	}
+	for _, r := range []string{"VOID: cannot read the void record: x", "Timeout", "CX1", ""} {
+		if _, _, err := parseVoid([]byte(r)); !errors.Is(err, ErrNoAnswer) {
+			t.Fatalf("%q: %v", r, err)
+		}
+	}
+}
+
 func TestParseBlockHash(t *testing.T) {
 	h := bytes.Repeat([]byte{3}, 32)
 	got, found, err := parseBlockHash(h)

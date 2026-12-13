@@ -56,6 +56,9 @@ type Waiting struct {
 	// DueHeight (escrow) and DecideBy (deferred): the indexed height at which
 	// the row is read again; 0 = no such height.
 	DueHeight, DecideBy int64
+	// Seq is the node's rewind sequence at the read DecideBy rests on; -1
+	// when it no longer holds (a rollback).
+	Seq int64
 }
 
 // Change is everything one block writes, applied in one transaction.
