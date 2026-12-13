@@ -185,10 +185,11 @@ class StoredLegacyPhrase implements LegacyPhrase {
   Future<void> delete() => _storage.delete(key: _key);
 }
 
-/// Android: the phrase encrypted under an AES key of the Android Keystore
-/// that needs the device's lock check (MainActivity's PhraseVault, channel
-/// "qwidchain/vault"). The key is in no backup and never leaves the
-/// keystore.
+/// The native vault behind the channel "qwidchain/vault". Android: the
+/// phrase encrypted under an AES key of the Android Keystore that needs the
+/// device's lock check (PhraseVault.kt). iOS: a Keychain item of this device
+/// only that opens after the lock check (AppDelegate.swift). Neither is in
+/// a backup or leaves the device.
 class ChannelPhraseVault implements PhraseVault {
   static const _ch = MethodChannel('qwidchain/vault');
 
@@ -225,29 +226,6 @@ class ChannelPhraseVault implements PhraseVault {
       (await _call<Map<Object?, Object?>>('keyInfo')).cast<String, Object?>();
 }
 
-/// iOS, until its vault is written: the Keychain item behind the app's own
-/// lock check, as before.
-class _KeychainVault implements PhraseVault {
-  _KeychainVault(this._item, this._authenticate);
-  final StoredLegacyPhrase _item;
-  final Future<void> Function(String) _authenticate;
-  @override
-  Future<VaultState> state() async =>
-      await _item.read() == null ? VaultState.empty : VaultState.sealed;
-  @override
-  Future<void> seal(Uint8List phrase, String reason) => _item.write(phrase);
-  @override
-  Future<Uint8List> open(String reason) async {
-    await _authenticate(reason);
-    final v = await _item.read();
-    if (v == null) throw const NotAuthenticated();
-    return v;
-  }
-
-  @override
-  Future<void> clear() => _item.delete();
-}
-
 class _NoLegacy implements LegacyPhrase {
   @override
   Future<Uint8List?> read() async => null;
@@ -277,19 +255,15 @@ Future<void> _authenticate(String reason) async {
 }
 
 /// The store the app runs with.
-SecretStore deviceSecretStore() {
-  final item = StoredLegacyPhrase();
-  return defaultTargetPlatform == TargetPlatform.android
-      ? VaultSecretStore(
-          ChannelPhraseVault(),
-          item,
-          _authenticate,
-          _deviceLockSet,
-        )
-      : VaultSecretStore(
-          _KeychainVault(item, _authenticate),
-          _NoLegacy(),
-          _authenticate,
-          _deviceLockSet,
-        );
-}
+///
+/// Both platforms keep the phrase in the native vault behind the channel
+/// "qwidchain/vault" (Android: PhraseVault.kt, iOS: AppDelegate.swift). Only
+/// Android ever shipped the earlier copy, so only it has one to move.
+SecretStore deviceSecretStore() => VaultSecretStore(
+  ChannelPhraseVault(),
+  defaultTargetPlatform == TargetPlatform.android
+      ? StoredLegacyPhrase()
+      : _NoLegacy(),
+  _authenticate,
+  _deviceLockSet,
+);

@@ -138,10 +138,12 @@ func (w *Wallet) KeyIDs() string {
 type SignedTx struct{ t *core.Tx }
 
 func (t *SignedTx) Bytes() []byte { return append([]byte(nil), t.t.Bytes...) }
-func (t *SignedTx) Hash() string  { return hex.EncodeToString(t.t.Hash[:]) }
-func (t *SignedTx) Fee() int64    { return t.t.Fee }
-func (t *SignedTx) Gas() int64    { return t.t.Gas }
-func (t *SignedTx) Height() int64 { return t.t.Height }
+
+// TxHash, not Hash: an Objective-C class already has a method named hash.
+func (t *SignedTx) TxHash() string { return hex.EncodeToString(t.t.Hash[:]) }
+func (t *SignedTx) Fee() int64     { return t.t.Fee }
+func (t *SignedTx) Gas() int64     { return t.t.Gas }
+func (t *SignedTx) Height() int64  { return t.t.Height }
 
 // BuildTransfer signs a transfer of amount base units.
 func (w *Wallet) BuildTransfer(recipientHex string, amount, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {

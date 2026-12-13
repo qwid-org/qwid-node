@@ -152,7 +152,16 @@ keystore itself releases only after the device's lock check.
   interrupts it, one readable copy remains; on Android 11+ the move asks for
   the check twice, once.
 
-**iOS** (not built): still the Keychain item behind the app's own check.
+**iOS** (written, never compiled or run - see "iOS" below): the same channel,
+answered by `AppDelegate.swift`. The phrase is one Keychain item with
+`kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` (in no backup, on no other
+device) and `SecAccessControl` `.userPresence`: every read asks for Face ID,
+Touch ID or the passcode, and enrolling a new face or finger does not
+invalidate it (as the Android key). Storing asks for the check too. iOS
+deletes the item when the passcode is removed: the app then reports the
+phrase lost and asks for it again, as on Android. The Keychain outlives an
+uninstall, so the first launch of an install removes an earlier install's
+item.
 
 ## Staking
 
@@ -256,21 +265,77 @@ mobile/build/device-test.sh` runs it against an API on another local port.
   commit or options change (the `BUILD` stamp beside each library), and the
   app's self-test refuses to start on a library that lacks a roster scheme.
 
+## iOS
+
+The iPhone app is the same Flutter app: every screen, text and rule is the
+Dart code Android runs. Three native parts stand in for Android's:
+
+| Android | iOS |
+|---|---|
+| `qwidmobile.aar` (`liboqs-android.sh`, `bind-android.sh`) | `ios/QwidCore/Qwidmobile.xcframework` (`liboqs-ios.sh`, `bind-ios.sh`), linked through the local Swift package `ios/QwidCore` |
+| `MainActivity.kt`: channel `qwidchain/core` | `AppDelegate.swift`, `CoreChannel`: the same methods, arguments and error codes |
+| `PhraseVault.kt`: channel `qwidchain/vault` | `AppDelegate.swift`, `PhraseVault`: the Keychain item of "Phrase storage" |
+| `FLAG_SECURE` while the phrase is shown | `PrivacyCover`: the window is covered while the app is not in front (the app switcher's snapshot) and while the screen is recorded or mirrored |
+
+One difference cannot be closed: iOS lets no app refuse a screenshot the user
+takes, so the phrase screen can be photographed there.
+
+Bundle id `org.qwid.qwidchain`, iOS 15 or later, the same icon
+(`mobile/build/icon.py` writes the asset catalog too).
+
+**Status: written on Linux, never compiled, never run.** What was checked
+here: the Swift calls were written against the Objective-C header `gobind`
+generates for `mobile/bind` (the generator runs on Linux), the scripts pass a
+shell syntax check, and the Dart side runs the app's tests. `SignedTx.Hash`
+became `TxHash` because an Objective-C class already has `hash`.
+
+On a Mac with Xcode, Go (the version of `go.mod`), Flutter 3.50.3 and cmake:
+
+```bash
+mobile/build/liboqs-ios.sh        # liboqs.a for the iPhone and both simulators
+mobile/build/bind-ios.sh          # ios/QwidCore/Qwidmobile.xcframework
+cd mobile/app
+flutter build ios --simulator --dart-define=QWID_API=https://wallet.qwid.org
+flutter run --dart-define=QWID_API=https://wallet.qwid.org     # on a simulator or a phone
+```
+
+Where the first build is most likely to stop, and what to do:
+
+- `liboqs-ios.sh`: liboqs's `.CMake/apple.cmake` may want other option names
+  than `PLATFORM` / `DEPLOYMENT_TARGET`, or refuse a scheme's assembly for a
+  target; the script's cmake line is the place.
+- `bind-ios.sh`: cgo finds liboqs through `pkg-config-ios.sh`, which tells
+  the simulator from the phone by the word "simulator" in gomobile's
+  `CGO_CFLAGS`. "no liboqs at ..." or a link error naming the wrong
+  architecture means that test needs another variable.
+- Xcode cannot resolve the package `QwidCore`: the xcframework is missing
+  (run `bind-ios.sh`), or the six lines added to
+  `Runner.xcodeproj/project.pbxproj` (ids starting `51D0C0DE`) need redoing:
+  remove them and add the folder `ios/QwidCore` in Xcode with "Add Package
+  Dependencies... > Add Local...", product `Qwidmobile` on the Runner target.
+- Swift errors in `AppDelegate.swift`: the names Swift gives the core's
+  methods are in the xcframework's `Qwidmobile.objc.h`; the calls were written
+  from that header by hand.
+- The simulator has no passcode: enrol Face ID (Features > Face ID >
+  Enrolled) or the vault answers "set a screen lock".
+- Signing: a team in Xcode (Runner > Signing & Capabilities) and an Apple
+  Developer account; a release goes through Xcode's Archive or
+  `flutter build ipa`.
+
+Once it runs, the checks to repeat are those of the Android device test
+(`integration_test/device_test.dart`): the core's self-test, the vector
+address, the fees, and a phrase stored and read back through the lock check.
+
 ## Not done, not verified
 
-- **iOS**: `mobile/build/bind-ios.sh` is a sketch that was never run; the
-  Swift side of the method channel (`qwidchain/core`, the calls of
-  `MainActivity.kt`) is not written. Needs a Mac with Xcode.
+- **iOS**: everything under "iOS" below was written on Linux and has never
+  been compiled or run. Expect compile errors at the first build on a Mac.
 - **Real phones**: verified on an x86-64 Android emulator only; the arm64
   build of liboqs is built but was never run.
 - The review screen warns when the phone's clock is more than a minute off
   the server's; it does not stop the send.
 - Key recovery from the phrase (bind and reveal) is not in the app: the stuck
   cases of "Keys and scheme changes" need `recoverKey` on a computer.
-- iOS to do, beside the core's binding: the vault (a Keychain item with
-  `kSecAccessControl` user presence in place of the app's own check), the
-  channel methods `openWallet` with identity schemes, `findIdentitySchemes`,
-  `buildRegisterSpare`, `buildRegisterVouched`, `registrationFee`.
 - The amount field reads one decimal comma as a point (`1,5`); grouping
   separators are refused.
 - The gas price is the server's `defaultGasPrice` unless the user sets one

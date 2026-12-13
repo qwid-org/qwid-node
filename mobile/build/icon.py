@@ -4,8 +4,9 @@
 the site's paper ground. Run from anywhere; needs Pillow.
 
 Writes, under mobile/app: the adaptive icon (vector foreground, monochrome
-layer for themed icons, background colour), the bitmap sizes, and
-store/icon-512.png for the store listing."""
+layer for themed icons, background colour) and its bitmap sizes for
+Android, the iOS icon set, and store/icon-512.png for the store listing."""
+import json
 import os
 from PIL import Image, ImageDraw
 
@@ -87,5 +88,12 @@ write(f'{R}/mipmap-anydpi-v26/ic_launcher.xml', '''<?xml version="1.0" encoding=
 ''')
 for name, px in [('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhdpi', 192)]:
     bitmap(px, 0.62, 0.22).save(f'{R}/mipmap-{name}/ic_launcher.png')
+# iOS: every size its asset catalog names, square and opaque (iOS rounds the
+# corners itself and refuses an icon with transparency).
+IOS = os.path.join(APP, 'ios/Runner/Assets.xcassets/AppIcon.appiconset')
+with open(os.path.join(IOS, 'Contents.json')) as f:
+    for image in json.load(f)['images']:
+        px = round(float(image['size'].split('x')[0]) * int(image['scale'].rstrip('x')))
+        bitmap(px, 0.62, 0.0).convert('RGB').save(os.path.join(IOS, image['filename']))
 os.makedirs(os.path.join(APP, 'store'), exist_ok=True)
 bitmap(512, 0.62, 0.0).convert('RGB').save(os.path.join(APP, 'store/icon-512.png'))  # square: the store rounds it

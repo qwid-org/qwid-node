@@ -124,7 +124,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println("HASH", tx.Hash())
+	fmt.Println("HASH", tx.TxHash())
 	fmt.Println("FEE", tx.Fee())
 	fmt.Println("BYTES", hex.EncodeToString(tx.Bytes()))
 	return nil
