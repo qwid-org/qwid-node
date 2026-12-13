@@ -128,4 +128,5 @@ func (sv *server) routes() {
 	sv.route("GET", "/v1/accounts/{address}/transactions", classRead, sv.history)
 	sv.route("POST", "/v1/transactions", classSubmit, sv.submit)
 	sv.route("GET", "/v1/transactions/{hash}", classRead, sv.status)
+	sv.route("POST", "/v1/deposits/query", classDeposit, sv.deposits)
 }
