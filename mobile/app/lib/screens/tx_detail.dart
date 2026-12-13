@@ -1,0 +1,87 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../api/models.dart';
+import '../l10n/app_localizations.dart';
+import '../l10n/error_texts.dart';
+import '../theme.dart';
+import '../wallet/pending_store.dart';
+import '../wallet/session.dart';
+import 'common.dart';
+
+String stateText(AppLocalizations l, String state, bool isFinal) => switch (state) {
+      'confirmed' => isFinal ? l.stateFinal : l.stateConfirmed,
+      'pending' => l.statePending,
+      'held' => l.stateHeld,
+      'cancelled' => l.stateCancelled,
+      'expired' => l.stateExpired,
+      _ => state,
+    };
+
+String sendStateText(AppLocalizations l, SendState s) => switch (s) {
+      SendState.sending => l.stateSending,
+      SendState.pending => l.statePending,
+      SendState.confirmed => l.stateConfirmed,
+      SendState.finalized => l.stateFinal,
+      SendState.refused => l.stateRefused,
+      SendState.expired => l.stateExpired,
+    };
+
+String directionText(AppLocalizations l, TxInfo t) => switch (t.direction) {
+      'sent' => t.kind == 'transfer' || t.kind.isEmpty ? l.directionSent : l.kindOpening,
+      'received' => l.directionReceived,
+      'self' => t.kind == 'transfer' ? l.directionSelf : l.kindOpening,
+      _ => l.txTitle,
+    };
+
+/// A transaction of the history.
+class TxDetailScreen extends StatelessWidget {
+  const TxDetailScreen(this.t, {super.key});
+  final TxInfo t;
+  @override
+  Widget build(BuildContext context) {
+    final l = tr(context);
+    return Scaffold(
+      appBar: AppBar(title: Text(l.txTitle)),
+      body: ListView(padding: pagePadding, children: [
+        LabeledRow(l.stateLabel, stateText(l, t.state, t.isFinal), strong: true),
+        LabeledRow(l.amountRow, qwd(l, t.amount)),
+        LabeledRow(l.feeRow, qwd(l, t.fee)),
+        LabeledRow(l.fromLabel, t.sender),
+        LabeledRow(l.toLabel, t.recipient),
+        if (t.height >= 0) LabeledRow(l.heightLabel, '${t.height}'),
+        LabeledRow(l.confirmationsLabel, '${t.confirmations}'),
+        LabeledRow(l.hashLabel, t.hash),
+      ]),
+    );
+  }
+}
+
+/// A send this phone made that is not final yet (or was not sent).
+class PendingDetailScreen extends StatelessWidget {
+  const PendingDetailScreen(this.session, this.hash, {super.key});
+  final Session session;
+  final String hash;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: session,
+        builder: (context, _) {
+          final l = tr(context);
+          final p = session.tracker!.sends.where((x) => x.hash == hash).firstOrNull;
+          return Scaffold(
+            appBar: AppBar(title: Text(l.txTitle)),
+            body: p == null
+                ? const SizedBox.shrink()
+                : ListView(padding: pagePadding, children: [
+                    LabeledRow(l.stateLabel, sendStateText(l, p.state), strong: true),
+                    if (p.reason != null) ErrorLine(refusalText(l, p.reason!)),
+                    if (p.unresolved && p.everUnanswered) Text(l.unresolvedNote, key: const Key('unresolved-note')),
+                    LabeledRow(l.amountRow, qwd(l, p.amount)),
+                    LabeledRow(l.feeRow, qwd(l, p.fee)),
+                    LabeledRow(l.toLabel, p.to),
+                    LabeledRow(l.confirmationsLabel, '${p.confirmations}'),
+                    LabeledRow(l.hashLabel, p.hash),
+                  ]),
+          );
+        },
+      );
+}

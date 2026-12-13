@@ -16,6 +16,9 @@ abstract class SecretStore {
 
   /// Asks for the device's biometrics or passcode first ([reason] is shown).
   Future<Uint8List> readPhrase(String reason);
+
+  /// The device's biometric or passcode check alone.
+  Future<void> authenticate(String reason);
   Future<void> delete();
 }
 
@@ -40,7 +43,7 @@ class DeviceSecretStore implements SecretStore {
   Future<void> savePhrase(Uint8List phrase) => _storage.write(key: _key, value: base64Encode(phrase));
 
   @override
-  Future<Uint8List> readPhrase(String reason) async {
+  Future<void> authenticate(String reason) async {
     bool ok;
     try {
       ok = await _auth.authenticate(localizedReason: reason);
@@ -48,6 +51,11 @@ class DeviceSecretStore implements SecretStore {
       ok = false;
     }
     if (!ok) throw const NotAuthenticated();
+  }
+
+  @override
+  Future<Uint8List> readPhrase(String reason) async {
+    await authenticate(reason);
     final v = await _storage.read(key: _key);
     if (v == null) throw const NotAuthenticated();
     return base64Decode(v);

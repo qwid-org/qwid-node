@@ -1,7 +1,13 @@
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:qwidchain/api/api_client.dart';
 import 'package:qwidchain/api/models.dart';
+import 'package:qwidchain/core/qwid_core.dart';
+import 'package:qwidchain/storage/app_store.dart';
+import 'package:qwidchain/storage/secret_store.dart';
+import 'package:qwidchain/wallet/send_planner.dart';
+import 'package:qwidchain/wallet/session.dart';
 
 /// An API whose answers a test scripts.
 class FakeApi implements ApiClient {
@@ -68,8 +74,8 @@ NetworkInfo netInfo({String tag = 'aa', bool primaryPaused = false, int height =
       indexedHeight: height,
       defaultGasPrice: 10,
       maxGasPrice: maxGasPrice,
-      primary: SchemeInfo('Falcon-padded-512', primaryPaused),
-      secondary: SchemeInfo('MAYO-2', !primaryPaused),
+      primary: SchemeInfo('Falcon-padded-512', primaryPaused, 897),
+      secondary: SchemeInfo('MAYO-2', !primaryPaused, 4912),
       blockInterval: 10,
     );
 
@@ -87,3 +93,155 @@ TxInfo tx(String hash, String state, {int confirmations = 0, bool isFinal = fals
       isFinal: isFinal,
       direction: direction,
     );
+
+/// A core that signs nothing real and records what it was asked.
+class FakeCore implements QwidCore {
+  String? selfTestError;
+  static const phrase =
+      'w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24';
+  WalletInfo info = WalletInfo(address: 'ab' * 20, primaryKeyId: 'p1', secondaryKeyId: 's1');
+  final List<String> calls = [];
+  bool open = false;
+  int openingFee_ = (30000 + 100 * (897 + 40)) * 10;
+
+  @override
+  Future<void> selfTest() async {
+    if (selfTestError != null) throw CoreError(selfTestError!);
+  }
+
+  @override
+  Future<int> setNetwork(NetworkInfo n) async {
+    open = false;
+    return n.maxGasPrice;
+  }
+
+  @override
+  Future<Uint8List> newPhrase() async => Uint8List.fromList(phrase.codeUnits);
+
+  @override
+  Future<void> checkPhrase(Uint8List p) async {
+    final words = String.fromCharCodes(p).split(' ');
+    if (words.length != 24) throw const CoreError('phrase_word_count');
+    if (words.contains('bad')) throw const CoreError('phrase_checksum');
+  }
+
+  @override
+  Future<WalletInfo> openWallet(Uint8List p) async {
+    calls.add('open');
+    open = true;
+    return info;
+  }
+
+  @override
+  Future<SignedTx> buildTransfer({
+    required String to,
+    required int amount,
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  }) async {
+    if (!open) throw const CoreError('wallet_closed');
+    calls.add('transfer $to $amount @$height');
+    return SignedTx(bytes: Uint8List.fromList([2, amount % 256]), hash: 'tx1', fee: 30000 * gasPrice, gas: 30000, height: height);
+  }
+
+  @override
+  Future<SignedTx> buildOpening({required int gasPrice, required int height, required int sendingTime, required int nonce}) async {
+    if (!open) throw const CoreError('wallet_closed');
+    calls.add('opening @$height');
+    return SignedTx(bytes: Uint8List.fromList([1]), hash: 'open1', fee: openingFee_, gas: 0, height: height);
+  }
+
+  @override
+  Future<int> transferFee(int gasPrice) async => 30000 * gasPrice;
+  @override
+  Future<int> openingFee(int gasPrice) async => openingFee_;
+  @override
+  Future<void> closeWallet() async {
+    if (open) calls.add('close');
+    open = false;
+  }
+
+  @override
+  Future<int> parseAmount(String text) async {
+    final v = double.tryParse(text);
+    if (v == null) throw const CoreError('amount_format');
+    return (v * 100000000).round();
+  }
+
+  @override
+  Future<String> validRecipient(String to, String from) async =>
+      to == from ? 'recipient_self' : (RegExp(r'^[0-9a-f]{40}$').hasMatch(to) ? '' : 'recipient_format');
+
+  bool secure = false;
+  @override
+  Future<void> setSecure(bool on) async => secure = on;
+}
+
+class FakeSecrets implements SecretStore {
+  Uint8List? stored;
+  bool allow = true;
+  int prompts = 0;
+  @override
+  Future<bool> hasPhrase() async => stored != null;
+  @override
+  Future<void> savePhrase(Uint8List phrase) async => stored = Uint8List.fromList(phrase);
+  @override
+  Future<void> authenticate(String reason) async {
+    prompts++;
+    if (!allow) throw const NotAuthenticated();
+  }
+
+  @override
+  Future<Uint8List> readPhrase(String reason) async {
+    await authenticate(reason);
+    return Uint8List.fromList(stored!);
+  }
+
+  @override
+  Future<void> delete() async => stored = null;
+}
+
+const opened = KeyState(primaryKeys: ['p1'], secondaryKeys: [], hasCommitments: true, boundElsewhere: []);
+const unopened = KeyState(primaryKeys: [], secondaryKeys: [], hasCommitments: false, boundElsewhere: []);
+
+/// Everything a Session needs, faked; [withWallet] seeds a stored wallet.
+class Harness {
+  Harness({bool withWallet = true, int balance = 500000000, KeyState? keys = opened}) {
+    api.acct = AccountInfo(address: core.info.address, balance: balance, height: 100, hasPolicy: false);
+    api.keyState = keys;
+    if (withWallet) {
+      secrets.stored = Uint8List.fromList(FakeCore.phrase.codeUnits);
+      store.values[keyWallet] = '{"address":"${core.info.address}","primaryKeyId":"p1","secondaryKeyId":"s1"}';
+    }
+    services = Services(
+      core: core,
+      secrets: secrets,
+      store: store,
+      apiFor: (u) {
+        if (!baseUrlAllowed(u, debug: false)) throw const ApiException('insecure_address');
+        return api;
+      },
+      defaultApi: 'https://api.example',
+      now: () => now,
+      random: Random(7),
+      pollInterval: const Duration(seconds: 5),
+      openingWait: const Duration(seconds: 30),
+    );
+    session = Session(services);
+  }
+  final api = FakeApi();
+  final core = FakeCore();
+  final secrets = FakeSecrets();
+  final store = MemoryAppStore();
+  DateTime now = DateTime.utc(2026, 12, 13, 12);
+  late final Services services;
+  late final Session session;
+
+  Future<Session> ready() async {
+    await session.boot();
+    if (session.stage == Stage.locked) await session.unlock('r');
+    return session;
+  }
+}

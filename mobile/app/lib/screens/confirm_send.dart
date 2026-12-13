@@ -1,0 +1,91 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../l10n/app_localizations.dart';
+import '../theme.dart';
+import '../wallet/send_planner.dart';
+import '../wallet/session.dart';
+import 'common.dart';
+
+/// Everything the send costs, before the phone's lock check signs it.
+class ConfirmSendScreen extends StatefulWidget {
+  const ConfirmSendScreen(this.session, this.quote, {super.key});
+  final Session session;
+  final Quote quote;
+  @override
+  State<ConfirmSendScreen> createState() => _ConfirmSendScreenState();
+}
+
+class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
+  SendStep? _step;
+  String _error = '';
+  bool _sent = false;
+
+  String _stepText(AppLocalizations l, SendStep s) => switch (s) {
+        SendStep.activating => l.stepActivating,
+        SendStep.waitingActivation => l.stepWaitingActivation,
+        SendStep.sending => l.stepSending,
+      };
+
+  Future<void> _send() async {
+    final l = tr(context);
+    setState(() {
+      _error = '';
+      _step = SendStep.sending;
+    });
+    try {
+      await widget.session.send(widget.quote, l.signReason, onStep: (s) {
+        if (mounted) setState(() => _step = s);
+      });
+      if (mounted) {
+        setState(() {
+          _sent = true;
+          _step = null;
+        });
+      }
+      widget.session.refresh();
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _step = null;
+          _error = errorText(l, e);
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = tr(context);
+    final q = widget.quote;
+    final plan = q.plan;
+    final blocked = switch (plan) { CannotSend(:final reason) => reason, TryAgain(:final reason) => reason, _ => '' };
+    return Scaffold(
+      appBar: AppBar(title: Text(_sent ? l.sentTitle : l.reviewTitle)),
+      body: ListView(padding: pagePadding, children: [
+        LabeledRow(l.toLabel, q.to),
+        LabeledRow(l.amountRow, qwd(l, q.amount)),
+        LabeledRow(l.feeRow, qwd(l, q.fee), key: const Key('fee-row')),
+        if (q.openingFee > 0) ...[
+          LabeledRow(l.activationRow, qwd(l, q.openingFee), key: const Key('activation-row')),
+          Text(l.activationNote, style: Theme.of(context).textTheme.bodySmall),
+        ],
+        const Divider(),
+        LabeledRow(l.totalRow, qwd(l, q.total), strong: true, key: const Key('total-row')),
+        if (blocked.isNotEmpty) ErrorLine(errorText(l, AppError(blocked))),
+        ErrorLine(_error),
+        gap,
+        if (_step != null) ...[
+          const Center(child: CircularProgressIndicator()),
+          gap,
+          Text(_stepText(l, _step!), key: const Key('step'), textAlign: TextAlign.center),
+        ] else if (_sent)
+          FilledButton(
+              key: const Key('done'),
+              onPressed: () => Navigator.of(context).popUntil((r) => r.isFirst),
+              child: Text(l.done))
+        else if (q.canSend)
+          FilledButton(key: const Key('confirm-send'), onPressed: _send, child: Text(l.confirmSend)),
+      ]),
+    );
+  }
+}

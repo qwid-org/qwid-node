@@ -5,8 +5,6 @@ import 'package:qwidchain/wallet/send_planner.dart';
 import 'fakes.dart';
 
 const w = WalletInfo(address: 'me', primaryKeyId: 'p1', secondaryKeyId: 's1');
-const unopened = KeyState(primaryKeys: [], secondaryKeys: [], hasCommitments: false, boundElsewhere: []);
-const opened = KeyState(primaryKeys: ['p1'], secondaryKeys: [], hasCommitments: true, boundElsewhere: []);
 
 AccountInfo acct(int balance, {bool policy = false}) =>
     AccountInfo(address: 'me', balance: balance, height: 9, hasPolicy: policy);

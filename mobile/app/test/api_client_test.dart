@@ -19,7 +19,7 @@ ApiClient client(MockClientHandler h, {String base = 'https://api.example', bool
 
 http.Response err(int status, String code, {String? reason, Map<String, String> headers = const {}}) => http.Response(
     jsonEncode({
-      'error': {'code': code, 'message': 'm', if (reason != null) 'reason': reason}
+      'error': {'code': code, 'message': 'm', 'reason': ?reason}
     }),
     status,
     headers: headers);

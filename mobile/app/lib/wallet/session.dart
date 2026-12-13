@@ -1,0 +1,397 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+
+import '../api/api_client.dart';
+import '../api/models.dart';
+import '../api/network_guard.dart';
+import '../core/qwid_core.dart';
+import '../storage/app_store.dart';
+import '../storage/secret_store.dart';
+import 'pending_store.dart';
+import 'send_planner.dart';
+import 'send_tracker.dart';
+
+/// What the app is built from; tests pass fakes.
+class Services {
+  Services({
+    required this.core,
+    required this.secrets,
+    required this.store,
+    required this.apiFor,
+    this.defaultApi = '',
+    DateTime Function()? now,
+    Random? random,
+    this.pollInterval = const Duration(seconds: 5),
+    this.openingWait = const Duration(minutes: 3),
+  })  : now = now ?? DateTime.now,
+        random = random ?? Random.secure();
+
+  final QwidCore core;
+  final SecretStore secrets;
+  final AppStore store;
+
+  /// Throws ApiException('insecure_address') for an address it may not use.
+  final ApiClient Function(Uri base) apiFor;
+  final String defaultApi;
+  final DateTime Function() now;
+  final Random random;
+
+  /// How often an account's activation is looked for, and for how long.
+  final Duration pollInterval;
+  final Duration openingWait;
+}
+
+enum Stage { starting, needsApi, blocked, noWallet, locked, ready }
+
+/// A failure with a code the app has a text for (l10n/error_texts.dart).
+/// [refusal] true: [code] is one of the API's refusal reasons.
+class AppError implements Exception {
+  const AppError(this.code, {this.refusal = false});
+  final String code;
+  final bool refusal;
+  @override
+  String toString() => 'AppError($code)';
+}
+
+/// What a send would cost and whether it can be made. Signs nothing.
+class Quote {
+  const Quote({
+    required this.to,
+    required this.amount,
+    required this.gasPrice,
+    required this.fee,
+    required this.openingFee,
+    required this.plan,
+  });
+  final String to;
+  final int amount;
+  final int gasPrice;
+  final int fee;
+
+  /// 0 unless the account is activated first.
+  final int openingFee;
+  final SendPlan plan;
+  int get total => amount + fee + openingFee;
+  bool get canSend => plan is Send || plan is OpenThenSend;
+}
+
+enum SendStep { activating, waitingActivation, sending }
+
+/// The wallet's state and everything the screens ask of it.
+///
+/// The keys exist in memory only while a transaction is being signed: the
+/// phrase is read from the device's secure store (behind its biometric or
+/// passcode check), the Go core derives the keys, signs, and the wallet is
+/// closed again.
+class Session extends ChangeNotifier {
+  Session(this.s);
+  final Services s;
+
+  Stage stage = Stage.starting;
+
+  /// Why the app is blocked (a code of error_texts.dart).
+  String blockCode = '';
+  ApiClient? api;
+  NetworkInfo? net;
+  WalletInfo? wallet;
+  AccountInfo? account;
+  List<TxInfo> history = [];
+  String historyNext = '';
+  SendTracker? tracker;
+
+  /// The last refresh's failure, '' when it worked.
+  String refreshError = '';
+  String apiAddress = '';
+
+  void _set(Stage st, [String code = '']) {
+    stage = st;
+    blockCode = code;
+    notifyListeners();
+  }
+
+  String _code(Object e) => switch (e) {
+        AppError(:final code) => code,
+        CoreError(:final code) => code,
+        ApiException(:final code) => code,
+        OtherNetwork() => 'other_network',
+        NotAuthenticated() => 'not_authenticated',
+        _ => 'internal',
+      };
+
+  /// Self-test, server, network check - in that order, before anything can
+  /// be signed. Any failure blocks the app with its reason.
+  Future<void> boot() async {
+    _set(Stage.starting);
+    try {
+      await s.core.selfTest();
+    } catch (e) {
+      final c = _code(e);
+      return _set(Stage.blocked, c.startsWith('selftest_') ? c : 'selftest_vectors');
+    }
+    apiAddress = (await s.store.get(keyApiBase)) ?? s.defaultApi;
+    if (apiAddress.isEmpty) return _set(Stage.needsApi);
+    try {
+      api = s.apiFor(Uri.parse(apiAddress));
+      net = await NetworkGuard(api!, s.store).check();
+      await s.core.setNetwork(net!);
+    } catch (e) {
+      return _set(Stage.blocked, _code(e));
+    }
+    tracker = SendTracker(api!, StoredPendingStore(s.store), now: s.now);
+    await tracker!.load();
+    wallet = await loadWalletInfo(s.store);
+    _set(wallet == null ? Stage.noWallet : Stage.locked);
+  }
+
+  /// Stores a server address after checking it may be used, then starts again.
+  Future<void> setApiAddress(String text) async {
+    final u = Uri.tryParse(text.trim());
+    if (u == null) throw const AppError('insecure_address');
+    try {
+      s.apiFor(u);
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+    await s.store.set(keyApiBase, u.toString());
+    await boot();
+  }
+
+  Future<String> newPhrase() async {
+    final b = await s.core.newPhrase();
+    final words = utf8.decode(b);
+    b.fillRange(0, b.length, 0);
+    return words;
+  }
+
+  /// Makes [words] this phone's wallet: checked, keys derived once for the
+  /// address, the phrase stored in the device's secure store.
+  Future<void> adoptPhrase(String words) async {
+    final phrase = Uint8List.fromList(utf8.encode(words.trim().toLowerCase().split(RegExp(r'\s+')).join(' ')));
+    try {
+      await s.core.checkPhrase(Uint8List.fromList(phrase));
+      final w = await s.core.openWallet(Uint8List.fromList(phrase));
+      await s.core.closeWallet();
+      await s.secrets.savePhrase(phrase);
+      await saveWalletInfo(s.store, w);
+      wallet = w;
+    } on CoreError catch (e) {
+      throw AppError(e.code);
+    } finally {
+      phrase.fillRange(0, phrase.length, 0);
+    }
+    _set(Stage.ready);
+    await refresh();
+  }
+
+  Future<void> unlock(String reason) async {
+    try {
+      await s.secrets.authenticate(reason);
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+    _set(Stage.ready);
+    await refresh();
+  }
+
+  void lock() {
+    if (stage != Stage.ready) return;
+    s.core.closeWallet().catchError((_) {});
+    _set(Stage.locked);
+  }
+
+  /// The balance less what unresolved sends may still take.
+  int get available {
+    var v = account?.balance ?? 0;
+    for (final p in tracker?.sends ?? const <PendingSend>[]) {
+      if (p.unresolved) v -= p.amount + p.fee;
+    }
+    return v < 0 ? 0 : v;
+  }
+
+  Future<NetworkInfo> _network() async {
+    final n = await NetworkGuard(api!, s.store).check();
+    net = n;
+    return n;
+  }
+
+  /// Balance, history and the pending sends, once.
+  Future<void> refresh() async {
+    final w = wallet;
+    if (w == null || api == null) return;
+    try {
+      final n = await _network();
+      await tracker!.tick(n.nodeHeight);
+      account = await api!.account(w.address);
+      final page = await api!.history(w.address);
+      history = page.transactions;
+      historyNext = page.next;
+      refreshError = '';
+    } on OtherNetwork {
+      return _set(Stage.blocked, 'other_network');
+    } catch (e) {
+      refreshError = _code(e);
+    }
+    notifyListeners();
+  }
+
+  Future<void> loadMoreHistory() async {
+    if (historyNext.isEmpty || wallet == null) return;
+    try {
+      final page = await api!.history(wallet!.address, cursor: historyNext);
+      history = [...history, ...page.transactions];
+      historyNext = page.next;
+      refreshError = '';
+    } catch (e) {
+      refreshError = _code(e);
+    }
+    notifyListeners();
+  }
+
+  /// The activation's fee, from the live scheme's key size (as the core
+  /// computes it: 30,000 gas and 100 per byte of the key and its 40 bytes of
+  /// data). [send] refuses to post an opening whose real fee differs.
+  static int openingFeeFor(NetworkInfo n, int gasPrice) {
+    final key = n.primary.paused ? n.secondary.publicKeyBytes : n.primary.publicKeyBytes;
+    return (30000 + 100 * (key + 40)) * gasPrice;
+  }
+
+  Future<SendPlan> _plan(NetworkInfo n, String to, int amount, int fee, int openingFee, {bool ignoreOpening = false}) async {
+    final w = wallet!;
+    if (tracker!.blocksNewSendTo(to, amount)) return const CannotSend('unresolved_same');
+    final acct = await api!.account(w.address);
+    account = acct;
+    final keys = await api!.keys(w.address, w.keyIds);
+    return planSend(
+      net: n,
+      acct: AccountInfo(address: acct.address, balance: available, height: acct.height, hasPolicy: acct.hasPolicy),
+      keys: keys,
+      wallet: w,
+      amount: amount,
+      fee: fee,
+      openingFee: openingFee,
+      openingPending: !ignoreOpening && tracker!.pendingOpening != null,
+    );
+  }
+
+  /// Checks the recipient and amount and says what the send costs.
+  /// Throws [AppError] for input the core refuses or a server that cannot
+  /// be read.
+  Future<Quote> quote(String to, String amountText) async {
+    final w = wallet!;
+    to = to.trim().toLowerCase();
+    try {
+      final refusal = await s.core.validRecipient(to, w.address);
+      if (refusal.isNotEmpty) throw AppError(refusal);
+      final amount = await s.core.parseAmount(amountText.trim());
+      if (amount <= 0) throw const AppError('amount_range');
+      final n = await _network();
+      final gp = n.defaultGasPrice;
+      final fee = await s.core.transferFee(gp);
+      final opening = openingFeeFor(n, gp);
+      final plan = await _plan(n, to, amount, fee, opening);
+      return Quote(to: to, amount: amount, gasPrice: gp, fee: fee, openingFee: plan is OpenThenSend ? opening : 0, plan: plan);
+    } on AppError {
+      rethrow;
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+  }
+
+  int _nonce() => (s.random.nextInt(1 << 31) << 32) | s.random.nextInt(1 << 32);
+  int _unix() => s.now().millisecondsSinceEpoch ~/ 1000;
+
+  /// Signs and sends what [q] quoted, after the device's lock check. For an
+  /// unopened account: the activation first, then - once the chain shows
+  /// the key in force - the transfer. Returns the transfer's record.
+  Future<PendingSend> send(Quote q, String reason, {void Function(SendStep)? onStep}) async {
+    if (!q.canSend) throw AppError((q.plan as dynamic).reason as String);
+    final w = wallet!;
+    Uint8List? phrase;
+    try {
+      // Decide again on fresh state before the keys are touched.
+      var n = await _network();
+      var plan = await _plan(n, q.to, q.amount, q.fee, openingFeeFor(n, q.gasPrice));
+      if (plan is CannotSend) throw AppError(plan.reason);
+      if (plan is TryAgain) throw AppError(plan.reason);
+      if (plan is OpenThenSend && q.openingFee == 0) throw const AppError('fee_changed');
+
+      phrase = await s.secrets.readPhrase(reason);
+      await s.core.setNetwork(n);
+      final opened = await s.core.openWallet(phrase);
+      if (opened.address != w.address) throw const AppError('wallet_mismatch');
+
+      if (plan is OpenThenSend) {
+        onStep?.call(SendStep.activating);
+        final o = await s.core.buildOpening(gasPrice: q.gasPrice, height: n.nodeHeight, sendingTime: _unix(), nonce: _nonce());
+        if (o.fee != q.openingFee) throw const AppError('fee_changed');
+        final rec = await tracker!.start(
+            bytes: o.bytes, hash: o.hash, height: o.height, amount: 0, fee: o.fee, to: w.address, isOpening: true);
+        notifyListeners();
+        if (rec.state == SendState.refused) throw AppError(rec.reason ?? 'refused', refusal: true);
+        onStep?.call(SendStep.waitingActivation);
+        final until = s.now().add(s.openingWait);
+        while (true) {
+          await Future<void>.delayed(s.pollInterval);
+          n = await _network();
+          await tracker!.tick(n.nodeHeight);
+          if (rec.state == SendState.refused || rec.state == SendState.expired) {
+            throw AppError(rec.reason ?? 'refused', refusal: true);
+          }
+          plan = await _plan(n, q.to, q.amount, q.fee, 0, ignoreOpening: true);
+          if (plan is Send) break;
+          if (plan is CannotSend && plan.reason != 'insufficient') throw AppError(plan.reason);
+          if (!s.now().isBefore(until)) throw const AppError('opening_pending');
+        }
+      }
+
+      onStep?.call(SendStep.sending);
+      final t = await s.core.buildTransfer(
+          to: q.to, amount: q.amount, gasPrice: q.gasPrice, height: n.nodeHeight, sendingTime: _unix(), nonce: _nonce());
+      if (t.fee != q.fee) throw const AppError('fee_changed');
+      final rec = await tracker!
+          .start(bytes: t.bytes, hash: t.hash, height: t.height, amount: q.amount, fee: t.fee, to: q.to);
+      notifyListeners();
+      if (rec.state == SendState.refused) throw AppError(rec.reason ?? 'refused', refusal: true);
+      return rec;
+    } on AppError {
+      rethrow;
+    } on OtherNetwork {
+      _set(Stage.blocked, 'other_network');
+      throw const AppError('other_network');
+    } catch (e) {
+      throw AppError(_code(e));
+    } finally {
+      phrase?.fillRange(0, phrase.length, 0);
+      await s.core.closeWallet().catchError((_) {});
+    }
+  }
+
+  /// The phrase's words, after the device's lock check.
+  Future<String> revealPhrase(String reason) async {
+    try {
+      final b = await s.secrets.readPhrase(reason);
+      final words = utf8.decode(b);
+      b.fillRange(0, b.length, 0);
+      return words;
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+  }
+
+  /// Removes the phrase and everything about this wallet from the phone.
+  /// The network it was bound to is forgotten too.
+  Future<void> deleteWallet() async {
+    await s.core.closeWallet().catchError((_) {});
+    await s.secrets.delete();
+    await saveWalletInfo(s.store, null);
+    await s.store.set(keyPending, null);
+    await s.store.set(keyChainTag, null);
+    wallet = null;
+    account = null;
+    history = [];
+    await boot();
+  }
+}

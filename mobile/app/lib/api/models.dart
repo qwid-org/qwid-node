@@ -5,9 +5,10 @@ library;
 int _amount(Object? v) => v == null ? 0 : int.parse(v as String);
 
 class SchemeInfo {
-  const SchemeInfo(this.name, this.paused);
+  const SchemeInfo(this.name, this.paused, [this.publicKeyBytes = 0]);
   final String name;
   final bool paused;
+  final int publicKeyBytes;
 }
 
 class NetworkInfo {
@@ -44,7 +45,7 @@ class NetworkInfo {
   factory NetworkInfo.fromJson(Map<String, dynamic> j, {DateTime? serverTime}) {
     SchemeInfo s(String k) {
       final m = (j['schemes'] as Map<String, dynamic>)[k] as Map<String, dynamic>;
-      return SchemeInfo(m['name'] as String, m['paused'] as bool);
+      return SchemeInfo(m['name'] as String, m['paused'] as bool, (m['publicKeyBytes'] as int?) ?? 0);
     }
 
     return NetworkInfo(
