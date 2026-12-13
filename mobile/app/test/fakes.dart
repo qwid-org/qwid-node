@@ -47,6 +47,7 @@ class FakeApi implements ApiClient {
 
   @override
   Future<NetworkInfo> network() async {
+    networkCalls++;
     if (fail != null) throw ApiException(fail!);
     return net;
   }
@@ -64,6 +65,7 @@ class FakeApi implements ApiClient {
   final balanceByAddress = <String, int>{};
   final keysByAddress = <String, KeyState?>{};
 
+  int networkCalls = 0;
   final keyIdsAsked = <List<String>>[];
   @override
   Future<KeyState?> keys(String address, List<String> keyIds) async {
@@ -118,7 +120,9 @@ NetworkInfo netInfo({
   bool primaryPaused = false,
   int height = 100,
   int maxGasPrice = 100000,
+  DateTime? serverTime,
 }) => NetworkInfo(
+  serverTime: serverTime,
   chainTag: tag * 32,
   chainId: 23,
   nodeHeight: height,

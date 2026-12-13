@@ -250,6 +250,18 @@ class Session extends ChangeNotifier {
 
   /// Makes [words] this phone's wallet: checked, keys derived once for the
   /// address, the phrase stored in the device's secure store.
+  /// Whether the app is on screen; the app's lifecycle observer sets it.
+  bool inFront = true;
+
+  /// The phone's clock against the server's, at the last network read.
+  Duration? _clockSkew;
+
+  /// The phone's clock differs from the server's by more than a minute: a
+  /// transaction is stamped with the phone's time, and the network refuses
+  /// one stamped too far from its own.
+  bool get clockOff =>
+      (_clockSkew?.abs() ?? Duration.zero) > const Duration(seconds: 60);
+
   /// The phone's keystore destroyed the key that sealed the phrase (its
   /// screen lock was removed): the wallet is shown, nothing can be signed
   /// until the phrase is entered again ([reenterPhrase]).
@@ -440,6 +452,8 @@ class Session extends ChangeNotifier {
   Future<NetworkInfo> _network() async {
     final n = await NetworkGuard(api!, s.store).check();
     net = n;
+    final at = n.serverTime;
+    _clockSkew = at == null ? null : s.now().difference(at);
     return n;
   }
 
@@ -771,6 +785,9 @@ class Session extends ChangeNotifier {
         final until = s.now().add(s.openingWait);
         while (true) {
           await Future<void>.delayed(s.pollInterval);
+          // Not in front: ask nothing and sign nothing until the user is
+          // back (the transfer would otherwise be signed unseen).
+          if (!inFront) continue;
           n = await _network();
           await tracker!.tick(n.nodeHeight);
           if (rec.state == SendState.refused ||

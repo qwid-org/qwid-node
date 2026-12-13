@@ -28,15 +28,12 @@ Design: docs/superpowers/specs/2026-12-13-mobile-wallet-design.md.
   (`NetworkGuard`). Deleting the wallet forgets the binding.
 - **https only**, except `localhost`, `127.0.0.1` and `10.0.2.2` in a debug
   build.
-- **The phrase** is the only stored secret: in the iOS Keychain (this device
-  only, no iCloud) or Android Keystore-encrypted storage, never in a backup.
-  The app asks for the phone's own biometric or passcode check before every
-  read. On Android that check is made by the app before it reads, not
-  enforced by the Keystore key itself (no `setUserAuthenticationRequired`):
-  it stops a person holding the unlocked phone, not code running as the app.
-  A phone without a screen lock stores no phrase. The keys exist in memory
-  only while a send is being signed - for a first send, from the activation
-  until its transfer is signed (up to three minutes).
+- **The phrase** is the only stored secret, never in a backup; see "Phrase
+  storage" below. A phone without a screen lock stores no phrase. The keys
+  exist in memory only while a transaction is being signed - for a first
+  send, from the activation until its transfer is signed (up to three
+  minutes of time in front; the wait stops while the app is in the
+  background and asks the server nothing).
 - **Opening.** An unopened account's first send is two transactions: the
   opening (key, the other key's id as the spare, the recovery commitment),
   then - once the API shows the key in force - the transfer. Both fees are
@@ -73,6 +70,83 @@ Design: docs/superpowers/specs/2026-12-13-mobile-wallet-design.md.
   pending sends - nothing secret. Writes are serialised and atomic; a file
   that exists and does not parse blocks the app instead of being read as
   empty.
+
+## Keys and scheme changes
+
+A wallet's address is the identity of two keys: the phrase's keys of the two
+signature schemes the network ran when the wallet was made. The address never
+changes. The app stores, beside the address, the names of those schemes and,
+for every other scheme pair it has met, the ids of the phrase's keys under
+them (`WalletInfo`: `primaryScheme`, `secondaryScheme`, `current`). A record
+of an earlier app version has no names: the first authenticated phrase read
+completes it (the keys under the network's schemes, else a search of the
+protocol's roster; a phrase that gives the stored keys under none is
+`wallet_mismatch` and the record stays).
+
+What the wallet can do follows from the account's key state on chain
+(`planSend`, `planKeys` in `lib/wallet/send_planner.dart`):
+
+| State | What the app does |
+|---|---|
+| The wallet's key of the live scheme is the newest in force of its slot | sends |
+| The network runs a scheme pair whose keys were never derived | home notice; "Prepare keys" asks the lock check once, sends nothing |
+| Primary paused, account activated with the primary key, spare committed | offers **Register spare key**: one transaction signed by the spare key itself, valid whatever is paused, never voided. Then the wallet signs with the spare |
+| A scheme was replaced, the wallet can still sign with its other key | offers **Register key for the new scheme**: the signing key vouches for the new key (which proves itself in the transaction) |
+| None of the above | **stuck**: says the coins are safe and names `recoverKey` on a computer |
+
+- The spare key is not offered while the wallet can sign: it stays unpublished
+  until it is needed.
+- A new **spare** key vouched for by the primary is voided by the network if
+  the primary is paused within 60,480 blocks (about a week) of the
+  registration; the review screen says so. A new primary key is registered
+  while the primary is paused and is not affected in practice.
+- One registration at a time: while one is unresolved no second is signed.
+- Stuck cases (recovery from the phrase, bind and reveal, is not in the app):
+  the user was away for a whole pause that ended in a replacement of the
+  primary; the committed spare's scheme was replaced before the spare was
+  registered and the primary is paused; an account never activated whose
+  activating scheme was replaced; a key of the wallet bound to another
+  identity; a later key of the slot registered by another program.
+- **Restore** on a network that replaced a scheme: the phrase may be the
+  identity of the current schemes or of the default ones, per slot (at most
+  four). The app asks the API for each one's keys, commitments and balance:
+  one with something on chain is restored, none gives a new wallet of the
+  current schemes, several are shown with their balances and the user
+  chooses. A key state that cannot be read restores nothing.
+- History: the app's own registrations are labelled from their pending
+  record; in the API's history an older one reads as a transfer to self of 0.
+
+Checked on three real nodes (`cmd/api/e2e/run.sh`, section h): the spare
+registration from the phone core is accepted, both keys are then in force and
+a second one is refused. A pause or a replacement cannot be voted on that
+harness: every other path here rests on the core's parity tests against the
+node's code and on the app's unit tests.
+
+## Phrase storage
+
+**Android** (`PhraseVault.kt`, channel `qwidchain/vault`): the phrase is
+encrypted with AES-256-GCM under a key of the Android Keystore that the
+keystore itself releases only after the device's lock check.
+
+- Android 11 and later: every use of the key needs its own check (biometric or
+  the PIN, pattern or password), bound to the operation.
+- Android 8 to 10: the key works for 5 seconds after a check. Weaker: code
+  running as the app could use the key inside that window.
+- Enrolling a new fingerprint does not invalidate the key. StrongBox is used
+  when the phone has one.
+- Storing the phrase needs the check too (the key is symmetric): one prompt
+  when a wallet is created or restored.
+- **Removing the phone's screen lock destroys the key** (Android does). The
+  wallet, its address and history stay; the home screen asks for the phrase
+  again, and only this wallet's phrase is accepted. Until then nothing is
+  signed.
+- A phrase stored by an earlier app version (`qwidchain.phrase.v1`, readable
+  without the keystore's check) moves at its first read: read the old copy,
+  seal, open and compare, and only then delete the old copy. Whatever
+  interrupts it, one readable copy remains; on Android 11+ the move asks for
+  the check twice, once.
+
+**iOS** (not built): still the Keychain item behind the app's own check.
 
 ## Staking
 
@@ -141,7 +215,7 @@ go test ./mobile/...                      # the core, against the node's own cod
 . mobile/build/env.sh && cd mobile/app
 flutter test && flutter analyze
 flutter build apk --release --dart-define=QWID_API=https://<your API>
-mobile/build/device-test.sh               # on an emulator, against cmd/api on localhost:8091
+mobile/build/device-test.sh               # on its OWN emulator (port 5580, never one you have open), against cmd/api on localhost:8091
 mobile/build/run-emulator.sh              # an emulator WINDOW with the app, against cmd/api on localhost:8091 (PIN 1234)
 ```
 
@@ -160,9 +234,16 @@ mobile/build/device-test.sh` runs it against an API on another local port.
   `MainActivity.kt`) is not written. Needs a Mac with Xcode.
 - **Real phones**: verified on an x86-64 Android emulator only; the arm64
   build of liboqs is built but was never run.
-- From the design, not built: the check of the phone's clock against the
-  server's, and stopping the activation wait when the app goes to the
-  background.
+- The review screen warns when the phone's clock is more than a minute off
+  the server's; it does not stop the send.
+- Key recovery from the phrase (bind and reveal) is not in the app: the stuck
+  cases of "Keys and scheme changes" need `recoverKey` on a computer.
+- iOS to do, beside the core's binding: the vault (a Keychain item with
+  `kSecAccessControl` user presence in place of the app's own check), the
+  channel methods `openWallet` with identity schemes, `findIdentitySchemes`,
+  `buildRegisterSpare`, `buildRegisterVouched`, `registrationFee`.
+- The amount field reads one decimal comma as a point (`1,5`); grouping
+  separators are refused.
 - The gas price is the server's `defaultGasPrice` unless the user sets one
   under "Advanced" on the send and staking forms (`Session.gasPriceFor`: a
   whole number from 1 to the network's maximum; the account's activation, when
@@ -172,7 +253,7 @@ mobile/build/device-test.sh` runs it against an API on another local port.
   so a transaction already sent cannot be sped up - a second one would pay
   twice - and a send refused as `pool_full` is sent again at a higher price.
 - Restore has no word completion. No DEX, tokens, escrow, multisig,
-  key recovery (bind/reveal), spare-key registration after a pause, QR
+  key recovery (bind/reveal), QR
   payment requests with amounts, notifications.
 - The release build is signed with the debug key; the application id
   `org.qwid.qwidchain` and the launcher icon are placeholders.

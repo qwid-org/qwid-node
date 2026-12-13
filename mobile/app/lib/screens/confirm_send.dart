@@ -131,6 +131,10 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
                 Text(l.voidableNote, key: const Key('voidable-note')),
               ],
             ],
+            if (widget.session.clockOff) ...[
+              gap,
+              Text(l.clockNote, key: const Key('clock-note')),
+            ],
             if (blocked.isNotEmpty) ErrorLine(errorText(l, AppError(blocked))),
             ErrorLine(_error),
             gap,

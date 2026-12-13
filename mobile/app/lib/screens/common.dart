@@ -93,6 +93,17 @@ class _GasPriceFieldState extends State<GasPriceField> {
   }
 }
 
+/// An amount as typed, with a decimal comma read as a decimal point: "1,5"
+/// is "1.5". Only a single comma in a text without a point is rewritten;
+/// anything else ("1.234,5", "1,2,3") goes on unchanged and is refused as
+/// not an amount - never guessed at.
+String normalAmount(String text) {
+  final t = text.trim();
+  return !t.contains('.') && ','.allMatches(t).length == 1
+      ? t.replaceFirst(',', '.')
+      : t;
+}
+
 class LabeledRow extends StatelessWidget {
   const LabeledRow(
     this.label,

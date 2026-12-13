@@ -38,7 +38,7 @@ class _SendScreenState extends State<SendScreen> {
     try {
       final q = await widget.session.quote(
         _to.text,
-        _amount.text,
+        normalAmount(_amount.text),
         gasPriceText: _gas.text,
       );
       if (!mounted) return;

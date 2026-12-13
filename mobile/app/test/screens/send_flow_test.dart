@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qwidchain/api/models.dart';
+import 'package:qwidchain/screens/common.dart';
 
 import '../fakes.dart';
 import 'pump.dart';
@@ -56,6 +57,78 @@ void main() {
     await t.pumpAndSettle();
     expect(h.core.calls, ['open', 'opening @100', 'transfer $to 100000000 @100', 'close']);
     expect(find.byKey(const Key('done')), findsOneWidget);
+    await endApp(t);
+  });
+
+  testWidgets('a decimal comma is read as a point; other comma forms are refused', (t) async {
+    final h = Harness();
+    await review(t, h, '1,5');
+    expect(find.text('1.5 QWD'), findsOneWidget);
+    expect(h.core.calls, isNot(contains('close')), reason: 'nothing signed yet');
+    await endApp(t);
+    expect(normalAmount(' 1,5 '), '1.5');
+    expect(normalAmount('1.5'), '1.5');
+    // Not rewritten: the core refuses them as it does today.
+    expect(normalAmount('1.234,5'), '1.234,5');
+    expect(normalAmount('1,2,3'), '1,2,3');
+    // Rewritten, and refused by the core as '.5' and '5.' are today.
+    expect(normalAmount(',5'), '.5');
+    expect(normalAmount('5,'), '5.');
+  });
+
+  testWidgets('a comma form that is not a number never reaches the review', (t) async {
+    final h = Harness();
+    await pumpApp(t, h);
+    await tapKey(t, 'unlock');
+    await tapKey(t, 'send');
+    await t.enterText(find.byKey(const Key('recipient')), to);
+    await t.enterText(find.byKey(const Key('amount')), '1,2,3');
+    await tapKey(t, 'review');
+    expect(find.byKey(const Key('confirm-send')), findsNothing);
+    expect(find.byKey(const Key('error')), findsOneWidget);
+    await endApp(t);
+  });
+
+  testWidgets('the phone clock is more than a minute off the server: the review says so', (t) async {
+    final h = Harness();
+    h.api.net = netInfo(serverTime: h.now.add(const Duration(seconds: 61)));
+    await review(t, h, '1');
+    expect(find.byKey(const Key('clock-note')), findsOneWidget);
+    await endApp(t);
+  });
+
+  testWidgets('59 seconds off: no note; no server time: no note', (t) async {
+    final h = Harness();
+    h.api.net = netInfo(serverTime: h.now.subtract(const Duration(seconds: 59)));
+    await review(t, h, '1');
+    expect(find.byKey(const Key('clock-note')), findsNothing);
+    await endApp(t);
+    final h2 = Harness();
+    await review(t, h2, '1');
+    expect(find.byKey(const Key('clock-note')), findsNothing);
+    await endApp(t);
+  });
+
+  testWidgets('in the background the activation wait asks the server nothing and signs nothing; it goes on in front', (t) async {
+    final h = Harness(keys: unopened);
+    await review(t, h, '1');
+    await t.tap(find.byKey(const Key('confirm-send')));
+    await t.pump();
+    await t.pump(const Duration(seconds: 6));
+    expect(h.core.calls, ['open', 'opening @100']);
+    toBackground(t);
+    h.api.statuses['open1'] = tx('open1', 'confirmed', confirmations: 1);
+    h.api.keyState = opened;
+    final asked = h.api.networkCalls;
+    await t.pump(const Duration(seconds: 5));
+    await t.pump(const Duration(seconds: 5));
+    await t.pump(const Duration(seconds: 5));
+    expect(h.api.networkCalls, asked, reason: 'no call while the app is not in front');
+    expect(h.core.calls, ['open', 'opening @100']);
+    toFront(t);
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    expect(h.core.calls.where((c) => c.startsWith('transfer')), hasLength(1));
     await endApp(t);
   });
 

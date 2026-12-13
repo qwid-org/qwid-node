@@ -77,6 +77,7 @@ class _QwidChainAppState extends State<QwidChainApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      s.inFront = true;
       final left = _leftAt;
       _leftAt = null;
       if (left != null && s.s.now().difference(left) >= backgroundLock) {
@@ -86,6 +87,7 @@ class _QwidChainAppState extends State<QwidChainApp>
       }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
+      s.inFront = false;
       _leftAt ??= s.s.now();
     }
   }

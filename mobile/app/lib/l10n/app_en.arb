@@ -341,5 +341,6 @@
   "phraseLostNotice": "This phone can no longer read your stored recovery phrase. Tap to enter it again; until then the wallet cannot sign.",
   "reenterTitle": "Enter your phrase again",
   "reenterBody": "The phone's screen lock was removed or changed, and the phone destroyed the key that protected your recovery phrase. Your wallet and coins are untouched. Enter the 24 words of this wallet to store them again.",
-  "protectPhraseReason": "Confirm your screen lock to protect the recovery phrase"
+  "protectPhraseReason": "Confirm your screen lock to protect the recovery phrase",
+  "clockNote": "Your phone's clock differs from the network's by more than a minute. The network may refuse this transaction. Set the phone's date and time to automatic."
 }
