@@ -159,6 +159,7 @@ class Session extends ChangeNotifier {
     OtherNetwork() => 'other_network',
     NotAuthenticated() => 'not_authenticated',
     NoDeviceLock() => 'no_device_lock',
+    PhraseLost() => 'phrase_lost',
     _ => 'internal',
   };
 
@@ -190,6 +191,9 @@ class Session extends ChangeNotifier {
       return _set(Stage.blocked, _code(e));
     }
     await _bindTracker();
+    if (wallet != null) {
+      phraseLost = await s.secrets.phraseLost().catchError((_) => false);
+    }
     _set(wallet == null ? Stage.noWallet : Stage.locked);
   }
 
@@ -246,10 +250,52 @@ class Session extends ChangeNotifier {
 
   /// Makes [words] this phone's wallet: checked, keys derived once for the
   /// address, the phrase stored in the device's secure store.
-  Future<void> adoptPhrase(String words) async {
-    final phrase = Uint8List.fromList(
-      utf8.encode(words.trim().toLowerCase().split(RegExp(r'\s+')).join(' ')),
-    );
+  /// The phone's keystore destroyed the key that sealed the phrase (its
+  /// screen lock was removed): the wallet is shown, nothing can be signed
+  /// until the phrase is entered again ([reenterPhrase]).
+  bool phraseLost = false;
+
+  Future<Uint8List> _readPhrase(String reason) async {
+    try {
+      return await s.secrets.readPhrase(reason);
+    } on PhraseLost {
+      phraseLost = true;
+      notifyListeners();
+      throw const AppError('phrase_lost');
+    }
+  }
+
+  static Uint8List _normal(String words) => Uint8List.fromList(
+    utf8.encode(words.trim().toLowerCase().split(RegExp(r'\s+')).join(' ')),
+  );
+
+  /// Stores the phrase again for the wallet already on this phone. A phrase
+  /// that does not give this wallet's keys is wallet_mismatch and nothing
+  /// changes.
+  Future<void> reenterPhrase(String words, {String reason = ''}) async {
+    final phrase = _normal(words);
+    try {
+      if (!await s.secrets.deviceLockSet()) {
+        throw const AppError('no_device_lock');
+      }
+      await s.core.checkPhrase(Uint8List.fromList(phrase));
+      await _learnKeys(phrase, await _network());
+      await s.secrets.savePhrase(phrase, reason: reason);
+      phraseLost = false;
+    } on AppError {
+      rethrow;
+    } catch (e) {
+      throw AppError(_code(e));
+    } finally {
+      wipe(phrase);
+      await s.core.closeWallet().catchError((_) {});
+    }
+    notifyListeners();
+  }
+
+  /// [reason] is shown by the lock check that seals the phrase.
+  Future<void> adoptPhrase(String words, {String reason = ''}) async {
+    final phrase = _normal(words);
     try {
       if (!await s.secrets.deviceLockSet()) {
         throw const AppError('no_device_lock');
@@ -264,6 +310,7 @@ class Session extends ChangeNotifier {
         // Neither is taken silently: the user chooses (chooseCandidate).
         cancelRestore();
         _restoring = Uint8List.fromList(phrase);
+        _restoreReason = reason;
         candidates = onChain;
         notifyListeners();
         return;
@@ -273,6 +320,7 @@ class Session extends ChangeNotifier {
       await _adopt(
         phrase,
         onChain.isEmpty ? found.first.wallet : onChain.first.wallet,
+        reason,
       );
     } on AppError {
       rethrow;
@@ -292,6 +340,7 @@ class Session extends ChangeNotifier {
   /// chain, when there is more than one; empty otherwise.
   List<RestoreCandidate> candidates = const [];
   Uint8List? _restoring;
+  String _restoreReason = '';
 
   /// Restores candidate [i] of [candidates].
   Future<void> chooseCandidate(int i) async {
@@ -299,7 +348,7 @@ class Session extends ChangeNotifier {
     if (phrase == null || i < 0 || i >= candidates.length) return;
     final w = candidates[i].wallet;
     try {
-      await _adopt(phrase, w);
+      await _adopt(phrase, w, _restoreReason);
     } catch (e) {
       throw AppError(_code(e));
     }
@@ -318,8 +367,9 @@ class Session extends ChangeNotifier {
     }
   }
 
-  Future<void> _adopt(Uint8List phrase, WalletInfo w) async {
-    await s.secrets.savePhrase(phrase);
+  Future<void> _adopt(Uint8List phrase, WalletInfo w, String reason) async {
+    await s.secrets.savePhrase(phrase, reason: reason);
+    phraseLost = false;
     await saveWalletInfo(s.store, w);
     wallet = w;
     await _bindTracker();
@@ -683,7 +733,7 @@ class Session extends ChangeNotifier {
         throw const AppError('fee_changed');
       }
 
-      phrase = await s.secrets.readPhrase(reason);
+      phrase = await _readPhrase(reason);
       // The plan above was made for the key ids the record gave; if this
       // phrase read learned others (a scheme was replaced), plan again.
       final planned = w.currentIds(n.primary.name, n.secondary.name);
@@ -888,7 +938,7 @@ class Session extends ChangeNotifier {
         OfferNewKey(:final slotPrimary) => slotPrimary,
         _ => false,
       };
-      phrase = await s.secrets.readPhrase(reason);
+      phrase = await _readPhrase(reason);
       final planned = w.currentIds(n.primary.name, n.secondary.name);
       final learned = await _learnKeys(phrase, n);
       if (!_same(
@@ -960,7 +1010,7 @@ class Session extends ChangeNotifier {
     Uint8List? phrase;
     try {
       final n = await _network();
-      phrase = await s.secrets.readPhrase(reason);
+      phrase = await _readPhrase(reason);
       await _learnKeys(phrase, n);
     } on AppError {
       rethrow;
@@ -1025,7 +1075,7 @@ class Session extends ChangeNotifier {
   /// The phrase's words, after the device's lock check.
   Future<String> revealPhrase(String reason) async {
     try {
-      final b = await s.secrets.readPhrase(reason);
+      final b = await _readPhrase(reason);
       final words = utf8.decode(b);
       wipe(b);
       return words;

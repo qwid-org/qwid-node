@@ -48,7 +48,10 @@ class _ConfirmPhraseScreenState extends State<ConfirmPhraseScreen> {
     if (!ok) return setState(() => _error = l.confirmWrong);
     setState(() => _busy = true);
     try {
-      await widget.session.adoptPhrase(widget.words);
+      await widget.session.adoptPhrase(
+        widget.words,
+        reason: l.protectPhraseReason,
+      );
     } catch (e) {
       if (mounted) {
         setState(() {

@@ -19,7 +19,7 @@ Future<Services> deviceServices() async {
   final dir = await getApplicationSupportDirectory();
   return Services(
     core: ChannelQwidCore(),
-    secrets: DeviceSecretStore(),
+    secrets: deviceSecretStore(),
     store: FileAppStore(File('${dir.path}/qwidchain.json')),
     apiFor: (u) => ApiClient(u, debug: kDebugMode),
     defaultApi: defaultApi,

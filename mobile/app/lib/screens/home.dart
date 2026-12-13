@@ -9,6 +9,7 @@ import 'common.dart';
 import 'history.dart';
 import 'key_status.dart';
 import 'receive.dart';
+import 'restore.dart';
 import 'send.dart';
 import 'settings.dart';
 import 'staking.dart';
@@ -131,6 +132,27 @@ class HomeScreen extends StatelessWidget {
                 ),
               ],
             ),
+            if (s.phraseLost) ...[
+              const SizedBox(height: 12),
+              InkWell(
+                key: const Key('reenter-phrase'),
+                borderRadius: BorderRadius.circular(16),
+                onTap: () => _go(context, RestoreScreen(s, reenter: true)),
+                child: Panel(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.lock_reset_outlined, size: 20),
+                      const SizedBox(width: 12),
+                      Expanded(child: Text(l.phraseLostNotice)),
+                    ],
+                  ),
+                ),
+              ),
+            ],
             if (keyNotice(s)) ...[
               const SizedBox(height: 12),
               InkWell(

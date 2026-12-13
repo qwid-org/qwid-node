@@ -35,6 +35,25 @@ class MainActivity : FlutterFragmentActivity() {
             Os.setenv("HOME", filesDir.absolutePath, true)
         } catch (_: Exception) {
         }
+        // The phrase vault runs on the main thread: its lock check is a prompt.
+        val vault = PhraseVault(this)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "qwidchain/vault").setMethodCallHandler { call, result ->
+            fun <T> answer(r: Result<T>, value: (T) -> Any?) {
+                r.fold({ result.success(value(it)) }, { e -> result.error((e as? VaultException)?.code ?: "vault_fault", null, null) })
+            }
+            try {
+                when (call.method) {
+                    "state" -> result.success(vault.state())
+                    "seal" -> vault.seal(call.argument<ByteArray>("phrase")!!, call.argument<String>("reason") ?: "") { r -> answer(r) { null } }
+                    "open" -> vault.open(call.argument<String>("reason") ?: "") { r -> answer(r) { it } }
+                    "clear" -> { vault.clear(); result.success(null) }
+                    "keyInfo" -> result.success(vault.keyInfo())
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("vault_fault", null, null)
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "qwidchain/core").setMethodCallHandler { call, result ->
             if (call.method == "setSecure") {
                 val on = call.arguments as Boolean

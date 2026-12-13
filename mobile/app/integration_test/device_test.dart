@@ -104,13 +104,36 @@ void main() {
   });
 
   testWidgets('the secure store keeps and deletes the phrase', (t) async {
-    final store = DeviceSecretStore();
+    // The device's lock check is a system prompt: device-test.sh types the
+    // emulator's PIN into it (see its "pin" loop).
+    final store = deviceSecretStore();
+    final vault = ChannelPhraseVault();
     await store.delete();
     expect(await store.hasPhrase(), false);
-    await store.savePhrase(bytesOf(phrase));
+    expect(await vault.state(), VaultState.empty);
+    await store.savePhrase(bytesOf(phrase), reason: 'device test: seal');
     expect(await store.hasPhrase(), true);
+    expect(await store.phraseLost(), false);
+    final info = await vault.keyInfo();
+    expect(info['exists'], true);
+    expect(info['authRequired'], true, reason: 'the key works only after the lock check');
+    expect(info['invalidatedByEnrollment'], false);
+    if (info['perUse'] == true) {
+      expect(info['validitySeconds'], 0, reason: 'Android 11+: every use needs its own check');
+    }
+    expect(await store.readPhrase('device test: open'), bytesOf(phrase));
     await store.delete();
     expect(await store.hasPhrase(), false);
+    expect((await vault.keyInfo())['exists'], false);
+
+    // A phrase stored by the earlier app moves into the vault at first read.
+    final old = StoredLegacyPhrase();
+    await old.write(bytesOf(phrase));
+    expect(await store.hasPhrase(), true);
+    expect(await store.readPhrase('device test: move'), bytesOf(phrase));
+    expect(await old.read(), isNull);
+    expect(await vault.state(), VaultState.sealed);
+    await store.delete();
   });
 
   testWidgets('the app starts, restores the wallet and shows its balance from the API', (t) async {

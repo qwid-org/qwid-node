@@ -226,6 +226,50 @@ void main() {
     });
   });
 
+  group('the phone destroyed the key that sealed the phrase', () {
+    test('the wallet stays, sending says why, and the phrase entered again restores signing', () async {
+      final h = Harness()..secrets.lost = true;
+      final s = await h.ready();
+      expect(s.phraseLost, true);
+      expect(s.wallet!.address, h.core.info.address);
+      await expectLater(
+        s.quote(to, '1').then((q) => s.send(q, 'r')),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'phrase_lost')),
+      );
+      await s.reenterPhrase(FakeCore.phrase, reason: 'protect');
+      expect(s.phraseLost, false);
+      expect(h.secrets.saveReasons, ['protect']);
+      await s.send(await s.quote(to, '1'), 'r');
+      expect(h.core.calls.where((c) => c.startsWith('transfer')), hasLength(1));
+    });
+
+    test('another wallet\'s phrase is refused and nothing is stored', () async {
+      final h = Harness()..secrets.lost = true;
+      final s = await h.ready();
+      h.core.foreign = true;
+      await expectLater(
+        s.reenterPhrase(FakeCore.phrase, reason: 'protect'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'wallet_mismatch')),
+      );
+      expect(s.phraseLost, true);
+      expect(h.secrets.saveReasons, isEmpty);
+      await expectLater(
+        s.reenterPhrase('one two', reason: 'protect'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'phrase_word_count')),
+      );
+    });
+
+    test('found only when a send reads the phrase: the flag is raised then', () async {
+      final h = Harness();
+      final s = await h.ready();
+      expect(s.phraseLost, false);
+      final q = await s.quote(to, '1');
+      h.secrets.lost = true;
+      await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'phrase_lost')));
+      expect(s.phraseLost, true);
+    });
+  });
+
   group('key registration', () {
     const pausedOpened = KeyState(
       primaryKeys: ['p1'],

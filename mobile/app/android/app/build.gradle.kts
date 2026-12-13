@@ -51,4 +51,6 @@ flutter {
 dependencies {
     // The Go wallet core: mobile/build/bind-android.sh makes it.
     implementation(files("libs/qwidmobile.aar"))
+    // The prompt that authorises the phrase vault's keystore key.
+    implementation("androidx.biometric:biometric:1.1.0")
 }

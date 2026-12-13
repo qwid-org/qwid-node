@@ -5,8 +5,12 @@ import '../wallet/session.dart';
 import 'common.dart';
 
 class RestoreScreen extends StatefulWidget {
-  const RestoreScreen(this.session, {super.key});
+  const RestoreScreen(this.session, {super.key, this.reenter = false});
   final Session session;
+
+  /// The wallet is already on this phone and only its phrase is entered
+  /// again: it must be this wallet's.
+  final bool reenter;
   @override
   State<RestoreScreen> createState() => _RestoreScreenState();
 }
@@ -37,7 +41,15 @@ class _RestoreScreenState extends State<RestoreScreen> {
       _error = '';
     });
     try {
-      await widget.session.adoptPhrase(_c.text);
+      if (widget.reenter) {
+        await widget.session.reenterPhrase(
+          _c.text,
+          reason: l.protectPhraseReason,
+        );
+        if (mounted) Navigator.of(context).pop();
+        return;
+      }
+      await widget.session.adoptPhrase(_c.text, reason: l.protectPhraseReason);
       if (mounted && widget.session.candidates.isNotEmpty) {
         setState(() => _busy = false);
       }
@@ -122,11 +134,14 @@ class _RestoreScreenState extends State<RestoreScreen> {
       );
     }
     return Scaffold(
-      appBar: AppBar(title: Text(l.restoreTitle)),
+      appBar: AppBar(
+        title: Text(widget.reenter ? l.reenterTitle : l.restoreTitle),
+      ),
       body: SafeArea(
         child: ListView(
           padding: pagePadding,
           children: [
+            if (widget.reenter) ...[Text(l.reenterBody), gap],
             TextField(
               key: const Key('restore-field'),
               controller: _c,

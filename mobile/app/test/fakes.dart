@@ -388,8 +388,17 @@ class FakeSecrets implements SecretStore {
   @override
   Future<bool> hasPhrase() async => stored != null;
   @override
-  Future<void> savePhrase(Uint8List phrase) async =>
-      stored = Uint8List.fromList(phrase);
+  Future<void> savePhrase(Uint8List phrase, {String reason = ''}) async {
+    saveReasons.add(reason);
+    stored = Uint8List.fromList(phrase);
+    lost = false;
+  }
+
+  /// The keystore destroyed the key: the stored copy cannot be read.
+  bool lost = false;
+  final saveReasons = <String>[];
+  @override
+  Future<bool> phraseLost() async => lost;
   @override
   Future<void> authenticate(String reason) async {
     if (!deviceLock) throw const NoDeviceLock();
@@ -399,6 +408,7 @@ class FakeSecrets implements SecretStore {
 
   @override
   Future<Uint8List> readPhrase(String reason) async {
+    if (lost) throw const PhraseLost();
     await authenticate(reason);
     return Uint8List.fromList(stored!);
   }

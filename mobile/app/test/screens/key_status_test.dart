@@ -101,6 +101,19 @@ void main() {
     await endApp(t);
   });
 
+  testWidgets('a lost phrase: the home notice leads to entering it again; then the notice is gone', (t) async {
+    final h = Harness()..secrets.lost = true;
+    await open(t, h);
+    expect(find.byKey(const Key('balance')), findsOneWidget, reason: 'the wallet is still shown');
+    await tapKey(t, 'reenter-phrase');
+    await t.enterText(find.byKey(const Key('restore-field')), FakeCore.phrase);
+    await tapKey(t, 'restore-action');
+    expect(find.byKey(const Key('reenter-phrase')), findsNothing);
+    expect(find.byKey(const Key('balance')), findsOneWidget);
+    expect(h.secrets.lost, false);
+    await endApp(t);
+  });
+
   testWidgets('settings: the key status names the schemes and the keys in force', (t) async {
     final h = Harness(keys: ks(s: ['s1']));
     named(h, pair: 'ML-DSA-44/MAYO-2', ids: ['n1', 's1']);
