@@ -65,7 +65,10 @@ at which this service stops expecting reverts.
 | `other` | a policy change, a policy cancel or an escrow cancellation (`refersTo` its target) |
 
 A pending transaction is lost when the node restarts (the node's pool is not
-persisted): its status then answers 404, and the sender signs it again.
+persisted), and a fork can remove the block of an included one without the
+node pooling it again: its status then answers 404. Submit the same bytes
+again - never a newly signed transaction while the first may still be
+included.
 
 ## What counts as a credit
 
@@ -109,13 +112,15 @@ as it stands.
 {"chainTag":"<64 hex>","chainId":23,"nodeHeight":1200,"indexedHeight":1200,
  "tipHash":"<64 hex>","finalityDepth":128,"defaultGasPrice":"10",
  "schemes":{"primary":{"name":"Falcon-padded-512","publicKeyBytes":897,"signatureBytes":666,"paused":false},
-            "secondary":{"name":"MAYO-2","publicKeyBytes":4912,"signatureBytes":186,"paused":false}},
+            "secondary":{"name":"MAYO-2","publicKeyBytes":4912,"signatureBytes":186,"paused":true}},
  "blockInterval":10,"maxGasPrice":"100000"}
 ```
 
 `chainTag` is the network a signature is bound to: sign only for the tag you
 expect. `schemes` are the signature schemes in force; a chain vote can change
-them. `blockInterval` and `maxGasPrice` appear only when the operator started
+them. `paused` on the secondary is the normal state: it is the spare, held in
+reserve while the primary is live; sign transactions with the scheme that is
+not paused. `blockInterval` and `maxGasPrice` appear only when the operator started
 the service with the network's genesis file. Cached for one second.
 `nodeHeight` is the height to stamp a new transaction with.
 

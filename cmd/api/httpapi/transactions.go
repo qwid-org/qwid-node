@@ -152,7 +152,7 @@ func (sv *server) status(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if loc == node.LocUnknown {
-			writeError(w, http.StatusNotFound, "not_found", "the node knows no transaction with that hash - a pending transaction is lost when the node restarts")
+			writeError(w, http.StatusNotFound, "not_found", "the node knows no transaction with that hash - a pending transaction is lost when the node restarts, and a fork can remove an included one: send the same bytes again")
 			return
 		}
 		fee, err := tx.CalcFee()
