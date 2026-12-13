@@ -12,13 +12,16 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-const schemaVersion = "1"
+const schemaVersion = "2"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS blocks (
   height INTEGER PRIMARY KEY, hash BLOB NOT NULL, parent BLOB NOT NULL,
-  time INTEGER NOT NULL, producer BLOB NOT NULL, txhashes BLOB NOT NULL);
+  time INTEGER NOT NULL, producer BLOB NOT NULL, txhashes BLOB NOT NULL,
+  reward_per_mille INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS attestations (
+  height INTEGER NOT NULL, account INTEGER NOT NULL, PRIMARY KEY (height, account));
 CREATE TABLE IF NOT EXISTS txs (
   ord INTEGER PRIMARY KEY, hash BLOB NOT NULL UNIQUE, height INTEGER NOT NULL, idx INTEGER NOT NULL,
   sender BLOB NOT NULL, recipient BLOB NOT NULL, amount INTEGER NOT NULL, fee INTEGER NOT NULL,
@@ -70,6 +73,9 @@ func OpenSQLite(path string) (Store, error) {
 		case v != schemaVersion:
 			err = fmt.Errorf("index %s has schema version %s, this program writes %s: start with a new index file", path, v, schemaVersion)
 		}
+	}
+	if err == nil {
+		_, err = db.Exec(statsIndexes)
 	}
 	if err != nil {
 		if db != nil {
@@ -150,8 +156,8 @@ func (s *sqliteStore) BlockHash(height int64) (h [32]byte, found bool, err error
 func (s *sqliteStore) Block(height int64) (BlockRow, bool, error) {
 	var hash, parent, producer, txh []byte
 	r := BlockRow{Height: height}
-	err := s.db.QueryRow(`SELECT hash, parent, time, producer, txhashes FROM blocks WHERE height = ?`, height).
-		Scan(&hash, &parent, &r.Time, &producer, &txh)
+	err := s.db.QueryRow(`SELECT hash, parent, time, producer, txhashes, reward_per_mille FROM blocks WHERE height = ?`, height).
+		Scan(&hash, &parent, &r.Time, &producer, &txh, &r.RewardPerMille)
 	if err == sql.ErrNoRows {
 		return r, false, nil
 	}
@@ -342,9 +348,14 @@ func (s *sqliteStore) Apply(c Change) (err error) {
 		hashes = append(hashes, c.Block.TxHashes[i][:]...)
 	}
 	b := c.Block
-	if _, err = tx.Exec(`INSERT INTO blocks (height, hash, parent, time, producer, txhashes) VALUES (?, ?, ?, ?, ?, ?)`,
-		b.Height, b.Hash[:], b.Parent[:], b.Time, b.Producer[:], hashes); err != nil {
+	if _, err = tx.Exec(`INSERT INTO blocks (height, hash, parent, time, producer, txhashes, reward_per_mille) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		b.Height, b.Hash[:], b.Parent[:], b.Time, b.Producer[:], hashes, b.RewardPerMille); err != nil {
 		return err
+	}
+	for _, id := range c.Attesters {
+		if _, err = tx.Exec(`INSERT OR IGNORE INTO attestations (height, account) VALUES (?, ?)`, b.Height, id); err != nil {
+			return err
+		}
 	}
 	for i := range c.Txs {
 		r := &c.Txs[i]
@@ -413,6 +424,7 @@ func (s *sqliteStore) Rollback(to int64) (err error) {
 		{`UPDATE waiting SET seq = -1`, nil},
 		{`DELETE FROM txs WHERE height > ?`, []any{to}},
 		{`DELETE FROM blocks WHERE height > ?`, []any{to}},
+		{`DELETE FROM attestations WHERE height > ?`, []any{to}},
 		// A held transfer that stays, whose settlement or void lay above
 		// the target, is open again and read at the next block.
 		{`INSERT INTO waiting (tx, reason, height, due, decide_by)
@@ -431,4 +443,108 @@ func (s *sqliteStore) Rollback(to int64) (err error) {
 		}
 	}
 	return tx.Commit()
+}
+
+// statsIndexes are created after the schema version was accepted: an index
+// file of an earlier version lacks their columns.
+const statsIndexes = `
+CREATE INDEX IF NOT EXISTS blocks_producer ON blocks (producer, height);
+CREATE INDEX IF NOT EXISTS attestations_account ON attestations (account, height);
+`
+
+func producerID(p []byte) (int, bool) {
+	if len(p) != 20 {
+		return 0, false
+	}
+	for _, x := range p[2:] {
+		if x != 0 {
+			return 0, false
+		}
+	}
+	id := int(p[0])<<8 | int(p[1])
+	return id, id >= 1 && id <= 255
+}
+
+func (s *sqliteStore) Stats(window int64) (map[int]ValidatorStats, int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+	var indexed int64
+	v, _, err := s.metaValue(tx, "indexed")
+	if err != nil {
+		return nil, 0, err
+	}
+	fmt.Sscan(string(v), &indexed)
+	from := indexed - window
+	if from < 0 {
+		from = 0 // block 0 is the genesis block: nobody produced it
+	}
+	out := map[int]ValidatorStats{}
+	// SQLite takes the bare column (time) from the row of MAX(height).
+	rows, err := tx.Query(`SELECT producer, COUNT(*), MAX(height), time FROM blocks WHERE height > ? GROUP BY producer`, from)
+	if err != nil {
+		return nil, 0, err
+	}
+	for rows.Next() {
+		var p []byte
+		var st ValidatorStats
+		if err := rows.Scan(&p, &st.Blocks, &st.LastBlockHeight, &st.LastBlockTime); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		if id, ok := producerID(p); ok {
+			out[id] = st
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return nil, 0, err
+	}
+	rows, err = tx.Query(`SELECT producer, reward_per_mille FROM (
+		SELECT producer, reward_per_mille, height,
+		  ROW_NUMBER() OVER (PARTITION BY producer ORDER BY height DESC) AS rn
+		FROM blocks WHERE height > ?) WHERE rn <= ? ORDER BY producer, height DESC`, from, ShareSample)
+	if err != nil {
+		return nil, 0, err
+	}
+	for rows.Next() {
+		var p []byte
+		var share int
+		if err := rows.Scan(&p, &share); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		id, ok := producerID(p)
+		if !ok {
+			continue
+		}
+		st := out[id]
+		if st.ShareBlocks == 0 {
+			st.ShareLast, st.ShareMin, st.ShareMax = share, share, share
+		}
+		st.ShareBlocks++
+		st.ShareMin, st.ShareMax = min(st.ShareMin, share), max(st.ShareMax, share)
+		out[id] = st
+	}
+	if err := rows.Close(); err != nil {
+		return nil, 0, err
+	}
+	rows, err = tx.Query(`SELECT account, COUNT(*), MAX(height) FROM attestations WHERE height > ? GROUP BY account`, from)
+	if err != nil {
+		return nil, 0, err
+	}
+	for rows.Next() {
+		var id int
+		var n int
+		var last int64
+		if err := rows.Scan(&id, &n, &last); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		st := out[id]
+		st.Attestations, st.LastAttestationHeight = n, last
+		out[id] = st
+	}
+	return out, indexed, rows.Close()
 }

@@ -84,6 +84,25 @@ func (f *Fake) AddBlock(txs ...transactionsDefinition.Transaction) int64 {
 	return h
 }
 
+// AddBlockWith appends a block produced by delegated account producer with
+// the operator share (per mille) and one embedded attestation per id of
+// attesters (repeats included, as given).
+func (f *Fake) AddBlockWith(producer int, share int16, attesters []int, txs ...transactionsDefinition.Transaction) int64 {
+	h := f.AddBlock(txs...)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b := &f.blocks[h]
+	b.BaseBlock.BaseHeader.DelegatedAccount = common.GetDelegatedAccountAddress(int16(producer))
+	b.BaseBlock.RewardPercentage = share
+	for _, id := range attesters {
+		tx := transactionsDefinition.EmptyTransaction()
+		tx.TxData.Recipient = common.GetDelegatedAccountAddress(int16(id))
+		tx.Height = h
+		b.BaseBlock.Attestations = append(b.BaseBlock.Attestations, tx.GetBytes())
+	}
+	return h
+}
+
 // Rewind drops every block above toHeight, as a fork rewind does: the
 // sequence moves by 2 and later blocks get other hashes.
 func (f *Fake) Rewind(toHeight int64) {
