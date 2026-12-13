@@ -195,8 +195,14 @@ if until_true 180 state_is 1 $H2 confirmed; then
     [ -n "$a" ] && [ "$a" = "$b" ] || { same=false; echo "block $h: API 1 $a, API 2 $b"; }
   done
   $same && pass "blocks $((FORKH - 1)), $FORKH, $((FORKH + 1)), $((FORKH + 5)) are the same on both APIs" || fail "the two indexes differ"
-  api 1 GET /v1/accounts/$R2
-  check "the node's balance of the recipient is 0 again" '.balance == "0"' "$BODY"
+  # After healing, node 1 may relay the orphaned transfer and the majority
+  # branch include it again before this line runs: either the recipient holds
+  # nothing, or the transfer is credited again above the fork height.
+  api 1 GET /v1/accounts/$R2; bal=$(field .balance)
+  api 1 GET /v1/transactions/$H2
+  if [ "$bal" = 0 ]; then pass "the node's balance of the recipient is 0 again"
+  elif [ "$bal" = 777 ] && [ "$(field '.creditHeight // 0')" -gt "$FORKH" ]; then pass "the transfer was included again by itself at block $(field .creditHeight) (balance 777)"
+  else fail "recipient balance $bal after the fork: $BODY"; fi
   api 1 GET /v1/transactions/$H2; echo "      status of the orphaned transfer on API 1: $CODE $(printf '%s' "$BODY" | cut -c1-160)"
   api 1 POST /v1/transactions "{\"raw\":\"$RAW2\"}"
   if [ "$CODE" = 202 ] && until_true 120 state_is 1 $H2 confirmed; then
@@ -220,6 +226,53 @@ check "the old cursor is accepted and returns nothing new" '.events | length == 
 feed 1 $R1 ""
 [ "$(field '.events')" = "$(printf '%s' "$before" | jq -r '.events | map(del(.confirmations))' 2>/dev/null)" ] || true
 check "the feed from the start is the same event with the same seq" ".events | length == 1 and .[0].seq == $(printf '%s' "$before" | jq '.events[0].seq')" "$BODY"
+
+say "f. a phone wallet: the mobile core (mobile/cmd/qwidcore) opens its account and sends"
+# What the QWIDChain app does, through the same Go surface it binds: keys from
+# a 24-word phrase, no wallet file, no node package, only the API.
+(cd "$REPO" && go build -o "$D/bin/qwidcore" ./mobile/cmd/qwidcore) || fail "qwidcore does not build"
+MH="$D/phone"; mkdir -p "$MH"   # an empty HOME: the core needs no .env
+(umask 077; echo "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless" > "$D/phrase")
+core() { HOME="$MH" "$D/bin/qwidcore" "$@" -phrase-file "$D/phrase" -chain-tag "$TAG" 2>"$D/qwidcore.err"; }
+HOME="$MH" "$D/bin/qwidcore" selftest 2>/dev/null | grep -q '^SELFTEST ok' && pass "the core's self-test passes on an empty HOME" || fail "self-test: $(cat "$D/qwidcore.err" 2>/dev/null)"
+api 1 GET /v1/network; TAG=$(field .chainTag)
+out=$(core address); MW=$(printf '%s\n' "$out" | awk '/^ADDRESS/{print $2}'); MK=$(printf '%s\n' "$out" | awk '/^KEYIDS/{print $2}')
+[ ${#MW} = 40 ] && pass "address from the phrase: $MW" || fail "no address: $(cat "$D/qwidcore.err")"
+kq="keyId=${MK%,*}&keyId=${MK#*,}"
+api 1 GET "/v1/accounts/$MW/keys?$kq"
+check "before anything: no key in force, no commitment, nothing bound elsewhere" '(.keys | length == 0) and .recoveryCommit == "" and .recoveryPending == "" and .spareCommit == "" and (.boundElsewhere | length == 0)' "$BODY"
+send 1 3 $MW 500000000; HF=$HASH
+until_true 90 state_is 1 $HF confirmed && pass "funded with 5 QWD (an unopened address receives)" || fail "funding not confirmed: $BODY"
+
+api 1 GET /v1/network; out=$(core opening -height "$(field .nodeHeight)")
+HO=$(printf '%s\n' "$out" | awk '/^HASH/{print $2}'); FO=$(printf '%s\n' "$out" | awk '/^FEE/{print $2}')
+api 1 POST /v1/transactions "{\"raw\":\"$(printf '%s\n' "$out" | awk '/^BYTES/{print $2}')\"}"
+[ "$CODE" = 202 ] && pass "the opening is accepted (202)" || fail "opening: HTTP $CODE $BODY $(cat "$D/qwidcore.err")"
+until_true 90 state_is 1 $HO confirmed && pass "the opening is confirmed" || fail "opening not confirmed: $BODY"
+api 1 GET "/v1/accounts/$MW/keys?$kq"
+check "after it: the primary key is in force, the other key's id is the spare" ".hasPrimary and (.keys | length == 1) and .keys[0].keyId == \"${MK%,*}\" and .spareCommit == \"${MK#*,}\"" "$BODY"
+check "and the recovery commitment is set (in force or pending)" '(.recoveryCommit + .recoveryPending) | length == 40' "$BODY"
+
+R3=$(head -c 20 /dev/urandom | od -An -tx1 | tr -d ' \n')
+api 1 GET /v1/network; out=$(core transfer -to $R3 -amount 1.25 -height "$(field .nodeHeight)")
+HT=$(printf '%s\n' "$out" | awk '/^HASH/{print $2}'); FT=$(printf '%s\n' "$out" | awk '/^FEE/{print $2}'); RAWT=$(printf '%s\n' "$out" | awk '/^BYTES/{print $2}')
+api 1 POST /v1/transactions "{\"raw\":\"$RAWT\"}"
+[ "$CODE" = 202 ] && pass "the transfer of 1.25 QWD is accepted (202)" || fail "transfer: HTTP $CODE $BODY $(cat "$D/qwidcore.err")"
+until_true 90 state_is 1 $HT confirmed && pass "the transfer is confirmed" || fail "transfer not confirmed: $BODY"
+check "as signed: amount 125000000, fee $FT" ".amount == \"125000000\" and .fee == \"$FT\" and .kind == \"transfer\"" "$BODY"
+api 1 GET /v1/accounts/$R3
+check "the recipient holds 1.25 QWD" '.balance == "125000000"' "$BODY"
+api 1 GET /v1/accounts/$MW
+check "the wallet holds 5 - 1.25 - both fees" ".balance == \"$((500000000 - 125000000 - FO - FT))\"" "$BODY"
+api 1 GET "/v1/accounts/$MW/transactions"
+check "its history, newest first: transfer, opening, funding" "[.transactions[].hash] == [\"$HT\",\"$HO\",\"$HF\"]" "$BODY"
+feed 1 $R3 ""
+check "the deposit feed credits the recipient once" ".events | length == 1 and .[0].txHash == \"$HT\" and .[0].amount == \"125000000\"" "$BODY"
+api 1 POST /v1/transactions "{\"raw\":\"$RAWT\"}"
+[ "$CODE" = 202 ] && pass "the same bytes again: 202" || fail "HTTP $CODE $BODY"
+sleep 8; feed 1 $R3 ""
+check "still one credit" '.events | length == 1' "$BODY"
+rm -f "$D/phrase"
 
 say "result: $PASSED passed, $FAILED failed (state in $D)"
 [ "${KEEP:-}" = 1 ] || teardown

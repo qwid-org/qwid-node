@@ -1,0 +1,75 @@
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:qwidchain/api/models.dart';
+
+import '../fakes.dart';
+import 'pump.dart';
+
+void main() {
+  testWidgets('home shows the balance, the address and the history; refreshes while in front', (t) async {
+    final h = Harness();
+    h.api.pages = [HistoryPage([tx('h1', 'confirmed', direction: 'received', amount: 250000000, confirmations: 3)], '')];
+    await pumpApp(t, h);
+    await tapKey(t, 'unlock');
+    expect(find.text('5 QWD'), findsOneWidget);
+    expect(find.text('+2.5 QWD'), findsOneWidget);
+    expect(find.text('Received'), findsOneWidget);
+    h.api.acct = AccountInfo(address: h.core.info.address, balance: 750000000, height: 101, hasPolicy: false);
+    await t.pump(const Duration(seconds: 10));
+    await t.pump();
+    expect(find.text('7.5 QWD'), findsOneWidget);
+    // In the background nothing is asked.
+    toBackground(t);
+    h.api.acct = AccountInfo(address: h.core.info.address, balance: 1, height: 102, hasPolicy: false);
+    await t.pump(const Duration(seconds: 30));
+    expect(find.text('7.5 QWD'), findsOneWidget);
+    toFront(t);
+    await t.pumpAndSettle();
+    await tapKey(t, 'tx-h1');
+    expect(find.text('h1'), findsOneWidget);
+    await endApp(t);
+  });
+
+  testWidgets('a server that stops answering keeps the last balance and says so', (t) async {
+    final h = Harness();
+    await pumpApp(t, h);
+    await tapKey(t, 'unlock');
+    h.api.fail = 'unreachable';
+    await t.pump(const Duration(seconds: 10));
+    await t.pump();
+    expect(find.text('5 QWD'), findsOneWidget);
+    expect(find.textContaining('cannot be reached'), findsOneWidget);
+    await endApp(t);
+  });
+
+  testWidgets('receive shows the whole address; settings: phrase behind the lock check, delete needs the word', (t) async {
+    final h = Harness();
+    await pumpApp(t, h);
+    await tapKey(t, 'unlock');
+    await tapKey(t, 'receive');
+    expect(find.text('ab' * 20), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await tapKey(t, 'settings');
+    h.secrets.allow = false;
+    await tapKey(t, 'show-phrase');
+    expect(find.text('7. w7'), findsNothing);
+    h.secrets.allow = true;
+    await tapKey(t, 'show-phrase');
+    expect(find.text('7. w7'), findsOneWidget);
+    expect(h.core.secure, true);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await tapKey(t, 'delete-wallet');
+    await t.enterText(find.byKey(const Key('delete-word')), 'delete');
+    await t.pump();
+    await tapKey(t, 'delete-confirm');
+    expect(h.secrets.stored, isNotNull, reason: 'the exact word is needed');
+    await t.enterText(find.byKey(const Key('delete-word')), 'DELETE');
+    await t.pump();
+    await tapKey(t, 'delete-confirm');
+    expect(h.secrets.stored, isNull);
+    expect(find.byKey(const Key('create')), findsOneWidget);
+    await endApp(t);
+  });
+}

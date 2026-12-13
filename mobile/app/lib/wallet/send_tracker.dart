@@ -1,0 +1,201 @@
+import 'dart:typed_data';
+
+import '../api/api_client.dart';
+import '../api/models.dart';
+import 'pending_store.dart';
+
+/// No block can include a transaction more than this many blocks above the
+/// height stamped into it, and no fork can bring such a block back
+/// (MaxTransactionAgeBlocks + MaxForkRewindDepth).
+const neverIncludableAfter = 8768;
+
+const _firstRepost = Duration(seconds: 5);
+const _maxRepost = Duration(minutes: 2);
+
+/// The same payment (recipient and amount) is already on its way.
+class DuplicateSend implements Exception {
+  const DuplicateSend();
+}
+
+/// Follows every send from its first post to its end.
+///
+/// The rule it exists for: bytes that were posted once without an answer may
+/// have reached the network. Until they are confirmed or can no longer be
+/// included, the SAME bytes are posted again and no replacement is signed -
+/// a second transaction would pay twice.
+class SendTracker {
+  SendTracker(this._api, this._store, {DateTime Function()? now}) : _now = now ?? DateTime.now;
+
+  final ApiClient _api;
+  final PendingStore _store;
+  final DateTime Function() _now;
+  List<PendingSend> _all = [];
+  bool _loaded = false;
+  Future<void> _queue = Future.value();
+
+  // start and tick never overlap: one post of a record at a time, one writer
+  // of the list.
+  Future<T> _serial<T>(Future<T> Function() f) {
+    final r = _queue.then((_) => f());
+    _queue = r.then((_) {}, onError: (_) {});
+    return r;
+  }
+
+  List<PendingSend> get sends => List.unmodifiable(_all);
+
+  Future<void> load() async {
+    if (!_loaded) {
+      _all = await _store.load();
+      _loaded = true;
+    }
+  }
+
+  PendingSend? get pendingOpening {
+    for (final p in _all) {
+      if (p.isOpening && p.unresolved) return p;
+    }
+    return null;
+  }
+
+  /// A send to the same recipient of the same amount that is not resolved:
+  /// the UI warns before it lets the user sign another.
+  bool blocksNewSendTo(String to, int amount) =>
+      _all.any((p) => !p.isOpening && p.unresolved && p.to == to && p.amount == amount);
+
+  /// Records the signed transaction, THEN posts it.
+  Future<PendingSend> start({
+    required Uint8List bytes,
+    required String hash,
+    required int height,
+    required int amount,
+    required int fee,
+    required String to,
+    bool isOpening = false,
+  }) =>
+      _serial(() async {
+        await load();
+        // Checked here, in one step with the insert: two callers cannot both
+        // pass.
+        if (isOpening ? pendingOpening != null : blocksNewSendTo(to, amount)) throw const DuplicateSend();
+        return _start(bytes, hash, height, amount, fee, to, isOpening);
+      });
+
+  Future<PendingSend> _start(Uint8List bytes, String hash, int height, int amount, int fee, String to, bool isOpening) async {
+    final p = PendingSend(
+        hash: hash, bytes: bytes, height: height, amount: amount, fee: fee, to: to, isOpening: isOpening, createdAt: _now());
+    _all.insert(0, p);
+    await _store.save(_all);
+    await _post(p);
+    await _store.save(_all);
+    return p;
+  }
+
+  Future<void> _post(PendingSend p) async {
+    p.attempts++;
+    final r = await _api.submit(p.bytes);
+    switch (r) {
+      case Accepted():
+        p.everAccepted = true;
+        p.state = SendState.pending;
+        p.nextPostAt = null;
+      case Refused(:final reason):
+        p.reason = reason;
+        if (p.everUnanswered || p.everAccepted) {
+          // An earlier post may have gone through: this refusal decides
+          // nothing. Keep following the hash; post nothing more.
+          p.state = SendState.pending;
+          p.nextPostAt = null;
+        } else {
+          p.state = SendState.refused;
+          p.nextPostAt = null;
+        }
+      case Busy(:final retryAfter):
+        p.nextPostAt = _now().add(retryAfter);
+      case Unknown():
+        p.everUnanswered = true;
+        p.nextPostAt = _now().add(_backoff(p.attempts));
+    }
+  }
+
+  static Duration _backoff(int attempts) {
+    var d = _firstRepost;
+    for (var i = 1; i < attempts && d < _maxRepost; i++) {
+      d *= 2;
+    }
+    return d > _maxRepost ? _maxRepost : d;
+  }
+
+  /// One round over every unresolved send. [nodeHeight] is the node's height
+  /// from /v1/network.
+  Future<void> tick(int nodeHeight) => _serial(() => _tick(nodeHeight));
+
+  Future<void> _tick(int nodeHeight) async {
+    await load();
+    var changed = false;
+    for (final p in _all.where((p) => p.unresolved).toList()) {
+      changed = true;
+      if (p.state == SendState.sending && p.nextPostAt == null) {
+        // Recorded, and the first post never came back (the app was closed
+        // in the middle): it may have reached the network. Post the same
+        // bytes now and follow the hash.
+        p.everUnanswered = true;
+        p.nextPostAt = _now();
+      }
+      final due = p.nextPostAt != null && !_now().isBefore(p.nextPostAt!);
+      if (p.state == SendState.sending) {
+        if (due) await _post(p);
+        // Bytes that were never answered may still be known to the node.
+        if (p.state != SendState.sending || !p.everUnanswered) continue;
+      } else if (due) {
+        await _post(p);
+      }
+      final TxInfo? s;
+      try {
+        s = await _api.status(p.hash);
+      } on ApiException {
+        continue; // unreadable now: decide nothing
+      }
+      if (s == null) {
+        if (nodeHeight > p.height + neverIncludableAfter) {
+          p.state = SendState.expired;
+          p.nextPostAt = null;
+        } else if (p.state == SendState.pending && p.nextPostAt == null && p.reason == null) {
+          // Accepted earlier and unknown now (a node restart, a fork): the
+          // same bytes again.
+          p.nextPostAt = _now();
+        }
+        continue;
+      }
+      p.state = SendState.pending;
+      p.confirmations = s.confirmations;
+      switch (s.state) {
+        case 'confirmed':
+          p.state = s.isFinal ? SendState.finalized : SendState.confirmed;
+          p.nextPostAt = null;
+        case 'cancelled' || 'expired':
+          p.state = SendState.expired;
+          p.nextPostAt = null;
+        default:
+          p.nextPostAt = null; // the node holds it: nothing to post
+      }
+    }
+    // A confirmed send is followed until it is final (a fork can undo it).
+    for (final p in _all.where((p) => p.state == SendState.confirmed).toList()) {
+      try {
+        final s = await _api.status(p.hash);
+        if (s == null) {
+          p.state = SendState.pending;
+          p.nextPostAt = _now();
+          p.reason = null;
+        } else if (s.state == 'confirmed') {
+          p.confirmations = s.confirmations;
+          if (s.isFinal) p.state = SendState.finalized;
+        }
+        changed = true;
+      } on ApiException {
+        // later
+      }
+    }
+    if (changed) await _store.save(_all);
+  }
+}

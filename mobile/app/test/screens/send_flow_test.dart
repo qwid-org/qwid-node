@@ -1,0 +1,109 @@
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:qwidchain/api/models.dart';
+
+import '../fakes.dart';
+import 'pump.dart';
+
+final to = 'cd' * 20;
+
+Future<void> review(WidgetTester t, Harness h, String amount) async {
+  await pumpApp(t, h);
+  await tapKey(t, 'unlock');
+  await tapKey(t, 'send');
+  await t.enterText(find.byKey(const Key('recipient')), to);
+  await t.enterText(find.byKey(const Key('amount')), amount);
+  await tapKey(t, 'review');
+}
+
+void main() {
+  testWidgets('send: fee and total are shown before anything is signed; confirm signs once', (t) async {
+    final h = Harness();
+    await review(t, h, '1.5');
+    expect(find.text('1.5 QWD'), findsOneWidget);
+    expect(find.text('0.003 QWD'), findsOneWidget);
+    expect(find.text('1.503 QWD'), findsOneWidget);
+    expect(find.byKey(const Key('activation-row')), findsNothing);
+    expect(h.core.calls, isEmpty);
+    final prompts = h.secrets.prompts;
+    await tapKey(t, 'confirm-send');
+    expect(h.secrets.prompts, prompts + 1);
+    expect(h.core.calls, ['open', 'transfer $to 150000000 @100', 'close']);
+    expect(find.byKey(const Key('done')), findsOneWidget);
+    expect(find.byKey(const Key('confirm-send')), findsNothing, reason: 'no second tap can sign again');
+    await tapKey(t, 'done');
+    expect(find.byKey(const Key('pending-tx1')), findsOneWidget);
+    await endApp(t);
+  });
+
+  testWidgets('first send: the activation fee is shown too; the transfer waits for the key', (t) async {
+    final h = Harness(keys: unopened);
+    await review(t, h, '1');
+    expect(find.byKey(const Key('activation-row')), findsOneWidget);
+    expect(find.text('0.01237 QWD'), findsOneWidget);
+    expect(find.text('1.01537 QWD'), findsOneWidget);
+    await t.tap(find.byKey(const Key('confirm-send')));
+    await t.pump();
+    await t.pump(const Duration(seconds: 6));
+    expect(find.text('Waiting for the activation to be included…'), findsOneWidget);
+    expect(h.core.calls, ['open', 'opening @100']);
+    await t.binding.handlePopRoute();
+    await t.pump();
+    expect(find.byKey(const Key('step')), findsOneWidget, reason: 'back does not leave a send in progress');
+    h.api.statuses['open1'] = tx('open1', 'confirmed', confirmations: 1);
+    h.api.keyState = opened;
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    expect(h.core.calls, ['open', 'opening @100', 'transfer $to 100000000 @100', 'close']);
+    expect(find.byKey(const Key('done')), findsOneWidget);
+    await endApp(t);
+  });
+
+  testWidgets('not enough QWD: the reason is shown and there is no confirm button', (t) async {
+    final h = Harness(balance: 100000000);
+    await review(t, h, '1');
+    expect(find.text('Not enough QWD for the amount and the fees.'), findsOneWidget);
+    expect(find.byKey(const Key('confirm-send')), findsNothing);
+    await endApp(t);
+  });
+
+  testWidgets('a bad address or amount never reaches the review', (t) async {
+    final h = Harness();
+    await pumpApp(t, h);
+    await tapKey(t, 'unlock');
+    await tapKey(t, 'send');
+    await t.enterText(find.byKey(const Key('recipient')), 'nonsense');
+    await t.enterText(find.byKey(const Key('amount')), '1');
+    await tapKey(t, 'review');
+    expect(find.textContaining('not a QWD address'), findsOneWidget);
+    expect(find.byKey(const Key('total-row')), findsNothing);
+    await endApp(t);
+  });
+
+  testWidgets('a refusal shows the reason and leaves the confirm button', (t) async {
+    final h = Harness()..api.submits = [const Refused('pool_full')];
+    await review(t, h, '1');
+    await tapKey(t, 'confirm-send');
+    expect(find.text('The network is full right now. Try again later.'), findsOneWidget);
+    expect(find.byKey(const Key('done')), findsNothing);
+    await endApp(t);
+  });
+
+  testWidgets('an unanswered send is shown as unresolved and cannot be signed again', (t) async {
+    final h = Harness()..api.submits = [const Unknown()];
+    await review(t, h, '1');
+    await tapKey(t, 'confirm-send');
+    await tapKey(t, 'done');
+    await tapKey(t, 'pending-tx1');
+    expect(find.byKey(const Key('unresolved-note')), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await tapKey(t, 'send');
+    await t.enterText(find.byKey(const Key('recipient')), to);
+    await t.enterText(find.byKey(const Key('amount')), '1');
+    await tapKey(t, 'review');
+    expect(find.textContaining('still unresolved'), findsOneWidget);
+    expect(find.byKey(const Key('confirm-send')), findsNothing);
+    await endApp(t);
+  });
+}

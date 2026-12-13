@@ -1,0 +1,147 @@
+package qwidmobile
+
+import (
+	"bytes"
+	"encoding/hex"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/qwid-org/qwid-node/internal/testhome"
+	"github.com/qwid-org/qwid-node/mobile/core"
+)
+
+func TestMain(m *testing.M) { os.Exit(testhome.Run(m)) }
+
+const phrase = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title"
+
+func fixture(t *testing.T) (*Network, *Wallet, core.Vectors) {
+	t.Helper()
+	v, err := core.EmbeddedVectors()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := NewNetwork(v.ChainTag, v.ChainID, v.Primary, v.Secondary, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := OpenWallet(n, []byte(v.Wallets[1].Phrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Close)
+	return n, w, v
+}
+
+func TestBindEqualsVectors(t *testing.T) {
+	n, w, v := fixture(t)
+	x := v.Wallets[1]
+	if w.Address() != x.Address || w.KeyIDs() != x.PrimaryKey+","+x.SecondaryKey {
+		t.Fatal("address or key ids differ from the vectors")
+	}
+	tx, err := w.BuildTransfer(x.Transfer.To, x.Transfer.Amount, x.Transfer.GasPrice, x.Transfer.Height, x.Transfer.SendingTime, x.Transfer.Nonce)
+	if err != nil || tx.Hash() != x.Transfer.Hash || tx.Fee() != x.Transfer.Fee || tx.Gas() != x.Transfer.Gas || tx.Height() != x.Transfer.Height {
+		t.Fatal("transfer differs from the vectors", err)
+	}
+	if !bytes.Contains(tx.Bytes(), mustHex(t, x.Transfer.Hash)) {
+		t.Fatal("the bytes do not carry the hash")
+	}
+	if TransferFee(x.Transfer.GasPrice) != x.Transfer.Fee {
+		t.Fatal("TransferFee")
+	}
+	op, err := w.BuildOpening(x.Opening.GasPrice, x.Opening.Height, x.Opening.SendingTime, x.Opening.Nonce)
+	if err != nil || op.Hash() != x.Opening.Hash || w.OpeningFee(x.Opening.GasPrice) != x.Opening.Fee {
+		t.Fatal("opening differs from the vectors", err)
+	}
+	if n.MaxGasPrice() != core.DefaultMaxGasPrice {
+		t.Fatal("max gas price default")
+	}
+}
+
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Every error crossing the boundary starts with its code and a colon.
+func TestErrorsCarryCodes(t *testing.T) {
+	_, w, v := fixture(t)
+	x := v.Wallets[1].Transfer
+	code := func(err error) string {
+		if err == nil {
+			return ""
+		}
+		c, _, ok := strings.Cut(err.Error(), ": ")
+		if !ok {
+			t.Errorf("no code in %q", err)
+		}
+		return c
+	}
+	n2, err := NewNetwork("zz", 23, "a", "b", false, 0)
+	if n2 != nil || code(err) != "network_invalid" {
+		t.Error(err)
+	}
+	if _, err := OpenWallet(nil, []byte(phrase)); code(err) != "network_invalid" {
+		t.Error(err)
+	}
+	for want, p := range map[string]string{
+		"phrase_word_count":   "legal winner",
+		"phrase_unknown_word": strings.Replace(phrase, "sausage", "sosage", 1),
+		"phrase_checksum":     strings.TrimSuffix(phrase, "title") + "zoo",
+	} {
+		if err := CheckPhrase([]byte(p)); code(err) != want {
+			t.Errorf("%s: %v", want, err)
+		}
+	}
+	if err := CheckPhrase([]byte(strings.ToUpper(phrase))); err != nil {
+		t.Error(err)
+	}
+	if _, err := w.BuildTransfer("nothex", 1, 10, 1, 1, 1); code(err) != "recipient_format" {
+		t.Error(err)
+	}
+	if _, err := w.BuildTransfer(w.Address(), 1, 10, 1, 1, 1); code(err) != "recipient_self" {
+		t.Error(err)
+	}
+	if _, err := w.BuildTransfer(strings.Repeat("0", 40), 1, 10, 1, 1, 1); code(err) != "recipient_reserved" {
+		t.Error(err)
+	}
+	if _, err := w.BuildTransfer(x.To, 0, 10, 1, 1, 1); code(err) != "amount_range" {
+		t.Error(err)
+	}
+	if _, err := w.BuildTransfer(x.To, 1, 0, 1, 1, 1); code(err) != "gas_price_range" {
+		t.Error(err)
+	}
+	if _, err := w.BuildTransfer(x.To, 1, 10, -1, 1, 1); code(err) != "tx_field" {
+		t.Error(err)
+	}
+	if _, err := ParseAmount("1,5"); code(err) != "amount_format" {
+		t.Error(err)
+	}
+	if _, err := ParseAmount("99999999999999999999"); code(err) != "amount_range" {
+		t.Error(err)
+	}
+	if ValidRecipient(x.To, w.Address()) != "" || ValidRecipient(w.Address(), w.Address()) != "recipient_self" ||
+		ValidRecipient("xyz", w.Address()) != "recipient_format" {
+		t.Error("ValidRecipient")
+	}
+	w.Close()
+	if _, err := w.BuildTransfer(x.To, 1, 10, 1, 1, 1); code(err) != "wallet_closed" {
+		t.Error(err)
+	}
+	if _, err := w.BuildOpening(10, 1, 1, 1); code(err) != "wallet_closed" {
+		t.Error(err)
+	}
+}
+
+func TestSelfTest(t *testing.T) {
+	if err := SelfTest(); err != nil {
+		t.Fatal(err)
+	}
+	if FormatAmount(150000000) != "1.5" {
+		t.Fatal("FormatAmount")
+	}
+}

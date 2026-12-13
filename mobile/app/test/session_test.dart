@@ -1,0 +1,359 @@
+import 'dart:typed_data';
+
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:qwidchain/api/models.dart';
+import 'package:qwidchain/l10n/app_localizations_en.dart';
+import 'package:qwidchain/l10n/error_texts.dart';
+import 'package:qwidchain/storage/app_store.dart';
+import 'package:qwidchain/wallet/pending_store.dart';
+import 'package:qwidchain/wallet/send_planner.dart';
+import 'package:qwidchain/wallet/session.dart';
+
+import 'fakes.dart';
+
+final to = 'cd' * 20;
+
+class _BrokenStore implements AppStore {
+  @override
+  Future<String?> get(String key) async => throw const StoreUnreadable();
+  @override
+  Future<void> set(String key, String? value) async => throw const StoreUnreadable();
+}
+
+void main() {
+  test('selfTestFailureBlocksBeforeAnyServerCall', () async {
+    final h = Harness()..core.selfTestError = 'selftest_liboqs';
+    await h.session.boot();
+    expect(h.session.stage, Stage.blocked);
+    expect(h.session.blockCode, 'selftest_liboqs');
+    expect(h.session.api, isNull);
+  });
+
+  test('otherNetworkBlocks', () async {
+    final h = Harness();
+    h.store.values[keyChainTag] = 'ff' * 32;
+    await h.session.boot();
+    expect(h.session.stage, Stage.blocked);
+    expect(h.session.blockCode, 'other_network');
+  });
+
+  test('unreachableServerBlocksWithItsReason', () async {
+    final h = Harness()..api.fail = 'unreachable';
+    await h.session.boot();
+    expect(h.session.blockCode, 'unreachable');
+  });
+
+  test('noServerAddressAsksForOne; http is refused', () async {
+    final h = Harness();
+    final s = Session(Services(core: h.core, secrets: h.secrets, store: h.store, apiFor: h.services.apiFor));
+    await s.boot();
+    expect(s.stage, Stage.needsApi);
+    await expectLater(s.setApiAddress('http://evil.example'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'insecure_address')));
+    expect(h.store.values.containsKey(keyApiBase), false);
+    await s.setApiAddress('https://api.example');
+    expect(s.stage, Stage.locked);
+  });
+
+  test('a stored wallet starts locked; a failed lock check keeps it locked', () async {
+    final h = Harness();
+    await h.session.boot();
+    expect(h.session.stage, Stage.locked);
+    h.secrets.allow = false;
+    await expectLater(h.session.unlock('r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'not_authenticated')));
+    expect(h.session.stage, Stage.locked);
+    h.secrets.allow = true;
+    await h.session.unlock('r');
+    expect(h.session.stage, Stage.ready);
+    expect(h.session.account!.balance, 500000000);
+  });
+
+  test('adoptPhrase stores the phrase, keeps no keys open', () async {
+    final h = Harness(withWallet: false);
+    await h.session.boot();
+    expect(h.session.stage, Stage.noWallet);
+    await expectLater(h.session.adoptPhrase('one two'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'phrase_word_count')));
+    expect(h.secrets.stored, isNull);
+    await h.session.adoptPhrase('  ${FakeCore.phrase.toUpperCase().replaceAll(' ', '  ')} ');
+    expect(String.fromCharCodes(h.secrets.stored!), FakeCore.phrase);
+    expect(h.session.stage, Stage.ready);
+    expect(h.core.open, false);
+    expect(h.session.wallet!.address, h.core.info.address);
+  });
+
+  test('a phone without a screen lock stores no phrase and says why', () async {
+    final h = Harness(withWallet: false)..secrets.deviceLock = false;
+    await h.session.boot();
+    await expectLater(h.session.adoptPhrase(FakeCore.phrase), throwsA(isA<AppError>().having((e) => e.code, 'code', 'no_device_lock')));
+    expect(h.secrets.stored, isNull);
+    expect(h.session.stage, Stage.noWallet);
+    final h2 = Harness()..secrets.deviceLock = false;
+    await h2.session.boot();
+    await expectLater(h2.session.unlock('r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'no_device_lock')));
+    expect(coreErrorText(AppLocalizationsEn(), 'no_device_lock'), contains('screen lock'));
+  });
+
+  test('quote: bad input is refused with the core code', () async {
+    final s = await Harness().ready();
+    Future<void> bad(String to, String amount, String code) =>
+        expectLater(s.quote(to, amount), throwsA(isA<AppError>().having((e) => e.code, 'code', code)));
+    await bad('xyz', '1', 'recipient_format');
+    await bad('ab' * 20, '1', 'recipient_self');
+    await bad(to, 'abc', 'amount_format');
+    await bad(to, '0', 'amount_range');
+  });
+
+  test('send from an opened account: one lock check, one transfer, keys closed', () async {
+    final h = Harness();
+    final s = await h.ready();
+    final prompts = h.secrets.prompts;
+    final q = await s.quote(to, '1.5');
+    expect(q.plan, isA<Send>());
+    expect(q.fee, 300000);
+    expect(q.openingFee, 0);
+    expect(q.total, 150300000);
+    expect(h.core.calls, isEmpty, reason: 'a quote opens no keys');
+    final rec = await s.send(q, 'r');
+    expect(h.secrets.prompts, prompts + 1);
+    expect(h.core.calls, ['open', 'transfer $to 150000000 @100', 'close']);
+    expect(h.api.posted.length, 1);
+    expect(rec.state, SendState.pending);
+    expect(s.available, 500000000 - 150300000);
+  });
+
+  test('a failed lock check signs nothing', () async {
+    final h = Harness();
+    final s = await h.ready();
+    final q = await s.quote(to, '1');
+    h.secrets.allow = false;
+    await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'not_authenticated')));
+    expect(h.core.calls, isEmpty);
+    expect(h.api.posted, isEmpty);
+  });
+
+  test('keys of another address sign nothing', () async {
+    final h = Harness();
+    final s = await h.ready();
+    final q = await s.quote(to, '1');
+    h.core.info = WalletInfo(address: 'ee' * 20, primaryKeyId: 'x', secondaryKeyId: 'y');
+    await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'wallet_mismatch')));
+    expect(h.api.posted, isEmpty);
+    expect(h.core.open, false);
+  });
+
+  test('the same payment cannot be signed twice while unresolved', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.api.submits = [const Unknown()];
+    final q = await s.quote(to, '1');
+    await s.send(q, 'r');
+    final again = await s.quote(to, '1');
+    expect((again.plan as CannotSend).reason, 'unresolved_same');
+    expect(again.canSend, false);
+    await expectLater(s.send(again, 'r'), throwsA(isA<AppError>()));
+    expect(h.api.posted.length, 1);
+    expect((await s.quote(to, '2')).canSend, true);
+  });
+
+  test('two sends at once sign one transfer', () async {
+    final h = Harness();
+    final s = await h.ready();
+    final q = await s.quote(to, '1');
+    final results = await Future.wait([
+      s.send(q, 'r').then<Object>((v) => v, onError: (Object e) => e),
+      s.send(q, 'r').then<Object>((v) => v, onError: (Object e) => e),
+    ]);
+    expect(h.core.calls.where((c) => c.startsWith('transfer')).length, 1);
+    expect(h.api.posted.length, 1);
+    expect(results.whereType<AppError>().single.code, 'send_in_progress');
+  });
+
+  test('a second send during the activation wait is refused', () {
+    fakeAsync((a) {
+      final h = Harness(keys: unopened);
+      late Session s;
+      h.ready().then((v) => s = v);
+      a.flushMicrotasks();
+      late Quote q;
+      s.quote(to, '1').then((v) => q = v);
+      a.flushMicrotasks();
+      PendingSend? first;
+      s.send(q, 'r').then((v) => first = v);
+      a.flushMicrotasks();
+      h.api.statuses['open1'] = tx('open1', 'confirmed', confirmations: 1);
+      h.api.keyState = opened;
+      Object? err;
+      late Quote q2;
+      s.quote(to, '1').then((v) => q2 = v);
+      a.flushMicrotasks();
+      s.send(q2, 'r').catchError((Object e) {
+        err = e;
+        return first ?? PendingSend(hash: '', bytes: Uint8List(0), height: 0, amount: 0, fee: 0, to: '', isOpening: false, createdAt: h.now);
+      });
+      a.elapse(const Duration(seconds: 6));
+      expect((err as AppError).code, 'send_in_progress');
+      expect(h.core.calls.where((c) => c.startsWith('transfer')).length, 1);
+      expect(first!.hash, 'tx1');
+    });
+  });
+
+  test('a new server address is stored only if it serves the wallet network', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.api.net = netInfo(tag: 'bb');
+    await expectLater(s.setApiAddress('https://other.example'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'other_network')));
+    expect(h.store.values.containsKey(keyApiBase), false);
+    expect(s.stage, Stage.ready);
+    h.api.net = netInfo();
+    h.api.fail = 'unreachable';
+    await expectLater(s.setApiAddress('https://other.example'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'unreachable')));
+    expect(h.store.values.containsKey(keyApiBase), false);
+    h.api.fail = null;
+    await s.setApiAddress('https://other.example');
+    expect(h.store.values[keyApiBase], 'https://other.example');
+  });
+
+  test('after a network restart the wallet can be moved to the new network behind the lock check', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.api.net = netInfo(tag: 'bb');
+    await s.refresh();
+    expect(s.stage, Stage.blocked);
+    h.secrets.allow = false;
+    await expectLater(s.acceptNewNetwork('r'), throwsA(isA<AppError>()));
+    expect(h.store.values[keyChainTag], 'aa' * 32);
+    h.secrets.allow = true;
+    await s.acceptNewNetwork('r');
+    expect(h.store.values[keyChainTag], 'bb' * 32);
+    expect(s.stage, Stage.locked);
+    expect(h.secrets.stored, isNotNull);
+  });
+
+  test('an unreadable settings file blocks instead of starting empty', () async {
+    final h = Harness();
+    final s = Session(Services(core: h.core, secrets: h.secrets, store: _BrokenStore(), apiFor: h.services.apiFor, defaultApi: 'https://api.example'));
+    await s.boot();
+    expect(s.stage, Stage.blocked);
+    expect(s.blockCode, 'store_unreadable');
+  });
+
+  test('a refusal is reported with the API reason', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.api.submits = [const Refused('pool_full')];
+    final q = await s.quote(to, '1');
+    await expectLater(
+        s.send(q, 'r'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'pool_full').having((e) => e.refusal, 'refusal', true)));
+    expect(s.available, 500000000);
+  });
+
+  test('unopened: the opening first; the transfer only once the key shows in force', () {
+    fakeAsync((a) {
+      final h = Harness(keys: unopened);
+      late Session s;
+      h.ready().then((v) => s = v);
+      a.flushMicrotasks();
+      late Quote q;
+      s.quote(to, '1').then((v) => q = v);
+      a.flushMicrotasks();
+      expect(q.plan, isA<OpenThenSend>());
+      expect(q.openingFee, 1237000);
+      expect(q.total, 100000000 + 300000 + 1237000);
+
+      final steps = <SendStep>[];
+      PendingSend? rec;
+      s.send(q, 'r', onStep: steps.add).then((v) => rec = v);
+      a.flushMicrotasks();
+      expect(h.core.calls, ['open', 'opening @100']);
+      expect(h.api.posted.length, 1);
+      h.api.statuses['open1'] = tx('open1', 'pending');
+      a.elapse(const Duration(seconds: 11));
+      expect(h.core.calls.where((c) => c.startsWith('transfer')), isEmpty, reason: 'the key is not in force yet');
+      expect(h.core.open, true);
+
+      h.api.statuses['open1'] = tx('open1', 'confirmed', confirmations: 1);
+      h.api.keyState = opened;
+      h.api.net = netInfo(height: 103);
+      h.api.acct = AccountInfo(address: h.core.info.address, balance: 500000000 - 1237000, height: 103, hasPolicy: false);
+      a.elapse(const Duration(seconds: 5));
+      expect(h.core.calls, ['open', 'opening @100', 'transfer $to 100000000 @103', 'close']);
+      expect(rec!.hash, 'tx1');
+      expect(steps, [SendStep.activating, SendStep.waitingActivation, SendStep.sending]);
+      expect(h.api.posted.length, 2);
+      expect(h.secrets.prompts, 2, reason: 'unlock + one check for both transactions');
+    });
+  });
+
+  test('unopened: an activation that does not show in time sends no transfer and closes the keys', () {
+    fakeAsync((a) {
+      final h = Harness(keys: unopened);
+      late Session s;
+      h.ready().then((v) => s = v);
+      a.flushMicrotasks();
+      late Quote q;
+      s.quote(to, '1').then((v) => q = v);
+      a.flushMicrotasks();
+      Object? err;
+      s.send(q, 'r').catchError((Object e) {
+        err = e;
+        return PendingSend(hash: '', bytes: Uint8List(0), height: 0, amount: 0, fee: 0, to: '', isOpening: false, createdAt: h.now);
+      });
+      for (var i = 0; i < 8; i++) {
+        h.now = h.now.add(const Duration(seconds: 5));
+        a.elapse(const Duration(seconds: 5));
+      }
+      expect((err as AppError).code, 'opening_pending');
+      expect(h.core.calls.where((c) => c.startsWith('transfer')), isEmpty);
+      expect(h.core.open, false);
+      // No second opening is planned while the first is on its way.
+      late Quote again;
+      s.quote(to, '1').then((v) => again = v);
+      a.flushMicrotasks();
+      expect((again.plan as TryAgain).reason, 'opening_pending');
+    });
+  });
+
+  test('unopened: a refused opening stops there', () async {
+    final h = Harness(keys: unopened);
+    final s = await h.ready();
+    h.api.submits = [const Refused('insufficient_funds')];
+    final q = await s.quote(to, '1');
+    await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'insufficient_funds')));
+    expect(h.core.calls, ['open', 'opening @100', 'close']);
+  });
+
+  test('an opening whose real fee differs from the quote is not posted', () async {
+    final h = Harness(keys: unopened);
+    final s = await h.ready();
+    final q = await s.quote(to, '1');
+    h.core.openingFee_ += 1;
+    await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'fee_changed')));
+    expect(h.api.posted, isEmpty);
+  });
+
+  test('the server moving to another network mid-run blocks the app', () async {
+    final h = Harness();
+    final s = await h.ready();
+    final q = await s.quote(to, '1');
+    h.api.net = netInfo(tag: 'bb');
+    await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'other_network')));
+    expect(s.stage, Stage.blocked);
+    expect(h.core.calls, isEmpty);
+    expect(h.api.posted, isEmpty);
+  });
+
+  test('deleteWallet removes phrase and wallet; a restored wallet still knows its unresolved sends', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.api.submits = [const Unknown()];
+    await s.send(await s.quote(to, '1'), 'r');
+    await s.deleteWallet();
+    expect(h.secrets.stored, isNull);
+    expect(h.store.values.containsKey(keyWallet), false);
+    expect(s.stage, Stage.noWallet);
+    expect(s.tracker, isNull);
+    await s.adoptPhrase(FakeCore.phrase);
+    expect(((await s.quote(to, '1')).plan as CannotSend).reason, 'unresolved_same');
+  });
+}

@@ -1,0 +1,158 @@
+package core
+
+import "math"
+
+// Gas the node's floor gives the two shapes (Transaction.MinGasUsage): 30,000
+// plus 100 per byte of OptData and of an enclosed key. Neither shape runs the
+// EVM, so a wallet declares exactly the floor (GasUsageEstimate).
+const (
+	baseGas    = 30000
+	gasPerByte = 100
+)
+
+// TransferGas is the gas a plain transfer declares.
+const TransferGas = baseGas
+
+// OpeningGas is the gas this wallet's opening declares.
+func (w *Wallet) OpeningGas() int64 {
+	key := w.pub[0]
+	if w.net.PrimaryPaused {
+		key = w.pub[1]
+	}
+	return int64(baseGas + gasPerByte*(40+len(key)))
+}
+
+// Tx is a signed transaction ready for POST /v1/transactions.
+type Tx struct {
+	Bytes  []byte   // the wire encoding (Transaction.GetBytes)
+	Hash   [32]byte // its hash
+	Gas    int64    // the gas it declares
+	Fee    int64    // Gas x gas price, in base units
+	Height int64    // the height stamped into it
+}
+
+// fields is what the two shapes vary in a transaction.
+type fields struct {
+	recipient           [20]byte
+	amount              int64
+	optData             []byte
+	key                 []byte   // the enclosed public key, nil for none
+	delegatedForLocking [20]byte // zero, or delegated account 1 as keyactions.Build sets it
+}
+
+// flagged is an address in signed bytes: a slot flag byte (0 = "primary")
+// before its 20 bytes (Address.GetBytesWithPrimary).
+func flagged(flag byte, a [20]byte) []byte { return append([]byte{flag}, a[:]...) }
+
+// txData is TxData.GetBytes. The tail after the amount is one length-prefixed
+// block; the node omits it only when every byte of it is zero, which never
+// happens here: the main address of an absent key carries flag 1.
+func (w *Wallet) txData(f fields) []byte {
+	b := flagged(0, f.recipient)
+	b = append(b, le64(f.amount)...)
+	keyOwner := flagged(1, [20]byte{}) // common.PubKey{}: no key, zero address, flag "not primary"
+	if f.key != nil {
+		keyOwner = flagged(0, w.address)
+	}
+	tail := LB(f.optData)
+	tail = append(tail, LB(keyOwner)...)
+	tail = append(tail, LB(f.key)...)
+	tail = append(tail, LB(le64(0))...)                  // LockedAmount
+	tail = append(tail, LB(le64(0))...)                  // ReleasePerBlock
+	tail = append(tail, LB(f.delegatedForLocking[:])...) // DelegatedAccountForLocking
+	tail = append(tail, LB(le64(0))...)                  // EscrowTransactionsDelay
+	tail = append(tail, LB([]byte{0})...)                // MultiSignNumber
+	return append(b, LB(tail)...)
+}
+
+// build encodes, hashes and signs one transaction with the live slot's key.
+func (w *Wallet) build(f fields, gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
+	switch {
+	case gasPrice < 1 || gasPrice > w.net.MaxGasPrice:
+		return nil, errf(CodeGasPriceRange, "the gas price must be 1..%d", w.net.MaxGasPrice)
+	case height < 0:
+		return nil, errf(CodeTxField, "negative height")
+	case nonce < 0:
+		return nil, errf(CodeTxField, "negative nonce")
+	case sendingTime <= 0:
+		return nil, errf(CodeTxField, "no sending time")
+	}
+	gas := int64(baseGas + gasPerByte*(len(f.optData)+len(f.key)))
+	if gas > math.MaxInt64/gasPrice {
+		return nil, errf(CodeGasPriceRange, "the fee does not fit")
+	}
+	fee := gas * gasPrice
+	if f.amount > math.MaxInt64-fee {
+		return nil, errf(CodeAmountRange, "amount and fee together are too large")
+	}
+
+	// TxParam.GetBytes
+	body := le16(w.net.ChainID)
+	body = append(body, flagged(0, w.address)...)
+	body = append(body, le64(sendingTime)...)
+	body = append(body, le64(nonce)...)
+	body = append(body, LB(make([]byte, 32))...) // MultiSignTx: none
+	body = append(body, w.txData(f)...)
+	body = append(body, le64(height)...)
+	body = append(body, le64(gasPrice)...)
+	body = append(body, le64(gas)...)
+	hash := Hash(body) // Transaction.hashPreimage: no contract address for these shapes
+
+	slot := 0
+	if w.net.PrimaryPaused {
+		slot = 1
+	}
+	w.mu.Lock()
+	signer := w.signer[slot]
+	if signer == nil {
+		w.mu.Unlock()
+		return nil, errClosed
+	}
+	sig, err := signer.Sign(SigningMessage(KindTx, w.net.ChainTag, hash[:]))
+	w.mu.Unlock()
+	scheme := w.net.Primary
+	if slot == 1 {
+		scheme = w.net.Secondary
+	}
+	if err != nil || len(sig) != scheme.SigLen {
+		return nil, errf(CodeInternal, "signing with %s failed", scheme.Name)
+	}
+
+	// Transaction.GetBytes: body, hash, LB(slot byte ‖ signature), the
+	// contract address (an execution output: zero), LB(output logs: none).
+	out := append(body, hash[:]...)
+	out = append(out, LB(append([]byte{byte(slot)}, sig...))...)
+	out = append(out, make([]byte, 20)...)
+	out = append(out, LB(nil)...)
+	return &Tx{Bytes: out, Hash: hash, Gas: gas, Fee: fee, Height: height}, nil
+}
+
+// Transfer builds and signs a plain transfer of amount base units.
+func (w *Wallet) Transfer(to [20]byte, amount, gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
+	if code := RecipientRefusal(to, w.address); code != "" {
+		return nil, errf(code, "coins cannot be sent to this address")
+	}
+	if amount <= 0 {
+		return nil, errf(CodeAmountRange, "the amount must be above zero")
+	}
+	return w.build(fields{recipient: to, amount: amount}, gasPrice, height, sendingTime, nonce)
+}
+
+// Opening builds and signs the registration that opens the wallet's account
+// (keyactions.AccountOpening for an unopened account without policy): the
+// live slot's key, to the commitment address, with the other key's id as the
+// spare and the recovery commitment.
+func (w *Wallet) Opening(gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
+	c, err := w.RecoveryCommitment()
+	if err != nil {
+		return nil, err
+	}
+	key, partner := w.pub[0], w.id[1]
+	if w.net.PrimaryPaused {
+		key, partner = w.pub[1], w.id[0]
+	}
+	var one [20]byte
+	one[1] = 1 // common.GetDelegatedAccountAddress(1), as keyactions.Build sets it
+	return w.build(fields{recipient: recoveryCommitAddress, optData: append(partner[:], c[:]...), key: key, delegatedForLocking: one},
+		gasPrice, height, sendingTime, nonce)
+}

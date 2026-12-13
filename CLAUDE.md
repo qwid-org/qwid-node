@@ -52,6 +52,15 @@ go run cmd/website/main.go 127.0.0.1 9090 1
 # produce blocks. A new genesis needs a new -db file.
 go run ./cmd/api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/index.db] [-genesis <genesis.json>] [-api-keys <file>]
 
+# QWIDChain mobile wallet (docs/mobile-wallet.md): the Go core the phone app signs with, its desktop tool, and the Flutter app.
+# mobile/core imports no node package but crypto/oqs and crypto/blake2b (package common exits without ~/.qwid/.env); its parity
+# tests compare every encoding with the node's own code, so a protocol change that moves one fails them until the core follows.
+go test ./mobile/...                                   # core against wallet/transactionsDefinition/keyactions, vectors, bind surface
+go run ./mobile/cmd/qwidcore selftest                  # liboqs and the built-in vectors, as the phone checks them at start
+mobile/build/setup.sh && mobile/build/liboqs-android.sh && mobile/build/bind-android.sh   # toolchain into ~/mobile-sdk, liboqs.a per ABI, qwidmobile.aar
+(. mobile/build/env.sh && cd mobile/app && flutter test && flutter analyze && flutter build apk --debug)
+mobile/build/device-test.sh                            # integration test on an Android emulator against cmd/api on localhost:8091 (reads only)
+
 # New genesis config (docs/genesis-procedure.md): an operator's identity and keys,
 # signing a config with the operator's wallet, a config's ChainTag
 go run ./cmd/genesisTool keys                          # wallet 0: the node always runs wallet 0
@@ -108,6 +117,7 @@ go test ./genesis -run TestChainTagVectorsDocumentMatchesCode -update-chain-tag-
 | `cmd/webui/` | Web-based wallet UI (HTTP server) |
 | `cmd/website/` | Multi-user public wallet website (HTTP server, sessions, user registry) |
 | `cmd/api/` | Public HTTP API: `node` (RPC client), `index` (SQLite index, credit rules, fork rollback), `httpapi` (`/v1` routes, limits) |
+| `mobile/` | QWIDChain phone wallet: `core` (Go: phrase, keys, signed transfer and opening, no node package), `bind` (gomobile surface), `cmd/qwidcore` (desktop tool), `app` (Flutter), `build` (toolchain scripts) |
 | `cmd/genesisTool/` | Genesis preparation: operator keys, signing a config, its ChainTag (docs/genesis-procedure.md) |
 | `cmd/saleBot/` | QWD sale bot: accepts `QwidSale` purchases, delivers QWD from the escrow hot account, confirms |
 | `ethereum/sale/` | `QwidSale` Solidity contract (Foundry): QWD sale for ETH/USDC, settlement, voucher gate |

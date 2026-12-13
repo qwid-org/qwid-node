@@ -1,0 +1,110 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+enum SendState { sending, pending, confirmed, finalized, refused, expired }
+
+/// A send (or an account opening) the wallet signed and has not seen final.
+/// It holds no secret: the bytes are a signed transaction, public once sent.
+class PendingSend {
+  PendingSend({
+    required this.hash,
+    required this.bytes,
+    required this.height,
+    required this.amount,
+    required this.fee,
+    required this.to,
+    required this.isOpening,
+    required this.createdAt,
+    this.state = SendState.sending,
+    this.everUnanswered = false,
+    this.everAccepted = false,
+    this.reason,
+    this.confirmations = 0,
+    this.attempts = 0,
+    this.nextPostAt,
+  });
+
+  final String hash;
+  final Uint8List bytes;
+
+  /// The height stamped into it: it cannot be included more than 8,768
+  /// blocks later.
+  final int height;
+  final int amount;
+  final int fee;
+  final String to;
+  final bool isOpening;
+  final DateTime createdAt;
+
+  SendState state;
+
+  /// A post of these bytes ended without an answer: they may be anywhere.
+  bool everUnanswered;
+  bool everAccepted;
+
+  /// The API's refusal reason, kept also when the send stays unresolved.
+  String? reason;
+  int confirmations;
+  int attempts;
+
+  /// When the bytes are posted next; null: no post is due.
+  DateTime? nextPostAt;
+
+  /// Still able to end up in a block, as far as the wallet knows.
+  bool get unresolved => state == SendState.sending || state == SendState.pending;
+
+  Map<String, dynamic> toJson() => {
+        'hash': hash,
+        'bytes': base64Encode(bytes),
+        'height': height,
+        'amount': amount,
+        'fee': fee,
+        'to': to,
+        'isOpening': isOpening,
+        'createdAt': createdAt.toUtc().toIso8601String(),
+        'state': state.name,
+        'everUnanswered': everUnanswered,
+        'everAccepted': everAccepted,
+        'reason': reason,
+        'confirmations': confirmations,
+        'attempts': attempts,
+        'nextPostAt': nextPostAt?.toUtc().toIso8601String(),
+      };
+
+  factory PendingSend.fromJson(Map<String, dynamic> j) => PendingSend(
+        hash: j['hash'] as String,
+        bytes: base64Decode(j['bytes'] as String),
+        height: j['height'] as int,
+        amount: j['amount'] as int,
+        fee: j['fee'] as int,
+        to: j['to'] as String,
+        isOpening: j['isOpening'] as bool,
+        createdAt: DateTime.parse(j['createdAt'] as String),
+        state: SendState.values.byName(j['state'] as String),
+        everUnanswered: j['everUnanswered'] as bool,
+        everAccepted: j['everAccepted'] as bool,
+        reason: j['reason'] as String?,
+        confirmations: j['confirmations'] as int,
+        attempts: j['attempts'] as int,
+        nextPostAt: j['nextPostAt'] == null ? null : DateTime.parse(j['nextPostAt'] as String),
+      );
+}
+
+/// Where pending sends are kept across restarts.
+abstract class PendingStore {
+  Future<List<PendingSend>> load();
+  Future<void> save(List<PendingSend> all);
+}
+
+class MemoryPendingStore implements PendingStore {
+  String _json = '[]';
+  int saves = 0;
+  @override
+  Future<List<PendingSend>> load() async =>
+      [for (final j in jsonDecode(_json) as List<dynamic>) PendingSend.fromJson(j as Map<String, dynamic>)];
+  @override
+  Future<void> save(List<PendingSend> all) async {
+    saves++;
+    _json = jsonEncode([for (final p in all) p.toJson()]);
+  }
+}
