@@ -16,8 +16,9 @@ cd mobile/app && flutter test && flutter build apk --debug
 is not committed: run the three scripts after cloning and after any change
 under `mobile/core` or `mobile/bind`.
 
-`bind-ios.sh` is a sketch for a Mac with Xcode. It has never been run: liboqs
-for iOS and a pkg-config wrapper for its targets must be made first.
+On a Mac with Xcode: `liboqs-ios.sh` then `bind-ios.sh` make
+`mobile/app/ios/QwidCore/Qwidmobile.xcframework` (liboqs merged into each
+slice); docs/mobile-wallet.md, "iOS".
 
 The node's desktop `CGO_CFLAGS`/`CGO_LDFLAGS` (RocksDB) are removed from the
 environment by `bind-android.sh`; the core links liboqs only.

@@ -3,7 +3,7 @@
 # a static library for the iPhone and for the simulator (Apple silicon and
 # Intel) into $MOBILE_SDK/liboqs/ios/<device|simulator>-<arch>/. The same
 # schemes as liboqs-android.sh, whose list it reads: the protocol's roster,
-# no KEM, no OpenSSL. NOT verified: written on Linux and never run.
+# no KEM, no OpenSSL.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 MOBILE_SDK=${MOBILE_SDK:-$HOME/mobile-sdk}

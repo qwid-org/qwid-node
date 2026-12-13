@@ -7,6 +7,7 @@ package qwidmobile
 
 import (
 	"encoding/hex"
+	"os"
 	"strings"
 
 	"github.com/qwid-org/qwid-node/mobile/core"
@@ -200,6 +201,25 @@ func (w *Wallet) OpeningFee(gasPrice int64) int64 { return w.w.OpeningGas() * ga
 
 // Close wipes the keys.
 func (w *Wallet) Close() { w.w.Close() }
+
+// SetHome makes dir the home directory the core's logger writes under
+// (dir/.qwid/logs, should liboqs ever log). Android sets HOME before the
+// library loads; on iOS the core is linked into the app and its runtime has
+// copied the environment before the app runs, and the container's root is
+// not writable, so the host calls this first with a directory of its own.
+// An error text starts with internal.
+func SetHome(dir string) error {
+	if dir == "" {
+		return &core.Error{Code: core.CodeInternal, Detail: "no home directory"}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return &core.Error{Code: core.CodeInternal, Detail: "home directory: " + err.Error()}
+	}
+	if err := os.Setenv("HOME", dir); err != nil {
+		return &core.Error{Code: core.CodeInternal, Detail: "home directory: " + err.Error()}
+	}
+	return nil
+}
 
 // SelfTest checks liboqs and the built-in known answers on this device.
 func SelfTest() error { return core.SelfTest() }

@@ -283,11 +283,32 @@ takes, so the phrase screen can be photographed there.
 Bundle id `org.qwid.qwidchain`, iOS 15 or later, the same icon
 (`mobile/build/icon.py` writes the asset catalog too).
 
-**Status: written on Linux, never compiled, never run.** What was checked
-here: the Swift calls were written against the Objective-C header `gobind`
-generates for `mobile/bind` (the generator runs on Linux), the scripts pass a
-shell syntax check, and the Dart side runs the app's tests. `SignedTx.Hash`
-became `TxHash` because an Objective-C class already has `hash`.
+**Status (2026-12-13): built and run on a Mac** (Intel, Xcode 26.5, Flutter
+3.50.3, Go 1.26.12): `liboqs-ios.sh` and `bind-ios.sh` run as they are, the
+simulator build and the release device build (`--no-codesign`) succeed, and
+`integration_test/device_test.dart` passes on an iPhone 17 Pro simulator
+(iOS 26.5): the core's self-test, the vector address, the fees, the staking
+transactions, a phrase sealed in the Keychain and read back through Face ID,
+and the app restoring the wallet and showing its balance from the API. Not yet
+run on a physical iPhone (that needs a signing team). `SignedTx.Hash` became
+`TxHash` because an Objective-C class already has `hash`.
+
+What the first build on a Mac changed:
+
+- gomobile makes a static framework that does not contain liboqs (cgo's
+  `-loqs` is not carried into a static library), so every `OQS_*` symbol was
+  undefined in `Qwidmobile.xcframework`. `bind-ios.sh` now merges each
+  target's `liboqs.a` into its slice with `libtool` and checks the result.
+- The core's logger writes under `$HOME/.qwid/logs` and stops the process if
+  it cannot. Android sets `HOME` before the library loads; on iOS the core is
+  linked in and its runtime copied the environment at launch, and the
+  container's root is not writable on a phone. `qwidmobile.SetHome(dir)` sets
+  it inside the core; `CoreChannel` calls it with Application Support first.
+- The host overwrites its copy of a phrase after the core used it and closes
+  the wallet when the app terminates, as `MainActivity.kt` does.
+- Xcode 26 needs its iOS platform installed even for a simulator build
+  (`xcodebuild -downloadPlatform iOS`, ~10 GB); without it `flutter build ios`
+  says only "No Xcode build settings have been found".
 
 On a Mac with Xcode, Go (the version of `go.mod`), Flutter 3.50.3 and cmake:
 
@@ -297,6 +318,11 @@ mobile/build/bind-ios.sh          # ios/QwidCore/Qwidmobile.xcframework
 cd mobile/app
 flutter build ios --simulator --dart-define=QWID_API=https://wallet.qwid.org
 flutter run --dart-define=QWID_API=https://wallet.qwid.org     # on a simulator or a phone
+# device test on a simulator: enrol Face ID first (Features > Face ID >
+# Enrolled, or: xcrun simctl spawn <udid> notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
+# and -p of the same name), and answer each prompt with Features > Face ID >
+# Matching Face (notifyutil -p com.apple.BiometricKit_Sim.pearl.match)
+flutter test integration_test/device_test.dart -d <simulator udid> --dart-define=QWID_API=https://wallet.qwid.org
 ```
 
 Where the first build is most likely to stop, and what to do:
@@ -328,8 +354,8 @@ address, the fees, and a phrase stored and read back through the lock check.
 
 ## Not done, not verified
 
-- **iOS**: everything under "iOS" below was written on Linux and has never
-  been compiled or run. Expect compile errors at the first build on a Mac.
+- **iOS**: built and tested on a simulator (see "iOS"); never run on a
+  physical iPhone, and no signed build or App Store submission was made.
 - **Real phones**: verified on an x86-64 Android emulator only; the arm64
   build of liboqs is built but was never run.
 - The review screen warns when the phone's clock is more than a minute off
