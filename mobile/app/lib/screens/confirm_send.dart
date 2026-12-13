@@ -21,10 +21,10 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
   bool _sent = false;
 
   String _stepText(AppLocalizations l, SendStep s) => switch (s) {
-        SendStep.activating => l.stepActivating,
-        SendStep.waitingActivation => l.stepWaitingActivation,
-        SendStep.sending => l.stepSending,
-      };
+    SendStep.activating => l.stepActivating,
+    SendStep.waitingActivation => l.stepWaitingActivation,
+    SendStep.sending => l.stepSending,
+  };
 
   Future<void> _send() async {
     final l = tr(context);
@@ -33,9 +33,13 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
       _step = SendStep.sending;
     });
     try {
-      await widget.session.send(widget.quote, l.signReason, onStep: (s) {
-        if (mounted) setState(() => _step = s);
-      });
+      await widget.session.send(
+        widget.quote,
+        l.signReason,
+        onStep: (s) {
+          if (mounted) setState(() => _step = s);
+        },
+      );
       if (mounted) {
         setState(() {
           _sent = true;
@@ -58,34 +62,67 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
     final l = tr(context);
     final q = widget.quote;
     final plan = q.plan;
-    final blocked = switch (plan) { CannotSend(:final reason) => reason, TryAgain(:final reason) => reason, _ => '' };
-    return Scaffold(
-      appBar: AppBar(title: Text(_sent ? l.sentTitle : l.reviewTitle)),
-      body: ListView(padding: pagePadding, children: [
-        LabeledRow(l.toLabel, q.to),
-        LabeledRow(l.amountRow, qwd(l, q.amount)),
-        LabeledRow(l.feeRow, qwd(l, q.fee), key: const Key('fee-row')),
-        if (q.openingFee > 0) ...[
-          LabeledRow(l.activationRow, qwd(l, q.openingFee), key: const Key('activation-row')),
-          Text(l.activationNote, style: Theme.of(context).textTheme.bodySmall),
-        ],
-        const Divider(),
-        LabeledRow(l.totalRow, qwd(l, q.total), strong: true, key: const Key('total-row')),
-        if (blocked.isNotEmpty) ErrorLine(errorText(l, AppError(blocked))),
-        ErrorLine(_error),
-        gap,
-        if (_step != null) ...[
-          const Center(child: CircularProgressIndicator()),
-          gap,
-          Text(_stepText(l, _step!), key: const Key('step'), textAlign: TextAlign.center),
-        ] else if (_sent)
-          FilledButton(
-              key: const Key('done'),
-              onPressed: () => Navigator.of(context).popUntil((r) => r.isFirst),
-              child: Text(l.done))
-        else if (q.canSend)
-          FilledButton(key: const Key('confirm-send'), onPressed: _send, child: Text(l.confirmSend)),
-      ]),
+    final blocked = switch (plan) {
+      CannotSend(:final reason) => reason,
+      TryAgain(:final reason) => reason,
+      _ => '',
+    };
+    // No way back while a send runs: it would go on unseen.
+    return PopScope(
+      canPop: _step == null,
+      child: Scaffold(
+        appBar: AppBar(title: Text(_sent ? l.sentTitle : l.reviewTitle)),
+        body: ListView(
+          padding: pagePadding,
+          children: [
+            LabeledRow(l.toLabel, q.to),
+            LabeledRow(l.amountRow, qwd(l, q.amount)),
+            LabeledRow(l.feeRow, qwd(l, q.fee), key: const Key('fee-row')),
+            if (q.openingFee > 0) ...[
+              LabeledRow(
+                l.activationRow,
+                qwd(l, q.openingFee),
+                key: const Key('activation-row'),
+              ),
+              Text(
+                l.activationNote,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+            const Divider(),
+            LabeledRow(
+              l.totalRow,
+              qwd(l, q.total),
+              strong: true,
+              key: const Key('total-row'),
+            ),
+            if (blocked.isNotEmpty) ErrorLine(errorText(l, AppError(blocked))),
+            ErrorLine(_error),
+            gap,
+            if (_step != null) ...[
+              const Center(child: CircularProgressIndicator()),
+              gap,
+              Text(
+                _stepText(l, _step!),
+                key: const Key('step'),
+                textAlign: TextAlign.center,
+              ),
+            ] else if (_sent)
+              FilledButton(
+                key: const Key('done'),
+                onPressed: () =>
+                    Navigator.of(context).popUntil((r) => r.isFirst),
+                child: Text(l.done),
+              )
+            else if (q.canSend)
+              FilledButton(
+                key: const Key('confirm-send'),
+                onPressed: _send,
+                child: Text(l.confirmSend),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -12,6 +12,11 @@ const neverIncludableAfter = 8768;
 const _firstRepost = Duration(seconds: 5);
 const _maxRepost = Duration(minutes: 2);
 
+/// The same payment (recipient and amount) is already on its way.
+class DuplicateSend implements Exception {
+  const DuplicateSend();
+}
+
 /// Follows every send from its first post to its end.
 ///
 /// The rule it exists for: bytes that were posted once without an answer may
@@ -26,6 +31,15 @@ class SendTracker {
   final DateTime Function() _now;
   List<PendingSend> _all = [];
   bool _loaded = false;
+  Future<void> _queue = Future.value();
+
+  // start and tick never overlap: one post of a record at a time, one writer
+  // of the list.
+  Future<T> _serial<T>(Future<T> Function() f) {
+    final r = _queue.then((_) => f());
+    _queue = r.then((_) {}, onError: (_) {});
+    return r;
+  }
 
   List<PendingSend> get sends => List.unmodifiable(_all);
 
@@ -57,8 +71,16 @@ class SendTracker {
     required int fee,
     required String to,
     bool isOpening = false,
-  }) async {
-    await load();
+  }) =>
+      _serial(() async {
+        await load();
+        // Checked here, in one step with the insert: two callers cannot both
+        // pass.
+        if (isOpening ? pendingOpening != null : blocksNewSendTo(to, amount)) throw const DuplicateSend();
+        return _start(bytes, hash, height, amount, fee, to, isOpening);
+      });
+
+  Future<PendingSend> _start(Uint8List bytes, String hash, int height, int amount, int fee, String to, bool isOpening) async {
     final p = PendingSend(
         hash: hash, bytes: bytes, height: height, amount: amount, fee: fee, to: to, isOpening: isOpening, createdAt: _now());
     _all.insert(0, p);
@@ -105,11 +127,20 @@ class SendTracker {
 
   /// One round over every unresolved send. [nodeHeight] is the node's height
   /// from /v1/network.
-  Future<void> tick(int nodeHeight) async {
+  Future<void> tick(int nodeHeight) => _serial(() => _tick(nodeHeight));
+
+  Future<void> _tick(int nodeHeight) async {
     await load();
     var changed = false;
     for (final p in _all.where((p) => p.unresolved).toList()) {
       changed = true;
+      if (p.state == SendState.sending && p.nextPostAt == null) {
+        // Recorded, and the first post never came back (the app was closed
+        // in the middle): it may have reached the network. Post the same
+        // bytes now and follow the hash.
+        p.everUnanswered = true;
+        p.nextPostAt = _now();
+      }
       final due = p.nextPostAt != null && !_now().isBefore(p.nextPostAt!);
       if (p.state == SendState.sending) {
         if (due) await _post(p);

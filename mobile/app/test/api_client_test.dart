@@ -87,6 +87,17 @@ void main() {
         '{"recoveryCommit":"","recoveryPending":"","spareCommit":"","sparePending":"","keys":[],"boundElsewhere":["s1"]}', 200)).keys('me', []);
     expect(unopened!.unopened, true);
     expect(unopened.boundElsewhere, ['s1']);
+    // A 200 that is not the key state must never read as "unopened".
+    for (final body in [
+      '{}',
+      '{"keys":[]}',
+      '{"keys":[],"recoveryCommit":"","recoveryPending":"","spareCommit":""}',
+      '{"keys":[],"recoveryCommit":"","recoveryPending":"","spareCommit":"","sparePending":""}',
+      '{"keys":[{"keyId":"p1"}],"recoveryCommit":"","recoveryPending":"","spareCommit":"","sparePending":"","boundElsewhere":[]}',
+      '{"error":{"code":"x"}}',
+    ]) {
+      expect(await client((r) async => http.Response(body, 200)).keys('me', []), isNull, reason: body);
+    }
     expect(await client((r) async => err(503, 'node_unavailable')).keys('me', []), isNull);
     expect(await client((r) async => http.Response('<html>', 200)).keys('me', []), isNull);
     expect(await client((r) async => http.Response('{"keys":"x"}', 200)).keys('me', []), isNull);

@@ -29,10 +29,14 @@ Design: docs/superpowers/specs/2026-12-13-mobile-wallet-design.md.
 - **https only**, except `localhost`, `127.0.0.1` and `10.0.2.2` in a debug
   build.
 - **The phrase** is the only stored secret: in the iOS Keychain (this device
-  only, no iCloud) or Android Keystore-encrypted storage, never in a backup,
-  read only behind the phone's own biometric or passcode check. A phone
-  without a screen lock stores no phrase. The keys exist in memory only while
-  a send is being signed.
+  only, no iCloud) or Android Keystore-encrypted storage, never in a backup.
+  The app asks for the phone's own biometric or passcode check before every
+  read. On Android that check is made by the app before it reads, not
+  enforced by the Keystore key itself (no `setUserAuthenticationRequired`):
+  it stops a person holding the unlocked phone, not code running as the app.
+  A phone without a screen lock stores no phrase. The keys exist in memory
+  only while a send is being signed - for a first send, from the activation
+  until its transfer is signed (up to three minutes).
 - **Opening.** An unopened account's first send is two transactions: the
   opening (key, the other key's id as the spare, the recovery commitment),
   then - once the API shows the key in force - the transfer. Both fees are
@@ -45,13 +49,30 @@ Design: docs/superpowers/specs/2026-12-13-mobile-wallet-design.md.
   it is confirmed or no block can include it any more (8,768 blocks above its
   stamped height). While it is unresolved the same recipient and amount
   cannot be signed again, and its amount and fee are held back from the
-  spendable balance.
+  spendable balance. One send runs at a time, and the check for "the same
+  payment is already on its way" is made in one step with recording the new
+  one. A send that was recorded but whose first post never came back (the
+  app was closed in the middle) is posted again when the app is next open.
+  Unresolved sends are kept per address and survive "Delete wallet", so the
+  same phrase restored later still knows them.
 - **What it does not send from:** an escrow or multisig account, an account
   opened with other keys, an account whose opening key's scheme the chain has
   paused (it can receive), a key bound to another identity. Each is said in
   words.
 - **Lock.** The screens need the phone's lock check at start and after two
-  minutes in the background; a lock closes whatever screen was open.
+  minutes in the background; a lock closes whatever screen was open (a send
+  in progress finishes first).
+- **Blocked.** When the app cannot start it says why and offers "Try again"
+  and "Change server"; a new server address is stored only if it answers
+  with the network the wallet is bound to. After the network was started
+  anew (a new genesis) the blocked screen also offers "Use the new network",
+  behind the lock check: phrase and address stay, the old network's pending
+  sends are forgotten.
+- **Settings file.** `qwidchain.json` in the app's private directory holds
+  the server address, the bound chain tag, the address and key ids, and the
+  pending sends - nothing secret. Writes are serialised and atomic; a file
+  that exists and does not parse blocks the app instead of being read as
+  empty.
 
 ## Other languages
 
@@ -85,6 +106,13 @@ deliberate change, then rebuild the binding.
   `MainActivity.kt`) is not written. Needs a Mac with Xcode.
 - **Real phones**: verified on an x86-64 Android emulator only; the arm64
   build of liboqs is built but was never run.
+- From the design, not built: an "advanced" gas price field (a send refused
+  as `pool_full` cannot be raised - it is sent again later), the check of the
+  phone's clock against the server's, and stopping the activation wait when
+  the app goes to the background.
+- The gas price is the server's `defaultGasPrice` (at most the network's
+  maximum): a hostile server can raise the fee, which the review screen shows
+  before anything is signed.
 - Restore has no word completion. No staking, DEX, tokens, escrow, multisig,
   key recovery (bind/reveal), spare-key registration after a pause, QR
   payment requests with amounts, notifications.

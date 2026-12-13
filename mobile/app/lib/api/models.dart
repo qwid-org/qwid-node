@@ -106,15 +106,18 @@ class KeyState {
   bool get unopened => primaryKeys.isEmpty && secondaryKeys.isEmpty && !hasCommitments;
 
   factory KeyState.fromJson(Map<String, dynamic> j) {
-    final keys = (j['keys'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
+    // Every field must be there with its type: an answer that is not the key
+    // state throws (the client then answers "unknown"), it never reads as an
+    // account without keys.
+    final keys = (j['keys'] as List<dynamic>).cast<Map<String, dynamic>>();
     List<String> slot(bool primary) =>
         [for (final k in keys) if ((k['primary'] as bool) == primary) k['keyId'] as String];
-    bool set(String k) => ((j[k] as String?) ?? '').isNotEmpty;
+    bool set(String k) => (j[k] as String).isNotEmpty;
     return KeyState(
       primaryKeys: slot(true),
       secondaryKeys: slot(false),
-      hasCommitments: set('recoveryCommit') || set('recoveryPending') || set('spareCommit') || set('sparePending'),
-      boundElsewhere: (j['boundElsewhere'] as List<dynamic>? ?? const []).cast<String>(),
+      hasCommitments: set('recoveryCommit') | set('recoveryPending') | set('spareCommit') | set('sparePending'),
+      boundElsewhere: [for (final b in j['boundElsewhere'] as List<dynamic>) b as String],
     );
   }
 }

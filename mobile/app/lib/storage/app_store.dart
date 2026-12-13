@@ -4,6 +4,11 @@ import 'dart:io';
 import '../wallet/pending_store.dart';
 import '../wallet/send_planner.dart';
 
+/// The settings file exists and cannot be read or parsed.
+class StoreUnreadable implements Exception {
+  const StoreUnreadable();
+}
+
 /// The app's settings that are not secret, as one JSON file.
 abstract class AppStore {
   Future<String?> get(String key);
@@ -23,27 +28,41 @@ class FileAppStore implements AppStore {
   final File _file;
   Map<String, dynamic>? _cache;
 
+  Future<void> _queue = Future.value();
+
+  // One call at a time: reads and writes never overlap on the file.
+  Future<T> _serial<T>(Future<T> Function() f) {
+    final r = _queue.then((_) => f());
+    _queue = r.then((_) {}, onError: (_) {});
+    return r;
+  }
+
+  // A file that is not there is an empty store. One that is there and does
+  // not parse is an error: read as empty, the next write would replace the
+  // wallet, its network binding and its pending sends with nothing.
   Future<Map<String, dynamic>> _load() async {
     if (_cache != null) return _cache!;
+    if (!await _file.exists()) return _cache = {};
     try {
-      _cache = jsonDecode(await _file.readAsString()) as Map<String, dynamic>;
+      return _cache = jsonDecode(await _file.readAsString()) as Map<String, dynamic>;
     } catch (_) {
-      _cache = {};
+      throw const StoreUnreadable();
     }
-    return _cache!;
   }
 
   @override
-  Future<String?> get(String key) async => (await _load())[key] as String?;
+  Future<String?> get(String key) => _serial(() async => (await _load())[key] as String?);
 
   @override
-  Future<void> set(String key, String? value) async {
-    final m = await _load();
-    value == null ? m.remove(key) : m[key] = value;
-    final tmp = File('${_file.path}.tmp');
-    await tmp.writeAsString(jsonEncode(m), flush: true);
-    await tmp.rename(_file.path);
-  }
+  Future<void> set(String key, String? value) => _serial(() async {
+        final m = await _load();
+        final next = Map<String, dynamic>.of(m);
+        value == null ? next.remove(key) : next[key] = value;
+        final tmp = File('${_file.path}.tmp');
+        await tmp.writeAsString(jsonEncode(next), flush: true);
+        await tmp.rename(_file.path);
+        _cache = next;
+      });
 }
 
 const keyChainTag = 'chainTag';
@@ -63,17 +82,20 @@ Future<void> saveWalletInfo(AppStore s, WalletInfo? w) => s.set(
     keyWallet,
     w == null ? null : jsonEncode({'address': w.address, 'primaryKeyId': w.primaryKeyId, 'secondaryKeyId': w.secondaryKeyId}));
 
-/// Pending sends in the app store.
+/// One wallet's pending sends in the app store, under its address: deleting
+/// the wallet from the phone does not forget what it may still pay, so the
+/// same phrase restored later cannot sign an unresolved payment again.
 class StoredPendingStore implements PendingStore {
-  StoredPendingStore(this._s);
+  StoredPendingStore(this._s, String address) : _key = '$keyPending.$address';
   final AppStore _s;
+  final String _key;
   @override
   Future<List<PendingSend>> load() async {
-    final v = await _s.get(keyPending);
+    final v = await _s.get(_key);
     if (v == null) return [];
     return [for (final j in jsonDecode(v) as List<dynamic>) PendingSend.fromJson(j as Map<String, dynamic>)];
   }
 
   @override
-  Future<void> save(List<PendingSend> all) => _s.set(keyPending, jsonEncode([for (final p in all) p.toJson()]));
+  Future<void> save(List<PendingSend> all) => _s.set(_key, jsonEncode([for (final p in all) p.toJson()]));
 }

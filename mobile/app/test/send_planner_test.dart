@@ -53,6 +53,13 @@ void main() {
     expect(plan(balance: 130), isA<Send>());
   });
 
+  test('amountNearInt64MaxIsInsufficientNotWrapped', () {
+    const max = 9223372036854775807;
+    expect((plan(amount: max) as CannotSend).reason, 'insufficient');
+    expect((plan(amount: max - 10) as CannotSend).reason, 'insufficient');
+    expect((plan(keys: unopened, amount: max - 300) as CannotSend).reason, 'insufficient');
+  });
+
   test('insufficientForOpeningAndSend', () {
     // amount 100 + fee 30 + opening 400
     expect((plan(keys: unopened, balance: 529) as CannotSend).reason, 'insufficient');

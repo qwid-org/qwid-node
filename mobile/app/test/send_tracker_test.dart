@@ -178,6 +178,52 @@ void main() {
     expect(t.pendingOpening, isNull);
   });
 
+  test('killedDuringFirstPostResumes', () async {
+    // The app dies while the first post is in flight: the record is on disk,
+    // nothing is known about the post.
+    api.onSubmit = () => throw StateError('killed');
+    await expectLater(start(), throwsStateError);
+    api.onSubmit = null;
+    api.posted.clear();
+    final t2 = SendTracker(api, store, now: () => now);
+    await t2.load();
+    expect(t2.sends.single.state, SendState.sending);
+    await t2.tick(101);
+    expect(api.posted.length, 1, reason: 'the same bytes are posted when the app is back');
+    expect(t2.sends.single.everUnanswered, true, reason: 'the lost post may have gone through');
+    expect(t2.sends.single.state, SendState.pending);
+  });
+
+  test('killedDuringFirstPostExpiresPastBound', () async {
+    api.onSubmit = () => throw StateError('killed');
+    await expectLater(start(opening: true), throwsStateError);
+    api.onSubmit = null;
+    api.submits = [const Refused('height_window')];
+    final t2 = SendTracker(api, store, now: () => now);
+    await t2.tick(100 + 8769);
+    await t2.tick(100 + 8769);
+    expect(t2.sends.single.state, SendState.expired);
+    expect(t2.pendingOpening, isNull);
+  });
+
+  test('sameUnresolvedPaymentIsNotStartedTwice', () async {
+    await start();
+    await expectLater(
+        t.start(bytes: Uint8List.fromList([9]), hash: 'h2', height: 100, amount: 5, fee: 300000, to: 'r'),
+        throwsA(isA<DuplicateSend>()));
+    expect(api.posted.length, 1);
+    expect(t.sends.length, 1);
+  });
+
+  test('overlappingTicksPostOnce', () async {
+    api.submits = [const Busy(Duration(seconds: 1)), const Accepted()];
+    await start();
+    api.statuses['h1'] = tx('h1', 'pending');
+    later(2);
+    await Future.wait([t.tick(101), t.tick(101), t.tick(101)]);
+    expect(api.posted.length, 2);
+  });
+
   test('survivesRestart', () async {
     api.submits = [const Unknown()];
     await start();

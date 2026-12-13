@@ -77,6 +77,19 @@ void main() {
     await endApp(t);
   });
 
+  testWidgets('a blocked app offers a way to change the server', (t) async {
+    final h = Harness()..api.fail = 'unreachable';
+    await pumpApp(t, h);
+    expect(find.byKey(const Key('blocked-reason')), findsOneWidget);
+    await tapKey(t, 'change-server');
+    expect(find.byKey(const Key('api-field')), findsOneWidget);
+    h.api.fail = null;
+    await t.enterText(find.byKey(const Key('api-field')), 'https://good.example');
+    await tapKey(t, 'api-save');
+    expect(find.byKey(const Key('unlock')), findsOneWidget);
+    await endApp(t);
+  });
+
   testWidgets('a stored wallet asks for the lock check; locking hides it again', (t) async {
     final h = Harness();
     await pumpApp(t, h);

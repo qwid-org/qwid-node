@@ -140,5 +140,10 @@
   "refHoldFee": "This account's rules need a hold fee the app does not pay.",
   "refRefused": "The network refused the transaction.",
   "refMalformed": "The server did not accept the transaction's format.",
-  "errNoDeviceLock": "Set a screen lock (PIN, pattern, password or fingerprint) on this phone first. The wallet protects your recovery phrase with it."
+  "errNoDeviceLock": "Set a screen lock (PIN, pattern, password or fingerprint) on this phone first. The wallet protects your recovery phrase with it.",
+  "errSendInProgress": "Another payment is being sent right now. Wait until it has finished.",
+  "errStoreUnreadable": "The app's settings file on this phone is damaged. Reinstall the app and restore your wallet from its recovery phrase.",
+  "changeServer": "Change server",
+  "switchNetwork": "Use the new network",
+  "switchNetworkNote": "If the network was started anew, your recovery phrase and address stay the same, but balances and history start again. Continue only if you expect this."
 }

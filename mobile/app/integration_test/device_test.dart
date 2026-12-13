@@ -3,7 +3,6 @@
 // start-up against a QWID API given with --dart-define=QWID_API=...
 // It reads from that API and submits nothing.
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';

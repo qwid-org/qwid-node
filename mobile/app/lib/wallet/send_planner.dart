@@ -39,6 +39,10 @@ class TryAgain extends SendPlan {
   final String reason;
 }
 
+/// Whether [balance] pays [parts]; summed without wrapping at 2^63.
+bool _covers(int balance, List<int> parts) =>
+    parts.every((p) => p >= 0) && parts.fold(BigInt.zero, (BigInt a, int p) => a + BigInt.from(p)) <= BigInt.from(balance);
+
 /// Decides from what the API answered. Signs nothing.
 SendPlan planSend({
   required NetworkInfo net,
@@ -55,7 +59,7 @@ SendPlan planSend({
   if (acct.hasPolicy) return const CannotSend('policy_account');
   if (keys.unopened) {
     if (openingPending) return const TryAgain('opening_pending');
-    if (amount + fee + openingFee > acct.balance) return const CannotSend('insufficient');
+    if (!_covers(acct.balance, [amount, fee, openingFee])) return const CannotSend('insufficient');
     return OpenThenSend(openingFee);
   }
   // Exactly one slot is live: the secondary while the primary is paused.
@@ -69,6 +73,6 @@ SendPlan planSend({
         : keys.primaryKeys.contains(wallet.primaryKeyId);
     return CannotSend(otherOurs ? 'scheme_paused' : 'other_keys');
   }
-  if (amount + fee > acct.balance) return const CannotSend('insufficient');
+  if (!_covers(acct.balance, [amount, fee])) return const CannotSend('insufficient');
   return const Send();
 }

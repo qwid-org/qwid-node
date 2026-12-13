@@ -132,7 +132,12 @@ class Session extends ChangeNotifier {
       final c = _code(e);
       return _set(Stage.blocked, c.startsWith('selftest_') ? c : 'selftest_vectors');
     }
-    apiAddress = (await s.store.get(keyApiBase)) ?? s.defaultApi;
+    try {
+      apiAddress = (await s.store.get(keyApiBase)) ?? s.defaultApi;
+      wallet = await loadWalletInfo(s.store);
+    } catch (_) {
+      return _set(Stage.blocked, 'store_unreadable');
+    }
     if (apiAddress.isEmpty) return _set(Stage.needsApi);
     try {
       api = s.apiFor(Uri.parse(apiAddress));
@@ -141,22 +146,47 @@ class Session extends ChangeNotifier {
     } catch (e) {
       return _set(Stage.blocked, _code(e));
     }
-    tracker = SendTracker(api!, StoredPendingStore(s.store), now: s.now);
-    await tracker!.load();
-    wallet = await loadWalletInfo(s.store);
+    await _bindTracker();
     _set(wallet == null ? Stage.noWallet : Stage.locked);
+  }
+
+  Future<void> _bindTracker() async {
+    final w = wallet;
+    tracker = w == null ? null : SendTracker(api!, StoredPendingStore(s.store, w.address), now: s.now);
+    await tracker?.load();
   }
 
   /// Stores a server address after checking it may be used, then starts again.
   Future<void> setApiAddress(String text) async {
     final u = Uri.tryParse(text.trim());
     if (u == null) throw const AppError('insecure_address');
+    // Stored only when it answers, and with the network the wallet is bound
+    // to: a typo or another network's server must not lock the app out.
     try {
-      s.apiFor(u);
+      final n = await s.apiFor(u).network();
+      final bound = await s.store.get(keyChainTag);
+      if (bound != null && bound != n.chainTag) throw const AppError('other_network');
+    } on AppError {
+      rethrow;
     } catch (e) {
       throw AppError(_code(e));
     }
     await s.store.set(keyApiBase, u.toString());
+    await boot();
+  }
+
+  /// After the network was started anew (a new genesis): binds the wallet to
+  /// the network the server answers now, behind the device's lock check. The
+  /// phrase and the address stay; nothing of the old network carries over.
+  Future<void> acceptNewNetwork(String reason) async {
+    try {
+      await s.secrets.authenticate(reason);
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+    await s.store.set(keyChainTag, null);
+    final w = wallet ?? await loadWalletInfo(s.store);
+    if (w != null) await s.store.set('$keyPending.${w.address}', null);
     await boot();
   }
 
@@ -179,6 +209,7 @@ class Session extends ChangeNotifier {
       await s.secrets.savePhrase(phrase);
       await saveWalletInfo(s.store, w);
       wallet = w;
+      await _bindTracker();
     } on CoreError catch (e) {
       throw AppError(e.code);
     } finally {
@@ -199,7 +230,8 @@ class Session extends ChangeNotifier {
   }
 
   void lock() {
-    if (stage != Stage.ready) return;
+    // A send in progress finishes first: its keys close when it ends.
+    if (stage != Stage.ready || _sending) return;
     s.core.closeWallet().catchError((_) {});
     _set(Stage.locked);
   }
@@ -310,6 +342,23 @@ class Session extends ChangeNotifier {
   /// the key in force - the transfer. Returns the transfer's record.
   Future<PendingSend> send(Quote q, String reason, {void Function(SendStep)? onStep}) async {
     if (!q.canSend) throw AppError((q.plan as dynamic).reason as String);
+    // One send at a time: a second one, started while the first waits for an
+    // activation or for the lock check, could sign the same payment again.
+    if (_sending) throw const AppError('send_in_progress');
+    _sending = true;
+    try {
+      return await _send(q, reason, onStep);
+    } finally {
+      _sending = false;
+    }
+  }
+
+  bool _sending = false;
+
+  /// A send is being signed or waits for its account's activation.
+  bool get sending => _sending;
+
+  Future<PendingSend> _send(Quote q, String reason, void Function(SendStep)? onStep) async {
     final w = wallet!;
     Uint8List? phrase;
     try {
@@ -363,6 +412,8 @@ class Session extends ChangeNotifier {
     } on OtherNetwork {
       _set(Stage.blocked, 'other_network');
       throw const AppError('other_network');
+    } on DuplicateSend {
+      throw const AppError('unresolved_same');
     } catch (e) {
       throw AppError(_code(e));
     } finally {
@@ -383,15 +434,15 @@ class Session extends ChangeNotifier {
     }
   }
 
-  /// Removes the phrase and everything about this wallet from the phone.
-  /// The network it was bound to is forgotten too.
+  /// Removes the phrase and the wallet from the phone and forgets the network
+  /// it was bound to. Its unresolved sends stay recorded under its address.
   Future<void> deleteWallet() async {
     await s.core.closeWallet().catchError((_) {});
     await s.secrets.delete();
     await saveWalletInfo(s.store, null);
-    await s.store.set(keyPending, null);
     await s.store.set(keyChainTag, null);
     wallet = null;
+    tracker = null;
     account = null;
     history = [];
     await boot();

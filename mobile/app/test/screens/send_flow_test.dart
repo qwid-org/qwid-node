@@ -47,6 +47,9 @@ void main() {
     await t.pump(const Duration(seconds: 6));
     expect(find.text('Waiting for the activation to be included…'), findsOneWidget);
     expect(h.core.calls, ['open', 'opening @100']);
+    await t.binding.handlePopRoute();
+    await t.pump();
+    expect(find.byKey(const Key('step')), findsOneWidget, reason: 'back does not leave a send in progress');
     h.api.statuses['open1'] = tx('open1', 'confirmed', confirmations: 1);
     h.api.keyState = opened;
     await t.pump(const Duration(seconds: 5));
