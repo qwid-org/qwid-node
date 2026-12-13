@@ -40,7 +40,7 @@ func TestBindEqualsVectors(t *testing.T) {
 		t.Fatal("address or key ids differ from the vectors")
 	}
 	tx, err := w.BuildTransfer(x.Transfer.To, x.Transfer.Amount, x.Transfer.GasPrice, x.Transfer.Height, x.Transfer.SendingTime, x.Transfer.Nonce)
-	if err != nil || tx.Hash() != x.Transfer.Hash || tx.Fee() != x.Transfer.Fee || tx.Gas() != x.Transfer.Gas || tx.Height() != x.Transfer.Height {
+	if err != nil || tx.TxHash() != x.Transfer.Hash || tx.Fee() != x.Transfer.Fee || tx.Gas() != x.Transfer.Gas || tx.Height() != x.Transfer.Height {
 		t.Fatal("transfer differs from the vectors", err)
 	}
 	if !bytes.Contains(tx.Bytes(), mustHex(t, x.Transfer.Hash)) {
@@ -50,7 +50,7 @@ func TestBindEqualsVectors(t *testing.T) {
 		t.Fatal("TransferFee")
 	}
 	op, err := w.BuildOpening(x.Opening.GasPrice, x.Opening.Height, x.Opening.SendingTime, x.Opening.Nonce)
-	if err != nil || op.Hash() != x.Opening.Hash || w.OpeningFee(x.Opening.GasPrice) != x.Opening.Fee {
+	if err != nil || op.TxHash() != x.Opening.Hash || w.OpeningFee(x.Opening.GasPrice) != x.Opening.Fee {
 		t.Fatal("opening differs from the vectors", err)
 	}
 	for _, s := range []struct {
@@ -58,7 +58,7 @@ func TestBindEqualsVectors(t *testing.T) {
 		build func(account int, amount, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error)
 	}{{x.Stake, w.BuildStake}, {x.Unstake, w.BuildUnstake}, {x.Withdraw, w.BuildWithdraw}} {
 		tx, err := s.build(s.v.Account, s.v.Amount, s.v.GasPrice, s.v.Height, s.v.SendingTime, s.v.Nonce)
-		if err != nil || tx.Hash() != s.v.Hash || tx.Fee() != TransferFee(s.v.GasPrice) || tx.Fee() != s.v.Fee {
+		if err != nil || tx.TxHash() != s.v.Hash || tx.Fee() != TransferFee(s.v.GasPrice) || tx.Fee() != s.v.Fee {
 			t.Fatal("a staking transaction differs from the vectors", err)
 		}
 	}
@@ -67,7 +67,7 @@ func TestBindEqualsVectors(t *testing.T) {
 	}
 	r := x.RegisterSpare
 	sp, err := w.BuildRegisterSpare(false, r.GasPrice, r.Height, r.SendingTime, r.Nonce)
-	if err != nil || sp.Hash() != r.Hash || sp.Fee() != r.Fee || w.RegistrationFee(false, false, r.GasPrice) != r.Fee {
+	if err != nil || sp.TxHash() != r.Hash || sp.Fee() != r.Fee || w.RegistrationFee(false, false, r.GasPrice) != r.Fee {
 		t.Fatal("the spare registration differs from the vectors", err)
 	}
 	r = x.RegisterVouched

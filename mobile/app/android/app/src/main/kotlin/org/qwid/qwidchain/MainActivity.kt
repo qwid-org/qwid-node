@@ -77,7 +77,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun tx(t: SignedTx): Map<String, Any> =
-        mapOf("bytes" to t.bytes(), "hash" to t.hash(), "fee" to t.fee(), "gas" to t.gas(), "height" to t.height())
+        mapOf("bytes" to t.bytes(), "hash" to t.txHash(), "fee" to t.fee(), "gas" to t.gas(), "height" to t.height())
 
     private fun long(call: MethodCall, name: String): Long = (call.argument<Number>(name))!!.toLong()
 
