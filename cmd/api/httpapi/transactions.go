@@ -29,8 +29,19 @@ var refusals = []struct{ part, reason, message string }{
 	{"does not verify", "not_verified", "The transaction does not verify: a bad signature, a key that is not registered, or a transaction this account may not send yet (an account opens with a key registration first)."},
 	{"banned", "banned", "The node does not take this transaction: it was refused too often or made a block fail."},
 	{"hold fee", "hold_fee", "The transaction would be held (escrow or multisig) and does not pay its hold fee, or is an approval its sender may not make."},
+	{"does not allow this stake change", "stake_rule", "The chain does not allow this staking operation now: a stake or unstake must wait 36 blocks after the position's last change, a stake is at least the minimum and an unstake leaves nothing or at least the minimum, a withdrawal is at most the rewards, and one operation per position is pending at a time."},
 	{"try again later", "busy", "The node could not check the transaction just now. Send it again later."},
 	{"send it again later", "busy", "The node could not check the transaction just now. Send it again later."},
+}
+
+// refusalOf is the reason and sentence for the node's refusal text.
+func refusalOf(text string) (reason, message string) {
+	for _, c := range refusals {
+		if strings.Contains(text, c.part) {
+			return c.reason, c.message
+		}
+	}
+	return "refused", refusedOther
 }
 
 const (
@@ -96,13 +107,7 @@ func (sv *server) submit(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, node.ErrMalformed):
 		bad("raw is not exactly one transaction whose hash matches its body")
 	case keyactions.DefiniteRefusal(err):
-		reason, message := "refused", refusedOther
-		for _, c := range refusals {
-			if strings.Contains(err.Error(), c.part) {
-				reason, message = c.reason, c.message
-				break
-			}
-		}
+		reason, message := refusalOf(err.Error())
 		logger.GetLogger().Printf("api: transaction %x refused: %v", tx.Hash[:8], err)
 		submitError(w, http.StatusUnprocessableEntity, "tx_rejected", reason, message, true)
 	default:
