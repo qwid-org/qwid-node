@@ -115,17 +115,13 @@ func ParseVOID(reply []byte) (height int64, voided bool, err error) {
 // never LocUnknown: "unknown" is what lets a caller conclude a broadcast was
 // lost.
 func ParseDETSLocation(reply []byte) (Location, error) {
-	if len(reply) < 2 || string(reply[:2]) != "TX" {
-		return LocUnknown, fmt.Errorf("unexpected DETS reply: %.40q", reply)
+	loc, err := common.DETSLocation(reply)
+	if err != nil {
+		return LocUnknown, err
 	}
-	if len(reply) == 2 {
+	switch loc {
+	case "":
 		return LocUnknown, nil
-	}
-	n := int(reply[2])
-	if n == 0 || len(reply) < 3+n {
-		return LocUnknown, fmt.Errorf("malformed DETS location: %.40q", reply)
-	}
-	switch string(reply[3 : 3+n]) {
 	case "pool_db", "memory_main":
 		return LocPending, nil
 	case "confirmed_db+escrow", "memory_escrow":

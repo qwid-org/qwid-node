@@ -70,3 +70,23 @@ func ParseTipReply(reply []byte) (height int64, seq uint64, err error) {
 	}
 	return height, seq, nil
 }
+
+// DETSLocation reads a DETS reply for a 32-byte transaction hash (rpc/server
+// handleDETS): a bare "TX" when the node holds no such transaction - the
+// location "" - or "TX", a length byte n > 0, n bytes of location and the
+// transaction's bytes. Anything else - "Timeout", an error text, a truncated
+// reply - is an error, never "": "" lets a caller conclude a transaction was
+// lost. The website and the saleBot read DETS through it.
+func DETSLocation(reply []byte) (string, error) {
+	if len(reply) < 2 || string(reply[:2]) != "TX" {
+		return "", fmt.Errorf("unexpected DETS reply: %.40q", reply)
+	}
+	if len(reply) == 2 {
+		return "", nil
+	}
+	n := int(reply[2])
+	if n == 0 || len(reply) < 3+n {
+		return "", fmt.Errorf("malformed DETS location: %.40q", reply)
+	}
+	return string(reply[3 : 3+n]), nil
+}

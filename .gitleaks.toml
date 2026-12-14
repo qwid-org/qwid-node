@@ -11,4 +11,11 @@ paths = [
   '''(^|/)testdata/''',
   '''^genesis/config/''',
   '''^docs/chain-tag-vectors\.md$''',
+  # package checksums (sha256 of pub.dev archives), no credential
+  '''(^|/)pubspec\.lock$''',
+]
+# The NAME of the secure-storage slot the phone wallet keeps its phrase under
+# (mobile/app/lib/storage/secret_store.dart) - an identifier, not a secret.
+regexes = [
+  '''qwidchain\.phrase\.v1''',
 ]

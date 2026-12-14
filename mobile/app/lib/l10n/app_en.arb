@@ -1,0 +1,365 @@
+{
+  "@@locale": "en",
+  "appTitle": "QWIDChain",
+  "welcomeTitle": "Your QWD wallet",
+  "welcomeBody": "Your keys are created on this phone and never leave it.",
+  "createWallet": "Create a new wallet",
+  "restoreWallet": "Restore from a recovery phrase",
+  "phraseTitle": "Your recovery phrase",
+  "phraseWarning": "Write these 24 words down on paper, in order. Anyone who has them can spend your coins. If you lose this phone and the words, nobody can recover the wallet.",
+  "phraseWritten": "I wrote it down",
+  "confirmTitle": "Check your phrase",
+  "confirmBody": "Type the words at these positions.",
+  "wordNumber": "Word {n}",
+  "@wordNumber": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "confirmWrong": "These words do not match your phrase.",
+  "continueLabel": "Continue",
+  "restoreTitle": "Restore a wallet",
+  "restoreHint": "24 words separated by spaces",
+  "restoreAction": "Restore",
+  "unlockTitle": "Wallet locked",
+  "unlockAction": "Unlock",
+  "unlockReason": "Unlock your QWD wallet",
+  "signReason": "Confirm sending QWD",
+  "showPhraseReason": "Show your recovery phrase",
+  "balanceLabel": "Balance",
+  "amountQwd": "{amount} QWD",
+  "@amountQwd": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "receive": "Receive",
+  "send": "Send",
+  "history": "History",
+  "settings": "Settings",
+  "refresh": "Refresh",
+  "recentActivity": "Recent activity",
+  "noActivity": "No transactions yet.",
+  "loadMore": "Load more",
+  "receiveTitle": "Receive QWD",
+  "receiveBody": "Share this address to receive QWD.",
+  "copyAddress": "Copy address",
+  "copied": "Copied",
+  "sendTitle": "Send QWD",
+  "recipientLabel": "Recipient address",
+  "amountLabel": "Amount (QWD)",
+  "scanQr": "Scan a QR code",
+  "review": "Review",
+  "reviewTitle": "Review and send",
+  "toLabel": "To",
+  "amountRow": "Amount",
+  "feeRow": "Network fee",
+  "activationRow": "One-time account activation",
+  "activationNote": "Your first send activates this account on the chain. That is a separate transaction with its own fee, sent first.",
+  "totalRow": "Total",
+  "confirmSend": "Confirm and send",
+  "stepActivating": "Activating your account…",
+  "stepWaitingActivation": "Waiting for the activation to be included…",
+  "stepSending": "Sending…",
+  "sentTitle": "Sent",
+  "done": "Done",
+  "txTitle": "Transaction",
+  "hashLabel": "Transaction id",
+  "fromLabel": "From",
+  "stateLabel": "Status",
+  "confirmationsLabel": "Confirmations",
+  "heightLabel": "Block",
+  "directionSent": "Sent",
+  "directionReceived": "Received",
+  "directionSelf": "To yourself",
+  "kindOpening": "Account activation",
+  "stateSending": "Sending",
+  "statePending": "Pending",
+  "stateHeld": "Held",
+  "stateConfirmed": "Confirmed",
+  "stateFinal": "Final",
+  "stateRefused": "Not sent",
+  "stateExpired": "Expired",
+  "stateCancelled": "Cancelled",
+  "unresolvedNote": "The network has not confirmed whether it took this transaction. It may still go through. Do not send it again until this is resolved.",
+  "settingsTitle": "Settings",
+  "showPhrase": "Show recovery phrase",
+  "apiAddress": "Server address",
+  "apiAddressHint": "https://…",
+  "save": "Save",
+  "deleteWallet": "Delete wallet from this phone",
+  "deleteWarning": "This removes the keys from this phone. Without your recovery phrase the coins are lost for good. Type DELETE to confirm.",
+  "deleteWord": "DELETE",
+  "deleteAction": "Delete",
+  "cancel": "Cancel",
+  "retry": "Try again",
+  "blockedTitle": "The wallet cannot start",
+  "lockNow": "Lock",
+  "errGeneric": "Something went wrong. Try again.",
+  "errPhraseWordCount": "A recovery phrase has exactly 24 words.",
+  "errPhraseUnknownWord": "One of the words is not a recovery-phrase word. Check the spelling.",
+  "errPhraseChecksum": "These words do not form a valid recovery phrase. Check their order and spelling.",
+  "errRecipientFormat": "This is not a QWD address. An address has 40 characters, 0-9 and a-f.",
+  "errRecipientReserved": "Coins cannot be sent to this address from the app.",
+  "errRecipientSelf": "This is your own address.",
+  "errAmountFormat": "Enter an amount like 1.5, with at most 8 decimal places and no thousands separators.",
+  "errAmountRange": "The amount is out of range.",
+  "errGasPriceRange": "The network fee price is out of range.",
+  "errTxField": "The transaction could not be built.",
+  "errWalletClosed": "The wallet is locked.",
+  "errSelftestLiboqs": "This phone cannot run the wallet's signature library correctly. Nothing can be signed.",
+  "errSelftestVectors": "The wallet's self-check failed on this phone. Nothing can be signed.",
+  "errNetworkInvalid": "The server described a network this app cannot sign for. Update the app.",
+  "errUnreachable": "The server cannot be reached. Check your connection.",
+  "errBusy": "The server is busy. The app will try again shortly.",
+  "errBadAnswer": "The server gave an answer the app does not understand.",
+  "errNodeUnavailable": "The network is not answering right now. Try again.",
+  "errInsecureAddress": "The server address must start with https://",
+  "errNoApi": "Enter the address of a QWID API server.",
+  "errOtherNetwork": "This server is on another network than your wallet was set up on. Nothing will be signed for it.",
+  "errWalletMismatch": "The recovery phrase stored on this phone does not give this wallet's keys.",
+  "errNotAuthenticated": "The phone's lock check did not succeed.",
+  "errInsufficient": "Not enough QWD for the amount and the fees.",
+  "errPolicyAccount": "This account uses escrow or multi-signature rules. The app cannot send from it.",
+  "errBoundElsewhere": "One of this wallet's keys is registered to another account. The app cannot send from it.",
+  "errSchemePaused": "The network has paused the signature scheme this account was activated with. You can receive, but this version of the app cannot send.",
+  "errOtherKeys": "This account was activated with other keys than this phrase gives. The app cannot send from it.",
+  "errKeysUnavailable": "The account's state could not be read. Nothing was sent. Try again.",
+  "errOpeningPending": "Your account's activation is still on its way. Try again when it is confirmed.",
+  "errUnresolvedSame": "The same payment is still unresolved. Wait until it is confirmed or has expired.",
+  "errFeeChanged": "The fee changed while preparing the transaction. Nothing was sent. Try again.",
+  "refPoolFull": "The network is full right now. Try again later.",
+  "refInsufficientFunds": "The network refused it: not enough QWD.",
+  "refHeightWindow": "The transaction was prepared too long ago. Send it again.",
+  "refNotVerified": "The network could not verify the signature or the account's keys.",
+  "refBanned": "The network refuses this transaction.",
+  "refHoldFee": "This account's rules need a hold fee the app does not pay.",
+  "refRefused": "The network refused the transaction.",
+  "refMalformed": "The server did not accept the transaction's format.",
+  "errNoDeviceLock": "Set a screen lock (PIN, pattern, password or fingerprint) on this phone first. The wallet protects your recovery phrase with it.",
+  "errSendInProgress": "Another payment is being sent right now. Wait until it has finished.",
+  "errStoreUnreadable": "The app's settings file on this phone is damaged. Reinstall the app and restore your wallet from its recovery phrase.",
+  "changeServer": "Change server",
+  "switchNetwork": "Use the new network",
+  "switchNetworkNote": "If the network was started anew, your recovery phrase and address stay the same, but balances and history start again. Continue only if you expect this.",
+  "welcomeEyebrow": "Keys stay on this phone",
+  "welcomeAccent": "quantum-safe.",
+  "blockHeight": "Block {n}",
+  "@blockHeight": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "availableLabel": "Available",
+  "noValue": "—",
+  "errStakeAccountRange": "A staking account is a number from 1 to 255.",
+  "errStakeMinimum": "A stake must be at least the network's minimum.",
+  "errStakePaced": "This stake was changed a moment ago. It can be changed again 36 blocks (about 6 minutes) after its last change.",
+  "errUnstakeRemainder": "Unstake everything, or leave at least the network's minimum staked.",
+  "errUnstakeLocked": "Part of this stake is locked and cannot be unstaked yet.",
+  "errWithdrawTooMuch": "That is more than the rewards available.",
+  "errNoPosition": "You have no stake in this account.",
+  "errStakePending": "An earlier operation on this stake is not settled yet. Wait for it before sending another.",
+  "refStakeRule": "The network did not accept this staking operation now. A stake can change once per 36 blocks, a stake is at least the minimum and an unstake leaves nothing or at least the minimum, and an earlier operation on this stake may still be pending. Check your stake and try again later.",
+  "stakingTitle": "Staking",
+  "yourStakes": "Your stakes",
+  "noStakes": "You have no stake yet.",
+  "chooseAccount": "Choose an account to stake in",
+  "validatorsTitle": "Delegated accounts",
+  "validatorSearch": "Account number",
+  "accountN": "Account {n}",
+  "@accountN": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "stakedLabel": "Staked",
+  "rewardsLabel": "Rewards",
+  "lockedLabel": "Locked",
+  "totalStakedLabel": "Total staked",
+  "stakersLabel": "Stakers",
+  "operatorLabel": "Operator",
+  "noOperator": "No operator",
+  "approxAmount": "about {amount}",
+  "@approxAmount": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "statsWindow": "In the last {n} blocks",
+  "@statsWindow": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "statsBlocks": "Blocks produced",
+  "statsAttestations": "Attestations included",
+  "statsShare": "Operator share in its recent blocks",
+  "shareValue": "{p}%",
+  "@shareValue": {
+    "placeholders": {
+      "p": {
+        "type": "String"
+      }
+    }
+  },
+  "shareRange": "{a}% to {b}%",
+  "@shareRange": {
+    "placeholders": {
+      "a": {
+        "type": "String"
+      },
+      "b": {
+        "type": "String"
+      }
+    }
+  },
+  "statsNoBlocks": "No blocks produced in the last {n} blocks",
+  "@statsNoBlocks": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "noteShare": "The operator's share is what the account's recent blocks declared. It can change with any block. It applies to block rewards, not to attestations.",
+  "noteEarnings": "What an account earns depends on the blocks it produces and the attestations it gets included. Past activity is no promise.",
+  "noteRewardsFromBlock": "Rewards are shared from the block your stake lands in.",
+  "notePacing": "A stake can be changed again 36 blocks (about 6 minutes) after its last change. Rewards can be withdrawn at any time.",
+  "pacedUntil": "Can be changed from block {n} (in about {m} min)",
+  "@pacedUntil": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      },
+      "m": {
+        "type": "int"
+      }
+    }
+  },
+  "stakeAction": "Stake",
+  "unstakeAction": "Unstake",
+  "withdrawAction": "Withdraw rewards",
+  "maxLabel": "Max",
+  "minStakeNote": "Minimum stake: {amount}",
+  "@minStakeNote": {
+    "placeholders": {
+      "amount": {
+        "type": "String"
+      }
+    }
+  },
+  "accountRow": "Account",
+  "operationRow": "Operation",
+  "opStake": "Stake",
+  "opUnstake": "Unstake",
+  "opWithdraw": "Reward withdrawal",
+  "histStaked": "Staked",
+  "histUnstaked": "Unstaked",
+  "histRewards": "Rewards withdrawn",
+  "yourStake": "Your stake",
+  "histLockReceived": "Locked stake received",
+  "histLockSent": "Locked stake sent",
+  "advanced": "Advanced",
+  "gasPriceLabel": "Gas price",
+  "gasPriceNote": "Leave empty for the network's default. A higher price raises the fee and matters only when the network is full. A transaction already sent cannot be sped up: sending it again would pay twice.",
+  "errSchemeChanged": "The network changed its signature scheme. Your wallet's keys for it are ready now - review and send again.",
+  "errSchemeReplaced": "The network replaced the signature scheme this account's key is of. This key can no longer be registered.",
+  "errKeyNotRegistered": "This wallet's key for the network's current signature scheme is not registered, so it cannot sign now. See the notice on the home screen for what can be done.",
+  "errKeysRefresh": "The network changed its signature scheme. Unlock your wallet's keys for it first (see the notice on the home screen).",
+  "errRegistrationPending": "A key registration is already on its way. Wait until it is confirmed.",
+  "errNoRegistration": "There is no key to register now.",
+  "errKeyStateChanged": "Your account's keys changed on the network since the review. Check again.",
+  "errStuck": "This wallet has no registered key that can sign under the network's current signature scheme, and none can be registered from the app now. Your coins are safe. Recover the key from your recovery phrase with the recoverKey tool on a computer.",
+  "kindRegisterSpare": "Register spare key",
+  "kindRegisterKey": "Register key for the new scheme",
+  "keyStatusTitle": "Keys and signature schemes",
+  "walletPrimaryScheme": "Wallet, primary",
+  "walletSecondaryScheme": "Wallet, spare",
+  "networkPrimaryScheme": "Network, primary",
+  "networkSecondaryScheme": "Network, spare",
+  "schemePaused": "{name} (paused)",
+  "@schemePaused": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "keysInForce": "Registered keys",
+  "keysInForceValue": "{primary} primary, {spare} spare",
+  "@keysInForceValue": {
+    "placeholders": {
+      "primary": {
+        "type": "String"
+      },
+      "spare": {
+        "type": "String"
+      }
+    }
+  },
+  "keysFine": "Your wallet's keys are in order. Nothing to do.",
+  "keyNoticeRefresh": "The network changed its signature scheme. Tap to prepare your wallet's keys for it.",
+  "keyNoticeSpare": "The network paused the signature scheme of your key. Tap to register your spare key and send again.",
+  "keyNoticeNewKey": "The network uses a new signature scheme. Tap to register your wallet's key for it.",
+  "keyNoticeStuck": "This wallet cannot sign under the network's current signature scheme. Tap for details.",
+  "keyRefreshBody": "The network changed one of its signature schemes since this wallet last signed. Your recovery phrase gives a key for the new scheme too. Confirm with your phone's lock to prepare it. Nothing is sent, and your address does not change.",
+  "refreshKeysAction": "Prepare keys",
+  "refreshKeysReason": "Prepare your wallet's keys for the network's new signature scheme",
+  "keySpareBody": "The network paused the signature scheme of the key this account was activated with, so the wallet cannot send. Your account committed to a spare key when it was activated. Registering it takes one transaction, signed by the spare key itself. After that the wallet signs with the spare key.",
+  "keyNewKeyBody": "The network replaced a signature scheme. Your wallet can still sign with its other key. Register your wallet's key for the new scheme now, so that it can sign once the network returns to that scheme. It takes one transaction.",
+  "voidableNote": "If the network pauses its primary signature scheme within 60480 blocks (about a week) of this registration - until about block {block} - the network voids this key and it has to be registered again.",
+  "registrationNote": "This registers a key for your account. No coins move; you pay the fee only.",
+  "chooseWalletTitle": "Which wallet?",
+  "chooseWalletBody": "The network has changed its signature schemes, and this phrase gives more than one wallet with something on the network. Choose the one to restore.",
+  "candidateSchemes": "{primary} / {spare}",
+  "@candidateSchemes": {
+    "placeholders": {
+      "primary": {
+        "type": "String"
+      },
+      "spare": {
+        "type": "String"
+      }
+    }
+  },
+  "schemesLabel": "Signature schemes",
+  "addressLabel": "Address",
+  "errPhraseLost": "This phone can no longer read the stored recovery phrase, because its screen lock was removed or changed. Your coins are safe. Enter your recovery phrase again (see the notice on the home screen).",
+  "phraseLostNotice": "This phone can no longer read your stored recovery phrase. Tap to enter it again; until then the wallet cannot sign.",
+  "reenterTitle": "Enter your phrase again",
+  "reenterBody": "The phone's screen lock was removed or changed, and the phone destroyed the key that protected your recovery phrase. Your wallet and coins are untouched. Enter the 24 words of this wallet to store them again.",
+  "protectPhraseReason": "Confirm your screen lock to protect the recovery phrase",
+  "clockNote": "Your phone's clock differs from the server's by more than a minute. Set the phone's date and time to automatic.",
+  "@voidableNote": {
+    "placeholders": {
+      "block": {
+        "type": "String"
+      }
+    }
+  },
+  "dismissRecord": "Remove from the list",
+  "pendingOperatorNote": "An operator change to {operator} is recorded and takes effect at block {block}.",
+  "@pendingOperatorNote": {
+    "placeholders": {
+      "operator": {
+        "type": "String"
+      },
+      "block": {
+        "type": "String"
+      }
+    }
+  }
+}

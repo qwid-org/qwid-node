@@ -63,3 +63,20 @@ func TestParseTipReply(t *testing.T) {
 		}
 	}
 }
+
+// Only a bare "TX" is an absent transaction; a truncated or foreign reply is
+// an error, never the empty location.
+func TestDETSLocation(t *testing.T) {
+	if loc, err := DETSLocation([]byte("TX")); err != nil || loc != "" {
+		t.Fatalf("bare TX: %q, %v", loc, err)
+	}
+	if loc, err := DETSLocation(append([]byte("TX\x0cconfirmed_db"), 1, 2, 3)); err != nil || loc != "confirmed_db" {
+		t.Fatalf("confirmed: %q, %v", loc, err)
+	}
+	for _, r := range [][]byte{nil, []byte("T"), []byte("Timeout"), []byte("the node could not read its transaction index - try again"),
+		[]byte("TX\x00"), []byte("TX\x05"), []byte("TX\x0cconfirmed"), []byte("AC\x00")} {
+		if loc, err := DETSLocation(r); err == nil {
+			t.Errorf("%q read as location %q", r, loc)
+		}
+	}
+}
