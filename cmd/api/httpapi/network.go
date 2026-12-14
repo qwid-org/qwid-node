@@ -87,8 +87,11 @@ func blockJSON(b index.BlockRow, indexed int64) map[string]any {
 		txs[i] = hexOf(b.TxHashes[i][:])
 	}
 	n, final := confirmations(indexed, b.Height)
-	return map[string]any{"height": b.Height, "hash": hexOf(b.Hash[:]), "parentHash": hexOf(b.Parent[:]),
-		"time": b.Time, "producer": hexOf(b.Producer[:]), "transactions": txs, "confirmations": n, "final": final}
+	m := map[string]any{"height": b.Height, "hash": hexOf(b.Hash[:]), "parentHash": hexOf(b.Parent[:]),
+		"time": b.Time, "transactions": txs, "confirmations": n, "final": final}
+	// producer: the operator account that signed the block.
+	putAddressOrEmpty(m, "producer", b.Producer)
+	return m
 }
 
 func (sv *server) block(w http.ResponseWriter, r *http.Request) {

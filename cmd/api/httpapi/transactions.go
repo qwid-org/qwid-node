@@ -165,8 +165,9 @@ func (sv *server) status(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		out := map[string]any{"hash": hexOf(hash[:]), "kind": string(index.Classify(tx)),
-			"sender": hexOf(tx.TxParam.Sender.ByteValue[:]), "recipient": hexOf(tx.TxData.Recipient.ByteValue[:]),
 			"amount": amountText(tx.TxData.Amount), "fee": amountText(fee), "confirmations": 0, "final": false}
+		putAddress(out, "sender", tx.TxParam.Sender.ByteValue)
+		putAddress(out, "recipient", tx.TxData.Recipient.ByteValue)
 		st := index.StateOf(loc)
 		if st != index.StatePending {
 			// On the chain, not yet in the index - the only source of

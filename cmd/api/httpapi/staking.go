@@ -94,11 +94,14 @@ func (sv *server) validatorsBody() (body map[string]any, retry bool, err error) 
 		if st.ShareBlocks > 0 {
 			sj["rewardShare"] = map[string]any{"blocks": st.ShareBlocks, "last": st.ShareLast, "min": st.ShareMin, "max": st.ShareMax}
 		}
-		j := map[string]any{"id": v.ID, "address": hexOf(v.Address[:]), "operator": zeroIsEmpty(v.Operator),
+		j := map[string]any{"id": v.ID,
 			"hasOperator": v.Operator != ([20]byte{}), "totalStaked": amountText(totals[i]),
 			"totalStakedApproximate": approx[i], "stakerCount": v.Stakers, "stats": sj}
+		putAddress(j, "address", v.Address)
+		putAddressOrEmpty(j, "operator", v.Operator)
 		if v.HasPending {
-			j["pendingOperator"] = hexOf(v.PendingOperator[:])
+			// The zero address here means "to none": empty in both forms.
+			putAddressOrEmpty(j, "pendingOperator", v.PendingOperator)
 			j["pendingOperatorFrom"] = v.PendingFrom
 		}
 		list = append(list, j)
@@ -185,13 +188,16 @@ func (sv *server) staking(w http.ResponseWriter, r *http.Request) {
 			}
 			locks := make([]map[string]any, 0, len(e.Locks))
 			for _, l := range e.Locks {
-				locks = append(locks, map[string]any{"amount": amountText(l.Amount), "releasePerBlock": amountText(l.Release),
-					"height": l.InitBlock, "sender": hexOf(l.Sender[:])})
+				lock := map[string]any{"amount": amountText(l.Amount), "releasePerBlock": amountText(l.Release), "height": l.InitBlock}
+				putAddress(lock, "sender", l.Sender)
+				locks = append(locks, lock)
 			}
 			d := common.GetDelegatedAccountAddress(int16(p.ID))
-			list = append(list, map[string]any{"id": p.ID, "address": hexOf(d.ByteValue[:]), "staked": amountText(e.Stake),
+			pos := map[string]any{"id": p.ID, "staked": amountText(e.Stake),
 				"withdrawable": amountText(withdrawable), "locked": amountText(p.Locked),
-				"lastStakeHeight": e.LastStakeHeight, "nextChangeAt": next, "operational": e.Operational, "locks": locks})
+				"lastStakeHeight": e.LastStakeHeight, "nextChangeAt": next, "operational": e.Operational, "locks": locks}
+			putAddress(pos, "address", d.ByteValue)
+			list = append(list, pos)
 		}
 		body := map[string]any{"height": after.Height, "pacingBlocks": common.MinNumberOfBlocksInStake, "positions": list}
 		if g := sv.cfg.Genesis; g != nil && g.MinStake > 0 {

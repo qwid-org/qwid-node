@@ -84,9 +84,9 @@ func (sv *server) deposits(w http.ResponseWriter, r *http.Request) {
 	seen := make(map[[20]byte]bool, len(q.Addresses))
 	addrs := make([][20]byte, 0, len(q.Addresses))
 	for _, s := range q.Addresses {
-		a, ok := parseAddress(s)
-		if !ok {
-			bad("an address is 40 hexadecimal characters")
+		a, err := parseAddress(s)
+		if err != nil {
+			bad(err.Error())
 			return
 		}
 		if !seen[a] {
@@ -121,9 +121,10 @@ func (sv *server) deposits(w http.ResponseWriter, r *http.Request) {
 		if e.Type == index.EventCredit {
 			n, final = confirmations(indexed, e.Height)
 		}
-		out[i] = map[string]any{"seq": strconv.FormatInt(e.Seq, 10), "type": e.Type, "address": hexOf(e.Address[:]),
+		out[i] = map[string]any{"seq": strconv.FormatInt(e.Seq, 10), "type": e.Type,
 			"txHash": hexOf(e.TxHash[:]), "amount": amountText(e.Amount), "creditHeight": e.Height,
 			"confirmations": n, "final": final}
+		putAddress(out[i], "address", e.Address)
 		after = e.Seq
 	}
 	_, nodeHeight := sv.ix.Lag()

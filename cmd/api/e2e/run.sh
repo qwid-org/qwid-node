@@ -236,7 +236,7 @@ MH="$D/phone"; mkdir -p "$MH"   # an empty HOME: the core needs no .env
 core() { HOME="$MH" "$D/bin/qwidcore" "$@" -phrase-file "$D/phrase" -chain-tag "$TAG" 2>"$D/qwidcore.err"; }
 HOME="$MH" "$D/bin/qwidcore" selftest 2>/dev/null | grep -q '^SELFTEST ok' && pass "the core's self-test passes on an empty HOME" || fail "self-test: $(cat "$D/qwidcore.err" 2>/dev/null)"
 api 1 GET /v1/network; TAG=$(field .chainTag)
-out=$(core address); MW=$(printf '%s\n' "$out" | awk '/^ADDRESS/{print $2}'); MK=$(printf '%s\n' "$out" | awk '/^KEYIDS/{print $2}')
+out=$(core address); MW=$(printf '%s\n' "$out" | awk '$1=="ADDRESS"{print $2}'); MK=$(printf '%s\n' "$out" | awk '/^KEYIDS/{print $2}')
 [ ${#MW} = 40 ] && pass "address from the phrase: $MW" || fail "no address: $(cat "$D/qwidcore.err")"
 kq="keyId=${MK%,*}&keyId=${MK#*,}"
 api 1 GET "/v1/accounts/$MW/keys?$kq"

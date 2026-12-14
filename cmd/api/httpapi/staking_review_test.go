@@ -75,7 +75,7 @@ func TestStakingTipMovedDuringReadIsRetried(t *testing.T) {
 		}
 	}
 	calls := e.f.PositionsCalls
-	if r := e.get("/v1/accounts/" + hexOf(a.ByteValue[:]) + "/staking"); r.Code != 200 {
+	if r := e.get("/v1/accounts/" + a.Text() + "/staking"); r.Code != 200 {
 		t.Fatalf("%d %s", r.Code, r.Raw)
 	}
 	if e.f.PositionsCalls-calls != 2 {

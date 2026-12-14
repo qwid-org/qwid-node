@@ -52,10 +52,10 @@ func TestValidatorsListsExactTotals(t *testing.T) {
 		t.Fatalf("%s", r.Raw)
 	}
 	a := vs[0]
-	if a["id"] != 1.0 || a["address"] != hexOf(func() []byte { d := delegated(1); return d[:] }()) ||
+	if a["id"] != 1.0 || a["address"] != common.AddressText(delegated(1)) || a["addressHex"] != hexOf(func() []byte { d := delegated(1); return d[:] }()) ||
 		a["totalStaked"] != "300000000007" || a["totalStakedApproximate"] != false || a["stakerCount"] != 3.0 ||
-		a["hasOperator"] != true || a["operator"] != "0a00000000000000000000000000000000000000" ||
-		a["pendingOperator"] != "0b00000000000000000000000000000000000000" || a["pendingOperatorFrom"] != 9000.0 {
+		a["hasOperator"] != true || a["operatorHex"] != "0a00000000000000000000000000000000000000" ||
+		a["pendingOperatorHex"] != "0b00000000000000000000000000000000000000" || a["pendingOperatorFrom"] != 9000.0 {
 		t.Fatalf("first %v", a)
 	}
 	st := a["stats"].(map[string]any)
@@ -139,7 +139,7 @@ func TestStakingPositions(t *testing.T) {
 			Locks: []account.Lock{{Amount: 60, Release: 2, InitBlock: 90, Sender: [20]byte{9}}}}},
 		{ID: 3, Accrued: 0, Entry: account.StakingEntry{Stake: 0, Rewards: 11}},
 	})
-	r := e.get("/v1/accounts/" + hexAddr(7) + "/staking")
+	r := e.get("/v1/accounts/" + txtAddr(7) + "/staking")
 	if r.Code != 200 || r.Body["height"] != 4.0 || r.Body["pacingBlocks"] != float64(common.MinNumberOfBlocksInStake) {
 		t.Fatalf("%d %s", r.Code, r.Raw)
 	}
@@ -156,7 +156,7 @@ func TestStakingPositions(t *testing.T) {
 		t.Fatalf("position %v", p)
 	}
 	l := p["locks"].([]any)[0].(map[string]any)
-	if l["amount"] != "60" || l["releasePerBlock"] != "2" || l["height"] != 90.0 || l["sender"] != "0900000000000000000000000000000000000000" {
+	if l["amount"] != "60" || l["releasePerBlock"] != "2" || l["height"] != 90.0 || l["senderHex"] != "0900000000000000000000000000000000000000" {
 		t.Fatalf("lock %v", l)
 	}
 	z := ps[1].(map[string]any)
@@ -164,7 +164,7 @@ func TestStakingPositions(t *testing.T) {
 		t.Fatalf("zero-stake position %v", z)
 	}
 	// No position: an empty list, not null.
-	r = e.get("/v1/accounts/" + hexAddr(8) + "/staking")
+	r = e.get("/v1/accounts/" + txtAddr(8) + "/staking")
 	if l, ok := r.Body["positions"].([]any); r.Code != 200 || !ok || len(l) != 0 {
 		t.Fatalf("%d %s", r.Code, r.Raw)
 	}
@@ -172,7 +172,7 @@ func TestStakingPositions(t *testing.T) {
 
 func TestStakingMinStakeOnlyWithGenesis(t *testing.T) {
 	e := stakingEnv(t, Config{Genesis: &GenesisInfo{BlockInterval: 10, MaxGasPrice: 100000, MinStake: 100000000000}})
-	if r := e.get("/v1/accounts/" + hexAddr(7) + "/staking"); r.Body["minStake"] != "100000000000" {
+	if r := e.get("/v1/accounts/" + txtAddr(7) + "/staking"); r.Body["minStake"] != "100000000000" {
 		t.Fatalf("%s", r.Raw)
 	}
 }
@@ -180,7 +180,7 @@ func TestStakingMinStakeOnlyWithGenesis(t *testing.T) {
 func TestStakingNodeDownIs503(t *testing.T) {
 	e := stakingEnv(t, Config{})
 	e.f.FailNext("Positions", node.ErrNoAnswer)
-	if r := e.get("/v1/accounts/" + hexAddr(7) + "/staking"); r.Code != 503 {
+	if r := e.get("/v1/accounts/" + txtAddr(7) + "/staking"); r.Code != 503 {
 		t.Fatalf("%d %s", r.Code, r.Raw)
 	}
 	if r := e.get("/v1/accounts/zz/staking"); r.Code != 400 {
