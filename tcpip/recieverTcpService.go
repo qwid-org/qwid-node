@@ -150,6 +150,7 @@ func listenIPOf(topic [2]byte) [4]byte {
 	}
 	return [4]byte{}
 }
+
 var InternalIP [4]byte
 
 func init() {

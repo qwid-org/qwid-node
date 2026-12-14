@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
-	"github.com/qwid-org/qwid-node/crypto/oqs"
 )
 
 // Stage 3B task 1: handshake v2 (KEYS-05, GENESIS-05).
@@ -56,21 +55,25 @@ func otherNetTag() [8]byte {
 	return n
 }
 
+// kemPubForTest is a fresh public part of the suite this node offers.
 func kemPubForTest(t *testing.T) []byte {
 	t.Helper()
-	if kemAlg == "" {
-		t.Skip("no KEM in this liboqs build")
+	suites := acceptedKEMSuites()
+	if len(suites) == 0 {
+		t.Skip("no KEM suite in this liboqs build")
 	}
-	var k oqs.KeyEncapsulation
-	if err := k.Init(kemAlg, nil); err != nil {
-		t.Skipf("kem init: %v", err)
-	}
-	defer k.Clean()
-	p, err := k.GenerateKeyPair()
+	k, err := suites[0].generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p
+	defer k.clean()
+	return k.pub
+}
+
+// handshakeTranscript is the transcript with an empty suite list: the
+// binding tests vary the other fields.
+func handshakeTranscript(role byte, topic [2]byte, kem string, nonceI, nonceR, kemPubI, kemCt []byte, idI, idR common.Address) []byte {
+	return transcriptWithList(role, topic, kem, "", nonceI, nonceR, kemPubI, kemCt, idI, idR)
 }
 
 // v1Hello is a stage-3A (v1) msg1 body: LB(pub) || nonceI(32) || LB(kemPubI).
@@ -152,6 +155,7 @@ func TestHandshakeTranscriptV2Layout(t *testing.T) {
 	want = append(want, 'I', 'N', 'N')
 	want = append(want, 0, 0, 0, 10)
 	want = append(want, "ML-KEM-768"...)
+	want = append(want, 0, 0, 0, 0) // the responder's suite list (empty here)
 	want = append(want, nI...)
 	want = append(want, nR...)
 	want = append(want, 0, 0, 0, 7)
@@ -485,7 +489,7 @@ func TestHandshakeChargesOnlySignatureAndOversize(t *testing.T) {
 	ipBig := [4]byte{198, 51, 100, 52}
 	c, res = acceptOne(t, NonceTopic, ipBig)
 	hdr := make([]byte, 4)
-	binary.BigEndian.PutUint32(hdr, maxHandshakeFrame+1)
+	binary.BigEndian.PutUint32(hdr, maxHandshakeWire+1)
 	c.Write(hdr)
 	if err := wait(res); !errors.Is(err, ErrHandshakeFrameTooLarge) {
 		t.Fatalf("oversized frame: err = %v", err)

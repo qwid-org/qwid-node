@@ -143,16 +143,10 @@ func TestHandshakeDerivesMatchingSessionKeys(t *testing.T) {
 
 func TestKEMAlgAvailable(t *testing.T) {
 	if kemAlg == "" {
-		t.Skip("no KEM available in this liboqs build")
+		t.Skip("no KEM suite available in this liboqs build")
 	}
-	found := false
-	for _, k := range oqs.EnabledKEMs() {
-		if k == kemAlg {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("selected KEM %q not in EnabledKEMs", kemAlg)
+	if s := acceptedKEMSuites(); len(s) == 0 || s[0].name != kemAlg {
+		t.Fatalf("the offered suite %q is not the first accepted one", kemAlg)
 	}
 }
 
