@@ -7,8 +7,8 @@ and builds no transaction for a client. Operation: `docs/api-runbook.md`.
 ## Conventions
 
 - Every path starts with `/v1`. Replies are JSON (`application/json`).
-- Addresses, hashes and key ids are lowercase hexadecimal without a prefix: an
-  hash is 64 hex characters. Addresses and key ids: see "Addresses" below.
+- Hashes are lowercase hexadecimal without a prefix, 64 characters. Addresses
+  and key ids have a checksummed text form: see "Addresses" below.
 - **Amounts are decimal strings of base units** (1 QWD = 100,000,000 base
   units), never floats. Heights and counts are numbers.
 - An error is `{"error":{"code":"...","message":"..."}}`. Act on `code`; the
