@@ -1,0 +1,134 @@
+{
+  "addresses": [
+    {
+      "hex": "0000000000000000000000000000000000000000",
+      "text": "qwd2qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4c8y4e",
+      "keyId": "qwdkey2qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp35h2"
+    },
+    {
+      "hex": "ffffffffffffffffffffffffffffffffffffffff",
+      "text": "qwd2llllllllllllllllllllllllllllllllefxtjn",
+      "keyId": "qwdkey2llllllllllllllllllllllllllllllllussmsq"
+    },
+    {
+      "hex": "4246741e2bda91dd5155e663b1535446e4e2c2cd",
+      "text": "qwd2gfr8g83tm2ga6524ue3mz565gmjw9skd5nrc5d",
+      "keyId": "qwdkey2gfr8g83tm2ga6524ue3mz565gmjw9skd324gk7"
+    },
+    {
+      "hex": "472e688849555d2c9d068d5acad06d92ec71d612",
+      "text": "qwd2guhx3zzf24wje8gx34dv45rdjtk8r4sjhy7mqy",
+      "keyId": "qwdkey2guhx3zzf24wje8gx34dv45rdjtk8r4sjjagtzh"
+    },
+    {
+      "hex": "4d165bf267d1287beab83451e44d86def400ea57",
+      "text": "qwd2f5t9hun86y58h64cx3g7gnvxmm6qp6jhqsyaut",
+      "keyId": "qwdkey2f5t9hun86y58h64cx3g7gnvxmm6qp6jh9fjd7c"
+    },
+    {
+      "hex": "52fe4f5c864cf4c93769da48feca9e29fc90fe9c",
+      "text": "qwd22tly7hyxfn6vjdmfmfy0aj57987fpl5uqszxyn",
+      "keyId": "qwdkey22tly7hyxfn6vjdmfmfy0aj57987fpl5u9f5kxq"
+    },
+    {
+      "hex": "58e642c5a4c8bf18841b813f1847b775041f12e1",
+      "text": "qwd2trny93dyezl33pqmsyl3s3ahw5zp7yhpk5m3sn",
+      "keyId": "qwdkey2trny93dyezl33pqmsyl3s3ahw5zp7yhpnddpjq"
+    },
+    {
+      "hex": "5ece362fc3438b67d1cd283632c4d0c10dae2627",
+      "text": "qwd2tm8rvt7rgw9k05wd9qmr93xscyx6uf38y596tv",
+      "keyId": "qwdkey2tm8rvt7rgw9k05wd9qmr93xscyx6uf38pdn2fl"
+    },
+    {
+      "hex": "63b72999e1bf56b61d7ece2e4c41e90c153d3a6c",
+      "text": "qwd2vwmjnx0phattv8t7echycs0fps2n6wnvnfrajd",
+      "keyId": "qwdkey2vwmjnx0phattv8t7echycs0fps2n6wnvks4ds7"
+    },
+    {
+      "hex": "699f1d03ff3a21056a30752565be01581dcc4eb1",
+      "text": "qwd2dx036qll8gss263sw5jkt0sptqwucn433rt79r",
+      "keyId": "qwdkey2dx036qll8gss263sw5jkt0sptqwucn4356aw8s"
+    },
+    {
+      "hex": "6e87106d1eb6ed54b7e11c1c7f3b1aa4255b62f6",
+      "text": "qwd2d6r3qmg7kmk4fdlprsw87wc65sj4kchkzkcluw",
+      "keyId": "qwdkey2d6r3qmg7kmk4fdlprsw87wc65sj4kchk80w07a"
+    },
+    {
+      "hex": "746f04d73c31b8a30493c21399b833ef2dea763b",
+      "text": "qwd2w3hsf4euxxu2xpyncgfenwpnauk75a3mknk7qv",
+      "keyId": "qwdkey2w3hsf4euxxu2xpyncgfenwpnauk75a3mn2qwzl"
+    },
+    {
+      "hex": "7a57f7415aad84f15144690ab3354b3b35798a81",
+      "text": "qwd20ftlws264kz0z52ydy9txd2t8v6hnz5peyh8vq",
+      "keyId": "qwdkey20ftlws264kz0z52ydy9txd2t8v6hnz5puaphwn"
+    },
+    {
+      "hex": "7f3febab79284f409ef61001cdb364873d089ec6",
+      "text": "qwd20ul7h2me9p85p8hkzqqumvmysu7s38kxf3jf08",
+      "keyId": "qwdkey20ul7h2me9p85p8hkzqqumvmysu7s38kxvgyed5"
+    },
+    {
+      "hex": "8527de1597a41b8feaa8b6f8e7307dd24597b30b",
+      "text": "qwd2s5nau9vh5sdcl64gkmuwwvra6fze0vct555tk8",
+      "keyId": "qwdkey2s5nau9vh5sdcl64gkmuwwvra6fze0vct3dzm55"
+    },
+    {
+      "hex": "8a0fd27eb51fe6de37595def00ad961e4e27c750",
+      "text": "qwd23g8ayl44rlndud6ethhsptvkre8z036sjrpe8s",
+      "keyId": "qwdkey23g8ayl44rlndud6ethhsptvkre8z036sh6hf9r"
+    }
+  ],
+  "refused": [
+    {
+      "text": "4246741e2bda91dd5155e663b1535446e4e2c2cd",
+      "error": "bare_hex"
+    },
+    {
+      "text": "4246741E2BDA91DD5155E663B1535446E4E2C2CD",
+      "error": "bare_hex"
+    },
+    {
+      "text": "qwdkey2gfr8g83tm2ga6524ue3mz565gmjw9skd324gk7",
+      "error": "key_id"
+    },
+    {
+      "text": "qwd2gfr8g83tm2ga6524ue3mz565gmjw9skd5nrc5q",
+      "error": "checksum"
+    },
+    {
+      "text": "qwd2gqr8g83tm2ga6524ue3mz565gmjw9skd5nrc5d",
+      "error": "checksum"
+    },
+    {
+      "text": "qwd3gfr8g83tm2ga6524ue3mz565gmjw9skdhj7mlw",
+      "error": "version"
+    },
+    {
+      "text": "qwdqgfr8g83tm2ga6524ue3mz565gmjw9skdgqcya3",
+      "error": "version"
+    },
+    {
+      "text": "qwd2gfr8g83tm2ga6524ue3mz565gmjw9skd5nrc5",
+      "error": "form"
+    },
+    {
+      "text": "qwd2gfr8g83tm2ga6524ue3mz565gmjw9skd5nrc5dq",
+      "error": "form"
+    },
+    {
+      "text": "Qwd2gfr8g83tm2ga6524ue3mz565gmjw9skd5nrc5d",
+      "error": "form"
+    },
+    {
+      "text": "qwd2gfr8b83tm2ga6524ue3mz565gmjw9skd5nrc5d",
+      "error": "form"
+    },
+    {
+      "text": "0x246741e2bda91dd5155e663b1535446e4e2c2cd",
+      "error": "form"
+    }
+  ]
+}
