@@ -85,8 +85,14 @@ class TxDetailScreen extends StatelessWidget {
           ),
           LabeledRow(l.amountRow, qwd(l, t.amount)),
           LabeledRow(l.feeRow, qwd(l, t.fee)),
-          LabeledRow(l.fromLabel, t.sender),
-          LabeledRow(l.toLabel, t.recipient),
+          LabeledRow(
+            l.fromLabel,
+            t.senderText.isEmpty ? t.sender : t.senderText,
+          ),
+          LabeledRow(
+            l.toLabel,
+            t.recipientText.isEmpty ? t.recipient : t.recipientText,
+          ),
           if (t.height >= 0) LabeledRow(l.heightLabel, '${t.height}'),
           LabeledRow(l.confirmationsLabel, '${t.confirmations}'),
           LabeledRow(l.hashLabel, t.hash),
@@ -124,7 +130,7 @@ class PendingDetailScreen extends StatelessWidget {
                     Text(l.unresolvedNote, key: const Key('unresolved-note')),
                   LabeledRow(l.amountRow, qwd(l, p.amount)),
                   LabeledRow(l.feeRow, qwd(l, p.fee)),
-                  LabeledRow(l.toLabel, p.to),
+                  LabeledRow(l.toLabel, session.textOf(p.to)),
                   LabeledRow(l.confirmationsLabel, '${p.confirmations}'),
                   LabeledRow(l.hashLabel, p.hash),
                   if (SendTracker.ended(p)) ...[

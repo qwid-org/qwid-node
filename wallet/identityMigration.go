@@ -434,16 +434,16 @@ func (m *AddressMigration) Notice() string {
 		parts = append(parts, fmt.Sprintf("WALLET ADDRESS CHANGED: this wallet file is from before protocol 3G-1, where a key's id names its signature scheme; "+
 			"its address is the identity of the same two keys under the new rule.\n"+
 			"  old address: %s\n  new address: %s\n  the file as it was is kept at %s\n"+
-			"The old address exists only on a chain of before the change: use the new one from now on.", m.Old.GetHex(), m.New.GetHex(), m.Backup))
+			"The old address exists only on a chain of before the change: use the new one from now on.", common.AddressForCopy(m.Old.ByteValue), common.AddressForCopy(m.New.ByteValue), m.Backup))
 	} else if m.Old.ByteValue != m.New.ByteValue {
 		old := "(none)"
 		var zero [common.AddressLength]byte
 		if m.Old.ByteValue != zero {
-			old = m.Old.GetHex()
+			old = common.AddressForCopy(m.Old.ByteValue)
 		}
 		parts = append(parts, fmt.Sprintf("WALLET ADDRESS CHANGED: this wallet file predates identity addresses; its address is now the identity of its two keys.\n"+
 			"  old address: %s\n  new address: %s\n  the file as it was is kept at %s\n"+
-			"Funds and registrations are tied to an address: use the new one from now on.", old, m.New.GetHex(), m.Backup))
+			"Funds and registrations are tied to an address: use the new one from now on.", old, common.AddressForCopy(m.New.ByteValue), m.Backup))
 	}
 	if len(m.LeftOut) > 0 {
 		parts = append(parts, m.LeftOutNotice()+"\n  the file as it was is kept at "+m.V2Backup)

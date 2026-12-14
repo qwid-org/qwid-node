@@ -5,7 +5,12 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../theme.dart';
 import 'common.dart';
 
+/// What the QR on the receive screen holds: the address as people write it
+/// ("qwd2…", lowercase), which every QWID wallet's scanner reads.
+String receiveQrData(String addressText) => addressText;
+
 class ReceiveScreen extends StatelessWidget {
+  /// [address] is the text form ("qwd2…"), never the hex the app keeps.
   const ReceiveScreen(this.address, {super.key});
   final String address;
   @override
@@ -29,7 +34,7 @@ class ReceiveScreen extends StatelessWidget {
                     border: Border.all(color: line),
                   ),
                   child: QrImageView(
-                    data: address,
+                    data: receiveQrData(address),
                     size: 220,
                     backgroundColor: cream,
                   ),

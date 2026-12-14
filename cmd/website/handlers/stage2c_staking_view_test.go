@@ -65,7 +65,7 @@ func TestWebsiteStakingViewShowsLocksAndOperatorChange(t *testing.T) {
 	if d.PendingOperatorFrom != 700 || !strings.Contains(d.OperatorNote, "no operator from block 700") {
 		t.Fatalf("operator change %+v", d)
 	}
-	if len(d.Locks) != 1 || d.Locks[0].Own || d.Locks[0].Sender != hex.EncodeToString(grantor[:]) ||
+	if len(d.Locks) != 1 || d.Locks[0].Own || d.Locks[0].Sender != common.AddressText(grantor) ||
 		!strings.Contains(d.Locks[0].Note, "does not count toward your operatorship") ||
 		!strings.Contains(d.Locks[0].Note, "returns to") {
 		t.Fatalf("locks %+v", d.Locks)

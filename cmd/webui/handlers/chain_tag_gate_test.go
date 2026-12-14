@@ -69,7 +69,7 @@ func TestSigningRefusedBeforeTagFetched(t *testing.T) {
 	common.ClearChainTagForTest(t)
 	ops := unreachableNode(t)
 
-	body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":1,"usePrimaryEncryption":true}`
+	body := `{"recipient":"0x` + strings.Repeat("ab", common.AddressLength) + `","amount":1,"usePrimaryEncryption":true}`
 	req := httptest.NewRequest("POST", "/api/send", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	SendTransaction(rec, req)

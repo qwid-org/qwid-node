@@ -525,10 +525,51 @@
         return data;
     }
 
+    // qwidAddressHex: the 20 bytes of a QWID address a person typed, as 0x and
+    // 40 hex digits - what the contract's bytes20 takes. The text form is
+    // "qwd" + the version "2" + 32 characters + a 6-character bech32m checksum
+    // (common/addrtext.go; no "1" separator), all lowercase or all uppercase;
+    // 0x and 40 hex digits is taken as it is. Bare hex has no checksum and is
+    // refused. What guards a wrong answer here is the recipient proof: the
+    // buyer's own QWID wallet signs for the address the challenge names, and
+    // the website checks that both keys make it - a wrong decode gets no proof.
+    function qwidAddressHex(typed) {
+        const t = String(typed).trim();
+        if (/^0[xX][0-9a-fA-F]{40}$/.test(t)) return t.toLowerCase();
+        if (/[^\x00-\x7f]/.test(t)) throw new Error('This address has a character an address cannot have: check it.');
+        if (/^[0-9a-fA-F]{40}$/.test(t)) throw new Error('Write the address as qwd2… (42 characters), or put 0x in front of the 40 hex digits.');
+        if (t !== t.toLowerCase() && t !== t.toUpperCase()) throw new Error('An address is all lowercase or all uppercase.');
+        const s = t.toLowerCase();
+        if (s.startsWith('qwdkey')) throw new Error('This is a key id (qwdkey…), not an address.');
+        if (!s.startsWith('qwd') || s.length !== 42) throw new Error('Enter your external QWID address: qwd2… (42 characters).');
+        const alphabet = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+        const data = [];
+        for (const ch of s.slice(3)) {
+            const v = alphabet.indexOf(ch);
+            if (v < 0) throw new Error('This address has a character an address cannot have: check it.');
+            data.push(v);
+        }
+        const gen = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+        let chk = 1;
+        for (const v of [3, 3, 3, 0, 17, 23, 4].concat(data)) { // "qwd" expanded: high bits, 0, low bits
+            const top = chk >>> 25;
+            chk = ((chk & 0x1ffffff) << 5) ^ v;
+            for (let i = 0; i < 5; i++) if ((top >>> i) & 1) chk ^= gen[i];
+        }
+        if ((chk >>> 0) !== 0x2bc830a3) throw new Error('This address is mistyped: its checksum does not match.');
+        if (data[0] !== 10) throw new Error('This address is of another version than this page knows.'); // "2"
+        let acc = 0, bits = 0, hex = '';
+        for (const v of data.slice(1, 33)) {
+            acc = (acc << 5) | v; bits += 5;
+            while (bits >= 8) { bits -= 8; hex += ((acc >>> bits) & 0xff).toString(16).padStart(2, '0'); }
+            acc &= (1 << bits) - 1;
+        }
+        if (bits !== 0 || acc !== 0 || hex.length !== 40) throw new Error('This address is mistyped: check it.');
+        return '0x' + hex;
+    }
+
     function recipient() {
-        const addr = $('sale-qwid').value.trim().replace(/^0x/i, '').toLowerCase();
-        if (!/^[0-9a-f]{40}$/.test(addr)) throw new Error('Enter your external QWID address.');
-        return '0x' + addr;
+        return qwidAddressHex($('sale-qwid').value);
     }
 
     async function challenge() {

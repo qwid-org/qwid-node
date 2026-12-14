@@ -255,6 +255,13 @@ private final class CoreChannel {
     case "validRecipient":
       let m = try args(call)
       return QwidmobileValidRecipient(text(m, "to"), text(m, "from"))
+    // Address text (qwd2…): every conversion is the Go core's.
+    case "addressText":
+      return try checked { QwidmobileAddressText(call.arguments as? String ?? "", $0) }
+    case "keyIdText":
+      return try checked { QwidmobileKeyIdText(call.arguments as? String ?? "", $0) }
+    case "parseAddress":
+      return try checked { QwidmobileParseAddress(call.arguments as? String ?? "", $0) }
     default:
       throw ChannelError(code: "internal", detail: "unknown method \(call.method)")
     }

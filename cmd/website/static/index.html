@@ -146,7 +146,7 @@
                     <div id="send-alert"></div>
                     <div class="form-group">
                         <label>Recipient Address (hex or delegated account number)</label>
-                        <input type="text" id="send-recipient" placeholder="Address or account number">
+                        <input type="text" id="send-recipient" placeholder="Address (qwd2…) or account number">
                     </div>
                     <div class="form-group">
                         <label>Amount (QWD)</label>
@@ -247,7 +247,7 @@
                     <h3>Pool Info</h3>
                     <div class="form-group">
                         <label>Token Address</label>
-                        <input type="text" id="dex-token-addr" placeholder="Token contract address (hex)">
+                        <input type="text" id="dex-token-addr" placeholder="Token contract address (qwd2… or 0x…)">
                     </div>
                     <button class="btn-secondary" onclick="loadDexInfo()" style="margin-bottom:15px">Load Pool</button>
                     <div id="dex-pool-info"></div>
@@ -257,7 +257,7 @@
                     <div id="dex-alert"></div>
                     <div class="form-group">
                         <label>Token Address</label>
-                        <input type="text" id="dex-trade-addr" placeholder="Token contract address (hex)">
+                        <input type="text" id="dex-trade-addr" placeholder="Token contract address (qwd2… or 0x…)">
                     </div>
                     <div class="form-group">
                         <label>Action</label>
@@ -285,7 +285,7 @@
                     <div id="dex-liq-alert"></div>
                     <div class="form-group">
                         <label>Token Address</label>
-                        <input type="text" id="dex-liq-addr" placeholder="Token contract address (hex)">
+                        <input type="text" id="dex-liq-addr" placeholder="Token contract address (qwd2… or 0x…)">
                     </div>
                     <div class="form-group">
                         <label>Operation</label>
@@ -348,7 +348,7 @@
                     <p style="color:var(--quiet); margin-bottom:15px">Search by transaction hash, block height, or account address</p>
                     <div class="inline-form">
                         <div class="form-group">
-                            <input type="text" id="explorer-query" placeholder="Tx hash, block height, or address">
+                            <input type="text" id="explorer-query" placeholder="Tx hash, block height, or address (qwd2…)">
                         </div>
                         <button class="btn-primary" onclick="searchExplorer()">Search</button>
                     </div>
@@ -384,7 +384,7 @@
                     </div>
                     <div class="form-group">
                         <label for="sale-qwid">Your external QWID delivery address</label>
-                        <input id="sale-qwid" type="text" placeholder="40 hexadecimal characters" autocomplete="off">
+                        <input id="sale-qwid" type="text" placeholder="qwd2… (42 characters)" autocomplete="off">
                         <button class="btn-secondary" data-sale="sign">Sign delivery address in local QWID wallet</button>
                         <span id="sale-sign-status" role="status"></span>
                         <details><summary>Or sign using a file</summary>
@@ -856,7 +856,7 @@ async function loadTokens(after = '') {
             // same reason: inline onclick built by string pasting is an
             // injection surface even for "hex-looking" values.
             const name = typeof info === 'object' ? (info.name || info.symbol || addr) : info;
-            html += `<tr><td>${escapeHtml(name)}</td><td style="font-family:monospace;font-size:12px;cursor:pointer" class="dex-token-pick" data-addr="${escapeHtml(addr)}" title="Click to select">${escapeHtml(truncAddr(addr))}</td></tr>`;
+            html += `<tr><td>${escapeHtml(name)}</td><td style="font-family:monospace;font-size:12px;cursor:pointer" class="dex-token-pick" data-addr="0x${escapeHtml(addr)}" title="Click to select">${escapeHtml(truncAddr(addr))}</td></tr>`;
         }
         html += '</tbody></table>';
         el.innerHTML = html;

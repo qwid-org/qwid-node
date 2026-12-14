@@ -45,3 +45,22 @@ func TestKeysWarnsForAWalletOtherThanZero(t *testing.T) {
 		}
 	}
 }
+
+// genesis.json carries hex: the keys JSON's "account" stays 40 hex digits,
+// and the line for the operator shows the address as people write it too.
+func TestKeysFileKeepsHexAccount(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	newOperatorWallet(t, 4, "keys-test-password")
+	w := loadOperatorWallet(t, 4, "keys-test-password")
+	k, err := keysOf(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Account != w.MainAddress.GetHex() || len(k.Account) != 40 {
+		t.Fatalf("account %q is not the 40 hex digits genesis.json takes", k.Account)
+	}
+	line := keysSummary(k)
+	if !strings.Contains(line, w.MainAddress.Text()) || !strings.Contains(line, "0x"+k.Account) {
+		t.Fatalf("summary %q lacks the text form or the hex", line)
+	}
+}

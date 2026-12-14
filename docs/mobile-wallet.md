@@ -277,6 +277,27 @@ recovery phrase. The phone's liboqs (`mobile/build/liboqs-android.sh`,
 `liboqs-ios.sh`) builds the 23 roster schemes, the two SPHINCS+ 128s variants included;
 `TestRosterBuiltForPhones` keeps the Android list equal to the node's roster.
 
+## Address text
+
+The app shows and takes addresses as people write them: `qwd2…`, 42 characters with a
+checksum (CLAUDE.md, "Address text"). Receive shows the text form, copies it and puts it,
+lowercase, in the QR. Send takes what is typed, pasted or scanned - the text form in
+either case, or `0x` and 40 hex digits - and refuses with its own message a bare-hex
+address of before the text form (`address_bare_hex`), a mistyped one
+(`address_checksum`), a key id (`address_key_id`) and a later version
+(`address_version`). Nothing is signed for a refused recipient.
+
+Inside, the app keeps the 40 hex digits: the wallet record, the pending-send store and
+every comparison are unchanged, so no stored data moves. It sends `0x…` in API paths and
+reads the API's `…Hex` fields for logic and its text fields for display. **No Dart code
+computes the text or its checksum:** every conversion is a call into the Go core
+(`addressText`, `keyIdText`, `parseAddress`, `validRecipient`; `mobile/core/addrtext.go`,
+kept equal to the node's codec by parity tests and by vectors the core replays in its
+self-test at every start). Until the core has answered, a screen may show `0x…` for a
+frame. The three channel methods exist in `MainActivity.kt` and in `AppDelegate.swift`;
+the Swift side was written by reading and is not compiled on Linux. App and API ship
+together: an API of before address text answers `bad_answer`.
+
 ## iOS
 
 The iPhone app is the same Flutter app: every screen, text and rule is the

@@ -234,7 +234,7 @@ func TestOneKeyWalletIsCompletedOnlyWithConsent(t *testing.T) {
 		t.Fatal("the completed wallet is not in the session")
 	}
 	newAddr := sess.Wallet.MainAddress
-	if newAddr.ByteValue == old.ByteValue || resp["address"] != newAddr.GetHex() {
+	if newAddr.ByteValue == old.ByteValue || resp["address"] != newAddr.Text() || resp["addressHex"] != newAddr.GetHex() {
 		t.Fatalf("address after completion %v, response %v", newAddr.GetHex(), resp["address"])
 	}
 	e := Users.GetEntry("c@example.com")
@@ -242,7 +242,7 @@ func TestOneKeyWalletIsCompletedOnlyWithConsent(t *testing.T) {
 		t.Fatal("the registry does not hold the completed wallet's address")
 	}
 	notice, _ := resp["migrationNotice"].(string)
-	if !strings.Contains(notice, newAddr.GetHex()) || !strings.Contains(notice, "kept on the server") || strings.Contains(notice, dir) {
+	if !strings.Contains(notice, newAddr.Text()) || !strings.Contains(notice, "kept on the server") || strings.Contains(notice, dir) {
 		t.Fatalf("migration notice %q", notice)
 	}
 	// Once: the next login reports nothing.
@@ -268,7 +268,7 @@ func TestLegacyWalletLoginShowsTheMoveOnce(t *testing.T) {
 	var resp map[string]interface{}
 	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
 	notice, _ := resp["migrationNotice"].(string)
-	if rr.Code != http.StatusOK || resp["address"] != id.GetHex() || !strings.Contains(notice, old.GetHex()) {
+	if rr.Code != http.StatusOK || resp["address"] != id.Text() || resp["addressHex"] != id.GetHex() || !strings.Contains(notice, old.Text()) {
 		t.Fatalf("login: %d %v", rr.Code, resp)
 	}
 	if strings.Contains(notice, dir) {

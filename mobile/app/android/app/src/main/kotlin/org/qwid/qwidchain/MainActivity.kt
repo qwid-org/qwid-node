@@ -156,6 +156,10 @@ class MainActivity : FlutterFragmentActivity() {
             "closeWallet" -> { wallet?.close(); wallet = null; null }
             "parseAmount" -> Qwidmobile.parseAmount(call.arguments as String)
             "validRecipient" -> Qwidmobile.validRecipient(call.argument<String>("to"), call.argument<String>("from"))
+            // Address text (qwd2…): every conversion is the Go core's.
+            "addressText" -> Qwidmobile.addressText(call.arguments as String)
+            "keyIdText" -> Qwidmobile.keyIdText(call.arguments as String)
+            "parseAddress" -> Qwidmobile.parseAddress(call.arguments as String)
             else -> throw Exception("internal: unknown method ${call.method}")
         }
     }

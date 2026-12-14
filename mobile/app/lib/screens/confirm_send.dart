@@ -90,7 +90,7 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
                       ),
                     )
                   else if (q.kind == null)
-                    LabeledRow(l.toLabel, q.to)
+                    LabeledRow(l.toLabel, q.toText.isEmpty ? q.to : q.toText)
                   else ...[
                     LabeledRow(l.operationRow, stakeKindText(l, q.kind!)),
                     LabeledRow(l.accountRow, l.accountN(q.account!)),

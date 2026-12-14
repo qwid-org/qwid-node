@@ -80,6 +80,9 @@ func protocolExclusions() map[string]string {
 	add(whyFormat, "common", `AddressLength HashLength ShortHashLength`)
 	add(whyRuntime, "common", `BlockMutex NonceMutex IsSyncing ShiftToPastInReset ShiftToPastMutex`)
 	add(whyDisplay, "common", `Decimals`)
+	// The text form of an address (crypto-agility part B): what people read and
+	// type; the chain holds the 20 bytes.
+	add(whyDisplay, "common", `AddressTextLen AddressTextVersion KeyIDTextLen`)
 
 	// blocks
 	add(whyPolicy, "blocks", `MaxRevealsPerBlock`)

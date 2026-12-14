@@ -31,7 +31,7 @@ func TestWebsiteSendAtUserGasPrice(t *testing.T) {
 		hex.EncodeToString(wl.Account1.Address.GetBytes()): true,
 		hex.EncodeToString(wl.Account2.Address.GetBytes()): false}, "")
 	node := startKeyNode(t, both)
-	to := `"recipient":"` + strings.Repeat("ab", 20) + `","amount":"1"`
+	to := `"recipient":"0x` + strings.Repeat("ab", 20) + `","amount":"1"`
 	send := func(extra string) (int, map[string]interface{}) {
 		rec := postAs(wl, "/api/send", `{`+to+extra+`}`, SendTransaction)
 		var out map[string]interface{}
@@ -92,12 +92,12 @@ func TestWebsiteOpeningAtRequestGasPrice(t *testing.T) {
 	savedDec := tokenDisplayFunc
 	tokenDisplayFunc = func(common.Address) (uint8, string, error) { return 8, "TEST", nil }
 	t.Cleanup(func() { tokenDisplayFunc = savedDec })
-	tok := `"tokenAddress":"` + strings.Repeat("00", 19) + `aa"`
+	tok := `"tokenAddress":"0x` + strings.Repeat("00", 19) + `aa"`
 	for _, c := range []struct {
 		path, body string
 		h          http.HandlerFunc
 	}{
-		{"/api/send", `"recipient":"` + strings.Repeat("ab", 20) + `","amount":"1"`, SendTransaction},
+		{"/api/send", `"recipient":"0x` + strings.Repeat("ab", 20) + `","amount":"1"`, SendTransaction},
 		{"/api/staking/execute", `"action":"stake","delegatedAccount":"1","amount":"1000"`, ExecuteStaking},
 		{"/api/dex/trade", tok + `,"action":"buy","amount":"1"`, TradeDex},
 		{"/api/dex/execute", tok + `,"operation":"addLiquidity","tokenAmount":"1","qwdAmount":"1"`, ExecuteDex},
@@ -113,7 +113,7 @@ func TestWebsiteOpeningAtRequestGasPrice(t *testing.T) {
 	if n := len(node.sent()); n != 0 {
 		t.Fatalf("a quote sent %d transactions", n)
 	}
-	rec := postAs(wl, "/api/send", `{"recipient":"`+strings.Repeat("ab", 20)+`","amount":"1","gasPrice":"700"}`, SendTransaction)
+	rec := postAs(wl, "/api/send", `{"recipient":"0x`+strings.Repeat("ab", 20)+`","amount":"1","gasPrice":"700"}`, SendTransaction)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}

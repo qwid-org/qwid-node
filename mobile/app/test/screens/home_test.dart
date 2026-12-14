@@ -1,6 +1,8 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qwidchain/api/models.dart';
+import 'package:qwidchain/screens/receive.dart';
 
 import '../fakes.dart';
 import 'pump.dart';
@@ -38,7 +40,7 @@ void main() {
     expect(find.byKey(const Key('address')), findsOneWidget);
     expect(find.byKey(const Key('error')), findsOneWidget);
     await tapKey(t, 'receive');
-    expect(find.textContaining(h.core.info.address), findsWidgets);
+    expect(find.textContaining(fakeAddressText(h.core.info.address)), findsWidgets);
     await t.pageBack();
     await t.pumpAndSettle();
     // The server is back: the next refresh shows the balance, and sending works.
@@ -64,7 +66,7 @@ void main() {
     await pumpApp(t, h);
     await tapKey(t, 'unlock');
     await tapKey(t, 'send');
-    await t.enterText(find.byKey(const Key('recipient')), 'cd' * 20);
+    await t.enterText(find.byKey(const Key('recipient')), fakeAddressText('cd' * 20));
     await t.enterText(find.byKey(const Key('amount')), '1');
     await tapKey(t, 'review');
     await tapKey(t, 'confirm-send');
@@ -97,7 +99,21 @@ void main() {
     await pumpApp(t, h);
     await tapKey(t, 'unlock');
     await tapKey(t, 'receive');
-    expect(find.text('ab' * 20), findsOneWidget);
+    // The address as people write it: on screen, in the QR and on the
+    // clipboard - never the bare hex the app keeps inside.
+    final text = fakeAddressText('ab' * 20);
+    expect(find.text(text), findsOneWidget);
+    expect(find.text('ab' * 20), findsNothing);
+    expect(t.widget<ReceiveScreen>(find.byType(ReceiveScreen)).address, text);
+    expect(receiveQrData(text), text);
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String?;
+      return null;
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await tapKey(t, 'copy');
+    expect(copied, text);
     await t.pageBack();
     await t.pumpAndSettle();
     await tapKey(t, 'settings');

@@ -160,5 +160,27 @@
         "fee": 5409000
       }
     }
+  ],
+  "addressTexts": [
+    {
+      "hex": "0000000000000000000000000000000000000000",
+      "text": "qwd2qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4c8y4e",
+      "keyId": "qwdkey2qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp35h2"
+    },
+    {
+      "hex": "ffffffffffffffffffffffffffffffffffffffff",
+      "text": "qwd2llllllllllllllllllllllllllllllllefxtjn",
+      "keyId": "qwdkey2llllllllllllllllllllllllllllllllussmsq"
+    },
+    {
+      "hex": "515749440102030405060708090a0b0c0d0e0f10",
+      "text": "qwd229t5j3qpqgpsgpgxquyqjzstpsxsurcs0krk85",
+      "keyId": "qwdkey229t5j3qpqgpsgpgxquyqjzstpsxsurcs204x98"
+    },
+    {
+      "hex": "deadbeef1032547698badcfe00807f01fe55aa33",
+      "text": "qwd2m6kmamcsxf28dx96mnlqpqrlq8l9t23nlpvym8",
+      "keyId": "qwdkey2m6kmamcsxf28dx96mnlqpqrlq8l9t23n6c65e5"
+    }
   ]
 }

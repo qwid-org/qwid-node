@@ -268,3 +268,54 @@ func TestConfirmationsFinalAt129(t *testing.T) {
 		t.Fatal("no credit height, no confirmations")
 	}
 }
+
+// txtAddr is addr(b) as a person reads it ("qwd2…").
+func txtAddr(b byte) string { return common.AddressText(addr(b).ByteValue) }
+
+// addressFieldNames: reply fields that hold an account address.
+var addressFieldNames = map[string]bool{"address": true, "sender": true, "recipient": true, "operator": true,
+	"pendingOperator": true, "counterparty": true, "producer": true}
+
+// keyIDFieldNames: reply fields that hold a key id.
+var keyIDFieldNames = map[string]bool{"keyId": true, "spareCommit": true, "sparePending": true}
+
+// requireAddressText walks a reply: every address field holds the text form
+// and has a "<name>Hex" sibling naming the same 20 bytes; an empty address
+// is empty in both.
+func requireAddressText(t *testing.T, where string, v any) (seen int) {
+	t.Helper()
+	switch x := v.(type) {
+	case []any:
+		for _, e := range x {
+			seen += requireAddressText(t, where, e)
+		}
+	case map[string]any:
+		for k, e := range x {
+			if !addressFieldNames[k] && !keyIDFieldNames[k] {
+				seen += requireAddressText(t, where, e)
+				continue
+			}
+			text, _ := e.(string)
+			hexSibling, has := x[k+"Hex"].(string)
+			if !has {
+				t.Errorf("%s: %q has no %sHex sibling", where, k, k)
+				continue
+			}
+			if text == "" && hexSibling == "" {
+				continue
+			}
+			seen++
+			var got [20]byte
+			var err error
+			if keyIDFieldNames[k] {
+				got, err = common.ParseKeyIDText(text)
+			} else {
+				got, err = common.ParseAddressText(text)
+			}
+			if err != nil || hex.EncodeToString(got[:]) != hexSibling {
+				t.Errorf("%s: %s = %q with %sHex = %q (%v)", where, k, text, k, hexSibling, err)
+			}
+		}
+	}
+	return seen
+}

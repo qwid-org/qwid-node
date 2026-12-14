@@ -26,7 +26,7 @@ func TestWebUIModifyEscrowRefusesAMalformedPolicyLocally(t *testing.T) {
 	want := account.PolicyShapeRefusal(0, 1, [][common.AddressLength]byte{a, a}).Error()
 
 	rec := call(ModifyEscrow, "POST", "/api/escrow/modify",
-		`{"escrowDelay":0,"multiSigNumber":1,"multiSigAddresses":"`+signer+`, `+signer+`"}`)
+		`{"escrowDelay":0,"multiSigNumber":1,"multiSigAddresses":"0x`+signer+`, `+common.AddressText(a)+`"}`)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {
 		t.Fatalf("status %d %s: want 400 with %q", rec.Code, rec.Body.String(), want)
 	}
@@ -137,7 +137,7 @@ func TestWebUIAccountShowsPendingPolicyLocksAndOperatorChange(t *testing.T) {
 		!strings.Contains(d.OperatorNote, "block 9000") {
 		t.Fatalf("staking detail %+v", d)
 	}
-	if len(d.Locks) != 1 || d.Locks[0].Own || d.Locks[0].Sender != hex.EncodeToString(grantor[:]) ||
+	if len(d.Locks) != 1 || d.Locks[0].Own || d.Locks[0].Sender != common.AddressText(grantor) ||
 		d.Locks[0].ReturnableUntil != 5+common.RecoveryCommitMaturityBlocks {
 		t.Fatalf("locks %+v", d.Locks)
 	}

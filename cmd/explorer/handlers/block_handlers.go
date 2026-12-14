@@ -25,21 +25,23 @@ func blockToJSON(bb blocks.Block) map[string]interface{} {
 	operator.Init(bb.BaseBlock.BaseHeader.OperatorAccount.GetBytes())
 
 	return map[string]interface{}{
-		"height":           bb.BaseBlock.BaseHeader.Height,
-		"hash":             bb.BlockHash.GetHex(),
-		"previousHash":     bb.BaseBlock.BaseHeader.PreviousHash.GetHex(),
-		"difficulty":       bb.BaseBlock.BaseHeader.Difficulty,
-		"timestamp":        bb.BaseBlock.BlockTimeStamp,
-		"delegatedAccount": delegated.GetHex(),
-		"operatorAccount":  operator.GetHex(),
-		"merkleRoot":       bb.BaseBlock.BaseHeader.RootMerkleTree.GetHex(),
-		"rewardPercentage": bb.BaseBlock.RewardPercentage,
-		"supply":           account.Int64toFloat64(bb.BaseBlock.Supply),
-		"priceOracle":      account.Int64toFloat64(bb.BaseBlock.PriceOracle),
-		"randOracle":       bb.BaseBlock.RandOracle,
-		"blockFee":         account.Int64toFloat64(bb.BlockFee),
-		"txCount":          len(bb.TransactionsHashes),
-		"txHashes":         txHashes,
+		"height":              bb.BaseBlock.BaseHeader.Height,
+		"hash":                bb.BlockHash.GetHex(),
+		"previousHash":        bb.BaseBlock.BaseHeader.PreviousHash.GetHex(),
+		"difficulty":          bb.BaseBlock.BaseHeader.Difficulty,
+		"timestamp":           bb.BaseBlock.BlockTimeStamp,
+		"delegatedAccount":    delegated.Text(),
+		"delegatedAccountHex": delegated.GetHex(),
+		"operatorAccount":     operator.Text(),
+		"operatorAccountHex":  operator.GetHex(),
+		"merkleRoot":          bb.BaseBlock.BaseHeader.RootMerkleTree.GetHex(),
+		"rewardPercentage":    bb.BaseBlock.RewardPercentage,
+		"supply":              account.Int64toFloat64(bb.BaseBlock.Supply),
+		"priceOracle":         account.Int64toFloat64(bb.BaseBlock.PriceOracle),
+		"randOracle":          bb.BaseBlock.RandOracle,
+		"blockFee":            account.Int64toFloat64(bb.BlockFee),
+		"txCount":             len(bb.TransactionsHashes),
+		"txHashes":            txHashes,
 	}
 }
 

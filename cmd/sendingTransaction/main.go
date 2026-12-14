@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -39,7 +38,7 @@ func main() {
 	cfg, err = parseLoadArgs(os.Args[1:])
 	if err != nil {
 		fmt.Println(err)
-		fmt.Println("usage: sendingTransaction -testnet -to <recipient hex> [-count N] [-workers N] [-node IP]")
+		fmt.Println("usage: sendingTransaction -testnet -to <recipient qwd2… or 0x…> [-count N] [-workers N] [-node IP]")
 		os.Exit(2)
 	}
 	ip := cfg.node
@@ -247,7 +246,7 @@ type loadConfig struct {
 func parseLoadArgs(args []string) (loadConfig, error) {
 	fs := flag.NewFlagSet("sendingTransaction", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	to := fs.String("to", "", "recipient address (hex, 20 bytes)")
+	to := fs.String("to", "", "recipient address (qwd2… or 0x and 40 hex digits)")
 	count := fs.Int64("count", 100, "transactions per worker")
 	workers := fs.Int("workers", 1, "parallel workers")
 	node := fs.String("node", "127.0.0.1", "node RPC address")
@@ -263,10 +262,13 @@ func parseLoadArgs(args []string) (loadConfig, error) {
 	if !*testnet {
 		return loadConfig{}, fmt.Errorf("refusing to run without -testnet: this tool spends wallet 0's funds")
 	}
-	b, err := hex.DecodeString(*to)
-	if err != nil || len(b) != common.AddressLength {
-		return loadConfig{}, fmt.Errorf("-to must be a %d-byte hex address", common.AddressLength)
+	// A recipient is a wallet input: qwd2… or 0x and 40 hex digits (bare hex
+	// has no checksum).
+	parsed, err := common.ParseAddressInput(*to)
+	if err != nil {
+		return loadConfig{}, fmt.Errorf("-to: %v", err)
 	}
+	b := parsed[:]
 	if *count <= 0 || *workers <= 0 {
 		return loadConfig{}, fmt.Errorf("-count and -workers must be positive")
 	}

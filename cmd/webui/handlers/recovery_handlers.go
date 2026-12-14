@@ -85,9 +85,11 @@ func RecoveryStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]interface{}{
-		"identity":    wl.MainAddress.GetHex(),
-		"bindAddress": common.RecoveryBindAddress.GetHex(),
-		"delayBlocks": common.RecoveryBindDelayBlocks,
+		"identity":       wl.MainAddress.Text(),
+		"identityHex":    wl.MainAddress.GetHex(),
+		"bindAddress":    common.RecoveryBindAddress.Text(),
+		"bindAddressHex": common.RecoveryBindAddress.GetHex(),
+		"delayBlocks":    common.RecoveryBindDelayBlocks,
 	}
 	if h, err := chainHeight(wl); err == nil {
 		resp["height"] = h
@@ -101,7 +103,7 @@ func RecoveryStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	v := st.Verdict(p.Commit, next)
 	resp["mode"] = map[bool]string{true: "address", false: "commitment"}[p.AddressMode]
-	resp["newKey"] = p.NewKey.Address.GetHex()
+	resp["newKey"], resp["newKeyHex"] = common.KeyIDText(p.NewKey.Address.ByteValue), p.NewKey.Address.GetHex()
 	resp["newKeyScheme"] = map[bool]string{true: common.SigName(), false: common.SigName2()}[p.SlotPrimary]
 	if p.AddressMode {
 		resp["oldScheme"] = p.OldScheme
@@ -295,7 +297,7 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "Nothing sent: one copy of the bind costs more than the paying account holds or your limit allows", http.StatusBadRequest)
 			return
 		}
-		jsonResponse(w, map[string]interface{}{"success": true, "confirm": true, "payer": payer.MainAddress.GetHex(),
+		jsonResponse(w, map[string]interface{}{"success": true, "confirm": true, "payer": payer.MainAddress.Text(), "payerHex": payer.MainAddress.GetHex(),
 			"message": "Nothing sent yet. The bind is " + recoveryplan.LadderCost(gas, prices, total) +
 				". A copy at a higher price is sent every 3 blocks while none is on chain; each copy a block includes pays its fee."})
 		return
@@ -326,7 +328,7 @@ func RecoveryBind(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]interface{}{
-		"success": true, "pending": pending, "payer": payer.MainAddress.GetHex(), "message": status,
+		"success": true, "pending": pending, "payer": payer.MainAddress.Text(), "payerHex": payer.MainAddress.GetHex(), "message": status,
 		"plan": l.Plan(st, next) + " Keep this tab open and stay logged in.",
 	}
 	if payerNotice != "" {

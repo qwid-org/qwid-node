@@ -90,6 +90,7 @@ func run(args []string) error {
 	switch cmd {
 	case "address":
 		fmt.Println("ADDRESS", w.Address())
+		fmt.Println("ADDRESSTEXT", w.AddressText())
 		fmt.Println("KEYIDS", w.KeyIDs())
 		fmt.Println("CURRENTKEYIDS", w.CurrentKeyIDs())
 		return nil
@@ -109,7 +110,15 @@ func run(args []string) error {
 		if perr != nil {
 			return perr
 		}
-		tx, err = w.BuildTransfer(*to, units, *gasPrice, *height, now, nonce)
+		// -to takes what a person would type ("qwd2…" or 0x…) and, this
+		// being a tool for scripts, bare 40 hex digits too.
+		recipient := *to
+		if parsed, perr := qwidmobile.ParseAddress(*to); perr == nil {
+			recipient = parsed
+		} else if len(*to) != 40 {
+			return perr
+		}
+		tx, err = w.BuildTransfer(recipient, units, *gasPrice, *height, now, nonce)
 	case "stake", "unstake", "withdraw":
 		units, perr := qwidmobile.ParseAmount(*amount)
 		if perr != nil {

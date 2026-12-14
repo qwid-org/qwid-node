@@ -73,9 +73,9 @@ void main() {
 
   test('a base path is kept', () async {
     final c = client((r) async {
-      expect(r.url.toString(), 'https://api.example/qwid/v1/accounts/ab');
+      expect(r.url.toString(), 'https://api.example/qwid/v1/accounts/0xab');
       return http.Response(
-        '{"address":"ab","balance":"1500000000","height":7,"policy":{"escrowDelay":0,"multisigThreshold":0,"multisigSigners":[]}}',
+        '{"address":"qwd2ab","addressHex":"ab","balance":"1500000000","height":7,"policy":{"escrowDelay":0,"multisigThreshold":0,"multisigSigners":[]}}',
         200,
       );
     }, base: 'https://api.example/qwid/');
@@ -87,7 +87,7 @@ void main() {
   test('a policy, in force or pending, is seen', () async {
     Future<AccountInfo> acct(String extra) => client(
       (r) async => http.Response(
-        '{"address":"ab","balance":"0","height":7,$extra}',
+        '{"address":"qwd2ab","addressHex":"ab","balance":"0","height":7,$extra}',
         200,
       ),
     ).account('ab');
@@ -114,19 +114,22 @@ void main() {
 
   test('keys: parsed, and null whenever the API cannot tell', () async {
     final ok = await client((r) async {
-      expect(r.url.queryParametersAll['keyId'], ['p1', 's1']);
+      expect(r.url.queryParametersAll['keyId'], ['0xp1', '0xs1']);
       return http.Response(
-        '{"hasPrimary":true,"hasSecondary":false,"recoveryCommit":"","recoveryPending":"cc","spareCommit":"s1","sparePending":"",'
-        '"keys":[{"keyId":"p1","primary":true}],"boundElsewhere":[]}',
+        '{"hasPrimary":true,"hasSecondary":false,"recoveryCommit":"","recoveryPending":"cc","spareCommit":"qwdkey2s1","spareCommitHex":"s1","sparePending":"",'
+        '"keys":[{"keyId":"qwdkey2p1","keyIdHex":"p1","primary":true}],"boundElsewhere":[],"boundElsewhereHex":[]}',
         200,
       );
     }).keys('me', ['p1', 's1']);
+    // The app keeps the hex siblings: key ids are compared with the core's.
     expect(ok!.primaryKeys, ['p1']);
+    expect(ok.spareCommit, 's1');
     expect(ok.hasCommitments, true);
     expect(ok.unopened, false);
     final unopened = await client(
       (r) async => http.Response(
-        '{"recoveryCommit":"","recoveryPending":"","spareCommit":"","sparePending":"","keys":[],"boundElsewhere":["s1"]}',
+        '{"recoveryCommit":"","recoveryPending":"","spareCommit":"","spareCommitHex":"","sparePending":"","keys":[],'
+        '"boundElsewhere":["qwdkey2s1"],"boundElsewhereHex":["s1"]}',
         200,
       ),
     ).keys('me', []);
@@ -138,6 +141,9 @@ void main() {
       '{"keys":[]}',
       '{"keys":[],"recoveryCommit":"","recoveryPending":"","spareCommit":""}',
       '{"keys":[],"recoveryCommit":"","recoveryPending":"","spareCommit":"","sparePending":""}',
+      // An answer in the form of before address text (no hex siblings).
+      '{"keys":[],"recoveryCommit":"","recoveryPending":"","spareCommit":"","sparePending":"","boundElsewhere":[]}',
+      '{"keys":[{"keyId":"p1","primary":true}],"recoveryCommit":"","recoveryPending":"","spareCommit":"","spareCommitHex":"","sparePending":"","boundElsewhere":[],"boundElsewhereHex":[]}',
       '{"keys":[{"keyId":"p1"}],"recoveryCommit":"","recoveryPending":"","spareCommit":"","sparePending":"","boundElsewhere":[]}',
       '{"error":{"code":"x"}}',
     ]) {
@@ -232,12 +238,13 @@ void main() {
   test('status: found, 404 is null, anything else throws', () async {
     final s = await client(
       (r) async => http.Response(
-        '{"hash":"h","kind":"transfer","state":"confirmed","sender":"a","recipient":"b","amount":"5","fee":"300000",'
+        '{"hash":"h","kind":"transfer","state":"confirmed","sender":"qwd2a","senderHex":"a","recipient":"qwd2b","recipientHex":"b","amount":"5","fee":"300000",'
         '"height":10,"creditHeight":10,"confirmations":129,"final":true}',
         200,
       ),
     ).status('h');
     expect(s!.state, 'confirmed');
+    expect([s.sender, s.senderText, s.recipient, s.recipientText], ['a', 'qwd2a', 'b', 'qwd2b']);
     expect(s.isFinal, true);
     expect(s.amount, 5);
     final pending = await client(
@@ -265,7 +272,7 @@ void main() {
     final p = await client((r) async {
       expect(r.url.queryParameters, {'limit': '50', 'cursor': 'c1'});
       return http.Response(
-        '{"transactions":[{"hash":"h","kind":"transfer","state":"confirmed","sender":"a","recipient":"b","amount":"5","fee":"1",'
+        '{"transactions":[{"hash":"h","kind":"transfer","state":"confirmed","sender":"qwd2a","senderHex":"a","recipient":"qwd2b","recipientHex":"b","amount":"5","fee":"1",'
         '"height":3,"confirmations":2,"final":false,"direction":"received","counterparty":"a"}],"next":"c2","indexedHeight":9}',
         200,
       );
@@ -297,11 +304,11 @@ void main() {
 
   const validatorsJson =
       '{"height":5600,"indexedHeight":5599,"window":1000,"validators":['
-      '{"id":1,"address":"0001000000000000000000000000000000000000","operator":"9c00000000000000000000000000000000000000","hasOperator":true,'
-      '"totalStaked":"9007199254740993","totalStakedApproximate":false,"stakerCount":3,"pendingOperator":"0b00000000000000000000000000000000000000","pendingOperatorFrom":9000,'
+      '{"id":1,"address":"qwd2delegated1","addressHex":"0001000000000000000000000000000000000000","operator":"qwd2operator","operatorHex":"9c00000000000000000000000000000000000000","hasOperator":true,'
+      '"totalStaked":"9007199254740993","totalStakedApproximate":false,"stakerCount":3,"pendingOperator":"qwd2next","pendingOperatorHex":"0b00000000000000000000000000000000000000","pendingOperatorFrom":9000,'
       '"stats":{"blocksProduced":998,"attestations":0,"lastBlockHeight":5599,"lastBlockTime":1797000000,"lastAttestationHeight":0,'
       '"rewardShare":{"blocks":50,"last":200,"min":150,"max":250}}},'
-      '{"id":7,"address":"0007000000000000000000000000000000000000","operator":"","hasOperator":false,'
+      '{"id":7,"address":"qwd2delegated7","addressHex":"0007000000000000000000000000000000000000","operator":"","operatorHex":"","hasOperator":false,'
       '"totalStaked":"100000000000","totalStakedApproximate":true,"stakerCount":1,'
       '"stats":{"blocksProduced":0,"attestations":41,"lastBlockHeight":0,"lastBlockTime":0,"lastAttestationHeight":5590}}]}';
 
@@ -325,6 +332,9 @@ void main() {
     );
     expect(a.hasOperator, true);
     expect(a.pendingOperatorFrom, 9000);
+    expect([a.address, a.operator, a.operatorText], ['0001${'0' * 36}', '9c${'0' * 38}', 'qwd2operator']);
+    expect([a.pendingOperator, a.pendingOperatorText], ['0b${'0' * 38}', 'qwd2next']);
+    expect([b.operator, b.operatorText, b.pendingOperator], ['', '', null]);
     expect(a.totalApproximate, false);
     expect(b.hasOperator, false);
     expect(b.shareLast, null);
@@ -359,7 +369,7 @@ void main() {
 
   test('staking parses, minStake optional', () async {
     final c = client((r) async {
-      expect(r.url.toString(), 'https://api.example/v1/accounts/aa/staking');
+      expect(r.url.toString(), 'https://api.example/v1/accounts/0xaa/staking');
       return http.Response(stakingJson, 200);
     });
     final s = await c.staking('aa');

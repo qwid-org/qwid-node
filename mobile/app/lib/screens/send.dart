@@ -61,7 +61,7 @@ class _SendScreenState extends State<SendScreen> {
   Future<void> _scan() async {
     final v = await Navigator.of(context)
         .push(MaterialPageRoute<String>(builder: (_) => const ScanScreen()));
-    if (v != null) _to.text = v.trim().toLowerCase();
+    if (v != null) _to.text = scannedRecipient(v);
   }
 
   @override
@@ -115,6 +115,11 @@ class _SendScreenState extends State<SendScreen> {
 }
 
 /// Reads one QR code and returns its text.
+/// A scanned code as the recipient field takes it: as scanned. The core
+/// reads "qwd2…" in either case (a QR may hold capitals) and 0x…, and says
+/// what is wrong with anything else - an old QR of bare hex among them.
+String scannedRecipient(String raw) => raw.trim();
+
 class ScanScreen extends StatefulWidget {
   const ScanScreen({super.key});
   @override

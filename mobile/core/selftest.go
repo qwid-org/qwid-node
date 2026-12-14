@@ -21,6 +21,15 @@ type Vectors struct {
 	Primary   string   `json:"primary"`
 	Secondary string   `json:"secondary"`
 	Wallets   []Vector `json:"wallets"`
+	// AddressTexts: addresses with their text forms, from the node's codec.
+	AddressTexts []AddressTextVector `json:"addressTexts"`
+}
+
+// AddressTextVector is one address as hex, as "qwd2…" and as a key id.
+type AddressTextVector struct {
+	Hex   string `json:"hex"`
+	Text  string `json:"text"`
+	KeyID string `json:"keyId"`
 }
 
 type Vector struct {
@@ -123,6 +132,18 @@ func (v Vectors) Replay() error {
 			return errf(CodeSelfTestVectors, "wallet %d: %s", i, err)
 		}
 	}
+	if len(v.AddressTexts) == 0 {
+		return errf(CodeSelfTestVectors, "the vectors hold no address text")
+	}
+	for i, x := range v.AddressTexts {
+		a, err := ParseHexAddress(x.Hex)
+		if err != nil || AddressText(a) != x.Text || KeyIDText(a) != x.KeyID {
+			return errf(CodeSelfTestVectors, "address text %d differs", i)
+		}
+		if back, err := ParseAddress(x.Text); err != nil || back != a {
+			return errf(CodeSelfTestVectors, "address text %d does not read back", i)
+		}
+	}
 	return nil
 }
 
@@ -151,7 +172,7 @@ func (x Vector) replay(net *Network) error {
 	case hex.EncodeToString(c[:]) != x.Commitment:
 		return mismatch("the recovery commitment")
 	}
-	to, err := ParseAddress(x.Transfer.To)
+	to, err := ParseHexAddress(x.Transfer.To)
 	if err != nil {
 		return mismatch("the vector's recipient")
 	}

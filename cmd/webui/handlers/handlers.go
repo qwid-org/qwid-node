@@ -55,7 +55,8 @@ type StatsResponse struct {
 }
 
 type AccountResponse struct {
-	Address          string          `json:"address"`
+	Address          string          `json:"address"`    // the text form, qwd2…
+	AddressHex       string          `json:"addressHex"` // the same 20 bytes as hex
 	Balance          float64         `json:"balance"`
 	StakedAmount     float64         `json:"stakedAmount"`
 	LockedAmount     float64         `json:"lockedAmount"`
@@ -152,11 +153,12 @@ func stakingDetailsOf(wl *wallet.Wallet) (details []StakingDetail, stake, reward
 }
 
 type WalletInfoResponse struct {
-	Loaded    bool   `json:"loaded"`
-	Address   string `json:"address"`
-	PubKeyHex string `json:"pubKeyHex"`
-	SigName   string `json:"sigName"`
-	SigName2  string `json:"sigName2"`
+	Loaded     bool   `json:"loaded"`
+	Address    string `json:"address"`    // the text form, qwd2…
+	AddressHex string `json:"addressHex"` // the same 20 bytes as hex
+	PubKeyHex  string `json:"pubKeyHex"`
+	SigName    string `json:"sigName"`
+	SigName2   string `json:"sigName2"`
 }
 
 // walletReady checks if the wallet is loaded and the appropriate account
@@ -221,11 +223,12 @@ func GetWalletInfo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := WalletInfoResponse{
-		Loaded:    true,
-		Address:   wl.MainAddress.GetHex(),
-		PubKeyHex: common.HexPrefix(wl.Account1.PublicKey.GetHex(), 64),
-		SigName:   wl.GetSigName(true),
-		SigName2:  wl.GetSigName(false),
+		Loaded:     true,
+		Address:    wl.MainAddress.Text(),
+		AddressHex: wl.MainAddress.GetHex(),
+		PubKeyHex:  common.HexPrefix(wl.Account1.PublicKey.GetHex(), 64),
+		SigName:    wl.GetSigName(true),
+		SigName2:   wl.GetSigName(false),
 	}
 	jsonResponse(w, resp)
 }
@@ -314,9 +317,10 @@ func LoadWallet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]interface{}{
-		"success":  true,
-		"address":  wl.MainAddress.GetHex(),
-		"warnings": warnings,
+		"success":    true,
+		"address":    wl.MainAddress.Text(),
+		"addressHex": wl.MainAddress.GetHex(),
+		"warnings":   warnings,
 	}
 	// Once: the load that moved a file from before identity addresses says
 	// so, with the path of the copy kept of the file.
@@ -424,9 +428,10 @@ func CreateWallet(w http.ResponseWriter, r *http.Request) {
 	// gives for the CLI/GUI flows — that they hold a 24-word backup — which they
 	// do not.
 	jsonResponse(w, map[string]interface{}{
-		"success":  true,
-		"address":  wl.MainAddress.GetHex(),
-		"mnemonic": false,
+		"success":    true,
+		"address":    wl.MainAddress.Text(),
+		"addressHex": wl.MainAddress.GetHex(),
+		"mnemonic":   false,
 		"warning": "This wallet has NO 24-word recovery phrase. The recovery phrase is never sent over HTTP, " +
 			"so wallets created in the Web UI cannot have one. Back up the encrypted wallet file " +
 			"(" + filepath.Join(wl.HomePath, "wallet"+strconv.Itoa(int(wl.WalletNumber))+".json") + ") " +
@@ -516,12 +521,13 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	for _, a := range acc.MultiSignAddresses {
 		addr := common.Address{}
 		if err := addr.Init(a[:]); err == nil {
-			signers = append(signers, addr.GetHex())
+			signers = append(signers, addr.Text())
 		}
 	}
 
 	resp := AccountResponse{
-		Address:            wl.MainAddress.GetHex(),
+		Address:            wl.MainAddress.Text(),
+		AddressHex:         wl.MainAddress.GetHex(),
 		Balance:            conf,
 		StakedAmount:       stake,
 		LockedAmount:       locks,
@@ -584,13 +590,9 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		}
 		ar = common.GetDelegatedAccountAddress(int16(i))
 	} else {
-		bar, err := hex.DecodeString(req.Recipient)
-		if err != nil {
-			jsonError(w, "Invalid recipient address hex", http.StatusBadRequest)
-			return
-		}
-		if err := ar.Init(bar); err != nil {
-			jsonError(w, "Invalid recipient address", http.StatusBadRequest)
+		var err error
+		if ar, err = addressFromInput(req.Recipient); err != nil {
+			jsonError(w, "Recipient: "+err.Error(), http.StatusBadRequest)
 			return
 		}
 	}
@@ -653,13 +655,9 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		}
 		lar = common.GetDelegatedAccountAddress(int16(i))
 	} else {
-		bar, err := hex.DecodeString(req.DelegatedAccountForLocking)
-		if err != nil {
-			jsonError(w, "Invalid delegated account for locking hex", http.StatusBadRequest)
-			return
-		}
-		if err := lar.Init(bar); err != nil {
-			jsonError(w, "Invalid delegated account for locking", http.StatusBadRequest)
+		var err error
+		if lar, err = addressFromInput(req.DelegatedAccountForLocking); err != nil {
+			jsonError(w, "Delegated account for locking: a number, or "+err.Error(), http.StatusBadRequest)
 			return
 		}
 	}
@@ -936,13 +934,8 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	ar := common.Address{}
 	di, err := strconv.ParseInt(req.DelegatedAccount, 10, 16)
 	if err != nil {
-		bar, err := hex.DecodeString(req.DelegatedAccount)
-		if err != nil {
-			jsonError(w, "Invalid delegated account", http.StatusBadRequest)
-			return
-		}
-		if err := ar.Init(bar); err != nil {
-			jsonError(w, "Invalid delegated account address", http.StatusBadRequest)
+		if ar, err = addressFromInput(req.DelegatedAccount); err != nil {
+			jsonError(w, "Delegated account: a number, or "+err.Error(), http.StatusBadRequest)
 			return
 		}
 	} else {
@@ -954,7 +947,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := account.IntDelegatedAccountFromAddress(ar); err != nil {
-		jsonError(w, fmt.Sprintf("Invalid delegated account: %s", ar.GetHex()), http.StatusBadRequest)
+		jsonError(w, fmt.Sprintf("Invalid delegated account: %s", ar.Text()), http.StatusBadRequest)
 		return
 	}
 
@@ -1004,11 +997,12 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 
 	if req.TargetOperator != "" && req.Action == "stake" {
 		// Staking FOR another node - use locked staking path
-		targetBytes, err := hex.DecodeString(req.TargetOperator)
-		if err != nil || len(targetBytes) != common.AddressLength {
-			jsonError(w, "Invalid target operator address", http.StatusBadRequest)
+		target, err := addressFromInput(req.TargetOperator)
+		if err != nil {
+			jsonError(w, "Target operator: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		targetBytes := target.GetBytes()
 		recipient = common.Address{}
 		if err := recipient.Init(append([]byte{1}, targetBytes...)); err != nil {
 			jsonError(w, "Failed to init target operator address", http.StatusBadRequest)
@@ -1188,12 +1182,13 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 				tx, _, err := tx.GetFromBytes(reply[3+locLen:])
 				if err == nil {
 					transactions = append(transactions, map[string]interface{}{
-						"type":      "sent",
-						"hash":      tx.Hash.GetHex(),
-						"recipient": tx.TxData.Recipient.GetHex(),
-						"amount":    account.Int64toFloat64(tx.TxData.Amount),
-						"height":    tx.Height,
-						"time":      tx.TxParam.SendingTime,
+						"type":         "sent",
+						"hash":         tx.Hash.GetHex(),
+						"recipient":    tx.TxData.Recipient.Text(),
+						"recipientHex": tx.TxData.Recipient.GetHex(),
+						"amount":       account.Int64toFloat64(tx.TxData.Amount),
+						"height":       tx.Height,
+						"time":         tx.TxParam.SendingTime,
 						// DETS already reports where the transaction lives; the
 						// history discarded it and listed everything alike, so a
 						// transfer still sitting in escrow looked settled.
@@ -1219,13 +1214,14 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 				tx, _, err := tx.GetFromBytes(reply[3+locLen:])
 				if err == nil {
 					transactions = append(transactions, map[string]interface{}{
-						"type":     "received",
-						"hash":     tx.Hash.GetHex(),
-						"sender":   tx.TxParam.Sender.GetHex(),
-						"amount":   account.Int64toFloat64(tx.TxData.Amount),
-						"height":   tx.Height,
-						"time":     tx.TxParam.SendingTime,
-						"location": knownLocation(reply[3 : 3+locLen]),
+						"type":      "received",
+						"hash":      tx.Hash.GetHex(),
+						"sender":    tx.TxParam.Sender.Text(),
+						"senderHex": tx.TxParam.Sender.GetHex(),
+						"amount":    account.Int64toFloat64(tx.TxData.Amount),
+						"height":    tx.Height,
+						"time":      tx.TxParam.SendingTime,
+						"location":  knownLocation(reply[3 : 3+locLen]),
 					})
 				}
 			}
@@ -1249,7 +1245,8 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]interface{}{
 		"transactions": transactions,
 		"history":      history, "next": strconv.FormatInt(next, 10),
-		"address": wl.MainAddress.GetHex(),
+		"address":    wl.MainAddress.Text(),
+		"addressHex": wl.MainAddress.GetHex(),
 	})
 }
 
@@ -1270,8 +1267,14 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		b = common.GetByteInt64(int64(height))
+	} else if a, aerr := common.ParseAddressAny(hash); aerr == nil {
+		// A search box: the text form, 0x and bare hex all find the account.
+		b = a[:]
+	} else if t := strings.TrimSpace(hash); strings.HasPrefix(strings.ToLower(t), "qwd") {
+		jsonError(w, "Address: "+aerr.Error(), http.StatusBadRequest)
+		return
 	} else {
-		b, err = hex.DecodeString(hash)
+		b, err = hex.DecodeString(t)
 		if err != nil {
 			jsonError(w, "Invalid hash format", http.StatusBadRequest)
 			return
@@ -1336,11 +1339,12 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 					tx, _, err := tx.GetFromBytes(txReply[3+locLen:])
 					if err == nil {
 						transactions = append(transactions, map[string]interface{}{
-							"type":      "sent",
-							"hash":      tx.Hash.GetHex(),
-							"recipient": tx.TxData.Recipient.GetHex(),
-							"amount":    account.Int64toFloat64(tx.TxData.Amount),
-							"height":    tx.Height,
+							"type":         "sent",
+							"hash":         tx.Hash.GetHex(),
+							"recipient":    tx.TxData.Recipient.Text(),
+							"recipientHex": tx.TxData.Recipient.GetHex(),
+							"amount":       account.Int64toFloat64(tx.TxData.Amount),
+							"height":       tx.Height,
 						})
 					}
 				}
@@ -1362,11 +1366,12 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 					tx, _, err := tx.GetFromBytes(txReply[3+locLen:])
 					if err == nil {
 						transactions = append(transactions, map[string]interface{}{
-							"type":   "received",
-							"hash":   tx.Hash.GetHex(),
-							"sender": tx.TxParam.Sender.GetHex(),
-							"amount": account.Int64toFloat64(tx.TxData.Amount),
-							"height": tx.Height,
+							"type":      "received",
+							"hash":      tx.Hash.GetHex(),
+							"sender":    tx.TxParam.Sender.Text(),
+							"senderHex": tx.TxParam.Sender.GetHex(),
+							"amount":    account.Int64toFloat64(tx.TxData.Amount),
+							"height":    tx.Height,
 						})
 					}
 				}
@@ -1379,7 +1384,8 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 
 		jsonResponse(w, map[string]interface{}{
 			"type":             "account",
-			"address":          addr.GetHex(),
+			"address":          addr.Text(),
+			"addressHex":       addr.GetHex(),
 			"balance":          acc.GetBalanceConfirmedFloat(),
 			"transactionDelay": acc.TransactionDelay,
 			"multiSignNumber":  acc.MultiSignNumber,
@@ -1521,8 +1527,8 @@ func RegistrationRecipient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp["kind"] = string(p.act.Kind)
-	resp["recipient"] = p.act.Recipient.GetHex()
-	resp["key"] = p.act.Key.Address.GetHex()
+	resp["recipient"], resp["recipientHex"] = p.act.Recipient.Text(), p.act.Recipient.GetHex()
+	resp["key"], resp["keyHex"] = common.KeyIDText(p.act.Key.Address.ByteValue), p.act.Key.Address.GetHex()
 	resp["note"] = p.act.Note
 	jsonResponse(w, resp)
 }
@@ -1830,17 +1836,11 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 			if addr == "" {
 				continue
 			}
-			addrb, err := hex.DecodeString(addr)
+			ab, err := common.ParseAddressInput(addr)
 			if err != nil {
-				jsonError(w, fmt.Sprintf("Invalid address hex: %s", addr), http.StatusBadRequest)
+				jsonError(w, fmt.Sprintf("Signer %s: %s", addr, err.Error()), http.StatusBadRequest)
 				return
 			}
-			if len(addrb) != common.AddressLength {
-				jsonError(w, fmt.Sprintf("Address must be %d bytes: %s", common.AddressLength, addr), http.StatusBadRequest)
-				return
-			}
-			ab := [20]byte{}
-			copy(ab[:], addrb)
 			multiAddresses = append(multiAddresses, ab)
 		}
 	}
@@ -1955,14 +1955,9 @@ func CallSmartContract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	address := common.Address{}
-	ba, err := hex.DecodeString(req.Address)
+	address, err := addressFromInput(req.Address)
 	if err != nil {
-		jsonError(w, "Invalid address hex", http.StatusBadRequest)
-		return
-	}
-	if err := address.Init(ba); err != nil {
-		jsonError(w, "Invalid address", http.StatusBadRequest)
+		jsonError(w, "Contract address: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -2216,13 +2211,11 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	coinAddr := common.Address{}
-	ba, err := hex.DecodeString(tokenAddr)
+	coinAddr, err := addressFromInput(tokenAddr)
 	if err != nil {
-		jsonError(w, "Invalid token address", http.StatusBadRequest)
+		jsonError(w, "Token address: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	coinAddr.Init(ba)
 
 	// Get DEX account info
 	m := []byte("ADEX")
@@ -2357,13 +2350,11 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	coinAddr := common.Address{}
-	ba, err := hex.DecodeString(req.TokenAddress)
+	coinAddr, err := addressFromInput(req.TokenAddress)
 	if err != nil {
-		jsonError(w, "Invalid token address", http.StatusBadRequest)
+		jsonError(w, "Token address: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	coinAddr.Init(ba)
 
 	// Determine operation code
 	var operation int
@@ -2532,13 +2523,11 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	coinAddr := common.Address{}
-	ba, err := hex.DecodeString(req.TokenAddress)
+	coinAddr, err := addressFromInput(req.TokenAddress)
 	if err != nil {
-		jsonError(w, "Invalid token address", http.StatusBadRequest)
+		jsonError(w, "Token address: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	coinAddr.Init(ba)
 
 	var operation int
 	if req.Action == "buy" {

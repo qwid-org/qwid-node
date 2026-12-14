@@ -121,14 +121,27 @@ func runKeys(n uint8, out string) error {
 	}
 	b = append(b, '\n')
 	if out == "" {
+		// The JSON alone on stdout (it is pasted into genesis.json, which
+		// carries hex); the line for the operator on stderr.
+		fmt.Fprintln(os.Stderr, keysSummary(k))
 		_, err = os.Stdout.Write(b)
 		return err
 	}
 	if err := os.WriteFile(out, b, 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("identity %s: keys written to %s\n", k.Account, out)
+	fmt.Printf("%s: keys written to %s\n", keysSummary(k), out)
 	return nil
+}
+
+// keysSummary names the identity of the printed keys as people write an
+// address, with the hex that the staking entry's "account" field carries.
+func keysSummary(k genesis.WalletKeys) string {
+	a, err := common.ParseAddressAny(k.Account)
+	if err != nil {
+		return "identity " + k.Account
+	}
+	return "identity " + common.AddressForCopy(a)
 }
 
 func runSign(in, out string, n uint8) error {

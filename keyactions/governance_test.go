@@ -130,7 +130,7 @@ func TestStakePositionsShowLocksAndPendingOperator(t *testing.T) {
 		t.Fatalf("locks %+v: want the grant and the slow own lock", p.Locks)
 	}
 	g := p.Locks[0]
-	if g.Own || g.Sender != hex.EncodeToString(grantor[:]) || g.Remaining != 1000-20*10 ||
+	if g.Own || g.Sender != common.AddressText(grantor) || g.Remaining != 1000-20*10 ||
 		g.ReleasedAt != 200 || g.ReturnableUntil != 100+common.RecoveryCommitMaturityBlocks {
 		t.Fatalf("grant %+v", g)
 	}
@@ -141,7 +141,13 @@ func TestStakePositionsShowLocksAndPendingOperator(t *testing.T) {
 	if !o.Own || o.ReturnableUntil != 0 || o.Remaining != 300 {
 		t.Fatalf("own lock %+v", o)
 	}
-	if !strings.Contains(p.OperatorNote, pend) || !strings.Contains(p.OperatorNote, "block 9000") {
+	// The note names operators as people write an address, not as VALS' hex.
+	pendAddr, perr := common.ParseAddressAny(pend)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if !strings.Contains(p.OperatorNote, common.AddressText(pendAddr)) || strings.Contains(p.OperatorNote, pend) ||
+		!strings.Contains(p.OperatorNote, common.AddressText(grantor)) || !strings.Contains(p.OperatorNote, "block 9000") {
 		t.Errorf("operator note %q", p.OperatorNote)
 	}
 	if got := StakePositions([]byte("Timeout"), me, 120, nil); len(got) != 0 {

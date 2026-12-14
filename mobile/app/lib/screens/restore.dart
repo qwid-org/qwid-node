@@ -143,7 +143,7 @@ class _RestoreScreenState extends State<RestoreScreen> {
                           ),
                           LabeledRow(
                             l.addressLabel,
-                            c.wallet.address,
+                            widget.session.textOf(c.wallet.address),
                             selectable: false,
                           ),
                           LabeledRow(

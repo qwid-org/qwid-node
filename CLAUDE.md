@@ -1564,7 +1564,71 @@ this section replaces it.**
   it is signed again; the shipped `genesis/config/genesis.json` is of 3F-3 and `TestShippedGenesisIs3E`
   skips, naming that. Every node starts from a fresh database, all nodes together; wallets move to
   version 3; the website's `users.json` addresses are recomputed at start; the saleBot needs a new store;
-  the phone app is rebuilt. Not yet done: the address TEXT format `qwd2...` (part B, its own plan).
+  the phone app is rebuilt. The address TEXT format `qwd2…` is part B: "Address text" below.
+
+## Address text (crypto-agility, part B)
+
+Design `docs/superpowers/specs/2026-12-14-crypto-agility-design.md` (Part B), plan
+`docs/superpowers/plans/2026-12-14-crypto-agility-b-address-text.md`. **No consensus rule, no wire, RPC or
+file change, no new genesis:** an address is the same 20 bytes everywhere a program stores, signs or sends it.
+Only what a PERSON reads and types changed. `go test ./genesis` passes with no pin changed.
+
+- **The form** (`common/addrtext.go`, vectors `common/testdata/addrtext_vectors.json`, regenerate only with
+  `go test ./common -run TestAddressTextVectors -update-addrtext-vectors`): `qwd` ‖ version `2` ‖ 32 characters
+  (the 20 bytes in 5-bit groups) ‖ 6 checksum characters = 42 characters, lowercase, over bech32's alphabet
+  `qpzry9x8gf2tvdw0s3jn54khce6mua7l`; the checksum is bech32m (constant `0x2bc830a3`) computed with the
+  human-readable part `qwd` over version and data. There is NO `1` separator, so it is not a standard bech32
+  string (a bech32m library checks it after `1` is inserted behind `qwd`). The version names the address rules
+  (`QWID-identity-v2`, `QWID-key-v2`), not the protocol version; another version character is refused
+  (`ErrAddressVersion`). A key id is written the same way under `qwdkey` (45 characters, `KeyIDText`), so a key
+  id is never taken for an address (`ErrAddressIsKeyID` / `ErrKeyIDIsAddress`). The constants
+  `AddressTextLen`, `KeyIDTextLen`, `AddressTextVersion` are display values, excluded from the protocol
+  constants with that reason.
+- **Reading** (one rule per kind of input): `common.ParseAddressInput` - what a person types, pastes or scans
+  into a wallet or the public API: the text form, all lowercase or all uppercase (a QR may hold capitals;
+  mixed case is refused), or `0x` and 40 hex digits; surrounding white space is cut; BARE 40 hex digits are
+  refused (`ErrAddressBareHex`, "an address is written qwd2… (42 characters); to give 40 hex digits put 0x in
+  front") - they carry no checksum. `common.ParseAddressAny` also takes bare hex: only for look-ups and
+  developer flags (the explorer's account and search routes, the website's and web UI's search box, staker
+  cursors, the Qt details lookup, `qwidcore -to`), where an old link must keep working and nothing is paid.
+  `ParseKeyIDInput` is the same for key ids.
+- **Writing:** a reply or a screen shows the text form; where a script needs the bytes a sibling field
+  `<name>Hex` carries the 40 hex digits (`address`/`addressHex`, `sender`/`senderHex`, `recipient`,
+  `counterparty`, `operator`, `pendingOperator`, `producer`, `delegatedAddress`, lists likewise; key ids
+  `keyId`/`keyIdHex`, `spareCommit`, `sparePending`, `boundElsewhere`). An absent address is `""` in both.
+  A command-line tool prints `common.AddressForCopy` - `qwd2… (0x<hex>)` - for an address a person will copy
+  (`generateNewWallet`, `recoverKey`, `resetWallet`, `genesisTool keys`, saleBot's hot-account messages,
+  `AddressMigration.Notice()`); `keyactions` and `recoveryplan` sentences name addresses as text and key ids
+  as `qwdkey2…`.
+- **What stays hex:** `genesis.json` (`genesisTool keys` writes the hex `account`; its summary line shows both
+  forms), `users.json`, wallet files, the saleBot store, the API index, the phone app's wallet record and
+  pending store, RPC replies of the node (`PEND`, `PUBA`, `VALS` JSON - front ends convert), logs,
+  transaction dumps (`tx.GetString`), diagnostics that say a wallet file is damaged, `cmd/registerPubKey`,
+  commitment hashes (`recoveryCommit`, `recoveryPending`), every hash. Operators still edit hex in
+  `users.json` and the store.
+- **Where:** `cmd/api` (docs/api-v1.md "Addresses": requests take text or `0x…`, bare hex is 400; `keyId`
+  query values take `qwdkey2…` or `0x…`); `cmd/website`, `cmd/webui`, `cmd/explorer`, `cmd/gui` (built, its
+  views not exercised), the command-line tools; the phone core (`mobile/core/addrtext.go`, a hand-written
+  mirror with parity tests against the node's codec and the same vectors in its self-test; codes
+  `address_bare_hex`, `address_checksum`, `address_key_id`, `address_version`) and the app, which keeps hex
+  inside, sends `0x…` in API paths and never computes a checksum in Dart - every conversion is a core call
+  (`addressText`, `keyIdText`, `parseAddress`), the QR on Receive holds the lowercase text form.
+- **Typed node views** (web UI PEND, PUBA): text and `…Hex` are both written from the checked bytes, so a
+  node-supplied `…Hex` field cannot pass through (the markup tests cover it).
+- **Buy QWD:** the buyer types `qwd2…`; `sale.js` decodes it (`qwidAddressHex`, its own small decoder, run
+  against the node's vectors by `TestSaleJSAddressDecoderMatchesVectors` where `node` is installed, skipped
+  otherwise) into the `bytes20` the contract takes - the same 20 bytes as before (`TestSaleRecipientBytesUnchanged`);
+  the page sends `0x` and the hex it decoded; what guards a wrong decode is the recipient proof (the buyer's own
+  wallet signs for the address the challenge names and the website checks both keys make it), so it
+  refuses a purchase, never misdirects one. The token pickers of the website and the web UI hand on `0x` and
+  the hex key of the node's token list (final review C1: bare hex there broke the DEX tab).
+- **Known limits.** (1) EVM call data: a contract-call PARAMETER that is an address is still written `0x…`
+  (web UI encoder; a `qwd…` parameter is refused with that advice), and a contract shows both forms.
+  (2) `cmd/sendingTransaction -to` refuses bare hex. (3) The web UI's and the website's page scripts and the
+  Qt views are not exercised by tests beyond the Go handlers behind them. (4) An app or API of before part B
+  does not work with the other of after it (`address` was hex): they ship together; programs talking RPC to a
+  node are unaffected. (5) A 6-character bech32m checksum detects up to 4 wrong characters for certain;
+  beyond that about one in 10^9 random changes passes.
 
 ## Rollout of stage 3F
 

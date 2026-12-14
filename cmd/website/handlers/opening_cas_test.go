@@ -127,7 +127,7 @@ func TestOpeningIsRecordedAndSent(t *testing.T) {
 
 func openSend(t *testing.T, wl *wallet.Wallet) *httptest.ResponseRecorder {
 	t.Helper()
-	body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":"1"}`
+	body := `{"recipient":"0x` + strings.Repeat("ab", common.AddressLength) + `","amount":"1"}`
 	return postAs(wl, "/api/send", body, SendTransaction)
 }
 

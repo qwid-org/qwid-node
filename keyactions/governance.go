@@ -122,7 +122,7 @@ func PendingPolicyOf(acc account.Account) *PendingPolicy {
 		TakesForceAt:    account.PolicyTakesForceAt(acc),
 	}
 	for _, a := range acc.PendingMultiSignAddresses {
-		p.MultiSignAddresses = append(p.MultiSignAddresses, hex.EncodeToString(a[:]))
+		p.MultiSignAddresses = append(p.MultiSignAddresses, common.AddressText(a))
 	}
 	what := fmt.Sprintf("escrow delay %s", BlocksText(p.EscrowDelay))
 	if p.MultiSignNumber > 0 {
@@ -286,7 +286,7 @@ func ReadStakePositions(accsReply []byte, staker [20]byte, height int64, ops map
 		e.Staker = staker
 		n := pos.ID
 		da := common.GetDelegatedAccountAddress(int16(n))
-		p := StakePosition{DelegatedAccount: n, DelegatedAddress: da.GetHex(), Staked: e.Stake, Rewards: e.Rewards + pos.Accrued, Settled: e.Rewards, Accrued: pos.Accrued, Locked: pos.Locked, Locks: lockInfos(e, height)}
+		p := StakePosition{DelegatedAccount: n, DelegatedAddress: da.Text(), Staked: e.Stake, Rewards: e.Rewards + pos.Accrued, Settled: e.Rewards, Accrued: pos.Accrued, Locked: pos.Locked, Locks: lockInfos(e, height)}
 		// Only what the node said: VALS omits an account without stake.
 		if op, ok := ops[n]; ok {
 			p.Operator, p.PendingOperator, p.PendingOperatorFrom = op.Operator, op.PendingOperator, op.PendingFrom
@@ -310,7 +310,7 @@ func lockInfos(e account.StakingEntry, height int64) []LockInfo {
 		sender := l.Sender
 		init, release := l.InitBlock, l.Release
 		li := LockInfo{
-			Sender:          hex.EncodeToString(sender[:]),
+			Sender:          common.AddressText(sender),
 			Own:             sender == e.Staker,
 			Remaining:       remaining,
 			RemainingQWD:    account.Int64toFloat64(remaining),
@@ -333,15 +333,26 @@ func lockInfos(e account.StakingEntry, height int64) []LockInfo {
 }
 
 func operatorNote(op OperatorInfo) string {
+	// The node (VALS) names operators as hex; a person reads the text form.
+	text := func(h string) string {
+		if a, err := common.ParseAddressAny(h); err == nil {
+			return common.AddressText(a)
+		}
+		return h
+	}
 	cur := op.Operator
 	if cur == "" {
 		cur = "none"
+	} else {
+		cur = text(cur)
 	}
 	note := "Operator: " + cur + "."
 	if op.PendingFrom != 0 {
 		next := op.PendingOperator
 		if isZeroHex(next) {
 			next = "no operator"
+		} else {
+			next = text(next)
 		}
 		note += fmt.Sprintf(" Changes to %s from block %d.", next, op.PendingFrom)
 	}
@@ -450,7 +461,7 @@ func StakingHistoryPage(addr [20]byte, before int64, call func([]byte) []byte) (
 	for i, e := range events {
 		rows[i] = StakingHistoryRow{Sequence: seqs[i], Height: e.Height, Delegated: e.ID, Action: StakingEventText(e), Amount: displayUnits(e.Amount, 8)}
 		if e.Counterparty != ([20]byte{}) {
-			rows[i].Counterparty = hex.EncodeToString(e.Counterparty[:])
+			rows[i].Counterparty = common.AddressText(e.Counterparty)
 		}
 	}
 	return rows, next, nil
