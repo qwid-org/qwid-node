@@ -27,7 +27,8 @@ const peerSendBufferBytes = 512 * 1024
 
 // tuneTCPConn sets the TCP options of a raw peer socket before its handshake:
 // keepalive with a 30 s period on every topic, and the send buffer cap on
-// every topic but SelfNonceTopic. The self-nonce link carries the node's own
+// every topic but SelfNonceTopic, with the user timeout (peerUserTimeout)
+// beside it. The self-nonce link carries the node's own
 // nonces back to itself (the production trigger) and is recognised by its
 // topic, never by address (it always dials 127.0.0.1). A failure is logged and the connection goes on.
 func tuneTCPConn(c *net.TCPConn, topic [2]byte) {
@@ -43,7 +44,23 @@ func tuneTCPConn(c *net.TCPConn, topic [2]byte) {
 	if err := c.SetWriteBuffer(peerSendBufferBytes); err != nil {
 		logger.GetLogger().Printf("tcp send buffer on topic %c%c: %v", topic[0], topic[1], err)
 	}
+	if err := setUserTimeout(c); err != nil {
+		logger.GetLogger().Printf("tcp user timeout on topic %c%c: %v", topic[0], topic[1], err)
+	}
 }
+
+// peerUserTimeout bounds how long data sent to a peer may stay
+// unacknowledged before the kernel closes the connection (TCP_USER_TIMEOUT,
+// Linux). Without it a peer that stopped acknowledging - a broken uplink, a
+// NAT that dropped the mapping - kept the socket open for the kernel's
+// ~15 min of retransmissions: small frames such as header requests still fit
+// the send buffer, so neither the sender's write deadlines nor keepalive
+// (idle links only) noticed, and everything sent on that topic was lost
+// (testnet 2026-12-14: an inbound sync link at RTO 41.8 s swallowed every
+// header request). A closed link is re-dialled as any other. A peer that
+// reads slowly still acknowledges and is judged by the minimum-rate rule
+// (sender.go), not by this bound.
+const peerUserTimeout = 30 * time.Second
 
 var ChanPeer = make(chan []byte, 50)
 
