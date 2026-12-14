@@ -59,6 +59,11 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	if transactionsDefinition.InitCodeSizeRefusal(t) != nil {
 		return true
 	}
+	// So is an enclosed key naming no roster scheme, or of another length
+	// than its named scheme's (protocol 3G-1, final review I2).
+	if transactionsDefinition.NamedKeyShapeRefusal(t) != nil {
+		return true
+	}
 	sig := t.GetSignature().GetBytes()
 	if len(sig) < 2 {
 		return true
@@ -120,6 +125,15 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	// found. Either way it is refused before any liboqs work.
 	if wallet.SignatureEncodingRefusal(sig, common.SigName(), common.SigName2()) != nil {
 		return !protocolSignatureLength(len(sig) - 1)
+	}
+	// A right-length signature identifies no scheme since protocol 3G-1: a
+	// scheme may be replaced by one of the same signature length. One
+	// stamped before the chain's last scheme change may be honest under the
+	// scheme replaced since, relayed by a node that has not applied the
+	// change - state, not charged; an unreadable change record decides
+	// nothing either (final review I4; the deferred path's rule, NET-1).
+	if c, err := pubkeys.LastSchemeChangeAsOf(common.GetHeight()); err != nil || c > t.Height {
+		return false
 	}
 	// The message Verify checks (stage 2A): on the bare hash every honest
 	// transaction would look intrinsically broken. Without a tag nothing can
@@ -226,6 +240,7 @@ func bodyShapeFailure(t transactionsDefinition.Transaction) bool {
 	sig := t.GetSignature().GetBytes()
 	_, flagOK := common.SignatureFlag(sig)
 	return len(sig) < 2 || !flagOK || transactionsDefinition.InitCodeSizeRefusal(t) != nil ||
+		transactionsDefinition.NamedKeyShapeRefusal(t) != nil ||
 		t.GasUsage < t.MinGasUsage() || t.GasUsage > common.MaxGasUsage
 }
 
