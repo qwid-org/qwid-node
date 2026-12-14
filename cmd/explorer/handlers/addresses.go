@@ -17,7 +17,9 @@ import (
 // form, so a mistake in it is told to the visitor and not answered "not found".
 func looksLikeAddress(q string) bool {
 	t := strings.ToLower(strings.TrimSpace(q))
-	return strings.HasPrefix(t, "qwd") || strings.HasPrefix(t, "0x")
+	// 0x and 40 digits is an address; 0x before anything else (a hash an EVM
+	// tool printed) is not judged as one.
+	return strings.HasPrefix(t, "qwd") || (strings.HasPrefix(t, "0x") && len(t) == 2+2*common.AddressLength)
 }
 
 // putAddress sets m[name] to a's text form and m[name+"Hex"] to its hex.

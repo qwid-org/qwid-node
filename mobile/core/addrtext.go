@@ -100,6 +100,13 @@ func formError() error {
 // checksum, version (the node's order: a later version with a valid checksum
 // is told apart from a typo).
 func decodeAddrText(hrp, s string) (a [20]byte, err error) {
+	// ASCII only, judged before case folding (the node's rule: the Kelvin
+	// sign lower-cases to "k").
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return a, formError()
+		}
+	}
 	if lower := strings.ToLower(s); lower != s {
 		if strings.ToUpper(s) != s {
 			return a, formError()

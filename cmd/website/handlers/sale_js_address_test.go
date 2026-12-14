@@ -44,7 +44,8 @@ func TestSaleJSAddressDecoderMatchesVectors(t *testing.T) {
 	var cases []c
 	for _, a := range v.Addresses {
 		cases = append(cases, c{a.Text, "0x" + a.Hex}, c{strings.ToUpper(a.Text), "0x" + a.Hex},
-			c{" " + a.Text + "\n", "0x" + a.Hex}, c{"0x" + a.Hex, "0x" + a.Hex}, c{"0X" + strings.ToUpper(a.Hex), ""},
+			c{" " + a.Text + "\n", "0x" + a.Hex}, c{"0x" + a.Hex, "0x" + a.Hex}, c{"0X" + strings.ToUpper(a.Hex), "0x" + a.Hex},
+			c{strings.Replace(strings.ToUpper(a.Text), "K", "\u212a", 1), map[bool]string{true: "", false: "0x" + a.Hex}[strings.Contains(strings.ToUpper(a.Text), "K")]},
 			c{a.Hex, ""}, c{a.KeyID, ""}, c{a.Text[:41], ""}, c{a.Text + "q", ""})
 		// One character changed: the checksum must catch it.
 		b := []byte(a.Text)
@@ -78,4 +79,21 @@ process.exit(bad ? 1 : 0);
 		t.Fatalf("%v\n%s", err, out)
 	}
 	t.Log(strings.TrimSpace(string(out)))
+}
+
+// The website's token table fills the DEX fields from the node's token list,
+// whose keys are bare hex; the DEX routes refuse bare hex, so the table hands
+// on "0x" and the digits (final review C1).
+func TestTokenTablePicksAPrefixedAddress(t *testing.T) {
+	src, err := os.ReadFile("../static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	if strings.Contains(s, `data-addr="${escapeHtml(addr)}"`) {
+		t.Fatal("the token table picks the node's bare hex key, which /api/dex/* refuses")
+	}
+	if !strings.Contains(s, `data-addr="0x${escapeHtml(addr)}"`) {
+		t.Fatal("the token table does not pick 0x and the token's hex")
+	}
 }

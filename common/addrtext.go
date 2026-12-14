@@ -129,6 +129,14 @@ func KeyIDText(id [AddressLength]byte) string {
 // prefix, alphabet, checksum, version - so a later version with a valid
 // checksum is told apart from a typo.
 func decodeAddrText(hrp, s string) (a [AddressLength]byte, err error) {
+	// ASCII only, judged before case folding: some characters outside it
+	// lower-case INTO it (the Kelvin sign into "k"), which would give an
+	// address a second spelling.
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return a, ErrAddressForm
+		}
+	}
 	if lower := strings.ToLower(s); lower != s {
 		if strings.ToUpper(s) != s {
 			return a, fmt.Errorf("%w (mixed upper and lower case)", ErrAddressForm)

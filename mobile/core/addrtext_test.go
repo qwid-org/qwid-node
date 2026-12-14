@@ -119,3 +119,21 @@ func TestSelfTestCoversAddressText(t *testing.T) {
 		t.Fatalf("an altered address vector passed the self test: %v", err)
 	}
 }
+
+// The node's rule: no character outside ASCII, judged before case folding.
+func TestParseAddressRefusesNonASCII(t *testing.T) {
+	var a [20]byte
+	for i := range a {
+		a[i] = byte(0xb0 + i)
+	}
+	up := strings.ToUpper(core.AddressText(a))
+	if !strings.Contains(up, "K") {
+		t.Skip("this address has no K")
+	}
+	if got, err := core.ParseAddress(up); err != nil || got != a {
+		t.Fatalf("plain capitals: %x %v", got, err)
+	}
+	if got, err := core.ParseAddress(strings.Replace(up, "K", "K", 1)); err == nil {
+		t.Fatalf("the Kelvin sign was read as %x", got)
+	}
+}

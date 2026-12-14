@@ -334,3 +334,27 @@ func TestAddressForCopy(t *testing.T) {
 		t.Fatalf("KeyIDForCopy = %q", got)
 	}
 }
+
+// One spelling per address: a character outside ASCII is refused before any
+// case folding (the Kelvin sign U+212A lower-cases to "k", so an all-capitals
+// address with it in place of K would otherwise read as the same address).
+func TestAddressTextRefusesNonASCII(t *testing.T) {
+	var a [AddressLength]byte
+	for i := range a {
+		a[i] = byte(0xb0 + i) // gives a text holding "k"
+	}
+	up := strings.ToUpper(AddressText(a))
+	if !strings.Contains(up, "K") {
+		t.Skip("this address has no K")
+	}
+	if _, err := ParseAddressInput(up); err != nil {
+		t.Fatalf("the plain capitals form: %v", err)
+	}
+	kelvin := strings.Replace(up, "K", "K", 1)
+	if got, err := ParseAddressInput(kelvin); err == nil {
+		t.Fatalf("an address with the Kelvin sign was read as %x", got)
+	}
+	if _, err := ParseAddressAny(kelvin); err == nil {
+		t.Fatal("ParseAddressAny read an address with the Kelvin sign")
+	}
+}

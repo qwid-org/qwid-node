@@ -1434,9 +1434,11 @@
                 if (res.tokens) {
                     for (const [addr, info] of Object.entries(res.tokens)) {
                         const opt = document.createElement('option');
-                        opt.value = addr;
+                        // The node lists tokens under 40 bare hex digits; a DEX
+                        // route reads an address as typed, so: 0x and the digits.
+                        opt.value = '0x' + addr;
                         const tokenName = info.name || info.symbols || 'Unknown';
-                        opt.textContent = tokenName + ' (' + addr + ')';
+                        opt.textContent = tokenName + ' (0x' + addr + ')';
                         select.appendChild(opt);
                     }
                 }

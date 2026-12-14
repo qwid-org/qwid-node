@@ -530,11 +530,13 @@
     // "qwd" + the version "2" + 32 characters + a 6-character bech32m checksum
     // (common/addrtext.go; no "1" separator), all lowercase or all uppercase;
     // 0x and 40 hex digits is taken as it is. Bare hex has no checksum and is
-    // refused. The server decodes the same text itself and the page compares
-    // (the challenge's recipient), so a wrong answer here buys nothing.
+    // refused. What guards a wrong answer here is the recipient proof: the
+    // buyer's own QWID wallet signs for the address the challenge names, and
+    // the website checks that both keys make it - a wrong decode gets no proof.
     function qwidAddressHex(typed) {
         const t = String(typed).trim();
-        if (/^0x[0-9a-fA-F]{40}$/.test(t)) return t.toLowerCase();
+        if (/^0[xX][0-9a-fA-F]{40}$/.test(t)) return t.toLowerCase();
+        if (/[^\x00-\x7f]/.test(t)) throw new Error('This address has a character an address cannot have: check it.');
         if (/^[0-9a-fA-F]{40}$/.test(t)) throw new Error('Write the address as qwd2… (42 characters), or put 0x in front of the 40 hex digits.');
         if (t !== t.toLowerCase() && t !== t.toUpperCase()) throw new Error('An address is all lowercase or all uppercase.');
         const s = t.toLowerCase();

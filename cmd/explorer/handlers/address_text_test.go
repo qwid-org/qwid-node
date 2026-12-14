@@ -111,3 +111,14 @@ func TestExplorerRefusesMistypedText(t *testing.T) {
 		t.Fatal("a mistyped address reached the node")
 	}
 }
+
+// A query that starts 0x but is not 0x and 40 digits (a transaction hash as an
+// EVM tool prints it) is not judged as an address.
+func TestExplorerSearchDoesNotTake0xHashForAnAddress(t *testing.T) {
+	a, _, _ := testAddr()
+	answerCalls(t, a)
+	code, _, body := get(Search, "/api/search?q=0x"+strings.Repeat("ab", 32))
+	if code == 400 || strings.Contains(body, "Invalid address") {
+		t.Fatalf("0x and a 64-digit hash: %d %s", code, body)
+	}
+}

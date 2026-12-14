@@ -1618,8 +1618,10 @@ Only what a PERSON reads and types changed. `go test ./genesis` passes with no p
 - **Buy QWD:** the buyer types `qwd2…`; `sale.js` decodes it (`qwidAddressHex`, its own small decoder, run
   against the node's vectors by `TestSaleJSAddressDecoderMatchesVectors` where `node` is installed, skipped
   otherwise) into the `bytes20` the contract takes - the same 20 bytes as before (`TestSaleRecipientBytesUnchanged`);
-  the server decodes the same text itself and the signed challenge binds the recipient, so a wrong decode
-  refuses a purchase, never misdirects one.
+  the page sends `0x` and the hex it decoded; what guards a wrong decode is the recipient proof (the buyer's own
+  wallet signs for the address the challenge names and the website checks both keys make it), so it
+  refuses a purchase, never misdirects one. The token pickers of the website and the web UI hand on `0x` and
+  the hex key of the node's token list (final review C1: bare hex there broke the DEX tab).
 - **Known limits.** (1) EVM call data: a contract-call PARAMETER that is an address is still written `0x…`
   (web UI encoder; a `qwd…` parameter is refused with that advice), and a contract shows both forms.
   (2) `cmd/sendingTransaction -to` refuses bare hex. (3) The web UI's and the website's page scripts and the

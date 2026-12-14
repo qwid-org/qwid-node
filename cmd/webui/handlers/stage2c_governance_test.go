@@ -137,7 +137,7 @@ func TestWebUIAccountShowsPendingPolicyLocksAndOperatorChange(t *testing.T) {
 		!strings.Contains(d.OperatorNote, "block 9000") {
 		t.Fatalf("staking detail %+v", d)
 	}
-	if len(d.Locks) != 1 || d.Locks[0].Own || d.Locks[0].Sender != hex.EncodeToString(grantor[:]) ||
+	if len(d.Locks) != 1 || d.Locks[0].Own || d.Locks[0].Sender != common.AddressText(grantor) ||
 		d.Locks[0].ReturnableUntil != 5+common.RecoveryCommitMaturityBlocks {
 		t.Fatalf("locks %+v", d.Locks)
 	}
