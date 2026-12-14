@@ -73,7 +73,7 @@ type Wallet struct {
 	// seed is the 64-byte BIP39 seed derived from the recovery phrase. Present
 	// only while the wallet is unlocked; Wipe() zeroes it.
 	seed []byte
-	// Version is the format of the wallet file: walletFileVersion (2) when
+	// Version is the format of the wallet file: walletFileVersion (3) when
 	// each ciphertext is sealed to its place (fileFormat.go), absent (0) or 1
 	// for the earlier format. In memory the ciphertexts are always of the
 	// earlier form; storeJSON seals them as it writes.

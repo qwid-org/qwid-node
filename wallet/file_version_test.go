@@ -910,3 +910,43 @@ func TestV2FileWithAForeignIdentityKeyIsRefused(t *testing.T) {
 		t.Fatal("the refused load wrote something")
 	}
 }
+
+// A version 2 file's move to version 3 fails whole: when the pre-v3 copy or
+// the write of the moved file fails, the load fails and the version 2 file
+// is as it was - old key ids, old address - and the next load moves it.
+func TestV2MoveFailsWholeAndRepeats(t *testing.T) {
+	w := fieldBindingWallet(t, 230, true, nil)
+	v2 := writeV2File(t, w)
+	for _, c := range []struct {
+		name string
+		hit  func(path string) bool
+	}{
+		{"the pre-v3 copy", func(path string) bool { return strings.Contains(filepath.Base(path), ".pre-v3-") }},
+		{"the version 3 file", func(path string) bool { return path == walletFileOf(w) }},
+	} {
+		restore := setWriteHookForTest(func(path string) error {
+			if c.hit(path) {
+				return errors.New("disk full")
+			}
+			return nil
+		})
+		_, err, panicked := loadNoPanic(w)
+		restore()
+		if err == nil || panicked != nil {
+			t.Fatalf("%s failed, yet the load went through: %v %v", c.name, err, panicked)
+		}
+		if now, _ := os.ReadFile(walletFileOf(w)); !bytes.Equal(now, v2) {
+			t.Fatalf("%s failed and the version 2 file changed", c.name)
+		}
+	}
+	for _, c := range preV2Copies(t, w) {
+		os.Remove(c)
+	}
+	loaded, err, _ := loadNoPanic(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.MainAddress != w.MainAddress || walletFileAsStored(t, w).Version != 3 {
+		t.Fatal("the repeated load did not move the file to version 3 under its new address")
+	}
+}
