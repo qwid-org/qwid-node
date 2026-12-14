@@ -60,7 +60,7 @@ func TestSigningRefusedBeforeTagFetched(t *testing.T) {
 		body string
 		h    http.HandlerFunc
 	}{
-		"send":         {`{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":1}`, SendTransaction},
+		"send":         {`{"recipient":"0x` + strings.Repeat("ab", common.AddressLength) + `","amount":1}`, SendTransaction},
 		"register key": {`{}`, RegisterKey},
 	} {
 		t.Run(name, func(t *testing.T) {

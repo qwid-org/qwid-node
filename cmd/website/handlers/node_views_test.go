@@ -199,7 +199,7 @@ func TestResearchR2Web03_UnconfirmedAccountsMultiplyDexViews(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		token := viewSession(t, "farm"+string(rune('a'+i))+"@unread.example", false, byte(i+1))
 		for j := 0; j <= dexViewsPerMinute; j++ {
-			if w := viewGet(route, "/api/dex/info?token="+strings.Repeat("ee", 20), token); w.Code != http.StatusForbidden {
+			if w := viewGet(route, "/api/dex/info?token=0x"+strings.Repeat("ee", 20), token); w.Code != http.StatusForbidden {
 				t.Fatalf("R2-WEB-03: an unconfirmed account's DEX view: %d %s", w.Code, w.Body.String())
 			}
 		}

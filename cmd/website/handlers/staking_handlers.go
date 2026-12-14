@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -56,13 +55,8 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	ar := common.Address{}
 	di, err := strconv.ParseInt(req.DelegatedAccount, 10, 16)
 	if err != nil {
-		bar, err := hex.DecodeString(req.DelegatedAccount)
-		if err != nil {
-			JsonError(w, "Invalid delegated account", http.StatusBadRequest)
-			return
-		}
-		if err := ar.Init(bar); err != nil {
-			JsonError(w, "Invalid delegated account address", http.StatusBadRequest)
+		if ar, err = addressFromInput(req.DelegatedAccount); err != nil {
+			JsonError(w, "Delegated account: a number, or "+err.Error(), http.StatusBadRequest)
 			return
 		}
 	} else {
@@ -74,7 +68,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := account.IntDelegatedAccountFromAddress(ar); err != nil {
-		JsonError(w, fmt.Sprintf("Invalid delegated account: %s", ar.GetHex()), http.StatusBadRequest)
+		JsonError(w, fmt.Sprintf("Invalid delegated account: %s", ar.Text()), http.StatusBadRequest)
 		return
 	}
 
@@ -115,11 +109,12 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	var delegatedAccountForLocking common.Address
 
 	if req.TargetOperator != "" && req.Action == "stake" {
-		targetBytes, err := hex.DecodeString(req.TargetOperator)
-		if err != nil || len(targetBytes) != common.AddressLength {
-			JsonError(w, "Invalid target operator address", http.StatusBadRequest)
+		target, err := addressFromInput(req.TargetOperator)
+		if err != nil {
+			JsonError(w, "Target operator: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		targetBytes := target.GetBytes()
 		recipient = common.Address{}
 		if err := recipient.Init(append([]byte{1}, targetBytes...)); err != nil {
 			JsonError(w, "Failed to init target operator address", http.StatusBadRequest)

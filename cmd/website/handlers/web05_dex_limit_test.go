@@ -36,7 +36,7 @@ func stubViewNode(t *testing.T, gtbl []byte) {
 }
 
 func dexInfoRequest(t *testing.T, username string) *http.Request {
-	req := httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil)
+	req := httptest.NewRequest("GET", "/api/dex/info?token=0x00000000000000000000000000000000000000aa", nil)
 	sess := &Session{Username: username, Wallet: newOpeningTestWallet(t)}
 	return req.WithContext(context.WithValue(req.Context(), sessionContextKey, sess))
 }

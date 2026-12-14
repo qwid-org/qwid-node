@@ -32,7 +32,7 @@ func TestOpeningNotResentWhileTheFirstCanLand(t *testing.T) {
 	t.Cleanup(restart)
 	send := func() {
 		t.Helper()
-		body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":"1"}`
+		body := `{"recipient":"0x` + strings.Repeat("ab", common.AddressLength) + `","amount":"1"}`
 		if rec := postAs(wl, "/api/send", body, SendTransaction); rec.Code != http.StatusConflict {
 			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 		}
@@ -87,7 +87,7 @@ func TestOpeningRetryWaitsOutAForkRewind(t *testing.T) {
 	t.Cleanup(restart)
 	send := func() {
 		t.Helper()
-		body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":"1"}`
+		body := `{"recipient":"0x` + strings.Repeat("ab", common.AddressLength) + `","amount":"1"}`
 		if rec := postAs(wl, "/api/send", body, SendTransaction); rec.Code != http.StatusConflict {
 			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 		}

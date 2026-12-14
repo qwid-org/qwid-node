@@ -15,18 +15,20 @@ import (
 )
 
 type WalletInfoResponse struct {
-	Loaded    bool   `json:"loaded"`
-	Address   string `json:"address"`
-	PubKeyHex string `json:"pubKeyHex"`
-	SigName   string `json:"sigName"`
-	SigName2  string `json:"sigName2"`
+	Loaded     bool   `json:"loaded"`
+	Address    string `json:"address"`    // the text form, qwd2…
+	AddressHex string `json:"addressHex"` // the same 20 bytes as hex
+	PubKeyHex  string `json:"pubKeyHex"`
+	SigName    string `json:"sigName"`
+	SigName2   string `json:"sigName2"`
 	// KeysIncomplete: the session has no wallet - its file holds one key
 	// and the user has not agreed to complete it (stage 2B).
 	KeysIncomplete bool `json:"keysIncomplete,omitempty"`
 }
 
 type AccountResponse struct {
-	Address          string          `json:"address"`
+	Address          string          `json:"address"`    // the text form, qwd2…
+	AddressHex       string          `json:"addressHex"` // the same 20 bytes as hex
 	Balance          float64         `json:"balance"`
 	StakedAmount     float64         `json:"stakedAmount"`
 	LockedAmount     float64         `json:"lockedAmount"`
@@ -66,7 +68,7 @@ func GetWalletInfo(w http.ResponseWriter, r *http.Request) {
 		// A wallet with one key, not completed yet (stage 2B): its address,
 		// nothing that needs the wallet.
 		if me, ok := sessionAddress(sess); ok {
-			JsonResponse(w, WalletInfoResponse{Loaded: true, Address: me.GetHex(), KeysIncomplete: true})
+			JsonResponse(w, WalletInfoResponse{Loaded: true, Address: me.Text(), AddressHex: me.GetHex(), KeysIncomplete: true})
 			return
 		}
 		JsonResponse(w, WalletInfoResponse{Loaded: false})
@@ -75,11 +77,12 @@ func GetWalletInfo(w http.ResponseWriter, r *http.Request) {
 
 	wl := sess.Wallet
 	JsonResponse(w, WalletInfoResponse{
-		Loaded:    true,
-		Address:   wl.MainAddress.GetHex(),
-		PubKeyHex: common.HexPrefix(wl.Account1.PublicKey.GetHex(), 64),
-		SigName:   wl.GetSigName(true),
-		SigName2:  wl.GetSigName(false),
+		Loaded:     true,
+		Address:    wl.MainAddress.Text(),
+		AddressHex: wl.MainAddress.GetHex(),
+		PubKeyHex:  common.HexPrefix(wl.Account1.PublicKey.GetHex(), 64),
+		SigName:    wl.GetSigName(true),
+		SigName2:   wl.GetSigName(false),
 	})
 }
 
@@ -152,7 +155,8 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := AccountResponse{
-		Address:          me.GetHex(),
+		Address:          me.Text(),
+		AddressHex:       me.GetHex(),
 		Balance:          conf,
 		StakedAmount:     stake,
 		LockedAmount:     locks,

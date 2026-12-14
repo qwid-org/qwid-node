@@ -50,7 +50,7 @@ func TestTokenListOneWalkPerInterval(t *testing.T) {
 		if d, s, err := tokenDisplayFunc(tok); err != nil || d != 2 || s != "TKN" {
 			t.Fatalf("token lookup %d: %d %q %v", i+1, d, s, err)
 		}
-		GetDexInfo(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/dex/info?token="+listed, nil))
+		GetDexInfo(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/dex/info?token=0x"+listed, nil))
 	}
 	if pages.Load() != 1 || singles.Load() != 0 {
 		t.Fatalf("R4-STATE-02: 100 token list views, DEX views and token lookups in one block interval made %d LTKN pages and %d single lookups, want 1 and 0",

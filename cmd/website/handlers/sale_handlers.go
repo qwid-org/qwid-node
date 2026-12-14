@@ -186,14 +186,14 @@ func saleUsdText(v *big.Int) string {
 }
 
 func externalRecipient(raw string) (string, bool) {
-	if !ethcommon.IsHexAddress(raw) {
+	// What the buyer typed: "qwd2…" or 0x and 40 hex digits (bare hex has no
+	// checksum and is refused). What leaves here is the 40 hex digits the
+	// signed challenge and the contract carry - the same 20 bytes.
+	b, err := common.ParseAddressInput(raw)
+	if err != nil || b == ([common.AddressLength]byte{}) {
 		return "", false
 	}
-	addr := ethcommon.HexToAddress(raw)
-	if addr == (ethcommon.Address{}) {
-		return "", false
-	}
-	recipient := hex.EncodeToString(addr.Bytes())
+	recipient := hex.EncodeToString(b[:])
 	Users.mu.RLock()
 	defer Users.mu.RUnlock()
 	for _, e := range Users.users {

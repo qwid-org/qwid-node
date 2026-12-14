@@ -40,7 +40,7 @@ func TestDexInfoShowsTokenPoolInTokenDecimals(t *testing.T) {
 	stubDexNode(t, account.DexView{TokenPool: 12345, CoinPool: 300000000})
 
 	rec := httptest.NewRecorder()
-	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil))
+	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=0x00000000000000000000000000000000000000aa", nil))
 	var resp struct {
 		Pool     map[string]float64 `json:"pool"`
 		Holdings struct {
@@ -70,7 +70,7 @@ func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
 	calls := stubDexNode(t, account.DexView{TokenPool: 12345, CoinPool: 300000000})
 
 	rec := httptest.NewRecorder()
-	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil))
+	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=0x00000000000000000000000000000000000000aa", nil))
 	if strings.Contains(rec.Body.String(), "tokenPool") || !strings.Contains(rec.Body.String(), "tokenError") {
 		t.Fatalf("token pool shown at a guessed scale: %s", rec.Body.String())
 	}
@@ -80,7 +80,7 @@ func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
 
 	wl := newOpeningTestWallet(t)
 	req := httptest.NewRequest("POST", "/api/dex/trade", strings.NewReader(
-		`{"tokenAddress":"00000000000000000000000000000000000000aa","action":"buy","amount":1}`))
+		`{"tokenAddress":"0x00000000000000000000000000000000000000aa","action":"buy","amount":1}`))
 	ctx := context.WithValue(req.Context(), sessionContextKey, &Session{Username: "dec@example.com", Wallet: wl})
 	rec = httptest.NewRecorder()
 	TradeDex(rec, req.WithContext(ctx))
@@ -95,7 +95,7 @@ func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
 }
 
 func TestWebsiteWithdrawBuildsOperation5(t *testing.T) {
-	const body = `{"operation":"withdrawShares","shares":"9007199254740993","tokenAddress":"00000000000000000000000000000000000000aa","usePrimaryEncryption":true}`
+	const body = `{"operation":"withdrawShares","shares":"9007199254740993","tokenAddress":"0x00000000000000000000000000000000000000aa","usePrimaryEncryption":true}`
 	wl := newOpeningTestWallet(t)
 	useNodeWallet(t, wl)
 	node := startKeyNode(t, pubaJSON(map[string]bool{wl.Account1.Address.GetHex(): true, wl.Account2.Address.GetHex(): false}, ""))
