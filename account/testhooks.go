@@ -167,15 +167,17 @@ func SetRecoveryBindForTest(key [32]byte, b RecoveryBind) {
 	nativeAccounts.bindExpiry.add(KeyBindExpiry(b.Height, key))
 }
 
-func SetPoolForTest(token [20]byte, p Pool) {
+func SetPoolForTest(token [common.AddressLength]byte, p Pool) {
 	defer TakeWriterForTest()()
 	SetPool(token, p)
 }
-func SetSharesForTest(token, provider [20]byte, z int64) {
+func SetSharesForTest(token, provider [common.AddressLength]byte, z int64) {
 	defer TakeWriterForTest()()
 	SetShares(token, provider, z)
 }
-func SharesForTest(token, provider [20]byte) int64 { return GetShares(token, provider) }
+func SharesForTest(token, provider [common.AddressLength]byte) int64 {
+	return GetShares(token, provider)
+}
 func DexWritesForTest() (uint64, uint64) {
 	dexRWMutex.RLock()
 	defer dexRWMutex.RUnlock()
@@ -190,12 +192,12 @@ func AllAccountsForTest() []Account {
 // AllStakingEntriesForTest is every entry of delegated account n, sorted by
 // staker.
 func AllStakingEntriesForTest(n int) []StakingEntry {
-	return ScanStakers(n, [20]byte{}, int(^uint(0)>>1))
+	return ScanStakers(n, [common.AddressLength]byte{}, int(^uint(0)>>1))
 }
 
 // CheckInvariantsForTest audits the bound store after a converted test suite.
-func CheckInvariantsForTest(registered ...func([20]byte) bool) error {
-	var tokens func([20]byte) bool
+func CheckInvariantsForTest(registered ...func([common.AddressLength]byte) bool) error {
+	var tokens func([common.AddressLength]byte) bool
 	if len(registered) > 0 {
 		tokens = registered[0]
 	}
@@ -227,7 +229,7 @@ func rebuildStakingGroupForTest(n int) {
 	var h int64
 	entries := make([]StakingEntry, 0, 0)
 	for key, b := range liveStaking.records(TypeStakingEntry, []byte{byte(n)}) {
-		addr := [20]byte([]byte(key[1:]))
+		addr := [common.AddressLength]byte([]byte(key[1:]))
 		e := decoded(DecodeStakingEntry(addr, b))
 		entries = append(entries, e)
 		d.Total += e.Stake

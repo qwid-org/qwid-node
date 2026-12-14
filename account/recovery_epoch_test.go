@@ -3,6 +3,7 @@ package account
 import (
 	"bytes"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -21,26 +22,27 @@ func epochTag(b byte) ([32]byte, [common.AddressLength]byte) {
 // before (the frozen native vectors keep their bytes).
 func TestRecoveryEpochGroupEncoding(t *testing.T) {
 	a := Account{Balance: 1, RecoveryCommit: c(1), RecoveryEpochCommit: c(1), RecoveryEpochHeight: 7}
-	const pinned = "22" + "0100000000000000" + "0100000000000000000000000000000000000000" +
-		"0100000000000000000000000000000000000000" + "0700000000000000"
+	one := "01" + strings.Repeat("00", common.AddressLength-1)
+	pinned := "22" + "0100000000000000" + one +
+		one + "0700000000000000"
 	if got := hex.EncodeToString(EncodeAccount(a)); got != pinned {
 		t.Fatalf("account with an epoch encodes to %s, want %s", got, pinned)
 	}
-	got, err := DecodeAccount([20]byte{}, EncodeAccount(a))
+	got, err := DecodeAccount([common.AddressLength]byte{}, EncodeAccount(a))
 	if err != nil || got.RecoveryEpochCommit != a.RecoveryEpochCommit || got.RecoveryEpochHeight != 7 {
 		t.Fatalf("round trip: %+v %v", got, err)
 	}
 	a.RecoveryEpochCommit, a.RecoveryEpochHeight = z(), 0
-	if got := hex.EncodeToString(EncodeAccount(a)); got != "02"+"0100000000000000"+"0100000000000000000000000000000000000000" {
+	if got := hex.EncodeToString(EncodeAccount(a)); got != "02"+"0100000000000000"+one {
 		t.Fatalf("account without an epoch encodes to %s", got)
 	}
 	// The group present with nothing in it, or a negative height, is refused.
 	zeroGroup := append(append([]byte{0x20}, bb().i64(1).bytes()...), make([]byte, 28)...)
-	if _, err := DecodeAccount([20]byte{}, zeroGroup); err == nil {
+	if _, err := DecodeAccount([common.AddressLength]byte{}, zeroGroup); err == nil {
 		t.Fatal("an all-zero epoch group decodes")
 	}
 	negative := bb().u8(0x20).i64(1).addr(1).i64(-1).bytes()
-	if _, err := DecodeAccount([20]byte{}, negative); err == nil {
+	if _, err := DecodeAccount([common.AddressLength]byte{}, negative); err == nil {
 		t.Fatal("a negative epoch height decodes")
 	}
 }
@@ -49,7 +51,7 @@ func TestRecoveryEpochGroupEncoding(t *testing.T) {
 // ACCT/DETS reply (the explorer, saleBot, wallets and scanChain decode it with
 // DecodeAccountReply / ReadReply) and the checkState record check.
 func TestRecordReadersFollowRecoveryEpoch(t *testing.T) {
-	a := Account{Address: [20]byte{9}, Balance: 5, RecoveryCommit: c(2), RecoveryEpochCommit: c(2), RecoveryEpochHeight: 11}
+	a := Account{Address: [common.AddressLength]byte{9}, Balance: 5, RecoveryCommit: c(2), RecoveryEpochCommit: c(2), RecoveryEpochHeight: 11}
 	var got Account
 	if err := got.ReadReply(EncodeAccountReply(a.Address, a, 3, 4)); err != nil {
 		t.Fatal(err)

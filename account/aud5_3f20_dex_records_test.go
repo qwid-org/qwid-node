@@ -1,13 +1,17 @@
 package account
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
+)
 
 func TestDexRecordScansAndNoOpWrites(t *testing.T) {
 	defer TakeWriterForTest()()
 
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
-	a, b, c := [20]byte{1}, [20]byte{2}, [20]byte{3}
+	a, b, c := [common.AddressLength]byte{1}, [common.AddressLength]byte{2}, [common.AddressLength]byte{3}
 	pool := Pool{3000, 4000, 3000}
 	SetLiquidity(a, c, pool, 1100)
 	SetLiquidity(a, b, pool, 900)
@@ -26,13 +30,13 @@ func TestDexRecordScansAndNoOpWrites(t *testing.T) {
 	}
 	SetShares(a, c, 0)
 	SetLiquidity(b, a, Pool{}, 0)
-	if got := ScanPools([20]byte{}, 10); len(got) != 1 || got[0].Token != a {
+	if got := ScanPools([common.AddressLength]byte{}, 10); len(got) != 1 || got[0].Token != a {
 		t.Fatalf("after delete %+v", got)
 	}
-	if got := ScanProviders(a, [20]byte{}, 10); len(got) != 1 || got[0] != (ProviderShare{b, 900}) {
+	if got := ScanProviders(a, [common.AddressLength]byte{}, 10); len(got) != 1 || got[0] != (ProviderShare{b, 900}) {
 		t.Fatalf("after delete %+v", got)
 	}
-	if got := ScanProviders(b, [20]byte{}, 10); len(got) != 0 {
+	if got := ScanProviders(b, [common.AddressLength]byte{}, 10); len(got) != 0 {
 		t.Fatalf("deleted pool %+v", got)
 	}
 }

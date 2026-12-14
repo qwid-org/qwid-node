@@ -13,7 +13,7 @@ func TestExpirePacingRemovesEntryAtWindowEnd(t *testing.T) {
 	account.ResetStateForTest()
 	const h = int64(100)
 	for i, wait := range []int64{0, 500} {
-		addr := [20]byte{byte(i + 1)}
+		addr := [common.AddressLength]byte{byte(i + 1)}
 		account.SetStakingEntryForTest(1, account.StakingEntry{Staker: addr, Stake: common.MinStakingUser, Rewards: wait})
 		if err := account.Unstake(addr, 1, -common.MinStakingUser, h, 1000); err != nil {
 			t.Fatal(err)

@@ -93,7 +93,12 @@ func GetDetails(h string) string {
 	}
 
 	clientrpc.InRPC <- SignMessage(append([]byte("DETS"), b...))
-	return detailsText(<-clientrpc.OutRPC)
+	reply := <-clientrpc.OutRPC
+	if common.AddressLength == common.HashLength && len(b) == common.AddressLength && string(reply) == "TX" {
+		clientrpc.InRPC <- SignMessage(common.AccountDetailsRequest(b))
+		reply = <-clientrpc.OutRPC
+	}
+	return detailsText(reply)
 }
 
 // detailsText is what the details view shows for the node's DETS reply.
@@ -116,10 +121,10 @@ func detailsText(reply []byte) string {
 	case "AC":
 		acc := account.Account{
 			Balance:               0,
-			Address:               [20]byte{},
+			Address:               [common.AddressLength]byte{},
 			TransactionDelay:      0,
 			MultiSignNumber:       0,
-			MultiSignAddresses:    make([][20]byte, 0),
+			MultiSignAddresses:    make([][common.AddressLength]byte, 0),
 			TransactionsSender:    make([]common.Hash, 0),
 			TransactionsRecipient: make([]common.Hash, 0),
 		}

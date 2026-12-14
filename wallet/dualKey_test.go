@@ -1,6 +1,8 @@
 package wallet
 
 import (
+	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -83,9 +85,9 @@ func TestSendRefusal(t *testing.T) {
 
 func TestParsePUBAReadsCommitments(t *testing.T) {
 	k, err := ParsePUBA([]byte(`{"hasPrimary":true,"hasSecondary":true,
-		"recoveryCommit":"0101010101010101010101010101010101010101",
-		"recoveryPending":"0202020202020202020202020202020202020202",
-		"spareCommit":"0303030303030303030303030303030303030303"}`))
+		"recoveryCommit":"` + strings.Repeat("01", common.AddressLength) + `",
+		"recoveryPending":"` + strings.Repeat("02", common.AddressLength) + `",
+		"spareCommit":"` + strings.Repeat("03", common.AddressLength) + `"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,19 +97,18 @@ func TestParsePUBAReadsCommitments(t *testing.T) {
 }
 
 func TestParsePUBAKeepsKeyAddresses(t *testing.T) {
-	a := "0102030405060708090a0b0c0d0e0f1011121314"
-	b := "1112131415161718191a1b1c1d1e1f2021222324"
+	var wa, wb [common.AddressLength]byte
+	for i := range wa {
+		wa[i] = byte(i + 1)
+		wb[i] = byte(i + 0x11)
+	}
+	a, b := hex.EncodeToString(wa[:]), hex.EncodeToString(wb[:])
 	k, err := ParsePUBA([]byte(`{"hasPrimary":true,"addresses":[{"address":"` + a + `","primary":true},{"address":"` + b + `","primary":false},{"address":"zz","primary":true}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(k.Keys) != 2 {
 		t.Fatalf("keys %+v, want the two well-formed addresses", k.Keys)
-	}
-	var wa, wb [common.AddressLength]byte
-	for i := range wa {
-		wa[i] = byte(i + 1)
-		wb[i] = byte(i + 0x11)
 	}
 	if !k.HasKey(wa, true) || !k.HasKey(wb, false) {
 		t.Fatal("registered key not found")
@@ -142,7 +143,7 @@ func TestNewestKeyIsLastOfSlot(t *testing.T) {
 // another identity, so a wallet can refuse to reveal into one.
 func TestParsePUBAReadsKeysBoundElsewhere(t *testing.T) {
 	k, err := ParsePUBA([]byte(`{"hasPrimary":false,"hasSecondary":false,
-		"boundElsewhere":["0101010101010101010101010101010101010101"]}`))
+		"boundElsewhere":["` + strings.Repeat("01", common.AddressLength) + `"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}

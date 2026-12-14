@@ -304,11 +304,11 @@ func TestSetAccountByAddressBytes(t *testing.T) {
 	ResetStateForTest()
 
 	t.Run("read absent account", func(t *testing.T) {
-		addr := []byte{10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29}
-		acc := setAccountByAddressBytes(addr)
+		addr := [common.AddressLength]byte{10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29}
+		acc := setAccountByAddressBytes(addr[:])
 
 		assert.Equal(t, int64(0), acc.Balance)
-		assert.Equal(t, [20]byte(addr), acc.Address)
+		assert.Equal(t, [common.AddressLength]byte(addr), acc.Address)
 		assert.False(t, AccountStored(acc.Address))
 	})
 

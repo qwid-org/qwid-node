@@ -268,7 +268,7 @@ func generateSMTVectors() smtVectorFile {
 	var addrs [][]byte
 	for i, r := range recs {
 		addr := vectorHash("address", i)
-		ad := addr[:common.AddressLength]
+		ad := addr[:20] // The published SMT vector fixes its input keys at 20 bytes.
 		th := EmptyRoot
 		if r.token != nil {
 			n, _ := hex.DecodeString(r.token.Name)

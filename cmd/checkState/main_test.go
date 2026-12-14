@@ -17,7 +17,7 @@ func TestCheckPersistedState(t *testing.T) {
 	require.NoError(t, err)
 	defer account.BindStoreForTest(s.Native())()
 	defer account.TakeWriterForTest()()
-	addr, token := [20]byte{4}, [20]byte{9}
+	addr, token := [common.AddressLength]byte{4}, [common.AddressLength]byte{9}
 	e := account.StakingEntry{Staker: addr, Stake: 7, Operational: true, OperationalSince: 1, Deposits: []account.HeightAmount{{Height: 1, Amount: 7}}, Locks: []account.Lock{{Amount: 2, InitBlock: 1, Slots: 1}}}
 	account.SetStakingEntryForTest(1, e)
 	account.SetStakingEntryForTest(1, account.StakingEntry{Staker: token, LastStakeHeight: 2})

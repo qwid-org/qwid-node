@@ -620,7 +620,7 @@
                 if (pk.error) throw new Error(pk.error);
                 if (typeof pk.hasPrimary !== 'boolean' || typeof pk.hasSecondary !== 'boolean' ||
                     (pk.addresses != null && (!Array.isArray(pk.addresses) ||
-                        pk.addresses.some(a => !a || !/^[0-9a-f]{40}$/i.test(a.address))))) {
+                        pk.addresses.some(a => !a || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(a.address))))) {
                     throw new Error('Invalid public key information from node');
                 }
                 const primaryEl = document.getElementById('primaryPubKeyStatus');

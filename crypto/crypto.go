@@ -70,22 +70,26 @@ func Keccak256Hash(data ...[]byte) (h common.Hash) {
 
 // CreateAddress creates an ethereum address given the bytes and the nonce
 func CreateAddress(b common.Address, nonce uint64) common.Address {
-	data, _ := rlp.EncodeToBytes([]interface{}{b, nonce})
-
-	address, err := common.BytesToAddress(Keccak256(data)[12:])
-	if err != nil {
-		return common.Address{}
+	var sender interface{} = b
+	if common.AddressLength > 20 {
+		alias, err := common.EVMAddress(b)
+		if err != nil {
+			return common.Address{}
+		}
+		sender = alias
 	}
-	return address
+	data, _ := rlp.EncodeToBytes([]interface{}{sender, nonce})
+
+	return common.BytesToVMAddress(Keccak256(data)[12:])
 }
 
 // CreateAddress2 creates an ethereum address given the address bytes, initial
 // contract code hash and a salt.
 func CreateAddress2(b common.Address, salt [32]byte, inithash []byte) common.Address {
 
-	address, err := common.BytesToAddress(Keccak256([]byte{0xff}, b.GetBytes(), salt[:], inithash)[12:])
+	alias, err := common.EVMAddress(b)
 	if err != nil {
 		return common.Address{}
 	}
-	return address
+	return common.BytesToVMAddress(Keccak256([]byte{0xff}, alias[:], salt[:], inithash)[12:])
 }

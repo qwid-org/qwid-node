@@ -2,9 +2,11 @@ package stateDB
 
 import (
 	"bytes"
-	"github.com/qwid-org/qwid-node/account"
 	"math/big"
 	"testing"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/common"
 )
 
 func TestViewWritesNoNativeRecord(t *testing.T) {
@@ -46,7 +48,7 @@ func TestRevertRestoresExactBytes(t *testing.T) {
 	initNativeAccounts()
 	sa := CreateStateDB()
 	a, b := addr(11), addr(12)
-	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 30, RecoveryPendingHeight: 2, RecoveryPendingCommit: [20]byte{6}})
+	account.SetAccountForTest(account.Account{Address: a.ByteValue, Balance: 30, RecoveryPendingHeight: 2, RecoveryPendingCommit: [common.AddressLength]byte{6}})
 	account.RecordSchemeBreak(3)
 	initial := account.AccountsSnapshotBytesForTest()
 	snap := sa.Snapshot()

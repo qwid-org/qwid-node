@@ -31,12 +31,12 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 
 	addrBytes, err := hex.DecodeString(addrStr)
 	if err != nil || len(addrBytes) != common.AddressLength {
-		jsonError(w, "Invalid address format (expected 40 hex characters)", http.StatusBadRequest)
+		jsonError(w, "Invalid native address length or hex encoding", http.StatusBadRequest)
 		return
 	}
 
 	// Fetch account via DETS
-	reply := clientrpc.Call(SignMessage(append([]byte("DETS"), addrBytes...)))
+	reply := clientrpc.Call(SignMessage(common.AccountDetailsRequest(addrBytes)))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		jsonError(w, "Timeout", http.StatusGatewayTimeout)
 		return

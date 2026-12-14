@@ -22,7 +22,7 @@ import (
 var errAccountTimeout = errors.New("timeout")
 
 func fetchAccount(addr common.Address) (acc account.Account, raw []byte, err error) {
-	reply := clientrpc.Call(common.BytesToLenAndBytes(append([]byte("DETS"), addr.GetBytes()...)))
+	reply := clientrpc.Call(common.BytesToLenAndBytes(common.AccountDetailsRequest(addr.GetBytes())))
 	if bytes.Equal(reply, []byte("Timeout")) {
 		return acc, nil, errAccountTimeout
 	}

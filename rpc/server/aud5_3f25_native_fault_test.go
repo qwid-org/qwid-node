@@ -11,7 +11,7 @@ import (
 func TestNativeFaultAtRPCDispatch(t *testing.T) {
 	viewTestTip(t, 0)
 	blocks.State.Native().SetCacheSizeForTest(0)
-	token := common.Address{ByteValue: [20]byte{4}}
+	token := common.Address{ByteValue: [common.AddressLength]byte{4}}
 	require.NoError(t, blocks.State.RegisterNewToken(token, "Token", "T", 8, 0))
 	require.NoError(t, blocks.PersistState(0)) // ADEX knows persisted tokens only (R4-STATE-02)
 	stop := database.FailReadsForTest(common.NativeValueDBPrefix)

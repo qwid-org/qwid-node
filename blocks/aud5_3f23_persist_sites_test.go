@@ -37,7 +37,7 @@ func TestPersistSiteWritesStateAndViewTogether(t *testing.T) {
 	defer WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { recorder.Backend = b; return recorder })()
 	InitStateDB()
 	defer account.BindStoreForTest(State.Native())()
-	a := [20]byte{8}
+	a := [common.AddressLength]byte{8}
 	account.SetBalance(a, 17)
 	want, err := ComputeStateRoot()
 	if err != nil {
@@ -83,7 +83,7 @@ func TestStateRootIsTwoSections(t *testing.T) {
 
 	withBalanceTestDB(t)
 	InitStateDB()
-	account.SetBalance([20]byte{1}, 17)
+	account.SetBalance([common.AddressLength]byte{1}, 17)
 	evm, err := State.EVMRoot()
 	if err != nil {
 		t.Fatal(err)

@@ -52,6 +52,7 @@ type GenesisTransactions struct {
 
 // Genesis represents the genesis file.
 type Genesis struct {
+	EVMAliases             map[string]string     `json:"evm_aliases,omitempty"`
 	MultisigExpiryHeight   int64                 `json:"multisig_expiry_height,omitempty"`
 	ConsensusRules         string                `json:"consensus_rules,omitempty"`
 	Timestamp              int64                 `json:"date"`
@@ -95,6 +96,44 @@ type Genesis struct {
 // binary's protocol constants, stage 3E section 11).
 const genesisDigestKind = "QWID-genesis-v2"
 
+// networkAliases checks the native spelling before any allocation is copied into
+// a fixed-size key. A flagged, short or overlong account would credit another key.
+func (g Genesis) networkAliases() (*common.EVMAliasTable, error) {
+	table, err := common.ParseEVMAliases(g.EVMAliases)
+	if err != nil || common.AddressLength == 20 {
+		return table, err
+	}
+	check := func(text string) error {
+		raw, err := hex.DecodeString(text)
+		if err != nil || len(raw) != common.AddressLength {
+			return fmt.Errorf("expected a %d-byte native address", common.AddressLength)
+		}
+		if table.Shadows(common.SetByteAddress([common.AddressLength]byte(raw))) {
+			return fmt.Errorf("EVM alias supplied as a native address")
+		}
+		return nil
+	}
+	for i, st := range g.StakedBalances {
+		if err := check(st.Account); err != nil {
+			return nil, fmt.Errorf("staked_balances[%d].account: %w", i, err)
+		}
+	}
+	for i, tx := range g.Transactions {
+		if err := check(tx.Account); err != nil {
+			return nil, fmt.Errorf("transactions[%d].account: %w", i, err)
+		}
+		for _, signer := range strings.Split(tx.MultiSignAddresses, ",") {
+			if signer == "" {
+				continue
+			}
+			if err := check(signer); err != nil {
+				return nil, fmt.Errorf("transactions[%d].multi_sign_addresses: %w", i, err)
+			}
+		}
+	}
+	return table, nil
+}
+
 // GenesisConfigDigest hashes the whole genesis configuration - consensus
 // parameters, staking allocation, genesis transactions - except the header
 // signature, which signs over this digest (S9-01), together with the
@@ -111,11 +150,14 @@ const genesisDigestKind = "QWID-genesis-v2"
 // block the two judge apart. Genesis has no parent state to commit to, so the
 // field is free at height 0 (VerifyStateRoot skips it).
 func GenesisConfigDigest(g Genesis) (common.Hash, error) {
-	if g.ConsensusRules != "" && g.ConsensusRules != common.ConsensusRulesV2 {
+	if !common.SupportsConsensusRules(g.ConsensusRules) {
 		return common.Hash{}, fmt.Errorf("unknown consensus_rules %q", g.ConsensusRules)
 	}
 	if g.MultisigExpiryHeight < 0 {
 		return common.Hash{}, fmt.Errorf("negative multisig_expiry_height")
+	}
+	if _, err := g.networkAliases(); err != nil {
+		return common.Hash{}, err
 	}
 	g.Signature = ""
 	b, err := json.Marshal(g)
@@ -1257,10 +1299,10 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	if genesisConfig.MultisigExpiryHeight < 0 {
 		return fmt.Errorf("negative multisig_expiry_height")
 	}
+	if !common.SupportsConsensusRules(genesisConfig.ConsensusRules) {
+		return fmt.Errorf("unknown consensus_rules %q", genesisConfig.ConsensusRules)
+	}
 	if genesisConfig.ConsensusRules != "" {
-		if genesisConfig.ConsensusRules != common.ConsensusRulesV2 {
-			return fmt.Errorf("unknown consensus_rules %q", genesisConfig.ConsensusRules)
-		}
 		if genesisConfig.AttestationSlots > 0 && genesisConfig.MinStakingForAttester < common.MinAttesterStakeV2 {
 			return fmt.Errorf("consensus_rules v2 requires an attester minimum of at least 1000 QWD")
 		}
@@ -1297,6 +1339,11 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	if err := validateRequiredParams(genesisConfig); err != nil {
 		return err
 	}
+	table, err := genesisConfig.networkAliases()
+	if err != nil {
+		return err
+	}
+	common.SetGenesisEVMAliases(table)
 	common.MultisigExpiryHeight = genesisConfig.MultisigExpiryHeight
 	common.ConsensusRules = genesisConfig.ConsensusRules
 	common.SetHeight(0)

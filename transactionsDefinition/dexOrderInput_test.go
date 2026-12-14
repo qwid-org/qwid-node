@@ -63,8 +63,8 @@ func TestDexOrderFromInputScalesAmountByTokenDecimals(t *testing.T) {
 
 func TestTokenDecimalsFromLTKN(t *testing.T) {
 	addr := common.Address{}
-	addr.Init(append(make([]byte, 19), 0xaa))
-	reply := []byte(`{"00000000000000000000000000000000000000aa":{"name":"T","symbols":"T","decimals":2}}`)
+	addr.Init(append(make([]byte, common.AddressLength-1), 0xaa))
+	reply := []byte(`{"` + addr.GetHex() + `":{"name":"T","symbols":"T","decimals":2}}`)
 	d, err := TokenDecimalsFromLTKN(reply, addr)
 	if err != nil || d != 2 {
 		t.Fatalf("decimals = %d, %v; want 2", d, err)
@@ -73,11 +73,11 @@ func TestTokenDecimalsFromLTKN(t *testing.T) {
 		t.Fatalf("registered token display = %d, %q, %v", scale, symbol, err)
 	}
 	other := common.Address{}
-	other.Init(append(make([]byte, 19), 0xbb))
+	other.Init(append(make([]byte, common.AddressLength-1), 0xbb))
 	if _, err := TokenDecimalsFromLTKN(reply, other); err == nil {
 		t.Fatal("an unregistered token must be refused")
 	}
-	for _, bad := range [][]byte{nil, []byte("Timeout"), []byte(`{"00000000000000000000000000000000000000aa":{"decimals":19}}`)} {
+	for _, bad := range [][]byte{nil, []byte("Timeout"), []byte(`{"` + addr.GetHex() + `":{"decimals":19}}`)} {
 		if _, err := TokenDecimalsFromLTKN(bad, addr); err == nil {
 			t.Fatalf("reply %q must be refused", bad)
 		}
@@ -91,7 +91,7 @@ func TestWalkLTKN(t *testing.T) {
 	list := func(n int) map[string]json.RawMessage {
 		m := map[string]json.RawMessage{}
 		for i := 0; i < n; i++ {
-			m[fmt.Sprintf("%038x%02x", i/256, i%256)] = json.RawMessage(`{"decimals":2}`)
+			m[fmt.Sprintf("%0*x", 2*common.AddressLength, i)] = json.RawMessage(`{"decimals":2}`)
 		}
 		return m
 	}

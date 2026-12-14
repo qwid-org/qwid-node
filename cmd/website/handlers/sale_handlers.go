@@ -87,6 +87,9 @@ type saleConfig struct {
 // fails when the sale is not (validly) configured. An empty deploy block is
 // 0. Any other value that is not a decimal block number is misconfigured.
 func loadSaleConfig() (*saleConfig, error) {
+	if common.AddressLength != 20 {
+		return nil, fmt.Errorf("this sale contract requires 20-byte QWID recipients")
+	}
 	contract := strings.TrimSpace(os.Getenv("SALE_CONTRACT"))
 	chain := strings.TrimSpace(os.Getenv("SALE_CHAIN_ID"))
 	usdc := strings.TrimSpace(os.Getenv("SALE_USDC"))
@@ -237,7 +240,7 @@ func recipientControlsKeys(identity common.Address, p salerecipient.Proof) (bool
 	// An unopened wallet has no PUBA entry. Its original public keys derive
 	// its identity. For a partially opened wallet also check every occupied slot.
 	matchesSpare := func(addr common.Address) bool {
-		return addr.ByteValue == ([20]byte{}) || addr.ByteValue == first.ByteValue || addr.ByteValue == second.ByteValue
+		return addr.ByteValue == ([common.AddressLength]byte{}) || addr.ByteValue == first.ByteValue || addr.ByteValue == second.ByteValue
 	}
 	return common.IdentityAddress(first, second).ByteValue == identity.ByteValue &&
 		(!keys.AnyPrimary || registered1) && (!keys.AnySecondary || registered2) &&

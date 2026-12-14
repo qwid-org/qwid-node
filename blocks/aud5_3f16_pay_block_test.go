@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func rewardBlock(id int, op [20]byte, h int64, pct int16) Block {
+func rewardBlock(id int, op [common.AddressLength]byte, h int64, pct int16) Block {
 	return Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: h, DelegatedAccount: common.GetDelegatedAccountAddress(int16(id)), OperatorAccount: common.Address{ByteValue: op}}, RewardPercentage: pct}}
 }
 
@@ -16,9 +16,9 @@ func TestRewardWritesOneDelegatedRecord(t *testing.T) {
 
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
-	op := [20]byte{0xce, 0xfa}
+	op := [common.AddressLength]byte{0xce, 0xfa}
 	for i := 0; i < 10000; i++ {
-		account.SetStakingEntryForTest(7, account.StakingEntry{Staker: [20]byte{byte(i), byte(i >> 8)}, Stake: 1})
+		account.SetStakingEntryForTest(7, account.StakingEntry{Staker: [common.AddressLength]byte{byte(i), byte(i >> 8)}, Stake: 1})
 	}
 	d, e := account.StakingWritesForTest()
 	if err := payBlockRewards(rewardBlock(7, op, 51, 200), AttestationSettlement{Minted: 1000}); err != nil {
@@ -46,7 +46,7 @@ func TestAttestationPayeeRuleAndZeroProducerStake(t *testing.T) {
 
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
-	op, attester, staker := [20]byte{1}, [20]byte{2}, [20]byte{3}
+	op, attester, staker := [common.AddressLength]byte{1}, [common.AddressLength]byte{2}, [common.AddressLength]byte{3}
 	account.SetStakingEntryForTest(2, account.StakingEntry{Staker: staker, Stake: 4})
 	s := AttestationSettlement{Minted: 100, Payees: []AttestationPayee{{ID: 2, Signer: attester, Pay: 32}, {ID: 3, Signer: attester, Pay: 16}}}
 	if err := payBlockRewards(rewardBlock(1, op, 50, 200), s); err != nil {
@@ -62,7 +62,7 @@ func TestRewardParityWithLiveBlockPayout(t *testing.T) {
 
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
-	op, a, b := [20]byte{1}, [20]byte{2}, [20]byte{3}
+	op, a, b := [common.AddressLength]byte{1}, [common.AddressLength]byte{2}, [common.AddressLength]byte{3}
 	account.SetStakingEntryForTest(1, account.StakingEntry{Staker: a, Stake: 3})
 	account.SetStakingEntryForTest(1, account.StakingEntry{Staker: b, Stake: 4})
 	account.SetStakingEntryForTest(2, account.StakingEntry{Staker: b, Stake: 11})
@@ -92,7 +92,7 @@ func TestRewardParityWithLiveBlockPayout(t *testing.T) {
 		total += amount
 		for i, oracle := range []*newAccount3F{producer, attester} {
 			n := i + 1
-			for _, addr := range [][20]byte{op, a, b} {
+			for _, addr := range [][common.AddressLength]byte{op, a, b} {
 				if got, want := account.Withdrawable(n, addr), account.EntryWithdrawable(oracle.d, *oracle.entry(addr)); got != want {
 					t.Fatalf("height %d id %d reward %d, want %d", h, n, got, want)
 				}

@@ -1,5 +1,7 @@
 package account
 
+import "github.com/qwid-org/qwid-node/common"
+
 // VoidPendingRecoveryCommits runs when a block marks a signature scheme as
 // broken (blocks.brokenSlots). Pending commitments may have been written with
 // a key of that scheme, so only those that matured before the break survive
@@ -11,7 +13,7 @@ func VoidPendingRecoveryCommits(height int64) int {
 	defer accountsRWMutex.Unlock()
 	dropped := 0
 	for k := range nativeAccounts.records(TypeAccount, nil) {
-		acc, _ := nativeAccounts.account([20]byte([]byte(k)))
+		acc, _ := nativeAccounts.account([common.AddressLength]byte([]byte(k)))
 		if acc.RecoveryPendingCommit == zeroCommit && acc.SparePendingCommit == zeroCommit {
 			continue
 		}
@@ -43,7 +45,7 @@ func VoidPendingPolicies(height int64) int {
 	defer accountsRWMutex.Unlock()
 	n := 0
 	for key := range nativeAccounts.records(TypeAccount, nil) {
-		acc, _ := nativeAccounts.account([20]byte([]byte(key)))
+		acc, _ := nativeAccounts.account([common.AddressLength]byte([]byte(key)))
 		if !acc.HasPendingPolicy() {
 			continue
 		}

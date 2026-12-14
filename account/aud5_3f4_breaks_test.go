@@ -342,7 +342,7 @@ func TestVoidedPendingNotPromoted(t *testing.T) {
 	M := common.RecoveryCommitMaturityBlocks
 	tp := int64(500)
 	rec, spare := [common.AddressLength]byte{1}, [common.AddressLength]byte{2}
-	a := Account{Address: [20]byte{9}, Balance: 1, RecoveryPendingCommit: rec, SparePendingCommit: spare,
+	a := Account{Address: [common.AddressLength]byte{9}, Balance: 1, RecoveryPendingCommit: rec, SparePendingCommit: spare,
 		RecoveryPendingHeight: tp, PendingTransactionDelay: 10, PolicyPendingHeight: tp}
 	breaks := []int64{tp + M - 1}
 	n := NormaliseAccount(a, breaks, tp+M)

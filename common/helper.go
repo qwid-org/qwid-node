@@ -33,13 +33,7 @@ func GetDelegatedAccountAddress(id int16) Address {
 }
 
 func GetDexAccountAddress() Address {
-	a := Address{}
-	b := Hex2Bytes("0123456789012345678901234567890123456789")
-	err := a.Init(b)
-	if err != nil {
-		panic(err)
-	}
-	return a
+	return HexToVMAddress("0123456789012345678901234567890123456789")
 }
 
 func GetIDFromDelegatedAccountAddress(a Address) (int16, error) {
@@ -152,4 +146,12 @@ func BoolToByte(b bool) byte {
 	} else {
 		return 0
 	}
+}
+
+// AccountDetailsRequest distinguishes identities from transaction hashes on networks where both occupy 32 bytes.
+func AccountDetailsRequest(addr []byte) []byte {
+	if AddressLength == HashLength {
+		return append([]byte("DETSA"), addr...)
+	}
+	return append([]byte("DETS"), addr...)
 }

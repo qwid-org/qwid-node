@@ -110,7 +110,7 @@ func dropBadTransaction(t transactionsDefinition.Transaction, bl Block, err erro
 // not positively matched here is treated as block-fatal (the safe default).
 func isEVMExecutionError(err error) bool {
 	switch {
-	case errors.Is(err, vm.ErrExecutionReverted),
+	case errors.Is(err, common.ErrEVMIdentity), errors.Is(err, vm.ErrExecutionReverted),
 		errors.Is(err, vm.ErrOutOfGas),
 		errors.Is(err, vm.ErrCodeStoreOutOfGas),
 		errors.Is(err, vm.ErrDepth),
@@ -305,8 +305,12 @@ func prepareDexOrder(tx transactionsDefinition.Transaction, op int, reserved int
 		f.from = sender
 		move = -move
 	}
+	alias, err := common.EVMAddress(target)
+	if err != nil {
+		return f, err
+	}
 	f.data = append([]byte(nil), common.SelectorTransfer...)
-	f.data = append(f.data, common.LeftPadBytes(target.GetBytes(), 32)...)
+	f.data = append(f.data, common.LeftPadBytes(alias[:], 32)...)
 	f.data = append(f.data, common.LeftPadBytes(common.GetInt64ToBytesSC(move), 32)...)
 	return f, nil
 }
@@ -654,6 +658,9 @@ func EvaluateSC(tx transactionsDefinition.Transaction, bl Block) (logs string, r
 	}
 
 	origin := tx.TxParam.Sender
+	if _, err = common.EVMAddress(origin); err != nil {
+		return "", nil, address, 0, err
+	}
 	code := tx.TxData.OptData
 	// Publish this block's consensus oracle values for the oracle precompiles
 	// (0x100 price, 0x101 rand) before any EVM execution (deterministic:
@@ -852,7 +859,11 @@ func GetBalance(coin common.Address, owner common.Address, bl Block) (int64, err
 }
 
 func tokenContractBalance(coin, owner common.Address, bl Block) (int64, error) {
-	input := append(append([]byte{}, common.SelectorBalanceOf...), common.LeftPadBytes(owner.GetBytes(), 32)...)
+	alias, err := common.EVMAddress(owner)
+	if err != nil {
+		return 0, err
+	}
+	input := append(append([]byte{}, common.SelectorBalanceOf...), common.LeftPadBytes(alias[:], 32)...)
 	ret, _, err := implicitView(coin, input, bl)
 	if err != nil {
 		loggerMain.GetLogger().Println("Some error in SC query Get Balance", err)

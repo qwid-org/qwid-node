@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -92,7 +93,7 @@ func contextData(g genesis.Genesis) ([]byte, []byte, error) {
 			return nil, nil, err
 		}
 		id, err := hex.DecodeString(stake.Account)
-		if err != nil || len(id) != 20 || owner.ByteValue != [20]byte(id) {
+		if err != nil || len(id) != 20 || !bytes.Equal(owner.ByteValue[:], id) {
 			return nil, nil, errors.New("invalid staking identity")
 		}
 	}

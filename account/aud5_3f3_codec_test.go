@@ -21,7 +21,7 @@ import (
 
 // ---- seeded generators of valid, non-default records ----
 
-func randAddr(r *rand.Rand) (a [20]byte) {
+func randAddr(r *rand.Rand) (a [common.AddressLength]byte) {
 	r.Read(a[:])
 	return a
 }
@@ -42,12 +42,12 @@ func randI64(r *rand.Rand) int64 {
 
 func randPos(r *rand.Rand) int64 { return 1 + r.Int63n(math.MaxInt64-1) }
 
-func randSigners(r *rand.Rand, max int) [][20]byte {
+func randSigners(r *rand.Rand, max int) [][common.AddressLength]byte {
 	n := r.Intn(max + 1)
 	if n == 0 {
 		return nil
 	}
-	out := make([][20]byte, n)
+	out := make([][common.AddressLength]byte, n)
 	for i := range out {
 		out[i] = randAddr(r)
 	}
@@ -246,13 +246,13 @@ func TestCodecRoundTrip(t *testing.T) {
 	// Every default value encodes to nil (no key, 2.3).
 	defaults := map[string][]byte{
 		"account":                     EncodeAccount(Account{}),
-		"account with only its key":   EncodeAccount(Account{Address: [20]byte{1}}),
+		"account with only its key":   EncodeAccount(Account{Address: [common.AddressLength]byte{1}}),
 		"account with transport only": EncodeAccount(Account{SentCount: 5, ReceivedCount: 7}),
-		"account with empty lists":    EncodeAccount(Account{MultiSignAddresses: [][20]byte{}, PendingMultiSignAddresses: [][20]byte{}}),
+		"account with empty lists":    EncodeAccount(Account{MultiSignAddresses: [][common.AddressLength]byte{}, PendingMultiSignAddresses: [][common.AddressLength]byte{}}),
 		"delegated":                   EncodeDelegated(Delegated{}),
 		"delegated empty schedule":    EncodeDelegated(Delegated{Schedule: []HeightAmount{}}),
 		"entry":                       EncodeStakingEntry(StakingEntry{}),
-		"entry with only its key":     EncodeStakingEntry(StakingEntry{Staker: [20]byte{9}}),
+		"entry with only its key":     EncodeStakingEntry(StakingEntry{Staker: [common.AddressLength]byte{9}}),
 		"entry empty lists":           EncodeStakingEntry(StakingEntry{Locks: []Lock{}, Deposits: []HeightAmount{}}),
 		"pool":                        EncodePool(Pool{}),
 		"shares":                      EncodeShares(0),
@@ -267,16 +267,16 @@ func TestCodecRoundTrip(t *testing.T) {
 		}
 	}
 	// A bind is never default (2.3): the smallest bind has its 60 bytes.
-	if b := EncodeRecoveryBind(RecoveryBind{Height: 1}); len(b) != 60 {
-		t.Errorf("bind encoded to %d bytes, want 60", len(b))
+	if b := EncodeRecoveryBind(RecoveryBind{Height: 1}); len(b) != 40+common.AddressLength {
+		t.Errorf("bind encoded to %d bytes, want %d", len(b), 40+common.AddressLength)
 	}
 	// The decoder sets the key fields and nothing outside the record.
-	a, err := DecodeAccount([20]byte{7}, EncodeAccount(Account{Balance: 1, SentCount: 3}))
-	if err != nil || a.Address != [20]byte{7} || a.SentCount != 0 || a.Balance != 1 {
+	a, err := DecodeAccount([common.AddressLength]byte{7}, EncodeAccount(Account{Balance: 1, SentCount: 3}))
+	if err != nil || a.Address != [common.AddressLength]byte{7} || a.SentCount != 0 || a.Balance != 1 {
 		t.Errorf("DecodeAccount: %+v %v", a, err)
 	}
-	e, err := DecodeStakingEntry([20]byte{8}, EncodeStakingEntry(StakingEntry{Stake: 1}))
-	if err != nil || e.Staker != [20]byte{8} || e.Stake != 1 {
+	e, err := DecodeStakingEntry([common.AddressLength]byte{8}, EncodeStakingEntry(StakingEntry{Stake: 1}))
+	if err != nil || e.Staker != [common.AddressLength]byte{8} || e.Stake != 1 {
 		t.Errorf("DecodeStakingEntry: %+v %v", e, err)
 	}
 }
@@ -300,7 +300,7 @@ func (w *byteBuilder) i64(v int64) *byteBuilder {
 }
 func (w *byteBuilder) u128(hi, lo uint64) *byteBuilder { return w.i64(int64(lo)).i64(int64(hi)) }
 func (w *byteBuilder) addr(v byte) *byteBuilder {
-	var a [20]byte
+	var a [common.AddressLength]byte
 	if v != 0 {
 		for i := range a {
 			a[i] = v
@@ -480,10 +480,13 @@ func TestCodecRejectsNonCanonical(t *testing.T) {
 	}
 }
 
-func decAcc(b []byte) error      { _, err := DecodeAccount([20]byte{}, b); return err }
-func decBind(b []byte) error     { _, err := DecodeRecoveryBind(b); return err }
-func decDel(b []byte) error      { _, err := DecodeDelegated(b); return err }
-func decEntry(b []byte) error    { _, err := DecodeStakingEntry([20]byte{}, b); return err }
+func decAcc(b []byte) error  { _, err := DecodeAccount([common.AddressLength]byte{}, b); return err }
+func decBind(b []byte) error { _, err := DecodeRecoveryBind(b); return err }
+func decDel(b []byte) error  { _, err := DecodeDelegated(b); return err }
+func decEntry(b []byte) error {
+	_, err := DecodeStakingEntry([common.AddressLength]byte{}, b)
+	return err
+}
 func decPool(b []byte) error     { _, err := DecodePool(b); return err }
 func decShares(b []byte) error   { _, err := DecodeShares(b); return err }
 func decTotals(b []byte) error   { _, err := DecodeSupplyTotals(b); return err }
@@ -498,11 +501,13 @@ func TestEncodeRefusesInvalidValue(t *testing.T) {
 	for i := range many {
 		many[i] = HeightAmount{Height: int64(i + 1), Amount: 1}
 	}
-	signers := make([][20]byte, 256)
+	signers := make([][common.AddressLength]byte, 256)
 	for name, f := range map[string]func(){
-		"account negative balance":        func() { EncodeAccount(Account{Balance: -1}) },
-		"account negative delay":          func() { EncodeAccount(Account{Balance: 1, TransactionDelay: -1}) },
-		"account negative pending height": func() { EncodeAccount(Account{RecoveryPendingCommit: [20]byte{1}, RecoveryPendingHeight: -1}) },
+		"account negative balance": func() { EncodeAccount(Account{Balance: -1}) },
+		"account negative delay":   func() { EncodeAccount(Account{Balance: 1, TransactionDelay: -1}) },
+		"account negative pending height": func() {
+			EncodeAccount(Account{RecoveryPendingCommit: [common.AddressLength]byte{1}, RecoveryPendingHeight: -1})
+		},
 		"account negative policy height":  func() { EncodeAccount(Account{PendingTransactionDelay: 1, PolicyPendingHeight: -1}) },
 		"bind height 0":                   func() { EncodeRecoveryBind(RecoveryBind{}) },
 		"bind negative height":            func() { EncodeRecoveryBind(RecoveryBind{Height: -1}) },
@@ -563,8 +568,8 @@ func TestRecordSizes(t *testing.T) {
 		want int
 	}{
 		{"plain account", EncodeAccount(Account{Balance: 1}), 9},
-		{"bind", EncodeRecoveryBind(RecoveryBind{Height: 1}), 60},
-		{"delegated empty schedule", EncodeDelegated(Delegated{Total: 1}), 150},
+		{"bind", EncodeRecoveryBind(RecoveryBind{Height: 1}), 40 + common.AddressLength},
+		{"delegated empty schedule", EncodeDelegated(Delegated{Total: 1}), 110 + 2*common.AddressLength},
 		{"pool", EncodePool(Pool{CoinPool: 1}), 24},
 		{"share", EncodeShares(1), 8},
 		{"totals", EncodeSupplyTotals(SupplyTotals{Staked: 1}), 24},
@@ -580,7 +585,7 @@ func TestRecordSizes(t *testing.T) {
 		name string
 		b    []byte
 		want int
-	}{"delegated 37 items", EncodeDelegated(Delegated{Total: 1, Schedule: full}), 742})
+	}{"delegated 37 items", EncodeDelegated(Delegated{Total: 1, Schedule: full}), 110 + 2*common.AddressLength + 37*16})
 	for locks := 0; locks <= 3; locks++ {
 		for dep := 0; dep <= 37; dep += 37 {
 			e := StakingEntry{Stake: 1, Deposits: full[:dep]}
@@ -594,19 +599,19 @@ func TestRecordSizes(t *testing.T) {
 				name string
 				b    []byte
 				want int
-			}{"entry", EncodeStakingEntry(e), 55 + 45*locks + 16*dep})
+			}{"entry", EncodeStakingEntry(e), 55 + (25+common.AddressLength)*locks + 16*dep})
 		}
 	}
 	// Account groups: policy 10 + 20n, recovery 20, spare 20, pending pair 48,
 	// pending policy 18 + 20n.
-	acc := Account{Balance: 1, TransactionDelay: 1, MultiSignAddresses: make([][20]byte, 2),
-		RecoveryCommit: [20]byte{1}, SpareCommit: [20]byte{1}, RecoveryPendingCommit: [20]byte{1},
-		PendingTransactionDelay: 1, PendingMultiSignAddresses: make([][20]byte, 3)}
+	acc := Account{Balance: 1, TransactionDelay: 1, MultiSignAddresses: make([][common.AddressLength]byte, 2),
+		RecoveryCommit: [common.AddressLength]byte{1}, SpareCommit: [common.AddressLength]byte{1}, RecoveryPendingCommit: [common.AddressLength]byte{1},
+		PendingTransactionDelay: 1, PendingMultiSignAddresses: make([][common.AddressLength]byte, 3)}
 	sizes = append(sizes, struct {
 		name string
 		b    []byte
 		want int
-	}{"account all groups", EncodeAccount(acc), 9 + 10 + 40 + 20 + 20 + 48 + 18 + 60})
+	}{"account all groups", EncodeAccount(acc), 9 + 10 + 8 + 18 + 9*common.AddressLength})
 	for _, s := range sizes {
 		if len(s.b) != s.want {
 			t.Errorf("%s: %d bytes, want %d", s.name, len(s.b), s.want)
@@ -617,16 +622,16 @@ func TestRecordSizes(t *testing.T) {
 func TestKeyBuildersAreInjectiveAndSorted(t *testing.T) {
 	lengths := map[string]int{
 		"delegated":  len(KeyDelegated(1)),
-		"entry":      len(KeyStakingEntry(1, [20]byte{})),
-		"share":      len(KeyDexShare([20]byte{}, [20]byte{})),
-		"policyDue":  len(KeyPolicyDue(1, [20]byte{})),
+		"entry":      len(KeyStakingEntry(1, [common.AddressLength]byte{})),
+		"share":      len(KeyDexShare([common.AddressLength]byte{}, [common.AddressLength]byte{})),
+		"policyDue":  len(KeyPolicyDue(1, [common.AddressLength]byte{})),
 		"bindExpiry": len(KeyBindExpiry(1, [32]byte{})),
-		"youngLock":  len(KeyYoungLock(1, 1, [20]byte{})),
-		"candidate":  len(KeyOperatorCandidate(1, 1, 1, [20]byte{})),
-		"pacing":     len(KeyPacingExpiry(1, 1, [20]byte{})),
+		"youngLock":  len(KeyYoungLock(1, 1, [common.AddressLength]byte{})),
+		"candidate":  len(KeyOperatorCandidate(1, 1, 1, [common.AddressLength]byte{})),
+		"pacing":     len(KeyPacingExpiry(1, 1, [common.AddressLength]byte{})),
 	}
-	want := map[string]int{"delegated": 1, "entry": 21, "share": 40, "policyDue": 28, "bindExpiry": 40,
-		"youngLock": 29, "candidate": 37, "pacing": 29}
+	want := map[string]int{"delegated": 1, "entry": 1 + common.AddressLength, "share": 2 * common.AddressLength, "policyDue": 8 + common.AddressLength, "bindExpiry": 40,
+		"youngLock": 9 + common.AddressLength, "candidate": 17 + common.AddressLength, "pacing": 9 + common.AddressLength}
 	if !reflect.DeepEqual(lengths, want) {
 		t.Fatalf("key lengths %v, want %v", lengths, want)
 	}
@@ -638,13 +643,13 @@ func TestKeyBuildersAreInjectiveAndSorted(t *testing.T) {
 	if IndexValue()[0] != 1 {
 		t.Fatal("IndexValue is shared and mutable")
 	}
-	if k := KeyStakingEntry(7, [20]byte{1, 2}); k[0] != 7 || k[1] != 1 || k[2] != 2 {
+	if k := KeyStakingEntry(7, [common.AddressLength]byte{1, 2}); k[0] != 7 || k[1] != 1 || k[2] != 2 {
 		t.Fatalf("KeyStakingEntry layout %x", k)
 	}
-	if k := KeyDexShare([20]byte{1}, [20]byte{2}); k[0] != 1 || k[20] != 2 {
+	if k := KeyDexShare([common.AddressLength]byte{1}, [common.AddressLength]byte{2}); k[0] != 1 || k[common.AddressLength] != 2 {
 		t.Fatalf("KeyDexShare layout %x", k)
 	}
-	if k := KeyOperatorCandidate(3, 0, 1, [20]byte{}); k[0] != 3 ||
+	if k := KeyOperatorCandidate(3, 0, 1, [common.AddressLength]byte{}); k[0] != 3 ||
 		binary.BigEndian.Uint64(k[1:9]) != math.MaxInt64 || binary.BigEndian.Uint64(k[9:17]) != 1 {
 		t.Fatalf("KeyOperatorCandidate layout %x", k)
 	}
@@ -652,11 +657,11 @@ func TestKeyBuildersAreInjectiveAndSorted(t *testing.T) {
 	r := rand.New(rand.NewSource(3033))
 	type cand struct {
 		stake, since int64
-		staker       [20]byte
+		staker       [common.AddressLength]byte
 	}
 	var cs []cand
 	for i := 0; i < 100; i++ {
-		c := cand{stake: r.Int63n(5), since: r.Int63n(5), staker: [20]byte{byte(r.Intn(3))}}
+		c := cand{stake: r.Int63n(5), since: r.Int63n(5), staker: [common.AddressLength]byte{byte(r.Intn(3))}}
 		if i%10 == 0 {
 			c.stake = math.MaxInt64 - r.Int63n(2)
 		}
@@ -676,10 +681,10 @@ func TestKeyBuildersAreInjectiveAndSorted(t *testing.T) {
 	}
 
 	heightKeys := map[string]func(h int64, x byte) []byte{
-		"policyDue":  func(h int64, x byte) []byte { return KeyPolicyDue(h, [20]byte{x}) },
+		"policyDue":  func(h int64, x byte) []byte { return KeyPolicyDue(h, [common.AddressLength]byte{x}) },
 		"bindExpiry": func(h int64, x byte) []byte { return KeyBindExpiry(h, [32]byte{x}) },
-		"youngLock":  func(h int64, x byte) []byte { return KeyYoungLock(h, int(x%255)+1, [20]byte{x}) },
-		"pacing":     func(h int64, x byte) []byte { return KeyPacingExpiry(h, int(x%255)+1, [20]byte{x}) },
+		"youngLock":  func(h int64, x byte) []byte { return KeyYoungLock(h, int(x%255)+1, [common.AddressLength]byte{x}) },
+		"pacing":     func(h int64, x byte) []byte { return KeyPacingExpiry(h, int(x%255)+1, [common.AddressLength]byte{x}) },
 	}
 	for name, f := range heightKeys {
 		for i := 0; i < 200; i++ {
@@ -708,7 +713,7 @@ func TestKeyBuildersAreInjectiveAndSorted(t *testing.T) {
 	for n := 1; n <= 255; n++ {
 		add("d"+string(rune(n)), append([]byte("d"), KeyDelegated(n)...))
 		for s := 0; s < 3; s++ {
-			st := [20]byte{byte(s)}
+			st := [common.AddressLength]byte{byte(s)}
 			add("e"+string(rune(n))+string(rune(s)), append([]byte("e"), KeyStakingEntry(n, st)...))
 			add("c"+string(rune(n))+string(rune(s)), append([]byte("c"), KeyOperatorCandidate(n, int64(s), int64(n), st)...))
 			add("p"+string(rune(n))+string(rune(s)), append([]byte("p"), KeyPacingExpiry(int64(s), n, st)...))
@@ -723,13 +728,13 @@ func TestKeyBuildersRefuseOutOfRange(t *testing.T) {
 	for name, f := range map[string]func(){
 		"delegated 0":        func() { KeyDelegated(0) },
 		"delegated 256":      func() { KeyDelegated(256) },
-		"entry 0":            func() { KeyStakingEntry(0, [20]byte{}) },
-		"policy negative":    func() { KeyPolicyDue(-1, [20]byte{}) },
+		"entry 0":            func() { KeyStakingEntry(0, [common.AddressLength]byte{}) },
+		"policy negative":    func() { KeyPolicyDue(-1, [common.AddressLength]byte{}) },
 		"bind negative":      func() { KeyBindExpiry(-1, [32]byte{}) },
-		"young negative":     func() { KeyYoungLock(-1, 1, [20]byte{}) },
-		"candidate negative": func() { KeyOperatorCandidate(1, -1, 0, [20]byte{}) },
-		"candidate since":    func() { KeyOperatorCandidate(1, 0, -1, [20]byte{}) },
-		"pacing id 300":      func() { KeyPacingExpiry(1, 300, [20]byte{}) },
+		"young negative":     func() { KeyYoungLock(-1, 1, [common.AddressLength]byte{}) },
+		"candidate negative": func() { KeyOperatorCandidate(1, -1, 0, [common.AddressLength]byte{}) },
+		"candidate since":    func() { KeyOperatorCandidate(1, 0, -1, [common.AddressLength]byte{}) },
+		"pacing id 300":      func() { KeyPacingExpiry(1, 300, [common.AddressLength]byte{}) },
 	} {
 		func() {
 			defer func() {
@@ -809,7 +814,7 @@ func FuzzNativeDecoders(f *testing.F) {
 		switch which % 9 {
 		case 0:
 			var v Account
-			if v, err = DecodeAccount([20]byte{}, b); err == nil {
+			if v, err = DecodeAccount([common.AddressLength]byte{}, b); err == nil {
 				re = EncodeAccount(v)
 			}
 		case 1:
@@ -824,7 +829,7 @@ func FuzzNativeDecoders(f *testing.F) {
 			}
 		case 3:
 			var v StakingEntry
-			if v, err = DecodeStakingEntry([20]byte{}, b); err == nil {
+			if v, err = DecodeStakingEntry([common.AddressLength]byte{}, b); err == nil {
 				re = EncodeStakingEntry(v)
 			}
 		case 4:

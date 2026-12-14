@@ -1,6 +1,9 @@
 package wallet
 
-import "testing"
+import (
+	"github.com/qwid-org/qwid-node/common"
+	"testing"
+)
 
 // katPhrase is the standard BIP39 all-"abandon" test vector, 24-word variant.
 const katPhrase = "abandon abandon abandon abandon abandon abandon abandon abandon " +
@@ -47,32 +50,38 @@ const (
 )
 
 func TestKnownAnswerDerivation(t *testing.T) {
+	primaryScheme, spareScheme := katPrimaryScheme, katSecondaryScheme
+	primaryAddress, spareAddress := katPrimaryAddress, katSecondaryAddress
+	if common.AddressLength == 32 {
+		primaryScheme, spareScheme = "ML-DSA-87", "MAYO-5"
+		primaryAddress, spareAddress = "d040b9c49770c41b7e1a17654fafccefba7a7b3b306b9befd8d011630af78f1e", "fe6ffbe3e87a050a31036c7eb3468ae45cc15dfd1e347ef5e6bcb35fa560b579"
+	}
 	w := newSeedTestWallet(t, 241)
-	if w.SigName != katPrimaryScheme || w.SigName2 != katSecondaryScheme {
+	if w.SigName != primaryScheme || w.SigName2 != spareScheme {
 		t.Fatalf("the pinned addresses were recorded for schemes %q/%q while the test environment uses %q/%q — "+
 			"this does NOT mean derivation changed; the pinned values belong to different schemes",
-			katPrimaryScheme, katSecondaryScheme, w.SigName, w.SigName2)
+			primaryScheme, spareScheme, w.SigName, w.SigName2)
 	}
 	if err := w.SetMnemonic([]byte(katPhrase)); err != nil {
 		t.Fatal(err)
 	}
 
-	primary, err := GenerateNewAccountFromSeed(*w, katPrimaryScheme, true)
+	primary, err := GenerateNewAccountFromSeed(*w, primaryScheme, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w.MainAddress = primary.Address
-	secondary, err := GenerateNewAccountFromSeed(*w, katSecondaryScheme, false)
+	secondary, err := GenerateNewAccountFromSeed(*w, spareScheme, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if got := primary.Address.GetHex(); got != katPrimaryAddress {
+	if got := primary.Address.GetHex(); got != primaryAddress {
 		t.Fatalf("primary address = %s, pinned %s — derivation has changed, "+
-			"existing phrases will restore a different wallet", got, katPrimaryAddress)
+			"existing phrases will restore a different wallet", got, primaryAddress)
 	}
-	if got := secondary.Address.GetHex(); got != katSecondaryAddress {
+	if got := secondary.Address.GetHex(); got != spareAddress {
 		t.Fatalf("secondary address = %s, pinned %s — derivation has changed, "+
-			"existing phrases will restore a different wallet", got, katSecondaryAddress)
+			"existing phrases will restore a different wallet", got, spareAddress)
 	}
 }

@@ -49,7 +49,7 @@ var stakingEntryReads, nativeRecordScans atomic.Uint64
 func EntryReadsForTest() uint64 { return stakingEntryReads.Load() }
 func ScansForTest() uint64      { return nativeRecordScans.Load() }
 
-func (f *stakingFamily) entry(n int, addr [20]byte) StakingEntry {
+func (f *stakingFamily) entry(n int, addr [common.AddressLength]byte) StakingEntry {
 	stakingEntryReads.Add(1)
 	b := f.read(TypeStakingEntry, string(KeyStakingEntry(n, addr)))
 	if b == nil {
@@ -80,7 +80,7 @@ func stakingAccountFromEntry(n int, e StakingEntry) StakingAccount {
 	return sa
 }
 
-func (f *stakingFamily) position(n int, addr [20]byte) (StakingAccount, bool) {
+func (f *stakingFamily) position(n int, addr [common.AddressLength]byte) (StakingAccount, bool) {
 	if !inView(n) {
 		return StakingAccount{}, false
 	}
@@ -141,7 +141,7 @@ func (f *stakingFamily) recount() (staked, rewards int64) {
 	}
 	nativeRecordScans.Add(1)
 	for key, b := range f.records(TypeStakingEntry, nil) {
-		e := decoded(DecodeStakingEntry([20]byte([]byte(key[1:])), b))
+		e := decoded(DecodeStakingEntry([common.AddressLength]byte([]byte(key[1:])), b))
 		var ok bool
 		if staked, ok = common.AddInt64Checked(staked, e.Stake); !ok {
 			panic("staking recount overflow")

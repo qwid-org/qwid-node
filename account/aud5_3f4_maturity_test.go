@@ -282,7 +282,7 @@ func TestMaturedScheduleEqualsWindowDeposits(t *testing.T) {
 
 func TestMaturityBytesIndependentOfReadHeight(t *testing.T) {
 	d := &Delegated{}
-	e := &StakingEntry{Staker: [20]byte{1}}
+	e := &StakingEntry{Staker: [common.AddressLength]byte{1}}
 	if err := EntryStakeChange(d, e, 100, 500, 500, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestGenesisDepositNotRecorded(t *testing.T) {
 			t.Fatalf("MaturedAt(777, nil, %d) = %d", p, got)
 		}
 	}
-	d, e := &Delegated{}, &StakingEntry{Staker: [20]byte{9}}
+	d, e := &Delegated{}, &StakingEntry{Staker: [common.AddressLength]byte{9}}
 	if err := EntryStakeChange(d, e, 0, 777, 777, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +378,7 @@ func TestGenesisDepositNotRecorded(t *testing.T) {
 // more: the deposits and the schedule never exceed maxMaturityItems (37).
 func TestMaturityItemsBound(t *testing.T) {
 	W := common.MinNumberOfBlocksInStake
-	d, e := &Delegated{}, &StakingEntry{Staker: [20]byte{3}}
+	d, e := &Delegated{}, &StakingEntry{Staker: [common.AddressLength]byte{3}}
 	stake := int64(0)
 	for h := int64(100); h <= 100+3*W; h++ {
 		stake += 10
@@ -474,7 +474,7 @@ func FuzzMaturity(f *testing.F) {
 		r := rand.New(rand.NewSource(seed))
 		W := common.MinNumberOfBlocksInStake
 		d := &Delegated{}
-		es := []*StakingEntry{{Staker: [20]byte{1}}, {Staker: [20]byte{2}}}
+		es := []*StakingEntry{{Staker: [common.AddressLength]byte{1}}, {Staker: [common.AddressLength]byte{2}}}
 		all := [][]HeightAmount{nil, nil} // every deposit ever, uncut
 		h := int64(1)
 		for _, op := range ops {
@@ -564,7 +564,7 @@ func TestAddDepositOverflowRefused(t *testing.T) {
 		t.Fatal("input changed")
 	}
 	// EntryStakeChange passes the refusal on and changes nothing
-	d, e := &Delegated{Total: 10, Stakers: 1}, &StakingEntry{Staker: [20]byte{4}, Stake: 10, Deposits: []HeightAmount{{5, math.MaxInt64 - 1}}}
+	d, e := &Delegated{Total: 10, Stakers: 1}, &StakingEntry{Staker: [common.AddressLength]byte{4}, Stake: 10, Deposits: []HeightAmount{{5, math.MaxInt64 - 1}}}
 	d0, e0 := *d, *e
 	if err := EntryStakeChange(d, e, 5, 10, 2, nil); err == nil {
 		t.Fatal("EntryStakeChange accepted an overflowing deposit")
@@ -580,9 +580,9 @@ func TestAddDepositOverflowRefused(t *testing.T) {
 // the stake goes to 0 and the locks go with it (R19). The remainder is
 // today's LockedRemainder.
 func TestEntryStakeChangeRefusesUnreleasedLock(t *testing.T) {
-	lock := Lock{Amount: 100, Release: 1, InitBlock: 10, Sender: [20]byte{7}, Slots: 1}
+	lock := Lock{Amount: 100, Release: 1, InitBlock: 10, Sender: [common.AddressLength]byte{7}, Slots: 1}
 	d := &Delegated{Total: 100, Stakers: 1}
-	e := &StakingEntry{Staker: [20]byte{6}, Stake: 100, Locks: []Lock{lock}}
+	e := &StakingEntry{Staker: [common.AddressLength]byte{6}, Stake: 100, Locks: []Lock{lock}}
 	d0, e0 := *d, *e
 	for _, h := range []int64{10, 11, 109} {
 		if err := EntryStakeChange(d, e, h, 0, 0, nil); err == nil {
@@ -613,7 +613,7 @@ func TestEntryStakeChangeRefusesUnreleasedLock(t *testing.T) {
 	}
 }
 
-func naiveLiveMaturity(entries map[[20]byte]legacyStakingAccount, p, w int64) int64 {
+func naiveLiveMaturity(entries map[[common.AddressLength]byte]legacyStakingAccount, p, w int64) int64 {
 	var sum int64
 	for _, sa := range entries {
 		mature := sa.StakedBalance

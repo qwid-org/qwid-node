@@ -15,7 +15,7 @@ func TestHistoricalViewEqualsLiveViewAtItsHeight(t *testing.T) {
 	r := rand.New(rand.NewSource(318))
 	for q := int64(0); q < 120; q++ {
 		id := 1 + r.Intn(80)
-		addr := [20]byte{byte(id)}
+		addr := [common.AddressLength]byte{byte(id)}
 		stake := common.MinStakingForAttester
 		if id%2 == 0 {
 			stake = common.MinStakingForNode
@@ -43,7 +43,7 @@ func TestHistoricalViewEqualsLiveViewAtItsHeight(t *testing.T) {
 func TestHistoricalViewStaleUpToW(t *testing.T) {
 	withStakingTestDB(t)
 	for q := int64(42); q <= 126; q += 21 {
-		SetStakingEntryForTest(7, StakingEntry{Staker: [20]byte{31}, Stake: 1000, Deposits: []HeightAmount{{Height: q, Amount: 600}}})
+		SetStakingEntryForTest(7, StakingEntry{Staker: [common.AddressLength]byte{31}, Stake: 1000, Deposits: []HeightAmount{{Height: q, Amount: 600}}})
 		if err := StoreViewInputsForTest(q); err != nil {
 			t.Fatal(err)
 		}
@@ -70,7 +70,7 @@ func TestViewRecordSizeBound(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		d[i].Total = 1
 	}
-	if n := len(EncodeViewInputs(SupplyTotals{}, &d, 100)); n != 227 {
+	if n := len(EncodeViewInputs(SupplyTotals{}, &d, 100)); n != 26+3*(27+2*common.AddressLength) {
 		t.Fatal(n)
 	}
 	for i := 1; i <= 255; i++ {
@@ -80,7 +80,7 @@ func TestViewRecordSizeBound(t *testing.T) {
 		}
 	}
 	b := EncodeViewInputs(SupplyTotals{}, &d, 100)
-	if n := len(b); n != 26+255*(67+37*16) {
+	if n := len(b); n != 26+255*(27+2*common.AddressLength+37*16) {
 		t.Fatalf("full record %d", n)
 	}
 	if _, _, err := DecodeViewInputs(b); err != nil {

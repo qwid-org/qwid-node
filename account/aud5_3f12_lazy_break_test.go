@@ -11,8 +11,8 @@ func TestVoidedGroupStaysInBytesUntilN2(t *testing.T) {
 
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
-	addr := [20]byte{91}
-	a := Account{Address: addr, Balance: 9, RecoveryPendingCommit: [20]byte{42}, RecoveryPendingHeight: 12, PendingTransactionDelay: 7, PolicyPendingHeight: 12}
+	addr := [common.AddressLength]byte{91}
+	a := Account{Address: addr, Balance: 9, RecoveryPendingCommit: [common.AddressLength]byte{42}, RecoveryPendingHeight: 12, PendingTransactionDelay: 7, PolicyPendingHeight: 12}
 	SetAccountForTest(a)
 	before := bytes.Clone(nativeAccounts.read(TypeAccount, string(addr[:])))
 	RecordSchemeBreak(20)
@@ -43,17 +43,17 @@ func TestNormalisedAccountBytesAfterWrite(t *testing.T) {
 
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
-	a := Account{Balance: 1, RecoveryPendingCommit: [20]byte{19}, RecoveryPendingHeight: 3}
+	a := Account{Balance: 1, RecoveryPendingCommit: [common.AddressLength]byte{19}, RecoveryPendingHeight: 3}
 	for _, i := range []byte{1, 2} {
-		a.Address = [20]byte{i}
+		a.Address = [common.AddressLength]byte{i}
 		SetAccountForTest(a)
 	}
 	RecordSchemeBreak(4)
 	restore := SnapshotStateForTest()
-	if err := SetAccountCommitments([20]byte{1}, [20]byte{}, [20]byte{}, 5, true); err != nil {
+	if err := SetAccountCommitments([common.AddressLength]byte{1}, [common.AddressLength]byte{}, [common.AddressLength]byte{}, 5, true); err != nil {
 		t.Fatal(err)
 	}
-	x, y := [20]byte{1}, [20]byte{2}
+	x, y := [common.AddressLength]byte{1}, [common.AddressLength]byte{2}
 	if !bytes.Equal(EncodeAccount(GetAccount(x, 5)), EncodeAccount(GetAccount(y, 5))) {
 		t.Fatal("normalised accounts differ after commitment operation")
 	}

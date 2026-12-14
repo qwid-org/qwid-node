@@ -247,7 +247,7 @@ type loadConfig struct {
 func parseLoadArgs(args []string) (loadConfig, error) {
 	fs := flag.NewFlagSet("sendingTransaction", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	to := fs.String("to", "", "recipient address (hex, 20 bytes)")
+	to := fs.String("to", "", "native recipient address (hex)")
 	count := fs.Int64("count", 100, "transactions per worker")
 	workers := fs.Int("workers", 1, "parallel workers")
 	node := fs.String("node", "127.0.0.1", "node RPC address")

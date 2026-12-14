@@ -117,7 +117,7 @@ func startKeyNodeStub(t *testing.T, puba string) *keyNodeStub {
 					reply = statBytes
 				case "ACCT", "ACCS", "VALS":
 					if op == "ACCT" && len(line) == 24 {
-						reply = account.Account{Address: [20]byte(line[4:])}.ReplyBytes()
+						reply = account.Account{Address: [common.AddressLength]byte(line[4:])}.ReplyBytes()
 					}
 					n.mu.Lock()
 					if r := map[string][]byte{"ACCT": n.acct, "ACCS": n.accs, "VALS": n.vals}[op]; r != nil {

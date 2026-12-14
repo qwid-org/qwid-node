@@ -18,7 +18,7 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 	t.Cleanup(func() { common.SetHeight(oldHeight) })
 	blocks.InitStateDB()
 	account.ResetStateForTest()
-	addr := [20]byte{51}
+	addr := [common.AddressLength]byte{51}
 	account.WithWriterForTest(func() {
 		defer account.TakeWriterForTest()()
 

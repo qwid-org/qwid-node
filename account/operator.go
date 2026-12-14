@@ -24,12 +24,12 @@ var operatorTouched [256]bool
 // A touched position retains its parent stake until the block's operator step.
 type parentStakers struct {
 	count uint32
-	held  map[[20]byte]bool
+	held  map[[common.AddressLength]byte]bool
 }
 
 var stakersBefore [256]parentStakers
 
-func markOperatorTouched(n int, addr [20]byte, previousStake int64) {
+func markOperatorTouched(n int, addr [common.AddressLength]byte, previousStake int64) {
 	if !operatorTouched[n] {
 		stakersBefore[n] = parentStakers{count: liveStaking.delegated[n].Stakers}
 		operatorTouched[n] = true
@@ -37,7 +37,7 @@ func markOperatorTouched(n int, addr [20]byte, previousStake int64) {
 	before := &stakersBefore[n]
 	if before.count == 1 {
 		if before.held == nil {
-			before.held = make(map[[20]byte]bool)
+			before.held = make(map[[common.AddressLength]byte]bool)
 		}
 		if _, ok := before.held[addr]; !ok {
 			before.held[addr] = previousStake > 0
@@ -104,7 +104,7 @@ func RecordOperatorCandidate(n int, height int64) {
 	recordLiveOperatorCandidate(n, height, nil)
 }
 
-func (f *stakingFamily) candidate(n int, height int64) (best [20]byte) {
+func (f *stakingFamily) candidate(n int, height int64) (best [common.AddressLength]byte) {
 	var ownBest, sinceBest int64
 	f.candidates.from(string([]byte{byte(n)}), func(k string) bool {
 		if int(k[0]) != n {
@@ -114,7 +114,7 @@ func (f *stakingFamily) candidate(n int, height int64) (best [20]byte) {
 		if stake < ownBest {
 			return false
 		}
-		addr := [20]byte([]byte(k[17:]))
+		addr := [common.AddressLength]byte([]byte(k[17:]))
 		e := f.entry(n, addr)
 		own := e.OwnStake(height)
 		if own > 0 && (own > ownBest || (own == ownBest && (e.OperationalSince < sinceBest || (e.OperationalSince == sinceBest && bytes.Compare(addr[:], best[:]) < 0)))) {
@@ -129,11 +129,11 @@ func (f *stakingFamily) candidate(n int, height int64) (best [20]byte) {
 func recordLiveOperatorCandidate(n int, height int64, before *parentStakers) {
 	d := liveStaking.delegated[n]
 	candidate := liveStaking.candidate(n, height)
-	var none [20]byte
+	var none [common.AddressLength]byte
 	// Do this during the state transition so historical views and live
 	// eligibility both see the effective operator for the following block.
 	if common.ConsensusRules == common.ConsensusRulesV2 && d.Total >= common.MinStakingForNode {
-		eligible := func(addr [20]byte) bool {
+		eligible := func(addr [common.AddressLength]byte) bool {
 			if addr == none {
 				return false
 			}

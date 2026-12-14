@@ -15,7 +15,7 @@ type StakingPosition struct {
 
 // ScanStakers returns entries in ascending address order, starting after
 // the supplied cursor. A zero cursor starts at the first stored address.
-func ScanStakers(n int, after [20]byte, limit int) []StakingEntry {
+func ScanStakers(n int, after [common.AddressLength]byte, limit int) []StakingEntry {
 	if n < 1 || n > 255 || limit <= 0 {
 		return nil
 	}
@@ -24,22 +24,22 @@ func ScanStakers(n int, after [20]byte, limit int) []StakingEntry {
 	return generationRead(liveStaking.kv, func() []StakingEntry { return scanStakersLocked(n, after, limit) })
 }
 
-func scanStakersLocked(n int, after [20]byte, limit int) []StakingEntry {
+func scanStakersLocked(n int, after [common.AddressLength]byte, limit int) []StakingEntry {
 	var entries []StakingEntry
 
 	var cursor []byte
-	if after != ([20]byte{}) {
+	if after != ([common.AddressLength]byte{}) {
 		cursor = KeyStakingEntry(n, after)
 	}
 	keys, values := liveStaking.page(TypeStakingEntry, []byte{byte(n)}, cursor, limit)
 	for i, key := range keys {
-		entries = append(entries, decoded(DecodeStakingEntry([20]byte(key[1:]), values[i])))
+		entries = append(entries, decoded(DecodeStakingEntry([common.AddressLength]byte(key[1:]), values[i])))
 	}
 	return entries
 }
 
 // PositionOf reads a single position at the height of the next block.
-func PositionOf(n int, staker [20]byte) StakingPosition {
+func PositionOf(n int, staker [common.AddressLength]byte) StakingPosition {
 	if !inView(n) {
 		return StakingPosition{ID: n}
 	}
@@ -47,13 +47,13 @@ func PositionOf(n int, staker [20]byte) StakingPosition {
 	defer stakingRWMutex.RUnlock()
 	return generationRead(liveStaking.kv, func() StakingPosition { return positionLocked(n, staker, common.GetHeight()+1) })
 }
-func positionLocked(n int, staker [20]byte, h int64) StakingPosition {
+func positionLocked(n int, staker [common.AddressLength]byte, h int64) StakingPosition {
 	e := liveStaking.entry(n, staker)
 	return StakingPosition{ID: n, Entry: e, Accrued: Accrued(liveStaking.delegated[n], e), Locked: e.LockedTotal(h)}
 }
 
 // StakingOf reads every position at one height under the staking read lock.
-func StakingOf(staker [20]byte) []StakingPosition {
+func StakingOf(staker [common.AddressLength]byte) []StakingPosition {
 	h := common.GetHeight() + 1
 	stakingRWMutex.RLock()
 	defer stakingRWMutex.RUnlock()
@@ -91,7 +91,7 @@ func DistributeReward(n int, amount, height int64) error {
 }
 
 // CreditReward adds a direct payment, including to a zero-stake operator.
-func CreditReward(n int, staker [20]byte, amount, height int64) error {
+func CreditReward(n int, staker [common.AddressLength]byte, amount, height int64) error {
 	AssertWriterRole()
 	if !inView(n) {
 		return fmt.Errorf("invalid delegated account %d", n)
@@ -112,7 +112,7 @@ func CreditReward(n int, staker [20]byte, amount, height int64) error {
 	return nil
 }
 
-func Withdrawable(n int, staker [20]byte) int64 {
+func Withdrawable(n int, staker [common.AddressLength]byte) int64 {
 	if !inView(n) {
 		return 0
 	}
@@ -123,7 +123,7 @@ func Withdrawable(n int, staker [20]byte) int64 {
 
 // WithdrawReward settles the position and transfers the amount to the liquid
 // balance under both family locks. A refused operation leaves both intact.
-func WithdrawReward(staker [20]byte, n int, amount, height int64) error {
+func WithdrawReward(staker [common.AddressLength]byte, n int, amount, height int64) error {
 	AssertWriterRole()
 	if !inView(n) || amount >= 0 {
 		return fmt.Errorf("invalid reward withdrawal from delegated account %d", n)
@@ -160,7 +160,7 @@ func WithdrawReward(staker [20]byte, n int, amount, height int64) error {
 
 // SetGenesisStake installs the allocation at height zero. The height-zero
 // detail records the initial principal, which is already mature for block one.
-func SetGenesisStake(staker [20]byte, n int, amount, locked, release, blockTime int64, operational bool) error {
+func SetGenesisStake(staker [common.AddressLength]byte, n int, amount, locked, release, blockTime int64, operational bool) error {
 	AssertWriterRole()
 	if n < 1 || n > 255 || amount < 0 || locked < 0 || locked > amount || release < 0 {
 		return fmt.Errorf("invalid genesis stake in delegated account %d", n)

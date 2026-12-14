@@ -98,7 +98,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 					info = &v
 					return
 				}
-				ab := [20]byte{}
+				ab := [common.AddressLength]byte{}
 				copy(ab[:], addrb)
 				multiAddresses_mod = append(multiAddresses_mod, ab)
 			}
@@ -280,7 +280,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 	//				info = &v
 	//				return
 	//			}
-	//			ab := [20]byte{}
+	//			ab := [common.AddressLength]byte{}
 	//			copy(ab[:], addrb)
 	//			multiAddresses_mod = append(multiAddresses_mod, ab)
 	//		}

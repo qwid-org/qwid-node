@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math/rand"
 	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 // TestPersistedTokenReadsMatchStore (R4-STATE-02 parity): with an empty
@@ -18,7 +20,7 @@ func TestPersistedTokenReadsMatchStore(t *testing.T) {
 		mustPersist(t, s, 0)
 		for h := int64(1); h <= 6; h++ {
 			for i := 0; i < 150; i++ {
-				var a [20]byte
+				var a [common.AddressLength]byte
 				a[0] = 0xB0
 				rng.Read(a[1:4])
 				name := []byte(fmt.Sprintf("Tok\xff%d", rng.Intn(1000)))
@@ -32,8 +34,8 @@ func TestPersistedTokenReadsMatchStore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := map[[20]byte]TokenRecord{}
-			var after *[20]byte
+			got := map[[common.AddressLength]byte]TokenRecord{}
+			var after *[common.AddressLength]byte
 			var prev []byte
 			for {
 				page, err := PersistedTokensAfter(env.b, after, 1+rng.Intn(256))
@@ -114,8 +116,8 @@ func TestPersistedTokenPageSkipsVanishedRecordsAndStaysFull(t *testing.T) {
 	if len(page) != 3 || page[0].Address != tAddr(3) || page[2].Address != tAddr(5) {
 		t.Fatalf("a page of 3 after two vanished records lists %d tokens, want tokens 3..5", len(page))
 	}
-	var walked [][20]byte
-	var after *[20]byte
+	var walked [][common.AddressLength]byte
+	var after *[common.AddressLength]byte
 	for {
 		page, err := PersistedTokensAfter(b, after, 3)
 		if err != nil {

@@ -61,7 +61,7 @@ func (o overlayNodes) DeleteNode(depth uint16, path common.Hash) {
 	o.nodes[string(NodeKeySuffix(depth, path))] = nodeEntry{deleted: true}
 }
 
-func (s *Store) storageNodes(a [20]byte, e *addrEntry) overlayNodes {
+func (s *Store) storageNodes(a [common.AddressLength]byte, e *addrEntry) overlayNodes {
 	return overlayNodes{b: s.b, nodes: e.nodes, key: func(suffix string) []byte { return storageNodeKey(a, suffix) }}
 }
 
@@ -88,7 +88,7 @@ func (s *Store) EVMRoot() (common.Hash, error) {
 		}
 	}
 	var changes []Change
-	var changed [][20]byte
+	var changed [][common.AddressLength]byte
 	for _, a := range addrs {
 		e := s.addrs[a]
 		if e.cur.equal(e.treeFields) && e.storage == e.treeStorage {
@@ -113,12 +113,12 @@ func (s *Store) EVMRoot() (common.Hash, error) {
 			e.treeFields, e.treeStorage = e.cur, e.storage
 		}
 	}
-	s.stale = map[[20]byte]struct{}{}
+	s.stale = map[[common.AddressLength]byte]struct{}{}
 	return s.contract.RootHash(), nil
 }
 
 // updateStorageTree brings the storage tree of a up to its slots.
-func (s *Store) updateStorageTree(a [20]byte, e *addrEntry) error {
+func (s *Store) updateStorageTree(a [common.AddressLength]byte, e *addrEntry) error {
 	var changes []Change
 	var keys []common.Hash
 	for k, se := range e.slots {

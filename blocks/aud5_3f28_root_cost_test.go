@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func costAddress(i int) (a [20]byte) {
+func costAddress(i int) (a [common.AddressLength]byte) {
 	binary.BigEndian.PutUint64(a[12:], uint64(i+1))
 	return
 }
@@ -197,7 +197,7 @@ func TestBreakVoidCostFollowsYoungLocks(t *testing.T) {
 			for i := 0; i < 10000; i++ {
 				e := account.StakingEntry{Staker: costAddress(i), Stake: 100}
 				if i < l {
-					e.Locks = []account.Lock{{InitBlock: 10, Amount: 10, Slots: 1, Sender: [20]byte{99}}}
+					e.Locks = []account.Lock{{InitBlock: 10, Amount: 10, Slots: 1, Sender: [common.AddressLength]byte{99}}}
 				}
 				account.SetStakingEntryForTest(i%3+1, e)
 			}

@@ -7,8 +7,8 @@ import (
 	"sort"
 )
 
-func sortedNativeAddresses[V any](records map[[20]byte]V) [][20]byte {
-	keys := make([][20]byte, 0, len(records))
+func sortedNativeAddresses[V any](records map[[common.AddressLength]byte]V) [][common.AddressLength]byte {
+	keys := make([][common.AddressLength]byte, 0, len(records))
 	for k := range records {
 		keys = append(keys, k)
 	}
@@ -22,7 +22,7 @@ func RootAccounts() []Account {
 	var out []Account
 	height := common.GetHeight()
 	for k := range nativeAccounts.records(TypeAccount, nil) {
-		a := nativeAccounts.normalised([20]byte([]byte(k)), height)
+		a := nativeAccounts.normalised([common.AddressLength]byte([]byte(k)), height)
 		out = append(out, a)
 	}
 	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Address[:], out[j].Address[:]) < 0 })

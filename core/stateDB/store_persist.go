@@ -48,12 +48,12 @@ const journalChunkBytes = 1 << 20
 const journalHeaderBytes = 8 + 8 + common.HashLength
 
 type journalSlot struct {
-	addr     [20]byte
+	addr     [common.AddressLength]byte
 	key, old common.Hash
 }
 
 type journalRec struct {
-	addr [20]byte
+	addr [common.AddressLength]byte
 	old  recFields
 }
 
@@ -70,7 +70,7 @@ type journalRecord struct {
 
 // encodeJournal returns the whole record: u64(len(body)) || body.
 func encodeJournal(j journalRecord) []byte {
-	body := make([]byte, 0, 8+common.HashLength+12+len(j.slots)*84+len(j.records)*64+len(j.created)*32)
+	body := make([]byte, 0, 8+common.HashLength+12+len(j.slots)*(common.AddressLength+2*common.HashLength)+len(j.records)*64+len(j.created)*32)
 	body = appendU64(body, uint64(j.prevHeight))
 	body = append(body, j.prevRoot[:]...)
 	body = appendU32(body, uint32(len(j.slots)))
@@ -130,7 +130,7 @@ func decodeJournal(rec []byte) (journalRecord, error) {
 		}
 		return int(c)
 	}
-	ns := count(84)
+	ns := count(common.AddressLength + 2*common.HashLength)
 	for i := 0; i < ns && d.err == nil; i++ {
 		e := journalSlot{addr: d.addr(), key: d.hash(), old: d.hash()}
 		if i > 0 && d.err == nil {
@@ -141,7 +141,7 @@ func decodeJournal(rec []byte) (journalRecord, error) {
 		}
 		j.slots = append(j.slots, e)
 	}
-	nr := count(21)
+	nr := count(common.AddressLength + 1)
 	for i := 0; i < nr && d.err == nil; i++ {
 		e := journalRec{addr: d.addr()}
 		switch d.byte1() {

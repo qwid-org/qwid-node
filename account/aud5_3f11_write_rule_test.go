@@ -5,6 +5,8 @@ import (
 	"math"
 	"math/rand"
 	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 func TestTotalsBalancesFollowSetters(t *testing.T) {
@@ -13,9 +15,9 @@ func TestTotalsBalancesFollowSetters(t *testing.T) {
 	UseMemStoreForTest()
 	f := &nativeAccounts
 	rng := rand.New(rand.NewSource(311))
-	balances := map[[20]byte]int64{}
+	balances := map[[common.AddressLength]byte]int64{}
 	for range 2000 {
-		addr := [20]byte{byte(rng.Intn(80))}
+		addr := [common.AddressLength]byte{byte(rng.Intn(80))}
 		a, _ := f.account(addr)
 		a.Balance = rng.Int63n(500)
 		if err := f.store(a); err != nil {
@@ -31,7 +33,7 @@ func TestTotalsBalancesFollowSetters(t *testing.T) {
 		}
 	}
 	before := encodeFamilySnapshot(testRecords(f.kv))
-	if err := f.store(Account{Address: [20]byte{255}, Balance: math.MaxInt64}); err == nil {
+	if err := f.store(Account{Address: [common.AddressLength]byte{255}, Balance: math.MaxInt64}); err == nil {
 		t.Fatal("balance total overflow accepted")
 	}
 	if !bytes.Equal(before, encodeFamilySnapshot(testRecords(f.kv))) {
@@ -44,7 +46,7 @@ func TestBalanceSetterPreservesOtherBytes(t *testing.T) {
 
 	UseMemStoreForTest()
 	f := &nativeAccounts
-	a := Account{Address: [20]byte{41}, Balance: 20, RecoveryCommit: [20]byte{4}, SpareCommit: [20]byte{6}, PendingTransactionDelay: 12, PolicyPendingHeight: 19}
+	a := Account{Address: [common.AddressLength]byte{41}, Balance: 20, RecoveryCommit: [common.AddressLength]byte{4}, SpareCommit: [common.AddressLength]byte{6}, PendingTransactionDelay: 12, PolicyPendingHeight: 19}
 	if err := f.store(a); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +69,7 @@ func TestBalanceSetterPreservesOtherBytes(t *testing.T) {
 	if !bytes.Equal(before, encodeFamilySnapshot(testRecords(f.kv))) {
 		t.Fatal("balance round trip changed record bytes")
 	}
-	addr := [20]byte{11}
+	addr := [common.AddressLength]byte{11}
 	for _, balance := range []int64{5, 0} {
 		if err := f.store(Account{Address: addr, Balance: balance}); err != nil {
 			t.Fatal(err)
@@ -83,7 +85,7 @@ func TestNoOpSettersWriteNothing(t *testing.T) {
 
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
-	addr := [20]byte{22}
+	addr := [common.AddressLength]byte{22}
 	for _, balance := range []int64{0, 55} {
 		SetBalance(addr, balance)
 		before, writes := AccountsSnapshotBytesForTest(), WritesForTest()
@@ -111,13 +113,13 @@ func TestDefaultAccountHasNoRecord(t *testing.T) {
 
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
-	addr := [20]byte{18}
+	addr := [common.AddressLength]byte{18}
 	SetBalance(addr, 10)
 	SetBalance(addr, 0)
 	if AccountStored(addr) || len(AllAccountsForTest()) != 0 || GetAccount(addr, 2).Address != addr {
 		t.Fatal("empty account did not return to absence")
 	}
-	if err := SetAccountCommitments(addr, [20]byte{4}, [20]byte{5}, 2, true); err != nil {
+	if err := SetAccountCommitments(addr, [common.AddressLength]byte{4}, [common.AddressLength]byte{5}, 2, true); err != nil {
 		t.Fatal(err)
 	}
 	if !AccountStored(addr) || GetBalance(addr) != 0 {

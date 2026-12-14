@@ -117,14 +117,14 @@ func TestStandardPrecompilesReachable(t *testing.T) {
 		t.Fatalf("Berlin precompile map holds %d entries; standard addresses have collapsed", len(PrecompiledContractsBerlin))
 	}
 	// The map key for ecrecover must equal the address a contract's CALL builds.
-	var one [20]byte
+	var one [common.AddressLength]byte
 	one[19] = 1
 	runtimeAddr := common.SetByteAddress(one)
 	if _, ok := PrecompiledContractsBerlin[runtimeAddr]; !ok {
 		t.Fatal("ecrecover is not reachable at the runtime-built 0x…01 address")
 	}
 	// And the QWID oracles at theirs.
-	var price20, rand20 [20]byte
+	var price20, rand20 [common.AddressLength]byte
 	price20[18], price20[19] = 1, 0
 	rand20[18], rand20[19] = 1, 1
 	if _, ok := PrecompiledContractsBerlin[common.SetByteAddress(price20)]; !ok {

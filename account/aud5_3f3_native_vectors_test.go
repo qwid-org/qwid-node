@@ -38,7 +38,12 @@ import (
 var updateNativeVectors = flag.Bool("update-native-vectors", false,
 	"regenerate testdata/native_vectors.json from the code; the file is frozen consensus data: regenerating it changes consensus")
 
-const nativeVectorsPath = "testdata/native_vectors.json"
+var nativeVectorsPath = func() string {
+	if common.AddressLength == 32 {
+		return "testdata/native_vectors_pq256.json"
+	}
+	return "testdata/native_vectors.json"
+}()
 
 // The engine's native space is the store account binds (design 15).
 var _ account.KV = (*stateDB.NativeSpace)(nil)
@@ -115,7 +120,7 @@ func unhex(t *testing.T, s string) []byte {
 // decodeRecord decodes value as a committed record of typ and returns the
 // decoded value and its re-encoding.
 func decodeRecord(typ byte, key, value []byte) (any, []byte, error) {
-	var k20 [20]byte
+	var k20 [common.AddressLength]byte
 	switch typ {
 	case account.TypeAccount:
 		copy(k20[:], key)
@@ -172,13 +177,13 @@ func decodeRecord(typ byte, key, value []byte) (any, []byte, error) {
 }
 
 // keyLen is the fixed key length per committed type (2.1).
-var keyLen = map[byte]int{account.TypeAccount: 20, account.TypeRecoveryBind: 32, account.TypeDelegated: 1,
-	account.TypeStakingEntry: 21, account.TypeDexPool: 20, account.TypeDexShare: 40,
+var keyLen = map[byte]int{account.TypeAccount: common.AddressLength, account.TypeRecoveryBind: 32, account.TypeDelegated: 1,
+	account.TypeStakingEntry: 1 + common.AddressLength, account.TypeDexPool: common.AddressLength, account.TypeDexShare: 2 * common.AddressLength,
 	account.TypeSupplyTotals: 0, account.TypeSchemeBreaks: 0}
 
 // ---- generator ----
 
-func addrOf(b byte) (a [20]byte) {
+func addrOf(b byte) (a [common.AddressLength]byte) {
 	for i := range a {
 		a[i] = b + byte(i)
 	}
@@ -193,8 +198,8 @@ func seqItems(n int, from int64) []account.HeightAmount {
 	return out
 }
 
-func signerList(n int, seed byte) [][20]byte {
-	out := make([][20]byte, n)
+func signerList(n int, seed byte) [][common.AddressLength]byte {
+	out := make([][common.AddressLength]byte, n)
 	for i := range out {
 		out[i] = addrOf(seed + byte(i))
 		out[i][19] = byte(i)
@@ -512,7 +517,7 @@ func generateRecordVectors() []nativeRecordVector {
 	entry("entry rewards after exit", 5, account.StakingEntry{Staker: addrOf(47), Rewards: 12, LastStakeHeight: 900})
 	entry("entry pacing memory only", 6, account.StakingEntry{Staker: addrOf(48), LastStakeHeight: 901})
 
-	pool := func(name string, token [20]byte, p account.Pool) {
+	pool := func(name string, token [common.AddressLength]byte, p account.Pool) {
 		out = append(out, recordVector(name, account.TypeDexPool, token[:], p, account.EncodePool(p)))
 	}
 	pool("pool minimal", addrOf(60), account.Pool{TotalShares: 1})
@@ -520,7 +525,7 @@ func generateRecordVectors() []nativeRecordVector {
 	pool("pool first deposit", addrOf(62), account.Pool{CoinPool: 1001, TokenPool: 1001, TotalShares: 1001})
 	pool("pool boundary", addrOf(63), account.Pool{CoinPool: math.MaxInt64, TokenPool: math.MaxInt64, TotalShares: math.MaxInt64})
 
-	share := func(name string, token, provider [20]byte, z int64) {
+	share := func(name string, token, provider [common.AddressLength]byte, z int64) {
 		out = append(out, recordVector(name, account.TypeDexShare, account.KeyDexShare(token, provider), z, account.EncodeShares(z)))
 	}
 	share("share minimal", addrOf(61), addrOf(70), 1)
@@ -575,7 +580,7 @@ func generateRefusedVectors() []refusedVector {
 	add("account negative policy delay", account.TypeAccount, a[:],
 		patchI64(account.EncodeAccount(account.Account{Balance: 1, TransactionDelay: 5}), 9, -5))
 	add("account negative recovery pending height", account.TypeAccount, a[:],
-		patchI64(account.EncodeAccount(account.Account{Balance: 1, RecoveryPendingCommit: addrOf(2), RecoveryPendingHeight: 5}), 49, -5))
+		patchI64(account.EncodeAccount(account.Account{Balance: 1, RecoveryPendingCommit: addrOf(2), RecoveryPendingHeight: 5}), 9+2*common.AddressLength, -5))
 	pp := account.EncodeAccount(account.Account{Balance: 1, PendingTransactionDelay: 5, PolicyPendingHeight: 7})
 	add("account negative pending delay", account.TypeAccount, a[:], patchI64(pp, 9, -5))
 	add("account negative policy pending height", account.TypeAccount, a[:], patchI64(pp, 19, -7))
@@ -584,8 +589,8 @@ func generateRefusedVectors() []refusedVector {
 
 	bk := [32]byte{1}
 	bind := account.EncodeRecoveryBind(account.RecoveryBind{Identity: a, Height: 9})
-	add("bind height 0", account.TypeRecoveryBind, bk[:], patchI64(bind, 52, 0))
-	add("bind negative height", account.TypeRecoveryBind, bk[:], patchI64(bind, 52, -9))
+	add("bind height 0", account.TypeRecoveryBind, bk[:], patchI64(bind, 32+common.AddressLength, 0))
+	add("bind negative height", account.TypeRecoveryBind, bk[:], patchI64(bind, 32+common.AddressLength, -9))
 	add("bind trailing byte", account.TypeRecoveryBind, bk[:], append(append([]byte(nil), bind...), 0))
 
 	// delegated: total 0, stakers 8, stakeChangedAt 12, pendingSince 60,
@@ -594,12 +599,12 @@ func generateRefusedVectors() []refusedVector {
 	dk := account.KeyDelegated(1)
 	add("delegated negative total", account.TypeDelegated, dk, patchI64(d, 0, -9))
 	add("delegated negative stakeChangedAt", account.TypeDelegated, dk, patchI64(d, 12, -9))
-	add("delegated negative pendingSince", account.TypeDelegated, dk, patchI64(d, 60, -9))
-	add("delegated negative randCommitHeight", account.TypeDelegated, dk, patchI64(d, 100, -9))
-	add("delegated negative unsettled", account.TypeDelegated, dk, patchI64(d, 140, -9))
+	add("delegated negative pendingSince", account.TypeDelegated, dk, patchI64(d, 20+2*common.AddressLength, -9))
+	add("delegated negative randCommitHeight", account.TypeDelegated, dk, patchI64(d, 60+2*common.AddressLength, -9))
+	add("delegated negative unsettled", account.TypeDelegated, dk, patchI64(d, 100+2*common.AddressLength, -9))
 	add("delegated schedule amount 0", account.TypeDelegated, dk,
-		patchI64(account.EncodeDelegated(account.Delegated{Total: 1, Schedule: seqItems(1, 3)}), 158, 0))
-	add("delegated encoded default", account.TypeDelegated, dk, make([]byte, 150))
+		patchI64(account.EncodeDelegated(account.Delegated{Total: 1, Schedule: seqItems(1, 3)}), 118+2*common.AddressLength, 0))
+	add("delegated encoded default", account.TypeDelegated, dk, make([]byte, 110+2*common.AddressLength))
 
 	// entry: stake 0, rewards 8, accPaid 16, lastStakeHeight 32, flags 40,
 	// operationalSince 41, nLocks 49; lock 0 at 53: amount, release 61,
@@ -651,7 +656,7 @@ func seededLeaves(seed int64, n int) []nativeLeaf {
 	out := make([]nativeLeaf, 0, n)
 	used := map[string]bool{}
 	for len(out) < n {
-		var a, b [20]byte
+		var a, b [common.AddressLength]byte
 		r.Read(a[:])
 		r.Read(b[:])
 		var typ byte

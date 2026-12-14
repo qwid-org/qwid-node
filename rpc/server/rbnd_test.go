@@ -57,7 +57,7 @@ func TestRBNDReportsTheBindEpoch(t *testing.T) {
 	common.SetHeight(1000)
 	t.Cleanup(func() { common.SetHeight(saved) })
 	id := rpcAddress(2)
-	c, pending := [20]byte{0xC0}, [20]byte{0xC1}
+	c, pending := [common.AddressLength]byte{0xC0}, [common.AddressLength]byte{0xC1}
 	account.SetAccountForTest(account.Account{Address: id.ByteValue, Balance: 1, RecoveryCommit: c,
 		RecoveryPendingCommit: pending, RecoveryPendingHeight: 900, RecoveryEpochCommit: c, RecoveryEpochHeight: 950})
 	inside, outside := [32]byte{8}, [32]byte{9}

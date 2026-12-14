@@ -12,7 +12,7 @@ func TestStakingHistoryEvents(t *testing.T) {
 
 	withStakingTestDB(t)
 	ResetStateForTest()
-	owner, payer := [20]byte{1}, [20]byte{2}
+	owner, payer := [common.AddressLength]byte{1}, [common.AddressLength]byte{2}
 	min := common.MinStakingUser
 	check := func(err error) {
 		t.Helper()

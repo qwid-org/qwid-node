@@ -72,7 +72,7 @@ func loadTx(hash []byte) (transactionsDefinition.Transaction, error) {
 // whose execution registered it (RegHeight); a registration is never undone
 // except by a rewind, so "registered before height" is RegHeight <=
 // height-1 - exact, from one read of the tip registry.
-func registeredBefore(tokens map[[20]byte]stateDB.TokenInfo, contract common.Address, height int64) bool {
+func registeredBefore(tokens map[[common.AddressLength]byte]stateDB.TokenInfo, contract common.Address, height int64) bool {
 	ti, ok := tokens[contract.ByteValue]
 	return ok && ti.RegHeight <= height-1
 }
@@ -83,7 +83,7 @@ func registeredBefore(tokens map[[20]byte]stateDB.TokenInfo, contract common.Add
 // it (deployedEarlier: the contracts the block's transactions before the
 // order created) - block application runs the transactions in order and
 // registers a token at its deploying transaction.
-func registeredFor(tokens map[[20]byte]stateDB.TokenInfo, contract common.Address, height int64, deployedEarlier map[[20]byte]bool) bool {
+func registeredFor(tokens map[[common.AddressLength]byte]stateDB.TokenInfo, contract common.Address, height int64, deployedEarlier map[[common.AddressLength]byte]bool) bool {
 	if registeredBefore(tokens, contract, height) {
 		return true
 	}
@@ -156,7 +156,7 @@ func main() {
 			unread++
 			continue
 		}
-		deployedEarlier := map[[20]byte]bool{} // contracts created by this block so far
+		deployedEarlier := map[[common.AddressLength]byte]bool{} // contracts created by this block so far
 		for _, hash := range block.GetBlockTransactionsHashes() {
 			tx, err := loadTx(hash.GetBytes())
 			if err != nil {
@@ -184,7 +184,7 @@ func main() {
 
 			// A deployment's stored body carries the contract it created
 			// (an execution output, written by block application).
-			if tx.TxData.Recipient == common.EmptyAddress() && tx.ContractAddress.ByteValue != ([20]byte{}) {
+			if tx.TxData.Recipient == common.EmptyAddress() && tx.ContractAddress.ByteValue != ([common.AddressLength]byte{}) {
 				deployedEarlier[tx.ContractAddress.ByteValue] = true
 			}
 
@@ -220,7 +220,7 @@ func main() {
 	}
 
 	// Check D: the token registry at the tip, in address order.
-	addrs := make([][20]byte, 0, len(tokens))
+	addrs := make([][common.AddressLength]byte, 0, len(tokens))
 	for a := range tokens {
 		addrs = append(addrs, a)
 	}

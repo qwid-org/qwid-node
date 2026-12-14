@@ -66,7 +66,7 @@ func TestGenesisStateFieldsPinned(t *testing.T) {
 	}
 	d := account.GetDelegated(1)
 	e := account.GetStakingEntry(1, addr.ByteValue)
-	if e.Stake != stake.Amount || !e.Operational || e.OperationalSince != g.Timestamp || e.LastStakeHeight != 0 || e.LockedTotal(0) != 0 || d.Operator != addr.ByteValue || d.StakeChangedAt != g.Timestamp || d.PendingSince != 0 || d.PendingOperator != ([20]byte{}) {
+	if e.Stake != stake.Amount || !e.Operational || e.OperationalSince != g.Timestamp || e.LastStakeHeight != 0 || e.LockedTotal(0) != 0 || d.Operator != addr.ByteValue || d.StakeChangedAt != g.Timestamp || d.PendingSince != 0 || d.PendingOperator != ([common.AddressLength]byte{}) {
 		t.Fatalf("genesis staking: delegated %+v, entry %+v", d, e)
 	}
 	for id := 1; id <= 255; id++ {

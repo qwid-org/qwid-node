@@ -25,7 +25,7 @@ const (
 	msSignerFunds = int64(10_000_000_000)
 )
 
-var msRecipient = common.Address{ByteValue: [20]byte{0: 0x4D, 19: 0x51}}
+var msRecipient = common.Address{ByteValue: [common.AddressLength]byte{0: 0x4D, 19: 0x51}}
 
 type msFixture struct {
 	c       *wiredchain.Chain

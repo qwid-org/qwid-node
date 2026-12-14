@@ -22,7 +22,7 @@ type opDriver struct {
 	height    int64
 	undo      []func() // writes back the previous value of each op since the oldest mark
 	marks     []int
-	addrs     [][20]byte
+	addrs     [][common.AddressLength]byte
 	keys      []common.Hash
 	codes     [][]byte
 	ctx       string

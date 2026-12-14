@@ -23,7 +23,7 @@ const (
 type StakingEvent struct {
 	Kind, ID       uint8
 	Height, Amount int64
-	Counterparty   [20]byte
+	Counterparty   [common.AddressLength]byte
 }
 
 func (w *recWriter) stakingEvent(e StakingEvent) {
@@ -44,21 +44,21 @@ func (r *recReader) stakingEvent() (StakingEvent, error) {
 	return e, nil
 }
 
-func stakingEventKey(staker [20]byte, seq int64) []byte {
-	key := make([]byte, 0, 30)
+func stakingEventKey(staker [common.AddressLength]byte, seq int64) []byte {
+	key := make([]byte, 0, 10+common.AddressLength)
 	key = append(key, common.StakingHistoryDBPrefix[:]...)
 	key = append(key, staker[:]...)
 	return binary.BigEndian.AppendUint64(key, uint64(seq))
 }
 
-func AppendStakingEvent(staker [20]byte, e StakingEvent) {
+func AppendStakingEvent(staker [common.AddressLength]byte, e StakingEvent) {
 	AssertWriterRole()
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()
 	appendStakingEventLocked(staker, e)
 }
 
-func appendStakingEventLocked(staker [20]byte, e StakingEvent) {
+func appendStakingEventLocked(staker [common.AddressLength]byte, e StakingEvent) {
 	if e.Height == 0 || database.MainDB == nil {
 		return
 	}
@@ -77,7 +77,7 @@ func appendStakingEventLocked(staker [20]byte, e StakingEvent) {
 	nativeAccounts.setCounters(staker, c)
 }
 
-func ReadStakingEvents(staker [20]byte, before int64, limit int) (events []StakingEvent, seqs []int64, next int64, err error) {
+func ReadStakingEvents(staker [common.AddressLength]byte, before int64, limit int) (events []StakingEvent, seqs []int64, next int64, err error) {
 	if before < 0 || limit < 1 || limit > 100 {
 		return nil, nil, 0, fmt.Errorf("invalid staking history cursor or limit")
 	}

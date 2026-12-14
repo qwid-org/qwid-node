@@ -33,7 +33,7 @@ func spacingFixture(t *testing.T) common.Address {
 		op     common.Address
 		amount int64
 	}{1: {small, min}, 2: {big, 3 * min}} {
-		var a [20]byte
+		var a [common.AddressLength]byte
 		copy(a[:], s.op.GetBytes())
 		account.SetStakingEntryForTest(id, account.StakingEntry{Stake: s.amount, Staker: a, Operational: true, OperationalSince: int64(id)})
 		account.RecordOperatorCandidate(id, 0)

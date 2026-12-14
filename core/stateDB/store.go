@@ -151,13 +151,13 @@ type Store struct {
 	revision      uint64 // incremented when a persist or rewind batch commits
 	contract      Ref    // contract-tree reference with every record at its tree value
 	contractNodes map[string]nodeEntry
-	addrs         map[[20]byte]*addrEntry
-	codes         map[common.Hash][]byte // code by hash: set in the overlay or read
-	stale         map[[20]byte]struct{}  // addresses whose trees may be behind the overlay
-	rewind        *rewindPlan            // set by PrepareRewind until CommitRewind or Discard
-	broken        error                  // set by a failed backend Write; wraps ErrStoreBroken
-	warnedKeys    map[string]struct{}    // malformed EU keys already reported by pruning
-	native        *NativeSpace           // the native key space (native.go); its own lock
+	addrs         map[[common.AddressLength]byte]*addrEntry
+	codes         map[common.Hash][]byte                  // code by hash: set in the overlay or read
+	stale         map[[common.AddressLength]byte]struct{} // addresses whose trees may be behind the overlay
+	rewind        *rewindPlan                             // set by PrepareRewind until CommitRewind or Discard
+	broken        error                                   // set by a failed backend Write; wraps ErrStoreBroken
+	warnedKeys    map[string]struct{}                     // malformed EU keys already reported by pruning
+	native        *NativeSpace                            // the native key space (native.go); its own lock
 }
 
 // ErrStoreBroken is wrapped by every call on a store whose backend Write
@@ -312,9 +312,9 @@ func (s *Store) clearOverlay() {
 func (s *Store) clearEVMOverlay() {
 	s.contract = s.meta.contract
 	s.contractNodes = map[string]nodeEntry{}
-	s.addrs = map[[20]byte]*addrEntry{}
+	s.addrs = map[[common.AddressLength]byte]*addrEntry{}
 	s.codes = map[common.Hash][]byte{}
-	s.stale = map[[20]byte]struct{}{}
+	s.stale = map[[common.AddressLength]byte]struct{}{}
 	s.rewind = nil
 }
 
@@ -333,16 +333,20 @@ func prefixed(p [2]byte, parts ...[]byte) []byte {
 	return k
 }
 
-func slotKey(a [20]byte, k common.Hash) []byte { return prefixed(common.EVMSlotDBPrefix, a[:], k[:]) }
-func recordKey(a [20]byte) []byte              { return prefixed(common.EVMRecordDBPrefix, a[:]) }
-func codeKey(h common.Hash) []byte             { return prefixed(common.EVMCodeDBPrefix, h[:]) }
-func tokenKey(a [20]byte) []byte               { return prefixed(common.EVMTokenIndexDBPrefix, a[:]) }
-func metaKey() []byte                          { return prefixed(common.EVMMetaDBPrefix) }
+func slotKey(a [common.AddressLength]byte, k common.Hash) []byte {
+	return prefixed(common.EVMSlotDBPrefix, a[:], k[:])
+}
+func recordKey(a [common.AddressLength]byte) []byte { return prefixed(common.EVMRecordDBPrefix, a[:]) }
+func codeKey(h common.Hash) []byte                  { return prefixed(common.EVMCodeDBPrefix, h[:]) }
+func tokenKey(a [common.AddressLength]byte) []byte {
+	return prefixed(common.EVMTokenIndexDBPrefix, a[:])
+}
+func metaKey() []byte { return prefixed(common.EVMMetaDBPrefix) }
 
 // tokenIndexValue is the value of every ET key.
 var tokenIndexValue = []byte{1}
 
-func storageNodeKey(a [20]byte, suffix string) []byte {
+func storageNodeKey(a [common.AddressLength]byte, suffix string) []byte {
 	return prefixed(common.EVMStorageNodeDBPrefix, a[:], []byte(suffix))
 }
 
@@ -410,9 +414,9 @@ func (d *decoder) hash() common.Hash {
 	return h
 }
 
-func (d *decoder) addr() [20]byte {
-	var a [20]byte
-	copy(a[:], d.take(20))
+func (d *decoder) addr() [common.AddressLength]byte {
+	var a [common.AddressLength]byte
+	copy(a[:], d.take(common.AddressLength))
 	return a
 }
 
@@ -557,7 +561,7 @@ func decodeMeta(v []byte) (storeMeta, error) {
 // ---- reads ----
 
 // entry returns the overlay entry of a, loading its record on first use.
-func (s *Store) entry(a [20]byte) (*addrEntry, error) {
+func (s *Store) entry(a [common.AddressLength]byte) (*addrEntry, error) {
 	if e, ok := s.addrs[a]; ok {
 		return e, nil
 	}
@@ -582,7 +586,7 @@ func (s *Store) entry(a [20]byte) (*addrEntry, error) {
 
 // slotEntry returns the overlay entry of slot k of a, reading its value on
 // first use.
-func (s *Store) slotEntry(a [20]byte, e *addrEntry, k common.Hash) (*slotEntry, error) {
+func (s *Store) slotEntry(a [common.AddressLength]byte, e *addrEntry, k common.Hash) (*slotEntry, error) {
 	if se, ok := e.slots[k]; ok {
 		return se, nil
 	}
@@ -606,7 +610,7 @@ func (s *Store) slotEntry(a [20]byte, e *addrEntry, k common.Hash) (*slotEntry, 
 }
 
 // Slot is the value of slot key of addr (zero: absent).
-func (s *Store) Slot(addr [20]byte, key common.Hash) (common.Hash, error) {
+func (s *Store) Slot(addr [common.AddressLength]byte, key common.Hash) (common.Hash, error) {
 	if s.broken != nil {
 		return common.Hash{}, s.broken
 	}
@@ -623,7 +627,7 @@ func (s *Store) Slot(addr [20]byte, key common.Hash) (common.Hash, error) {
 
 // RecordOf returns the record of addr (the default for an address without
 // state). The token is a copy.
-func (s *Store) RecordOf(addr [20]byte) (Record, error) {
+func (s *Store) RecordOf(addr [common.AddressLength]byte) (Record, error) {
 	if s.broken != nil {
 		return Record{}, s.broken
 	}
@@ -636,7 +640,7 @@ func (s *Store) RecordOf(addr [20]byte) (Record, error) {
 
 // Code is the code of addr (nil when its code hash is zero). A code hash
 // named by a record whose EC key is missing is an error naming the key.
-func (s *Store) Code(addr [20]byte) ([]byte, error) {
+func (s *Store) Code(addr [common.AddressLength]byte) ([]byte, error) {
 	if s.broken != nil {
 		return nil, s.broken
 	}
@@ -665,7 +669,7 @@ func (s *Store) Code(addr [20]byte) ([]byte, error) {
 
 // HasState reports whether the record of addr is non-default (the
 // existence rule): a nonce, code, a token or a non-zero slot.
-func (s *Store) HasState(addr [20]byte) (bool, error) {
+func (s *Store) HasState(addr [common.AddressLength]byte) (bool, error) {
 	if s.broken != nil {
 		return false, s.broken
 	}
@@ -713,11 +717,11 @@ func (s *Store) HasState(addr [20]byte) (bool, error) {
 
 // Tokens returns every registered token: the ET index merged with the
 // overlay. The records are copies.
-func (s *Store) Tokens() (map[[20]byte]TokenRecord, error) {
+func (s *Store) Tokens() (map[[common.AddressLength]byte]TokenRecord, error) {
 	if s.broken != nil {
 		return nil, s.broken
 	}
-	addrs := map[[20]byte]struct{}{}
+	addrs := map[[common.AddressLength]byte]struct{}{}
 	prefix := common.EVMTokenIndexDBPrefix[:]
 	var after []byte
 	for {
@@ -726,7 +730,7 @@ func (s *Store) Tokens() (map[[20]byte]TokenRecord, error) {
 			return nil, fmt.Errorf("evm store: listing %x: %w", prefix, err)
 		}
 		for _, k := range keys {
-			if len(k) != 22 {
+			if len(k) != 2+common.AddressLength {
 				return nil, fmt.Errorf("evm store: malformed token index key %x", k)
 			}
 			v, found, err := s.b.GetOptional(k)
@@ -736,14 +740,14 @@ func (s *Store) Tokens() (map[[20]byte]TokenRecord, error) {
 			if !found || !bytes.Equal(v, tokenIndexValue) {
 				return nil, fmt.Errorf("evm store: token index key %x holds %x, want %x", k, v, tokenIndexValue)
 			}
-			addrs[[20]byte(k[2:])] = struct{}{}
+			addrs[[common.AddressLength]byte(k[2:])] = struct{}{}
 		}
 		if len(keys) < 256 {
 			break
 		}
 		after = keys[len(keys)-1]
 	}
-	out := map[[20]byte]TokenRecord{}
+	out := map[[common.AddressLength]byte]TokenRecord{}
 	for a := range addrs { // read through: clean records are not cached
 		if _, ok := s.addrs[a]; ok {
 			continue // the overlay entry decides below
@@ -777,7 +781,7 @@ func (s *Store) Tokens() (map[[20]byte]TokenRecord, error) {
 
 // AddrToken is one token of a page of PersistedTokensAfter.
 type AddrToken struct {
-	Address [20]byte
+	Address [common.AddressLength]byte
 	Token   TokenRecord
 }
 
@@ -788,7 +792,7 @@ const maxPersistedTokenPage = 256
 // point straight from b: one ER read, no Store and no lock (R4-STATE-02).
 // Persist and CommitRewind write ER and ET in one batch, and both backends
 // allow concurrent reads. Found exactly when the record holds a token.
-func PersistedToken(b Backend, a [20]byte) (TokenRecord, bool, error) {
+func PersistedToken(b Backend, a [common.AddressLength]byte) (TokenRecord, bool, error) {
 	key := recordKey(a)
 	v, found, err := b.GetOptional(key)
 	if err != nil {
@@ -814,7 +818,7 @@ func PersistedToken(b Backend, a [20]byte) (TokenRecord, bool, error) {
 // listing goes on after it until the page is full or the index ends, so a
 // page shorter than limit means the end of the list: LTKN readers stop on it
 // (token pagination: a short page used to end their walk early).
-func PersistedTokensAfter(b Backend, after *[20]byte, limit int) ([]AddrToken, error) {
+func PersistedTokensAfter(b Backend, after *[common.AddressLength]byte, limit int) ([]AddrToken, error) {
 	if limit < 1 || limit > maxPersistedTokenPage {
 		return nil, fmt.Errorf("evm store: token page of %d, want 1..%d", limit, maxPersistedTokenPage)
 	}
@@ -830,10 +834,10 @@ func PersistedTokensAfter(b Backend, after *[20]byte, limit int) ([]AddrToken, e
 			return nil, fmt.Errorf("evm store: listing %x: %w", common.EVMTokenIndexDBPrefix[:], err)
 		}
 		for _, k := range keys {
-			if len(k) != 22 {
+			if len(k) != 2+common.AddressLength {
 				return nil, fmt.Errorf("evm store: malformed token index key %x", k)
 			}
-			a := [20]byte(k[2:])
+			a := [common.AddressLength]byte(k[2:])
 			t, found, err := PersistedToken(b, a)
 			if err != nil {
 				return nil, err
@@ -855,7 +859,7 @@ func PersistedTokensAfter(b Backend, after *[20]byte, limit int) ([]AddrToken, e
 var errRewindPending = errors.New("evm store: a prepared rewind is pending (CommitRewind or Discard first)")
 
 // mutable returns the entry of a for a write, marking it stale.
-func (s *Store) mutable(a [20]byte) (*addrEntry, error) {
+func (s *Store) mutable(a [common.AddressLength]byte) (*addrEntry, error) {
 	if s.broken != nil {
 		return nil, s.broken
 	}
@@ -871,7 +875,7 @@ func (s *Store) mutable(a [20]byte) (*addrEntry, error) {
 }
 
 // SetSlot sets slot key of addr to value; zero deletes the slot.
-func (s *Store) SetSlot(addr [20]byte, key, value common.Hash) error {
+func (s *Store) SetSlot(addr [common.AddressLength]byte, key, value common.Hash) error {
 	e, err := s.mutable(addr)
 	if err != nil {
 		return err
@@ -885,7 +889,7 @@ func (s *Store) SetSlot(addr [20]byte, key, value common.Hash) error {
 }
 
 // SetNonce sets the EVM nonce of addr.
-func (s *Store) SetNonce(addr [20]byte, n uint64) error {
+func (s *Store) SetNonce(addr [common.AddressLength]byte, n uint64) error {
 	e, err := s.mutable(addr)
 	if err != nil {
 		return err
@@ -909,7 +913,7 @@ var codeRefusalLog = func(msg string) { logger.GetLogger().Println(msg) }
 // The caller must itself allow code removal only for an address created in
 // the same transaction (EIP-6780), checked against the current state, and
 // must treat this error as a local fault.
-func (s *Store) SetCode(addr [20]byte, code []byte) error {
+func (s *Store) SetCode(addr [common.AddressLength]byte, code []byte) error {
 	if s.broken != nil {
 		return s.broken
 	}
@@ -938,7 +942,7 @@ func (s *Store) SetCode(addr [20]byte, code []byte) error {
 
 // SetToken sets the token registration of addr (a copy); nil clears it,
 // which only revert paths and rewind do.
-func (s *Store) SetToken(addr [20]byte, t *TokenRecord) error {
+func (s *Store) SetToken(addr [common.AddressLength]byte, t *TokenRecord) error {
 	e, err := s.mutable(addr)
 	if err != nil {
 		return err
@@ -957,8 +961,8 @@ func codeHashOfBytes(code []byte) common.Hash {
 }
 
 // sortedAddrs returns the keys of m in byte order.
-func sortedAddrs[V any](m map[[20]byte]V) [][20]byte {
-	out := make([][20]byte, 0, len(m))
+func sortedAddrs[V any](m map[[common.AddressLength]byte]V) [][common.AddressLength]byte {
+	out := make([][common.AddressLength]byte, 0, len(m))
 	for a := range m {
 		out = append(out, a)
 	}

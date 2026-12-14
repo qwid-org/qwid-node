@@ -2,6 +2,7 @@ package wallet
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -183,7 +184,7 @@ func TestOpeningDataWithoutPhraseTagSet(t *testing.T) {
 func TestOpeningFromPUBA(t *testing.T) {
 	common.SetChainTagForTest(t, deriveTagA)
 	w := identityTestWallet(t, 226)
-	c := "0505050505050505050505050505050505050505"
+	c := strings.Repeat("05", common.AddressLength)
 	for _, field := range []string{"recoveryCommit", "recoveryPending", "spareCommit", "sparePending"} {
 		spare, rec, ok, err := OpeningFromPUBA(w, []byte(`{"`+field+`":"`+c+`"}`), true, false, true)
 		if err != nil || ok || rec != nil || spare != (common.Address{}) {

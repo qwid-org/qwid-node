@@ -155,7 +155,7 @@ func TestSpareReplacementQuorumUsesEligibleStake(t *testing.T) {
 	stake := func(id int, op common.Address, amount int64) {
 		defer account.TakeWriterForTest()()
 
-		var a [20]byte
+		var a [common.AddressLength]byte
 		copy(a[:], op.GetBytes())
 		account.SetStakingEntryForTest(id, account.StakingEntry{Stake: amount, Staker: a, Operational: true, OperationalSince: int64(id)})
 		account.RecordOperatorCandidate(id, 0)
@@ -236,7 +236,7 @@ func TestSpareReplacementQuorumThroughVerifyEncryptionVotes(t *testing.T) {
 				op     common.Address
 				amount int64
 			}{1: {small, min}, 2: {big, 3 * min}} {
-				var a [20]byte
+				var a [common.AddressLength]byte
 				copy(a[:], s.op.GetBytes())
 				account.SetStakingEntryForTest(id, account.StakingEntry{Stake: s.amount, Staker: a, Operational: true, OperationalSince: int64(id)})
 				account.RecordOperatorCandidate(id, 0)
@@ -281,7 +281,7 @@ func TestUnpauseThenSpareReplacementAsAHeaderSequence(t *testing.T) {
 	min := common.MinStakingForNode
 	ops := []common.Address{keyedValidator(t, 1, pubkeys.Slot2), keyedValidator(t, 2, pubkeys.Slot2)}
 	for i, op := range ops {
-		var a [20]byte
+		var a [common.AddressLength]byte
 		copy(a[:], op.GetBytes())
 		account.SetStakingEntryForTest(i+1, account.StakingEntry{Stake: 2 * min, Staker: a, Operational: true, OperationalSince: int64(i + 1)})
 		account.RecordOperatorCandidate(i+1, 0)

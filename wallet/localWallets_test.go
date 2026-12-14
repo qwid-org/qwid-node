@@ -105,7 +105,7 @@ func TestLocalWalletKeysFindsEveryWallet(t *testing.T) {
 // by any wallet on the machine, so one wallet could act as another.
 func TestLocalWalletKeysCarryTheMainAddress(t *testing.T) {
 	dir := t.TempDir()
-	k1, k2 := common.Address{ByteValue: [20]byte{1}}, common.Address{ByteValue: [20]byte{2}}
+	k1, k2 := common.Address{ByteValue: [common.AddressLength]byte{1}}, common.Address{ByteValue: [common.AddressLength]byte{2}}
 	id := common.IdentityAddress(k1, k2)
 	writeWalletFileWithIdentity(t, dir, 3, "AAAA", "BBBB", "0x"+id.GetHex(), []string{"0x" + k1.GetHex(), "0x" + k2.GetHex()})
 

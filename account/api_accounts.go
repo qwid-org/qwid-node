@@ -93,7 +93,7 @@ func AddTransactionsSender(address [common.AddressLength]byte, hashTxn common.Ha
 	nativeAccounts.setCounters(address, c)
 }
 
-func AddTransactionsRecipient(address [20]byte, hashTxn common.Hash) {
+func AddTransactionsRecipient(address [common.AddressLength]byte, hashTxn common.Hash) {
 	AssertWriterRole()
 	accountsRWMutex.Lock()
 	defer accountsRWMutex.Unlock()

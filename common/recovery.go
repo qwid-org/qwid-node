@@ -184,12 +184,12 @@ func RecoveryCommitment(secret []byte) (Address, error) {
 	return RecoveryCommitmentOfTag(tag), nil
 }
 
-// RecoveryCommitmentOfTag is C = H160( LB("qwid-recovery-commit-v2") ||
+// RecoveryCommitmentOfTag is C = BLAKE2b at the native address width over ( LB("qwid-recovery-commit-v2") ||
 // LB(tag) ): the commitment a bind's tag opens (KEYS-12). Derived from the
 // tag, so consensus can tell, when a bind is applied, whether it is a bind
 // for the identity's effective commitment and start its bind epoch.
 func RecoveryCommitmentOfTag(tag [32]byte) Address {
-	b, _ := recoveryHash(20, recoveryCommitDomain, tag[:])
+	b, _ := recoveryHash(AddressLength, recoveryCommitDomain, tag[:])
 	var a Address
 	copy(a.ByteValue[:], b)
 	a.Primary = true

@@ -81,7 +81,7 @@ func ExpirePacing(height int64) {
 	defer stakingRWMutex.Unlock()
 	for _, k := range liveStaking.pacing.expiredKeys(height-common.MinNumberOfBlocksInStake, 0) {
 		n := int(k[8])
-		e := liveStaking.entry(n, [20]byte([]byte(k[9:])))
+		e := liveStaking.entry(n, [common.AddressLength]byte([]byte(k[9:])))
 		e.LastStakeHeight = 0
 		liveStaking.putEntry(n, e)
 	}
@@ -102,8 +102,8 @@ func CleanYoungLockIndex(height int64) int {
 	return len(keys)
 }
 
-func (f *stakingFamily) youngPositions(height int64) [256]map[[20]byte]struct{} {
-	var result [256]map[[20]byte]struct{}
+func (f *stakingFamily) youngPositions(height int64) [256]map[[common.AddressLength]byte]struct{} {
+	var result [256]map[[common.AddressLength]byte]struct{}
 	start := binary.BigEndian.AppendUint64(nil, uint64(max(0, height-common.RecoveryCommitMaturityBlocks+1)))
 	f.young.from(string(start), func(k string) bool {
 		if binary.BigEndian.Uint64([]byte(k[:8])) > uint64(height) {
@@ -111,9 +111,9 @@ func (f *stakingFamily) youngPositions(height int64) [256]map[[20]byte]struct{} 
 		}
 		n := k[8]
 		if result[n] == nil {
-			result[n] = map[[20]byte]struct{}{}
+			result[n] = map[[common.AddressLength]byte]struct{}{}
 		}
-		result[n][[20]byte([]byte(k[9:]))] = struct{}{}
+		result[n][[common.AddressLength]byte([]byte(k[9:]))] = struct{}{}
 		return true
 	})
 	return result
@@ -146,7 +146,7 @@ func CleanReleasedLocks(height int64) {
 	defer stakingRWMutex.Unlock()
 	for _, k := range liveStaking.expiry.expiredKeys(height, common.LockExpiryCleanupPerBlock) {
 		n := int(k[8])
-		e := liveStaking.entry(n, [20]byte([]byte(k[9:])))
+		e := liveStaking.entry(n, [common.AddressLength]byte([]byte(k[9:])))
 		e.Locks = slices.DeleteFunc(e.Locks, func(l Lock) bool {
 			return l.Release > 0 && l.Amount > 0 && height >= l.InitBlock && height-l.InitBlock > (l.Amount-1)/l.Release
 		})

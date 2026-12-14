@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/stretchr/testify/require"
 )
@@ -17,7 +18,7 @@ func TestRevAttestedNodeCheckStateWithEscrowCredits(t *testing.T) {
 	require.NoError(t, err)
 	defer account.BindStoreForTest(s.Native())()
 	defer account.TakeWriterForTest()()
-	addr := [20]byte{7}
+	addr := [common.AddressLength]byte{7}
 	settled, pending, gone := [32]byte{0xa1}, [32]byte{0xa2}, [32]byte{0xa3}
 	var roots [][32]byte
 	for h := int64(0); h <= 6; h++ {

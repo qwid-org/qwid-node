@@ -20,7 +20,7 @@ func TestParsePUBARefusesTheNodesErrorReply(t *testing.T) {
 	if !strings.Contains(err.Error(), "the node could not read its key registry") {
 		t.Fatalf("the error does not carry the node's message: %v", err)
 	}
-	keys, err = ParsePUBA([]byte(`{"hasPrimary":true,"addresses":[{"address":"0505050505050505050505050505050505050505","primary":true}]}`))
+	keys, err = ParsePUBA([]byte(`{"hasPrimary":true,"addresses":[{"address":"` + strings.Repeat("05", common.AddressLength) + `","primary":true}]}`))
 	if err != nil || !keys.HasPrimary || len(keys.Keys) != 1 {
 		t.Fatalf("a normal reply: %+v %v", keys, err)
 	}

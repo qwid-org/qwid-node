@@ -44,8 +44,8 @@ func TestPUBANormalised(t *testing.T) {
 	h := max(common.GetHeight(), int64(2))
 	a := account.GetAccount(owner.addr.ByteValue, h)
 	a.RecoveryPendingHeight = h
-	a.RecoveryPendingCommit = [20]byte{7}
-	a.SparePendingCommit = [20]byte{8}
+	a.RecoveryPendingCommit = [common.AddressLength]byte{7}
+	a.SparePendingCommit = [common.AddressLength]byte{8}
 	account.SetAccountForTest(a)
 	query := func() wallet.RegisteredKeys {
 		var reply []byte
@@ -61,7 +61,7 @@ func TestPUBANormalised(t *testing.T) {
 	}
 	account.RecordSchemeBreak(h)
 	after := query()
-	if after.RecoveryPending.ByteValue != ([20]byte{}) || after.SparePending.ByteValue != ([20]byte{}) {
+	if after.RecoveryPending.ByteValue != ([common.AddressLength]byte{}) || after.SparePending.ByteValue != ([common.AddressLength]byte{}) {
 		t.Fatal("PUBA returned a voided pending commitment")
 	}
 }

@@ -94,7 +94,7 @@ func requireOneError(t *testing.T, errs []error, ctx string, want ...[]byte) {
 }
 
 // storageNodeKeys lists the EN keys of address a.
-func storageNodeKeys(t *testing.T, b Backend, a [20]byte) [][]byte {
+func storageNodeKeys(t *testing.T, b Backend, a [common.AddressLength]byte) [][]byte {
 	t.Helper()
 	prefix := append(append([]byte{}, common.EVMStorageNodeDBPrefix[:]...), a[:]...)
 	keys, err := b.KeysAfter(prefix, nil, 1000)

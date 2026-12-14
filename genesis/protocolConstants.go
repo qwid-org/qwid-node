@@ -266,7 +266,11 @@ func (g Genesis) ProtocolDigest() [32]byte {
 }
 
 func protocolConstantsV2() []protocolConstant {
-	return append(protocolConstantTable(),
+	table := protocolConstantTable()
+	if common.AddressLength == 32 {
+		table = append(table, protocolConstant{"NativeAddressBytes", itoa(common.AddressLength), nil}, protocolConstant{"EVMAliases", "genesis-fe-v1", nil})
+	}
+	return append(table,
 		protocolConstant{"ConsensusRules", common.ConsensusRulesV2, []string{"common.ConsensusRulesV2"}},
 		protocolConstant{"MinimumAttesterFloor", itoa(common.MinAttesterStakeV2), []string{"common.MinAttesterStakeV2"}},
 	)

@@ -1,6 +1,10 @@
 package account
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/qwid-org/qwid-node/common"
+)
 
 type DexView struct {
 	CoinPool, TokenPool, TotalShares                       int64
@@ -30,7 +34,7 @@ func DecodeDexView(b []byte) (DexView, error) {
 	return v, nil
 }
 
-func PoolAndShares(token [20]byte, provider *[20]byte) (Pool, int64) {
+func PoolAndShares(token [common.AddressLength]byte, provider *[common.AddressLength]byte) (Pool, int64) {
 	dexRWMutex.RLock()
 	defer dexRWMutex.RUnlock()
 	if provider == nil {

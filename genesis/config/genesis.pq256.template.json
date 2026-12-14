@@ -1,0 +1,43 @@
+{
+    "consensus_rules": "pq256-v1",
+    "date": 0,
+    "chain_id": 24,
+    "difficulty": 500,
+    "reward_ratio": 2e-08,
+    "block_time_interval": 10,
+    "max_total_supply": 230000000000000000,
+    "init_supply": 23000000000000000,
+    "max_gas_usage": 13700000,
+    "max_gas_price": 100000,
+    "max_peers_connected": 6,
+    "number_of_hashes_in_bucket": 20,
+    "number_of_blocks_in_bucket": 20,
+    "min_staking_for_node": 100000000000000,
+    "min_staking_user": 100000000000,
+    "oracles_height_distance": 6,
+    "voting_height_distance": 60,
+    "staked_balances": [
+        {
+            "account": "",
+            "amount": 100000000000000,
+            "locked_amount": 0,
+            "released_per_block": 0,
+            "delegated_account": 1,
+            "operational_account": true,
+            "pub_key": "",
+            "pub_key_2": ""
+        }
+    ],
+    "transactions": [],
+    "signature": "",
+    "operator_pub_key": "",
+    "operator_pub_key_2": "",
+    "max_transaction_delay": 60480,
+    "max_transaction_in_multi_sig_pool": 60480,
+    "message_initialization": "AgACCQ==",
+    "max_message_size_bytes": 151126018,
+    "attestation_slots": 254,
+    "attestation_producer_per_mille": 900,
+    "min_staking_for_attester": 100000000000,
+    "multisig_expiry_height": 1
+}

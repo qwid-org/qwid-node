@@ -11,7 +11,7 @@ import (
 func TestAccountReplyRoundTrip(t *testing.T) {
 	r := rand.New(rand.NewSource(314))
 	for i := 0; i < 70; i++ {
-		var addr [20]byte
+		var addr [common.AddressLength]byte
 		r.Read(addr[:])
 		a := Account{Address: addr}
 		if i != 0 {
@@ -25,7 +25,7 @@ func TestAccountReplyRoundTrip(t *testing.T) {
 		if err != nil || gotAddr != addr || sent != int64(i) || received != int64(i*2) || !bytes.Equal(got.ReplyBytes(), wire) {
 			t.Fatalf("round trip %d: %v", i, err)
 		}
-		if i == 0 && (binary.LittleEndian.Uint32(wire[20:]) != 9 || !bytes.Equal(wire[24:33], make([]byte, 9))) {
+		if i == 0 && (binary.LittleEndian.Uint32(wire[common.AddressLength:]) != 9 || !bytes.Equal(wire[common.AddressLength+4:common.AddressLength+13], make([]byte, 9))) {
 			t.Fatal("incorrect default account encoding")
 		}
 		for cut := range wire {

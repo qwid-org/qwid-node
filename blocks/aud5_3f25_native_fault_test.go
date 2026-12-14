@@ -50,7 +50,7 @@ func TestNativeFaultOnlyAffectsReadersOfTheFailedRecords(t *testing.T) {
 	InitStateDB()
 	defer account.BindStoreForTest(State.Native())()
 	State.Native().SetCacheSizeForTest(0)
-	token := common.Address{ByteValue: [20]byte{3}}
+	token := common.Address{ByteValue: [common.AddressLength]byte{3}}
 	require.NoError(t, State.RegisterNewToken(token, "Token", "T", 8, 0))
 	root, err := ComputeStateRoot()
 	require.NoError(t, err)

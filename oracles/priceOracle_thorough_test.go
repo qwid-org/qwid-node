@@ -321,7 +321,7 @@ func TestPriceArithmeticIsExactAtRealBTCMagnitudes(t *testing.T) {
 func stakeDelegated(t *testing.T, id int, amount int64) {
 	t.Helper()
 
-	addr := [20]byte{}
+	addr := [common.AddressLength]byte{}
 	addr[19] = byte(id)
 	account.SetStakingEntryForTest(id, account.StakingEntry{
 		Stake:  amount,

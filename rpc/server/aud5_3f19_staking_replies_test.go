@@ -5,12 +5,13 @@ import (
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/common"
 )
 
 func TestPositionReplyRoundTrip(t *testing.T) {
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
-	a := [20]byte{34}
+	a := [common.AddressLength]byte{34}
 	e := account.StakingEntry{Staker: a, Stake: 100, Rewards: 4}
 	for i := 0; i < 3; i++ {
 		e.Locks = append(e.Locks, account.Lock{Amount: 4, InitBlock: int64(i + 1), Sender: a})
@@ -50,7 +51,7 @@ func TestSTKRPaged(t *testing.T) {
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
 	for i := 1; i <= 450; i++ {
-		var a [20]byte
+		var a [common.AddressLength]byte
 		binary.BigEndian.PutUint16(a[:2], uint16(i))
 		account.SetStakingEntryForTest(17, account.StakingEntry{Staker: a, Stake: 100, Operational: i%2 == 0})
 	}

@@ -1,10 +1,12 @@
 package account_test
 
 import (
+	"testing"
+
 	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 // Discard between the pool read and its provider's shares.
@@ -29,7 +31,7 @@ func TestMultiRecordReadersRetryAcrossDiscard(t *testing.T) {
 	require.NoError(t, err)
 	kv := &discardOnRead{KV: s.Native()}
 	defer account.BindStoreForTest(kv)()
-	token, provider := [20]byte{1}, [20]byte{2}
+	token, provider := [common.AddressLength]byte{1}, [common.AddressLength]byte{2}
 	durable := account.Pool{CoinPool: 5000, TokenPool: 5000, TotalShares: 5000}
 	account.SetLiquidity(token, provider, durable, 4000)
 	require.NoError(t, s.Persist(0, nil, nil))

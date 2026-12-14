@@ -39,7 +39,7 @@ func TestCheckStateFindsAMarkerNamingAnotherBlock(t *testing.T) {
 	require.NoError(t, err)
 	defer account.BindStoreForTest(s.Native())()
 	defer account.TakeWriterForTest()()
-	addr := [20]byte{4}
+	addr := [common.AddressLength]byte{4}
 	index := func(h int64) []byte { return append(common.BlockByHeightDBPrefix[:], common.GetByteInt64(h)...) }
 	scKey := append(common.StateCommitDBPrefix[:], common.GetByteInt64(1)...)
 	var marker []byte

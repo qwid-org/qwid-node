@@ -174,8 +174,8 @@ func TestGetSupplyInStakedAccounts(t *testing.T) {
 
 	t.Run("sum of staked and rewards", func(t *testing.T) {
 		initTestStaking()
-		addr1 := [20]byte{1, 0}
-		addr2 := [20]byte{2, 0}
+		addr1 := [common.AddressLength]byte{1, 0}
+		addr2 := [common.AddressLength]byte{2, 0}
 
 		account.SetStakingEntryForTest(1, account.StakingEntry{Staker: addr1, Stake: 1000000, Rewards: 50000})
 		account.SetStakingEntryForTest(2, account.StakingEntry{Staker: addr2, Stake: 2000000, Rewards: 100000})

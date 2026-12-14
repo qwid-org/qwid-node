@@ -74,7 +74,7 @@ func SchemeBreaks() []int64 {
 	return slices.Clone(nativeAccounts.breaks)
 }
 
-func (f *accountFamily) normalised(addr [20]byte, height int64) Account {
+func (f *accountFamily) normalised(addr [common.AddressLength]byte, height int64) Account {
 	a, _ := f.account(addr)
 	return NormaliseAccount(a, f.breaks, height)
 }

@@ -238,7 +238,7 @@ func toGoType(index int, t Type, output []byte) (interface{}, error) {
 	case BoolTy:
 		return readBool(returnOutput)
 	case AddressTy:
-		return common.BytesToVMAddress(returnOutput), nil
+		return common.FromEVMAddress([20]byte(returnOutput[12:])), nil
 	case HashTy:
 		return common.BytesToHash(returnOutput), nil
 	case BytesTy:

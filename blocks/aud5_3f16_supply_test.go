@@ -12,15 +12,15 @@ import (
 func TestFeesNeverDistributedAndSupplyEquationEveryBlock(t *testing.T) {
 	c := newAccountParityChain(t)
 	operator := account.GetAccount(c.Op.Addr.ByteValue, 0)
-	operator.SpareCommit = [20]byte{0x71, 0x71}
+	operator.SpareCommit = [common.AddressLength]byte{0x71, 0x71}
 	account.SetAccountForTest(operator)
 	owner := account.GetAccount(c.X.Addr.ByteValue, 0)
 	owner.MultiSignNumber = 1
-	owner.MultiSignAddresses = [][20]byte{c.Op.Addr.ByteValue}
+	owner.MultiSignAddresses = [][common.AddressLength]byte{c.Op.Addr.ByteValue}
 	account.SetAccountForTest(owner)
 	var main transactionsDefinition.Transaction
 	var heldAt int64
-	recipient := common.Address{ByteValue: [20]byte{0: 17, 19: 23}}
+	recipient := common.Address{ByteValue: [common.AddressLength]byte{0: 17, 19: 23}}
 	r := rand.New(rand.NewSource(31650))
 	for i := 0; i < 50; i++ {
 		parent := c.Tip

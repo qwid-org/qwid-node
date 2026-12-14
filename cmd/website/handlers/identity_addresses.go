@@ -121,7 +121,7 @@ func websiteMigrationNotice(m *wallet.AddressMigration) string {
 	var parts []string
 	if m.Old.ByteValue != m.New.ByteValue {
 		old := "(none)"
-		var zero [20]byte
+		var zero [common.AddressLength]byte
 		if m.Old.ByteValue != zero {
 			old = m.Old.GetHex()
 		}

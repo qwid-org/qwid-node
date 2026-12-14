@@ -191,7 +191,7 @@ func TestAccountsRWMutexConcurrency(t *testing.T) {
 		for i := 0; i < 50; i++ {
 			go func() {
 				accountsRWMutex.RLock()
-				_, _ = nativeAccounts.account([20]byte{1})
+				_, _ = nativeAccounts.account([common.AddressLength]byte{1})
 				accountsRWMutex.RUnlock()
 				done <- true
 			}()

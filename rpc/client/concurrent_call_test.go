@@ -2,6 +2,7 @@ package clientrpc
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/internal/networkprofile"
 	"net"
 	"net/rpc"
 	"testing"
@@ -15,7 +16,7 @@ import (
 type Listener struct{}
 
 func (Listener) Send(line []byte, reply *[]byte) error {
-	if bytes.Equal(line, common.BytesToLenAndBytes([]byte("CHTG"))) {
+	if bytes.Equal(line, common.BytesToLenAndBytes([]byte(networkprofile.ChainTagRPC))) {
 		*reply = append([]byte(nil), fakeChainTag[:]...)
 		return nil
 	}

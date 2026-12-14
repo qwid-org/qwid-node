@@ -11,6 +11,7 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/internal/networkprofile"
 	"github.com/qwid-org/qwid-node/logger"
 )
 
@@ -138,7 +139,7 @@ var (
 	MaxMessageSizeBytes            int32 = 151126018           // should be adjusted to maximal message sent
 	DefaultWalletHomePath                = "/.qwid/wallet/"
 	DefaultBlockchainHomePath            = "/.qwid/db/blockchain/"
-	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("SHIS"), []byte("STKR"), []byte("ADEX"), []byte("PUBA"), []byte("RBND"), []byte("HELO"), []byte("VALS"), []byte("CHTG"), []byte("BHAT"), []byte("VOID"), []byte("CRED"), []byte("TIPS")}
+	ConnectionsWithoutVerification       = [][]byte{[]byte("TRAN"), []byte("STAT"), []byte("ENCR"), []byte("DETS"), []byte("STAK"), []byte("ACCS"), []byte("SHIS"), []byte("STKR"), []byte("ADEX"), []byte("PUBA"), []byte("RBND"), []byte("HELO"), []byte("VALS"), []byte(networkprofile.ChainTagRPC), []byte("BHAT"), []byte("VOID"), []byte("CRED"), []byte("TIPS")}
 	CurrentHeightOfNetwork         int64 = 23
 
 	// SyncedTolerance is how many blocks behind the observed network height this
@@ -197,7 +198,7 @@ var (
 	MaxMsgSizeNonce int32 = int32(MaxTransactionsPerBlock)*int32(HashLength) + MaxOracleProofBudgetBytes + MaxAttestationBudgetBytes + MaxMsgSizeSmall
 	// MaxAttestationBudgetBytes: the encoded attestations one block may carry
 	// (docs/SPEC_attestation_difficulty.md). ~127 nonces of 1-2 KB fit easily.
-	MaxAttestationBudgetBytes int32 = 512 << 10
+	MaxAttestationBudgetBytes int32 = networkprofile.AttestationBudget
 	// MaxOracleProofBudgetBytes: the encoded oracle proofs one block may
 	// broadcast - 16 KB on average for each of 255 delegated accounts, room
 	// for signature schemes far larger than Falcon and MAYO.

@@ -20,12 +20,16 @@ func addrOf(t *testing.T, start byte) Address {
 // (Python hashlib.blake2b, digest_size=20).
 func TestIdentityAddressVector(t *testing.T) {
 	first, second := addrOf(t, 1), addrOf(t, 101)
+	expected, reversed := "94347c31cf8adc247c0c4abe4460ba526fe68061", "87f5bcffe7e47372a797ac7cce60aae9c8a7429f"
+	if AddressLength == 32 {
+		expected, reversed = "344d0a30f11475ffb9a167fe759027d7a816cc95fb4f779e1ce196d0e1720a23", "55c540804bed4af55928228e26d81da8da9a236b18926b1c8825e358491e2181"
+	}
 	got := IdentityAddress(first, second)
-	if h := hex.EncodeToString(got.GetBytes()); h != "94347c31cf8adc247c0c4abe4460ba526fe68061" {
+	if h := hex.EncodeToString(got.GetBytes()); h != expected {
 		t.Fatalf("IdentityAddress(first, second) = %s", h)
 	}
 	rev := IdentityAddress(second, first)
-	if h := hex.EncodeToString(rev.GetBytes()); h != "87f5bcffe7e47372a797ac7cce60aae9c8a7429f" {
+	if h := hex.EncodeToString(rev.GetBytes()); h != reversed {
 		t.Fatalf("IdentityAddress(second, first) = %s", h)
 	}
 	if got.ByteValue == rev.ByteValue {

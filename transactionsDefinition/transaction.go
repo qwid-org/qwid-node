@@ -258,7 +258,7 @@ const txFixedFieldsBytes = 24 + common.HashLength
 // Whether the signature is well-formed is the signature check's business
 // (Transaction.Verify), which resolves the scheme from the block being verified
 // rather than from local configuration.
-const minTransactionBytes = 43 + 33 + txFixedFieldsBytes + 4 + common.AddressLength + 4
+const minTransactionBytes = (23 + common.AddressLength) + (txDataHeaderBytes + 4) + txFixedFieldsBytes + 4 + common.AddressLength + 4
 
 func (tx *Transaction) GetFromBytes(b []byte) (Transaction, []byte, error) {
 
@@ -542,6 +542,9 @@ func (tx *Transaction) VerifyGenesis(sigName, sigName2 string, isPausedTmp, isPa
 }
 
 func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp, isPaused2Tmp bool, asOf int64) bool {
+	if common.IsShadowedEVMAlias(tx.TxParam.Sender) || common.IsShadowedEVMAlias(tx.TxData.Recipient) {
+		return false
+	}
 	// An enclosed key's slot and id are the ones the schemes of the parent
 	// (sigName/sigName2) give it, never the slot PubKey.Init picked by this
 	// process's configuration (GOV-04): everything below - the opening, the

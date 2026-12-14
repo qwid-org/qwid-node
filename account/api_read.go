@@ -184,8 +184,8 @@ func (e StakingEntry) OwnStake(height int64) int64 {
 }
 
 // BalancesFromStore enumerates the accounts of an offline view at its chosen height.
-func BalancesFromStore(kv KV) (map[[20]byte]int64, error) {
-	out := map[[20]byte]int64{}
+func BalancesFromStore(kv KV) (map[[common.AddressLength]byte]int64, error) {
+	out := map[[common.AddressLength]byte]int64{}
 	var after []byte
 	for {
 		keys, vals, err := kv.Scan(TypeAccount, nil, after, 256)
@@ -193,10 +193,10 @@ func BalancesFromStore(kv KV) (map[[20]byte]int64, error) {
 			return nil, err
 		}
 		for i, key := range keys {
-			if len(key) != 20 {
+			if len(key) != common.AddressLength {
 				return nil, fmt.Errorf("invalid account key %x", key)
 			}
-			a, err := DecodeAccount([20]byte(key), vals[i])
+			a, err := DecodeAccount([common.AddressLength]byte(key), vals[i])
 			if err != nil {
 				return nil, err
 			}

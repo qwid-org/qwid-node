@@ -63,8 +63,10 @@ type Account struct {
 func getAccountByAddressBytes(address []byte) (Account, bool) {
 	accountsRWMutex.RLock()
 	defer accountsRWMutex.RUnlock()
-	addrb := [common.AddressLength]byte{}
-	copy(addrb[:], address[:common.AddressLength])
+	if len(address) != common.AddressLength {
+		return Account{}, false
+	}
+	addrb := [common.AddressLength]byte(address)
 	acc, ok := nativeAccounts.account(addrb)
 	return acc, ok
 }
@@ -73,7 +75,7 @@ func getAccountByAddressBytes(address []byte) (Account, bool) {
 // account: it exists and has no policy IN FORCE. A pending policy does not
 // count - a newer one replaces it (stage 2C).
 func CanBeModifiedAccount(address []byte) bool {
-	return !GetAccount([20]byte(address), common.GetHeight()).PolicyInForce()
+	return len(address) == common.AddressLength && !GetAccount([common.AddressLength]byte(address), common.GetHeight()).PolicyInForce()
 }
 
 func (a *Account) ModifyAccountToEscrow(transactionDelay int64) error {
@@ -121,7 +123,10 @@ func (a *Account) ModifyAccountToMultiSign(numApprovals uint8, addresses []commo
 }
 
 func setAccountByAddressBytes(address []byte) Account {
-	return GetAccount([20]byte(address), 0)
+	if len(address) != common.AddressLength {
+		return Account{}
+	}
+	return GetAccount([common.AddressLength]byte(address), 0)
 }
 
 // GetBalanceConfirmedFloat get amount of confirmed KURA in human-readable format

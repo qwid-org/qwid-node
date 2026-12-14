@@ -3,6 +3,7 @@ package clientrpc
 import (
 	"bytes"
 	"errors"
+	"github.com/qwid-org/qwid-node/internal/networkprofile"
 	"net"
 	"net/rpc"
 	"strings"
@@ -28,7 +29,7 @@ type tagNodeRPC struct{ n *tagNode }
 func (r *tagNodeRPC) Send(line []byte, reply *[]byte) error {
 	r.n.mu.Lock()
 	defer r.n.mu.Unlock()
-	if bytes.Equal(line, common.BytesToLenAndBytes([]byte("CHTG"))) {
+	if bytes.Equal(line, common.BytesToLenAndBytes([]byte(networkprofile.ChainTagRPC))) {
 		r.n.chtg++
 		*reply = append([]byte(nil), r.n.tag[:]...)
 		return nil

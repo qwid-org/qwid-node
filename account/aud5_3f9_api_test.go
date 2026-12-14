@@ -15,9 +15,9 @@ func TestAccountBalanceAPIKeepsMapBehaviour(t *testing.T) {
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	r := rand.New(rand.NewSource(39))
-	balances := map[[20]byte]int64{}
+	balances := map[[common.AddressLength]byte]int64{}
 	for i := 0; i < 500; i++ {
-		addr := [20]byte{byte(r.Intn(100))}
+		addr := [common.AddressLength]byte{byte(r.Intn(100))}
 		stored := balances[addr] != 0
 		if AccountStored(addr) != stored || SenderKnown(addr, 0) != stored || SenderKnown(addr, 7) != stored {
 			t.Fatalf("step %d: unexpected sender existence", i)
@@ -44,13 +44,13 @@ func TestUpdateAccountErrorLeavesStateUnchanged(t *testing.T) {
 
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
-	addr := [20]byte{8}
+	addr := [common.AddressLength]byte{8}
 	stop := errors.New("stop")
 	change := func(a *Account) error { a.Balance = 9; return stop }
 	if err := UpdateAccount(addr, 2, change); err != stop || AccountStored(addr) {
 		t.Fatal("failed update created an account")
 	}
-	a := Account{Address: addr, MultiSignAddresses: [][20]byte{{7}}, SentCount: 2, ReceivedCount: 3}
+	a := Account{Address: addr, MultiSignAddresses: [][common.AddressLength]byte{{7}}, SentCount: 2, ReceivedCount: 3}
 	SetAccountForTest(a)
 	if err := UpdateAccount(addr, 2, func(a *Account) error {
 		defer TakeWriterForTest()()
@@ -71,9 +71,9 @@ func TestStakingPagesAndPositions(t *testing.T) {
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	for _, v := range []byte{5, 1, 7, 3} {
-		SetStakingEntryForTest(7, StakingEntry{Staker: [20]byte{v}, Stake: int64(v)})
+		SetStakingEntryForTest(7, StakingEntry{Staker: [common.AddressLength]byte{v}, Stake: int64(v)})
 	}
-	a := ScanStakers(7, [20]byte{}, 2)
+	a := ScanStakers(7, [common.AddressLength]byte{}, 2)
 	if len(a) != 2 || a[0].Stake != 1 || a[1].Stake != 3 {
 		t.Fatalf("first page %+v", a)
 	}
@@ -94,7 +94,7 @@ func TestStakingOfLockedAtNextHeight(t *testing.T) {
 	tip := common.GetHeight()
 	t.Cleanup(func() { common.SetHeight(tip) })
 	common.SetHeight(12)
-	staker := [20]byte{4}
+	staker := [common.AddressLength]byte{4}
 	SetStakingEntryForTest(7, StakingEntry{Staker: staker, Stake: 30, Locks: []Lock{{Amount: 30, Release: 5, InitBlock: 10, Sender: staker}}})
 	positions := StakingOf(staker)
 	if len(positions) != 1 || positions[0].Locked != 15 {
@@ -117,8 +117,8 @@ func TestAPIWrappersEqualOldFunctions(t *testing.T) {
 		r := rand.New(rand.NewSource(903))
 		out := make([]observation, 500)
 		for i := range out {
-			owner := [20]byte{byte(1 + r.Intn(7))}
-			sender := [20]byte{byte(11 + r.Intn(7))}
+			owner := [common.AddressLength]byte{byte(1 + r.Intn(7))}
+			sender := [common.AddressLength]byte{byte(11 + r.Intn(7))}
 			amount := int64(r.Intn(1000) + 1)
 			height := int64(40 + i)
 			blockTime := 10 * height

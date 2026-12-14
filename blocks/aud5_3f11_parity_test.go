@@ -53,12 +53,12 @@ func TestRandomValidBlocksApply(t *testing.T) {
 				amount = -rewards
 			}
 		case 6:
-			recipient, data = transactionsDefinition.CommitmentRegistration(common.Address{ByteValue: [20]byte{0x5a, 0x5a}}, recipient.ByteValue[:])
+			recipient, data = transactionsDefinition.CommitmentRegistration(common.Address{ByteValue: [common.AddressLength]byte{0x5a, 0x5a}}, recipient.ByteValue[:])
 			amount = 0
 			pk = c.X.Pub
 		}
 		if i == 299 {
-			recipient = common.Address{ByteValue: [20]byte{19: 39}}
+			recipient = common.Address{ByteValue: [common.AddressLength]byte{19: 39}}
 			data = nil
 			pk = common.PubKey{}
 			delay = 0

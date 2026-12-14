@@ -84,7 +84,7 @@ const checkPageKeys = 256
 // check.
 type CheckOptions struct {
 	// NewNativeChecker supplies the protocol-specific native record checks.
-	NewNativeChecker func(height int64, registered func([20]byte) bool) NativeChecker
+	NewNativeChecker func(height int64, registered func([common.AddressLength]byte) bool) NativeChecker
 	// SkipJournalReplay: check the journal chain's structure only (every
 	// record from E to F present, canonical, linked, no stray key) without
 	// undoing the records.
@@ -120,8 +120,8 @@ func CheckStore(b Backend) []error {
 // reads b.
 func CheckStoreWith(b Backend, opts CheckOptions) CheckResult {
 	c := &checker{b: b, opts: opts, blamed: map[string]bool{},
-		contractVals: map[common.Hash]common.Hash{}, contractAddr: map[common.Hash][20]byte{},
-		codeNamed: map[common.Hash][20]byte{}, badPaths: map[common.Hash]bool{}, nativeVals: map[common.Hash]common.Hash{},
+		contractVals: map[common.Hash]common.Hash{}, contractAddr: map[common.Hash][common.AddressLength]byte{},
+		codeNamed: map[common.Hash][common.AddressLength]byte{}, badPaths: map[common.Hash]bool{}, nativeVals: map[common.Hash]common.Hash{},
 		replayMode: "not run: no journal (the store was never written or EM is unreadable)"}
 	c.run()
 	if c.aborted {
@@ -132,7 +132,7 @@ func CheckStoreWith(b Backend, opts CheckOptions) CheckResult {
 }
 
 type checker struct {
-	tokens map[[20]byte]bool
+	tokens map[[common.AddressLength]byte]bool
 	typed  NativeChecker
 	b      Backend
 	opts   CheckOptions
@@ -157,12 +157,12 @@ type checker struct {
 	// contractVals: contract-tree path -> record hash of every stored,
 	// decodable record; contractAddr: path -> its address.
 	contractVals map[common.Hash]common.Hash
-	contractAddr map[common.Hash][20]byte
+	contractAddr map[common.Hash][common.AddressLength]byte
 	// badPaths: contract paths of addresses whose record is missing or
 	// does not decode (already reported; their leaves are not judged).
 	badPaths   map[common.Hash]bool
 	badRecords int
-	codeNamed  map[common.Hash][20]byte // code hash -> first address naming it
+	codeNamed  map[common.Hash][common.AddressLength]byte // code hash -> first address naming it
 }
 
 // report records one error, blamed on id (once per id), naming key.
@@ -235,7 +235,7 @@ func (c *checker) run() {
 		return
 	}
 	if c.opts.NewNativeChecker != nil {
-		c.typed = c.opts.NewNativeChecker(m.height, func(a [20]byte) bool { return c.tokens[a] })
+		c.typed = c.opts.NewNativeChecker(m.height, func(a [common.AddressLength]byte) bool { return c.tokens[a] })
 	}
 	c.nativePass()
 	if c.stopped() {
@@ -351,10 +351,10 @@ func (c *checker) addressPass() bool {
 		cur[p] = newCursor(c.b, p)
 	}
 	for !c.stopped() {
-		var next *[20]byte
+		var next *[common.AddressLength]byte
 		for _, p := range order {
 			k := cur[p]
-			for h := k.head(); h != nil && len(h) < 22; h = k.head() {
+			for h := k.head(); h != nil && len(h) < (2+common.AddressLength); h = k.head() {
 				c.blame(h, "malformed key (no address)")
 				k.next()
 			}
@@ -363,7 +363,7 @@ func (c *checker) addressPass() bool {
 				return false
 			}
 			if h := k.head(); h != nil {
-				a := [20]byte(h[2:22])
+				a := [common.AddressLength]byte(h[2:(2 + common.AddressLength)])
 				if next == nil || bytes.Compare(a[:], next[:]) < 0 {
 					next = &a
 				}
@@ -386,7 +386,7 @@ type checkSlot struct {
 }
 
 // checkAddress consumes and checks every key of a from the cursors.
-func (c *checker) checkAddress(a [20]byte, cur map[[2]byte]*keyCursor) bool {
+func (c *checker) checkAddress(a [common.AddressLength]byte, cur map[[2]byte]*keyCursor) bool {
 	recKey := recordKey(a)
 	path := PathOf(a[:])
 	of := func(p [2]byte) []byte { return prefixed(p, a[:]) }
@@ -395,7 +395,7 @@ func (c *checker) checkAddress(a [20]byte, cur map[[2]byte]*keyCursor) bool {
 	var rec []byte
 	k := cur[common.EVMRecordDBPrefix]
 	for h := k.head(); h != nil && bytes.HasPrefix(h, of(common.EVMRecordDBPrefix)); h = k.head() {
-		if len(h) != 22 {
+		if len(h) != (2 + common.AddressLength) {
 			c.blame(h, "malformed record key")
 		} else {
 			v, found, err := c.b.GetOptional(h)
@@ -412,7 +412,7 @@ func (c *checker) checkAddress(a [20]byte, cur map[[2]byte]*keyCursor) bool {
 	k = cur[common.EVMSlotDBPrefix]
 	for h := k.head(); h != nil && bytes.HasPrefix(h, of(common.EVMSlotDBPrefix)); h = k.head() {
 		k.next()
-		if len(h) != 22+common.HashLength {
+		if len(h) != (2+common.AddressLength)+common.HashLength {
 			c.blame(h, "malformed slot key")
 			continue
 		}
@@ -421,7 +421,7 @@ func (c *checker) checkAddress(a [20]byte, cur map[[2]byte]*keyCursor) bool {
 			c.readFailed(h, found, err)
 			return false
 		}
-		p := PathOf(h[22:])
+		p := PathOf(h[(2 + common.AddressLength):])
 		if len(v) != common.HashLength || common.Hash(v) == (common.Hash{}) {
 			c.blame(h, "holds an invalid slot value (%d bytes, zero or not 32)", len(v))
 			slots[p] = checkSlot{key: h} // known, not judged in the tree
@@ -434,18 +434,18 @@ func (c *checker) checkAddress(a [20]byte, cur map[[2]byte]*keyCursor) bool {
 	k = cur[common.EVMStorageNodeDBPrefix]
 	for h := k.head(); h != nil && bytes.HasPrefix(h, of(common.EVMStorageNodeDBPrefix)); h = k.head() {
 		k.next()
-		if !validNodeSuffix(h[22:]) {
+		if !validNodeSuffix(h[(2 + common.AddressLength):]) {
 			c.blame(h, "malformed storage-tree node key")
 			continue
 		}
-		nodes[string(h[22:])] = h
+		nodes[string(h[(2+common.AddressLength):])] = h
 	}
 	// ET
 	tokenIndexed := false
 	k = cur[common.EVMTokenIndexDBPrefix]
 	for h := k.head(); h != nil && bytes.HasPrefix(h, of(common.EVMTokenIndexDBPrefix)); h = k.head() {
 		k.next()
-		if len(h) != 22 {
+		if len(h) != (2 + common.AddressLength) {
 			c.blame(h, "malformed token index key")
 			continue
 		}
@@ -487,7 +487,7 @@ func (c *checker) checkAddress(a [20]byte, cur map[[2]byte]*keyCursor) bool {
 	}
 	if f.token != nil && c.opts.NewNativeChecker != nil {
 		if c.tokens == nil {
-			c.tokens = map[[20]byte]bool{}
+			c.tokens = map[[common.AddressLength]byte]bool{}
 		}
 		c.tokens[a] = true
 	}
@@ -968,7 +968,7 @@ func (c *checker) journalPass() {
 	s := &Store{b: c.b, meta: c.meta} // readJournal reads the backend only
 	chain := map[int64]int{}          // height -> chunks
 	brokenAt := int64(-2)             // heights at or below are not known to the chain
-	rp := &replayState{c: c, addrs: map[[20]byte]*replayAddr{}, root: c.meta.root}
+	rp := &replayState{c: c, addrs: map[[common.AddressLength]byte]*replayAddr{}, root: c.meta.root}
 	replayed := 0
 	for h := c.meta.height; h > c.meta.floor && !c.stopped(); {
 		key := journalKey(h, 0)
@@ -1071,12 +1071,12 @@ var replayCacheSlots = 1 << 20
 // replayState undoes journal records in memory over the stored state.
 type replayState struct {
 	c      *checker
-	addrs  map[[20]byte]*replayAddr
+	addrs  map[[common.AddressLength]byte]*replayAddr
 	root   common.Hash // evmRoot at the height reached
 	cached int         // slot values held in replayAddr.vals
 }
 
-func (r *replayState) addr(a [20]byte) (*replayAddr, error) {
+func (r *replayState) addr(a [common.AddressLength]byte) (*replayAddr, error) {
 	if ra, ok := r.addrs[a]; ok {
 		return ra, nil
 	}
@@ -1099,8 +1099,8 @@ func (r *replayState) addr(a [20]byte) (*replayAddr, error) {
 // undo applies j's old values and returns the evmRoot of the state reached,
 // computed naively.
 func (r *replayState) undo(j *journalRecord) (common.Hash, error) {
-	touched := map[[20]byte]bool{}
-	storage := map[[20]byte]bool{}
+	touched := map[[common.AddressLength]byte]bool{}
+	storage := map[[common.AddressLength]byte]bool{}
 	for _, e := range j.slots {
 		ra, err := r.addr(e.addr)
 		if err != nil {
@@ -1145,7 +1145,7 @@ func (r *replayState) undo(j *journalRecord) (common.Hash, error) {
 // storageRoot is the naive storage root of a: its stored slots with the
 // overrides (zero: absent). The values are listed from ES once and kept
 // while the cache has room.
-func (r *replayState) storageRoot(a [20]byte, ra *replayAddr) (common.Hash, error) {
+func (r *replayState) storageRoot(a [common.AddressLength]byte, ra *replayAddr) (common.Hash, error) {
 	if ra.vals != nil {
 		return ReferenceRoot(StorageTreeTags, ra.vals), nil
 	}

@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"strings"
+
+	"github.com/qwid-org/qwid-node/internal/networkprofile"
 )
 
 // Protocol constants in the genesis digest (stage 3E section 11, DOCS-03).
@@ -16,7 +18,12 @@ import (
 // digest formula.
 
 // ConsensusRules is set from the signed genesis before block processing.
-const ConsensusRulesV2 = "v2"
+const ConsensusRulesV2 = networkprofile.ConsensusRules
+
+func SupportsConsensusRules(rules string) bool {
+	return rules == ConsensusRulesV2 || (AddressLength == 20 && rules == "")
+}
+
 const MinAttesterStakeV2 int64 = 100_000_000_000
 
 var ConsensusRules string

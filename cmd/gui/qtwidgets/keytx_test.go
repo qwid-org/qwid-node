@@ -65,7 +65,7 @@ func fakeNodeWithAccount(t *testing.T, puba string, acct []byte) func([]byte) []
 			if acct != nil {
 				return acct
 			}
-			return account.Account{Address: [20]byte(line[4:])}.ReplyBytes()
+			return account.Account{Address: [common.AddressLength]byte(line[4:])}.ReplyBytes()
 		}
 		return []byte("Timeout")
 	}

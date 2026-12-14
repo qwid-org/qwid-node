@@ -10,8 +10,8 @@ func TestRecordViewUsesParentMaturityAndBlockOperator(t *testing.T) {
 	var records [256]Delegated
 	const n = 7
 	const start = 10
-	first := [20]byte{1}
-	next := [20]byte{2}
+	first := [common.AddressLength]byte{1}
+	next := [common.AddressLength]byte{2}
 	records[n] = Delegated{
 		Total: common.MinStakingForNode, Operator: first, PendingOperator: next, PendingSince: start,
 		Schedule: []HeightAmount{{Height: start, Amount: 1}},
@@ -35,7 +35,7 @@ func TestRecordViewUsesParentMaturityAndBlockOperator(t *testing.T) {
 func TestConcurrentRewardCreditsPreserveEveryAmount(t *testing.T) {
 	t.Cleanup(SnapshotStateForTest())
 	ResetStakingForTest()
-	addr := [20]byte{3}
+	addr := [common.AddressLength]byte{3}
 	WithWriterForTest(func() {
 		defer TakeWriterForTest()()
 
@@ -66,7 +66,7 @@ func TestStakingFamilySnapshotsDetachValuesAndDeleteDefaultRecords(t *testing.T)
 
 	UseMemStoreForTest()
 	family := &liveStaking
-	addr := [20]byte{9}
+	addr := [common.AddressLength]byte{9}
 	d := Delegated{Total: 7, Stakers: 1, Schedule: []HeightAmount{{Height: 10, Amount: 7}}}
 	e := StakingEntry{Stake: 7, Staker: addr, Deposits: []HeightAmount{{Height: 10, Amount: 7}}}
 	family.putDelegated(2, d)

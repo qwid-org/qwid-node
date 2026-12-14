@@ -469,7 +469,7 @@ func (c *RPCClient) Tip() (int64, uint64, error) {
 }
 
 func (c *RPCClient) Balance(a common.Address) (int64, error) {
-	reply, err := c.request(append([]byte("DETS"), a.GetBytes()...))
+	reply, err := c.request(common.AccountDetailsRequest(a.GetBytes()))
 	if err != nil {
 		return 0, fmt.Errorf("DETS account: %w", err)
 	}
@@ -490,7 +490,7 @@ const sentHistoryListed = 50
 // SentHistory implements Client (RPC DETS: the account with its SentCount and
 // its last 50 sent-transaction hashes).
 func (c *RPCClient) SentHistory(a common.Address) (int64, [][32]byte, error) {
-	reply, err := c.request(append([]byte("DETS"), a.GetBytes()...))
+	reply, err := c.request(common.AccountDetailsRequest(a.GetBytes()))
 	if err != nil {
 		return 0, nil, fmt.Errorf("DETS account: %w", err)
 	}
@@ -521,7 +521,7 @@ func (c *RPCClient) SentHistory(a common.Address) (int64, [][32]byte, error) {
 
 // Account returns a's bare account encoding, as BuildDelivery takes it.
 func (c *RPCClient) Account(a common.Address) ([]byte, error) {
-	reply, err := c.request(append([]byte("DETS"), a.GetBytes()...))
+	reply, err := c.request(common.AccountDetailsRequest(a.GetBytes()))
 	if err != nil {
 		return nil, fmt.Errorf("DETS account: %w", err)
 	}

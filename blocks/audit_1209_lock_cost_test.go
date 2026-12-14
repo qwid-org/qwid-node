@@ -136,7 +136,7 @@ func TestLockExpiryRewindAndReplay(t *testing.T) {
 	withBalanceTestDB(t)
 	InitStateDB()
 	defer account.BindStoreForTest(State.Native())()
-	owner := [20]byte{17}
+	owner := [common.AddressLength]byte{17}
 	lock := account.Lock{Amount: 2, Release: 1, InitBlock: 0, Sender: owner}
 	account.SetStakingEntryForTest(1, account.StakingEntry{Staker: owner, Stake: 2, Locks: []account.Lock{lock}})
 	indexTestBlock(t, 0)

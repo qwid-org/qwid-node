@@ -158,14 +158,14 @@ func lastStakeBlock(accb StakingAccount) (hmax int64) {
 // through StakeLocked or StakeLockedFor, which record the slot mask of its
 // signature: no path records a mask by default (stage 2C, Task 5 - a lock's
 // mask decides which scheme break voids it).
-func Stake(staker [20]byte, delegatedAccount int, amount, height, stakingTime int64, operational bool) error {
+func Stake(staker [common.AddressLength]byte, delegatedAccount int, amount, height, stakingTime int64, operational bool) error {
 	AssertWriterRole()
 	return StakeLocked(staker, delegatedAccount, amount, 0, 0, height, stakingTime, operational, 0)
 }
 
 // StakeLocked applies the owner's own stake into accb, recording a lock (if
 // any) as the owner's, with the slot mask slots.
-func StakeLocked(staker [20]byte, delegatedAccount int, amount, lockedAmount, releasePerBlock, height, stakingTime int64, operational bool, slots byte) error {
+func StakeLocked(staker [common.AddressLength]byte, delegatedAccount int, amount, lockedAmount, releasePerBlock, height, stakingTime int64, operational bool, slots byte) error {
 	AssertWriterRole()
 	return stake(staker[:], amount, height, stakingTime, delegatedAccount, operational, lockedAmount, releasePerBlock, false, staker, slots)
 }
@@ -177,7 +177,7 @@ func StakeLocked(staker [20]byte, delegatedAccount int, amount, lockedAmount, re
 // allowed a deposit every 36 blocks to stop the owner from ever unstaking. A
 // third party can never make the owner operational. accb need not have a
 // staking entry yet.
-func StakeLockedFor(staker, sender [20]byte, delegatedAccount int, amount, lockedAmount, releasePerBlock, height, stakingTime int64, slots byte) error {
+func StakeLockedFor(staker, sender [common.AddressLength]byte, delegatedAccount int, amount, lockedAmount, releasePerBlock, height, stakingTime int64, slots byte) error {
 	AssertWriterRole()
 	accb := staker[:]
 	return stake(accb, amount, height, stakingTime, delegatedAccount, false, lockedAmount, releasePerBlock, true, sender, slots)
@@ -497,7 +497,7 @@ func VoidLocks(brokenSlots byte, height, blockTime int64) (touched []int, err er
 // failing when applied invalidates a block every node has already received
 // (audit 2026-11-12 F-TX-04). A locked stake paid into someone else's account
 // (StakeLockedFor) is not paced and is not judged here.
-func StakeChangeRefusal(staker [20]byte, n int, amount, height int64) error {
+func StakeChangeRefusal(staker [common.AddressLength]byte, n int, amount, height int64) error {
 	accb := staker[:]
 	if amount == 0 {
 		return fmt.Errorf("a staking transaction needs an amount")
@@ -533,7 +533,7 @@ type HeightAmount struct {
 	Amount int64
 }
 
-func Unstake(staker [20]byte, delegatedAccount int, amount, height, stakingTime int64) error {
+func Unstake(staker [common.AddressLength]byte, delegatedAccount int, amount, height, stakingTime int64) error {
 	AssertWriterRole()
 	accb := staker[:]
 	if delegatedAccount < 1 || delegatedAccount >= len(liveStaking.delegated) {
@@ -633,7 +633,7 @@ func getStakedInDelegatedAccount(n int, height int64) ([]Account, int64, Account
 		return Account{
 			Balance:               balance,
 			Address:               address,
-			MultiSignAddresses:    make([][20]byte, 0),
+			MultiSignAddresses:    make([][common.AddressLength]byte, 0),
 			TransactionsSender:    make([]common.Hash, 0),
 			TransactionsRecipient: make([]common.Hash, 0),
 		}
@@ -645,7 +645,7 @@ func getStakedInDelegatedAccount(n int, height int64) ([]Account, int64, Account
 	op := d.operatorAt(height)
 	var accs []Account
 	for key, b := range liveStaking.records(TypeStakingEntry, []byte{byte(n)}) {
-		addr := [20]byte([]byte(key[1:]))
+		addr := [common.AddressLength]byte([]byte(key[1:]))
 		e := decoded(DecodeStakingEntry(addr, b))
 		accs = append(accs, newAccount(addr, e.Stake))
 	}

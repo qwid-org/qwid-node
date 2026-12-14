@@ -14,13 +14,13 @@ import (
 // NativeChecker consumes the typed NV rows in database key order.
 type NativeChecker struct {
 	height               int64
-	registered           func([20]byte) bool
+	registered           func([common.AddressLength]byte) bool
 	totals, recount      SupplyTotals
 	delegated            [256]Delegated
 	stakes               [256]stakeAudit
 	reserves, dexBalance int64
-	pools                map[[20]byte]Pool
-	shares               map[[20]byte]int64
+	pools                map[[common.AddressLength]byte]Pool
+	shares               map[[common.AddressLength]byte]int64
 	indexes              map[string]bool
 }
 
@@ -31,8 +31,8 @@ type stakeAudit struct {
 	steps   map[int64]int64
 }
 
-func NewNativeChecker(height int64, registered func([20]byte) bool) *NativeChecker {
-	return &NativeChecker{height: height, registered: registered, pools: map[[20]byte]Pool{}, shares: map[[20]byte]int64{}, indexes: map[string]bool{}}
+func NewNativeChecker(height int64, registered func([common.AddressLength]byte) bool) *NativeChecker {
+	return &NativeChecker{height: height, registered: registered, pools: map[[common.AddressLength]byte]Pool{}, shares: map[[common.AddressLength]byte]int64{}, indexes: map[string]bool{}}
 }
 
 type nativeInvariantError struct {
@@ -49,8 +49,8 @@ func recordError(typ byte, key []byte, err error) error {
 }
 
 var nativeKeySizes = map[byte]int{
-	TypeAccount: 20, TypeRecoveryBind: 32, TypeDelegated: 1, TypeStakingEntry: 21, TypeDexPool: 20, TypeDexShare: 40, TypeSupplyTotals: 0, TypeSchemeBreaks: 0, TypeHistoryCounters: 20, TypeEscrowCredit: 32,
-	TypePolicyDueIndex: 28, TypeBindExpiryIndex: 40, TypeYoungLockIndex: 29, TypeOperatorCandidateIndex: 37, TypePacingExpiryIndex: 29, TypeLockExpiryIndex: 29,
+	TypeAccount: common.AddressLength, TypeRecoveryBind: 32, TypeDelegated: 1, TypeStakingEntry: 1 + common.AddressLength, TypeDexPool: common.AddressLength, TypeDexShare: 2 * common.AddressLength, TypeSupplyTotals: 0, TypeSchemeBreaks: 0, TypeHistoryCounters: common.AddressLength, TypeEscrowCredit: 32,
+	TypePolicyDueIndex: 8 + common.AddressLength, TypeBindExpiryIndex: 40, TypeYoungLockIndex: 9 + common.AddressLength, TypeOperatorCandidateIndex: 17 + common.AddressLength, TypePacingExpiryIndex: 9 + common.AddressLength, TypeLockExpiryIndex: 9 + common.AddressLength,
 }
 
 func auditAdd(dst *int64, value int64) error {
@@ -82,7 +82,7 @@ func (c *NativeChecker) CheckRecord(typ byte, key, raw []byte) error {
 	}
 	switch typ {
 	case TypeAccount:
-		addr := [20]byte(key)
+		addr := [common.AddressLength]byte(key)
 		a, err := canonicalRecord(raw, func(b []byte) (Account, error) { return DecodeAccount(addr, b) }, EncodeAccount)
 		if err != nil {
 			return err
@@ -108,14 +108,14 @@ func (c *NativeChecker) CheckRecord(typ byte, key, raw []byte) error {
 		c.delegated[key[0]] = d
 		return auditAdd(&c.recount.Rewards, d.Unsettled)
 	case TypeStakingEntry:
-		a := [20]byte(key[1:])
+		a := [common.AddressLength]byte(key[1:])
 		e, err := canonicalRecord(raw, func(b []byte) (StakingEntry, error) { return DecodeStakingEntry(a, b) }, EncodeStakingEntry)
 		if err != nil {
 			return err
 		}
 		return c.addEntry(int(key[0]), e)
 	case TypeDexPool:
-		token := [20]byte(key)
+		token := [common.AddressLength]byte(key)
 		p, err := canonicalRecord(raw, DecodePool, EncodePool)
 		if err != nil {
 			return err
@@ -126,7 +126,7 @@ func (c *NativeChecker) CheckRecord(typ byte, key, raw []byte) error {
 		c.pools[token] = p
 		return auditAdd(&c.reserves, p.CoinPool)
 	case TypeDexShare:
-		token := [20]byte(key[:20])
+		token := [common.AddressLength]byte(key[:common.AddressLength])
 		z, err := canonicalRecord(raw, DecodeShares, EncodeShares)
 		if err != nil {
 			return err
@@ -256,7 +256,7 @@ func (c *NativeChecker) Finish() error {
 	if c.totals != c.recount {
 		return recordError(TypeSupplyTotals, nil, fmt.Errorf("stored totals %+v, recounted %+v", c.totals, c.recount))
 	}
-	tokens := make([][20]byte, 0, len(c.pools))
+	tokens := make([][common.AddressLength]byte, 0, len(c.pools))
 	for token := range c.pools {
 		tokens = append(tokens, token)
 	}
@@ -287,7 +287,7 @@ func (c *NativeChecker) ViewInputs() []byte {
 	return EncodeViewInputs(c.totals, &c.delegated, c.height)
 }
 
-func CheckInvariants(kv KV, tokenRegistered func([20]byte) bool, dexAccountBalance int64) error {
+func CheckInvariants(kv KV, tokenRegistered func([common.AddressLength]byte) bool, dexAccountBalance int64) error {
 	c := NewNativeChecker(common.GetHeight(), tokenRegistered)
 	for typ := 1; typ <= 255; typ++ {
 		var cursor []byte

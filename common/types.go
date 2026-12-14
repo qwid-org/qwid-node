@@ -4,15 +4,17 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"github.com/qwid-org/qwid-node/crypto/blake2b"
-	"github.com/qwid-org/qwid-node/crypto/oqs"
-	"github.com/qwid-org/qwid-node/logger"
 	"sync"
 	"sync/atomic"
+
+	"github.com/qwid-org/qwid-node/crypto/blake2b"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/internal/networkprofile"
+	"github.com/qwid-org/qwid-node/logger"
 )
 
 const (
-	AddressLength   int = 20
+	AddressLength       = networkprofile.AddressBytes
 	HashLength      int = 32
 	ShortHashLength int = 8
 )
@@ -332,7 +334,7 @@ func BytesToAddress(b []byte) (Address, error) {
 }
 
 func PubKeyToAddress(pb []byte, primary bool) (Address, error) {
-	hashBlake2b, err := blake2b.New160(nil)
+	hashBlake2b, err := blake2b.New(AddressLength, nil)
 	if err != nil {
 		return Address{}, err
 	}

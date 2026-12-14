@@ -32,7 +32,7 @@ func TestReloadMirrorsReads257Keys(t *testing.T) {
 	if c.gets != 257 {
 		t.Fatalf("binding read %d keys", c.gets)
 	}
-	a := [20]byte{9}
+	a := [common.AddressLength]byte{9}
 	account.SetBalance(a, 700)
 	account.SetStakingEntryForTest(7, account.StakingEntry{Staker: a, Stake: 200})
 	account.RecordSchemeBreak(6)
@@ -71,7 +71,7 @@ func TestCorruptValueIsLocalFault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer account.BindStoreForTest(s.Native())()
-	a := [20]byte{2}
+	a := [common.AddressLength]byte{2}
 	if err = s.Native().Put(account.TypeAccount, a[:], []byte{0xff}); err != nil {
 		t.Fatal(err)
 	}

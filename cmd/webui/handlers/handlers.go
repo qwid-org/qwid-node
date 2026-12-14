@@ -1279,6 +1279,9 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reply := clientrpc.Call(SignMessage(wl, append([]byte("DETS"), b...)))
+	if common.AddressLength == common.HashLength && len(b) == common.AddressLength && string(reply) == "TX" {
+		reply = clientrpc.Call(SignMessage(wl, common.AccountDetailsRequest(b)))
+	}
 	if len(reply) <= 2 {
 		jsonError(w, "Not found", http.StatusNotFound)
 		return
@@ -1839,7 +1842,7 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, fmt.Sprintf("Address must be %d bytes: %s", common.AddressLength, addr), http.StatusBadRequest)
 				return
 			}
-			ab := [20]byte{}
+			ab := [common.AddressLength]byte{}
 			copy(ab[:], addrb)
 			multiAddresses = append(multiAddresses, ab)
 		}

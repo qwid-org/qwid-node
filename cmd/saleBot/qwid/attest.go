@@ -77,11 +77,11 @@ func DeliveryRefusal(tx transactionsDefinition.Transaction, hash [32]byte, accou
 	switch {
 	case !bytes.Equal(tx.Hash.GetBytes(), hash[:]) || !tx.HashMatchesBody():
 		return "the node's transaction body does not hash to the delivery hash"
-	case p.Sender.ByteValue != account:
+	case !bytes.Equal(p.Sender.ByteValue[:], account[:]):
 		return fmt.Sprintf("sent by %x, not the bridge's delivery account %x", p.Sender.ByteValue, account)
 	case id > math.MaxInt64 || p.Nonce != int64(id):
 		return fmt.Sprintf("nonce %d is not the purchase id %d", p.Nonce, id)
-	case d.Recipient.ByteValue != recipient:
+	case !bytes.Equal(d.Recipient.ByteValue[:], recipient[:]):
 		return fmt.Sprintf("pays %x, not the purchase's recipient %x", d.Recipient.ByteValue, recipient)
 	case amount > math.MaxInt64 || d.Amount != int64(amount):
 		return fmt.Sprintf("pays %d base units, not the purchase's %d", d.Amount, amount)

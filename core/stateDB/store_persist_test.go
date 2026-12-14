@@ -127,7 +127,7 @@ func TestJournalHoldsValuesOnly(t *testing.T) {
 		if len(j.slots) != 3 || olds[tKey(1)] != tVal(1) || olds[tKey(2)] != tVal(2) || olds[tKey(4)] != (common.Hash{}) {
 			t.Fatalf("slot entries %v, want exactly k1=v1, k2=v2, k4=absent", olds)
 		}
-		recs := map[[20]byte]recFields{}
+		recs := map[[common.AddressLength]byte]recFields{}
 		for _, e := range j.records {
 			recs[e.addr] = e.old
 		}
@@ -143,7 +143,7 @@ func TestJournalHoldsValuesOnly(t *testing.T) {
 				size += len(v)
 			}
 		}
-		if size >= 200+90*3 {
+		if size >= 200+90*3+5*(common.AddressLength-20) {
 			t.Fatalf("journal of 3 slots and a contract is %d bytes: node bytes journalled?", size)
 		}
 

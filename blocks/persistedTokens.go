@@ -31,7 +31,7 @@ func PersistedToken(a common.Address) (stateDB.TokenRecord, bool, error) {
 
 // PersistedTokenPage is stateDB.PersistedTokensAfter on the state backend,
 // taking neither mutex.
-func PersistedTokenPage(after *[20]byte, limit int) ([]stateDB.AddrToken, error) {
+func PersistedTokenPage(after *[common.AddressLength]byte, limit int) ([]stateDB.AddrToken, error) {
 	r := persistedBackend.Load()
 	if r == nil {
 		return nil, errNoStateBackend

@@ -2,9 +2,11 @@ package qtwidgets
 
 import (
 	"fmt"
+	"strings"
+
+	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/therecipe/qt/widgets"
-	"strings"
 )
 
 var WebHistory *widgets.QTextEdit
@@ -40,7 +42,7 @@ func ShowHistoryPage() *widgets.QTabWidget {
 	})
 	widget.Layout().AddWidget(UpdateTextButton)
 	var before int64
-	var owner [20]byte
+	var owner [common.AddressLength]byte
 	staking := widgets.NewQPushButton2("Load staking history", nil)
 	staking.ConnectClicked(func(bool) {
 		if MainWallet == nil || !MainWallet.Check() {

@@ -140,6 +140,9 @@ jobs:
           # shellcheck disable=SC2046
           go build $(cat ci-pkgs.txt)
           go vet $(cat ci-pkgs.txt)
+          go build -tags qwid256 $(cat ci-pkgs.txt)
+          go test -tags qwid256 ./account ./common ./core/stateDB ./pubkeys ./rpc/client ./transactionsDefinition ./wallet
+          go test -tags qwid256 ./core/evm ./genesis ./cmd/genesisTool ./rpc/server ./tcpip -run 'TestPQ256|TestGenesisProcedureEndToEnd|TestHandleDETSFillsTxHistory|TestHandshakeMutualAuth'
           test_log="$RUNNER_TEMP/go-test.log"
           if ! go test -count=1 $(cat ci-pkgs.txt) 2>&1 | tee "$test_log"; then
             echo 'Go test failures:'

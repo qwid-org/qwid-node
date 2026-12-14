@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
@@ -36,7 +37,7 @@ func TestEscrowAbsentSenderSettlesLikeZeroBalance(t *testing.T) {
 			account.ResetStateForTest()
 			sender := testAddress(40)
 			if stored {
-				account.SetAccountForTest(account.Account{Address: sender.ByteValue, RecoveryCommit: [20]byte{1}})
+				account.SetAccountForTest(account.Account{Address: sender.ByteValue, RecoveryCommit: [common.AddressLength]byte{1}})
 			}
 			tx, _ := state04Pair(t, sender, amount)
 			if !transactionsPool.AddEscrowTransaction(tx) {

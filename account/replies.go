@@ -9,7 +9,7 @@ import (
 // EncodeAccountReply appends the two history windows after the record and counters.
 // Each window keeps the i64 count followed by that many 32-byte hashes,
 // sent first and received second, including zero counts for empty windows.
-func EncodeAccountReply(addr [20]byte, a Account, sent, received int64) []byte {
+func EncodeAccountReply(addr [common.AddressLength]byte, a Account, sent, received int64) []byte {
 	record := EncodeAccount(a)
 	if record == nil {
 		record = make([]byte, 9)
@@ -44,7 +44,7 @@ func decodeReplyHashes(r *recReader) ([]common.Hash, error) {
 	return hashes, nil
 }
 
-func DecodeAccountReply(b []byte) (addr [20]byte, a Account, sent, received int64, err error) {
+func DecodeAccountReply(b []byte) (addr [common.AddressLength]byte, a Account, sent, received int64, err error) {
 	r := recReader{b: b}
 	addr = r.addr()
 	n := r.u32()
@@ -117,7 +117,7 @@ func DecodePosition(b []byte) (StakingPosition, int, error) {
 		return p, 0, fmt.Errorf("invalid position header")
 	}
 	if n > 0 {
-		e, err := DecodeStakingEntry([20]byte{}, r.take(int(n)))
+		e, err := DecodeStakingEntry([common.AddressLength]byte{}, r.take(int(n)))
 		if err != nil {
 			return p, 0, err
 		}
@@ -175,7 +175,7 @@ func DecodeStakingEvents(b []byte) (events []StakingEvent, seqs []int64, next in
 	r := recReader{b: b}
 	count := int(r.u16())
 	next = r.i64()
-	if count > 100 || next < 0 || len(r.b) != count*46 {
+	if count > 100 || next < 0 || len(r.b) != count*(common.AddressLength+26) {
 		return nil, nil, 0, fmt.Errorf("invalid event page")
 	}
 	for i := 0; i < count; i++ {
@@ -197,12 +197,12 @@ func DecodeStakingEvents(b []byte) (events []StakingEvent, seqs []int64, next in
 }
 
 type StakerRow struct {
-	Staker                  [20]byte
+	Staker                  [common.AddressLength]byte
 	Stake, Rewards, Accrued int64
 	Flags                   uint8
 }
 
-func StakerPage(n int, after [20]byte, limit int) ([]StakerRow, bool) {
+func StakerPage(n int, after [common.AddressLength]byte, limit int) ([]StakerRow, bool) {
 	if !inView(n) || limit <= 0 || limit > 200 {
 		return nil, false
 	}
@@ -250,7 +250,7 @@ func DecodeStakers(b []byte) ([]StakerRow, bool, error) {
 	r := recReader{b: b}
 	count := int(r.u16())
 	flag := r.u8()
-	if count > 200 || flag > 1 || len(r.b) != count*45 || (count == 0 && flag != 0) {
+	if count > 200 || flag > 1 || len(r.b) != count*(common.AddressLength+25) || (count == 0 && flag != 0) {
 		return nil, false, fmt.Errorf("invalid staker page")
 	}
 	var rows []StakerRow

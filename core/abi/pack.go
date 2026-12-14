@@ -47,7 +47,11 @@ func packElement(t Type, reflectValue reflect.Value) ([]byte, error) {
 		// directly. A raw [20]byte array or byte slice is still handled for
 		// backward compatibility.
 		if addr, ok := reflectValue.Interface().(common.Address); ok {
-			return common.LeftPadBytes(addr.GetBytes(), 32), nil
+			alias, err := common.EVMAddress(addr)
+			if err != nil {
+				return nil, err
+			}
+			return common.LeftPadBytes(alias[:], 32), nil
 		}
 		if reflectValue.Kind() == reflect.Array {
 			reflectValue = mustArrayToByteSlice(reflectValue)

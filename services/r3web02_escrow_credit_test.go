@@ -54,7 +54,7 @@ func escrowTransferThrough(t *testing.T, c *wiredchain.Chain, n int64) ([32]byte
 	p := c.Tip.GetHeader().Height
 	held := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: c.X.Addr, SendingTime: 1, Nonce: n},
-		TxData:  transactionsDefinition.TxData{Recipient: common.Address{ByteValue: [20]byte{19: 0xD9}}, Amount: 7_000},
+		TxData:  transactionsDefinition.TxData{Recipient: common.Address{ByteValue: [common.AddressLength]byte{19: 0xD9}}, Amount: 7_000},
 		Height:  p, GasPrice: 1, GasUsage: 100000,
 	}
 	require.NoError(t, transactionsDefinition.ApplyHoldFee(&held, common.HoldFee(1)))

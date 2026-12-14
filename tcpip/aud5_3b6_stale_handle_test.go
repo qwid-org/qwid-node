@@ -3,6 +3,8 @@ package tcpip
 import (
 	"testing"
 	"time"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 // Stage 3B task 6 (design section 5 item 4): a handle remembered for later
@@ -122,7 +124,7 @@ func TestRecycleTransportKeyUnchanged(t *testing.T) {
 	isolateConnMaps(t)
 	ip := [4]byte{203, 0, 113, 61}
 	ref := RefOf(ip)
-	if ref.Key != ip || ref.Owner.ByteValue != ([20]byte{}) || ref.Stale() {
+	if ref.Key != ip || ref.Owner.ByteValue != ([common.AddressLength]byte{}) || ref.Stale() {
 		t.Fatalf("RefOf(transport %v) = %+v (stale %v), want the key, no owner, never stale", ip, ref, ref.Stale())
 	}
 	conn := trackedPipe(t)

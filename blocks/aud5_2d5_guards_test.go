@@ -178,7 +178,7 @@ func TestCreateRevertThenDestroyLater(t *testing.T) {
 }
 
 // refModel is the naive EVM state: per address nonce, code, slots.
-type refModel map[[20]byte]*refAccount
+type refModel map[[common.AddressLength]byte]*refAccount
 
 type refAccount struct {
 	nonce uint64
@@ -198,7 +198,7 @@ func (m refModel) clone() refModel {
 	return out
 }
 
-func (m refModel) acc(a [20]byte) *refAccount {
+func (m refModel) acc(a [common.AddressLength]byte) *refAccount {
 	if m[a] == nil {
 		m[a] = &refAccount{slots: map[common.Hash]common.Hash{}}
 	}
@@ -233,7 +233,7 @@ func (m refModel) root() common.Hash {
 func TestStateOpsMatchReference(t *testing.T) {
 	logger.InitLogger()
 	switchDB(t)
-	addrs := [][20]byte{{0xA1}, {0xA2}, {0xA3}}
+	addrs := [][common.AddressLength]byte{{0xA1}, {0xA2}, {0xA3}}
 	keys := []common.Hash{{1}, {2}, {3}, {31: 4}}
 	cur, persisted := refModel{}, refModel{}
 	snaps := map[int]refModel{}

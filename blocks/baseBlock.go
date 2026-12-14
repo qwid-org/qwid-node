@@ -297,7 +297,11 @@ func (bh *BaseHeader) Sign(primary bool) (common.Signature, []byte, error) {
 // baseHeaderFixedBytes is the fixed-offset part of a serialized header:
 // previous hash 32, difficulty 4, height 8, delegated account 20, operator
 // account 21, merkle root 32, body hash 32, state root 32.
-const baseHeaderFixedBytes = 181
+const (
+	delegatedEnd         = 44 + common.AddressLength
+	operatorEnd          = delegatedEnd + common.AddressLength + 1
+	baseHeaderFixedBytes = operatorEnd + 3*common.HashLength
+)
 
 func (bh *BaseHeader) GetFromBytes(b []byte) ([]byte, error) {
 	//logger.GetLogger().Println("block decompile len bytes ", len(b))
@@ -308,19 +312,19 @@ func (bh *BaseHeader) GetFromBytes(b []byte) ([]byte, error) {
 	bh.PreviousHash = common.GetHashFromBytes(b[:32])
 	bh.Difficulty = common.GetInt32FromByte(b[32:36])
 	bh.Height = common.GetInt64FromByte(b[36:44])
-	address, err := common.BytesToAddress(b[44:64])
+	address, err := common.BytesToAddress(b[44:delegatedEnd])
 	if err != nil {
 		return nil, err
 	}
 	bh.DelegatedAccount = address
-	opAddress, err := common.BytesToAddress(b[64:85])
+	opAddress, err := common.BytesToAddress(b[delegatedEnd:operatorEnd])
 	if err != nil {
 		return nil, err
 	}
 	bh.OperatorAccount = opAddress
-	bh.RootMerkleTree = common.GetHashFromBytes(b[85:117])
-	bh.BodyHash = common.GetHashFromBytes(b[117:149])
-	bh.StateRoot = common.GetHashFromBytes(b[149:baseHeaderFixedBytes])
+	bh.RootMerkleTree = common.GetHashFromBytes(b[operatorEnd : operatorEnd+common.HashLength])
+	bh.BodyHash = common.GetHashFromBytes(b[operatorEnd+common.HashLength : operatorEnd+2*common.HashLength])
+	bh.StateRoot = common.GetHashFromBytes(b[operatorEnd+2*common.HashLength : baseHeaderFixedBytes])
 
 	msgb, b, err := common.BytesWithLenToBytes(b[baseHeaderFixedBytes:])
 	if err != nil {

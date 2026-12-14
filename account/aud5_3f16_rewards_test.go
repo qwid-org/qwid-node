@@ -1,13 +1,17 @@
 package account
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
+)
 
 func TestLiveSettlementBeforeStakeChange(t *testing.T) {
 	defer TakeWriterForTest()()
 
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
-	a, b := [20]byte{1}, [20]byte{2}
+	a, b := [common.AddressLength]byte{1}, [common.AddressLength]byte{2}
 	if err := SetGenesisStake(a, 1, 3, 0, 0, 0, false); err != nil {
 		t.Fatal(err)
 	}

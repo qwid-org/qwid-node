@@ -33,8 +33,8 @@ func TestCommitMaturityBoundaryPinned(t *testing.T) {
 	ResetStateForTest()
 	const start = 10
 	end := int64(start) + common.RecoveryCommitMaturityBlocks
-	a := Account{Address: [20]byte{1}, RecoveryCommit: [20]byte{2}, SpareCommit: [20]byte{3}}
-	newRecovery, newSpare := [20]byte{4}, [20]byte{5}
+	a := Account{Address: [common.AddressLength]byte{1}, RecoveryCommit: [common.AddressLength]byte{2}, SpareCommit: [common.AddressLength]byte{3}}
+	newRecovery, newSpare := [common.AddressLength]byte{4}, [common.AddressLength]byte{5}
 	a.SetCommitments(newSpare, newRecovery, start, false)
 	if a.EffectiveRecoveryCommit(end-1) != a.RecoveryCommit || a.EffectiveSpareCommit(end-1) != a.SpareCommit || a.EffectiveRecoveryCommit(end) != newRecovery || a.EffectiveSpareCommit(end) != newSpare {
 		t.Fatal("commitment pair switched at the wrong height")
@@ -56,7 +56,7 @@ func TestPolicyPromotionBoundaryPinned(t *testing.T) {
 	ResetStateForTest()
 	const start = 10
 	due := int64(start) + common.RecoveryCommitMaturityBlocks - 1
-	a := Account{Address: [20]byte{3}, PendingTransactionDelay: 12, PolicyPendingHeight: start}
+	a := Account{Address: [common.AddressLength]byte{3}, PendingTransactionDelay: 12, PolicyPendingHeight: start}
 	SetAccountForTest(a)
 	if PromoteDuePolicies(due-1) != 0 || PromoteDuePolicies(due) != 1 || GetAccount(a.Address, due).TransactionDelay != 12 {
 		t.Fatal("policy promotion boundary changed")
@@ -74,7 +74,7 @@ func TestStakeChangedAtAndOperationalSincePinned(t *testing.T) {
 
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
-	owner, payer := [20]byte{1}, common.Address{ByteValue: [20]byte{2}}
+	owner, payer := [common.AddressLength]byte{1}, common.Address{ByteValue: [common.AddressLength]byte{2}}
 	check := func(changed, since, last int64, operates bool) {
 		t.Helper()
 		e := GetStakingEntry(1, owner)

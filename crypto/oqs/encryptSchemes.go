@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+
+	"github.com/qwid-org/qwid-node/internal/networkprofile"
 )
 
 // Define constants or derive values for offsets and size
@@ -47,6 +49,9 @@ func (c ConfigEnc) ToString() string {
 
 // NewConfig creates a Config with default values.
 func NewConfigEnc1() *ConfigEnc {
+	if networkprofile.PrimarySignature == "ML-DSA-87" {
+		return &ConfigEnc{PubKeyLength: 2592, PrivateKeyLength: 4896, SignatureLength: 4627, SigName: networkprofile.PrimarySignature}
+	}
 	// Falcon-padded-512 rather than plain Falcon-512: same key sizes (897/1281)
 	// and the same verify cost measured at 23.7us against 23.9us, but the
 	// signature is a FIXED 666 bytes instead of a variable one declared as 752
@@ -75,6 +80,9 @@ func NewConfigEnc1() *ConfigEnc {
 
 // NewConfig creates a Config with default values.
 func NewConfigEnc2() *ConfigEnc {
+	if networkprofile.SpareSignature == "MAYO-5" {
+		return &ConfigEnc{PubKeyLength: 5554, PrivateKeyLength: 40, SignatureLength: 964, SigName: networkprofile.SpareSignature}
+	}
 	// MAYO-2 rather than MAYO-5: measured on liboqs 0.16.0, MAYO-5 verifies in
 	// 214us against MAYO-2's 13.4us — sixteen times slower, and the slowest of
 	// every scheme benchmarked — while carrying a 964-byte signature against

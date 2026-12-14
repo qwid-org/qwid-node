@@ -11,7 +11,7 @@ import (
 func TestVALSReplyPinned(t *testing.T) {
 	t.Cleanup(account.SnapshotStateForTest())
 	account.ResetStateForTest()
-	first, next := [20]byte{1}, [20]byte{2}
+	first, next := [common.AddressLength]byte{1}, [common.AddressLength]byte{2}
 	account.SetStakingEntryForTest(7, account.StakingEntry{Staker: first, Stake: 200_000_000, Operational: true})
 	account.SetStakingEntryForTest(7, account.StakingEntry{Staker: next, Stake: 100_000_000})
 	account.SetDelegatedForTest(7, func(d *account.Delegated) { d.Operator = first; d.PendingOperator = next; d.PendingSince = 50 })

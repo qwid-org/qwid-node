@@ -42,7 +42,7 @@ func (tx *Transaction) partnerProofValid(primary bool, s1, s2 string, p1, p2 boo
 		return false
 	}
 	id, err := common.PubKeyToAddress(pub, slot)
-	if err != nil || [20]byte(data[:20]) != id.ByteValue {
+	if err != nil || [common.AddressLength]byte(data[:common.AddressLength]) != id.ByteValue {
 		return false
 	}
 	msg, err := OpeningPartnerMessage(*tx)

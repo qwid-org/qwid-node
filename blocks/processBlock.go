@@ -1824,7 +1824,7 @@ func payBlockRewards(block Block, s AttestationSettlement) error {
 	return payProducerReward(n, h.OperatorAccount.ByteValue, remaining, pct, h.Height)
 }
 
-func payProducerReward(n int, operator [20]byte, amount, perMille, height int64) error {
+func payProducerReward(n int, operator [common.AddressLength]byte, amount, perMille, height int64) error {
 	if account.GetDelegated(n).Total == 0 {
 		return account.CreditReward(n, operator, amount, height)
 	}

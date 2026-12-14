@@ -18,9 +18,9 @@ func applyGeneratedChange(t *testing.T, r *rand.Rand, h int64) (int, string) {
 
 	t.Helper()
 	n := 1 + r.Intn(3)
-	a := [20]byte{byte(1 + r.Intn(12))}
-	b := [20]byte{byte(14 + r.Intn(3))}
-	coin := [20]byte{90, byte(n)}
+	a := [common.AddressLength]byte{byte(1 + r.Intn(12))}
+	b := [common.AddressLength]byte{byte(14 + r.Intn(3))}
+	coin := [common.AddressLength]byte{90, byte(n)}
 	key := [32]byte{a[0]}
 	qty := int64(1 + r.Intn(100))
 	var err error
@@ -31,7 +31,7 @@ func applyGeneratedChange(t *testing.T, r *rand.Rand, h int64) (int, string) {
 	case 1:
 		account.SetBalance(a, qty)
 	case 2:
-		err = account.SetAccountCommitments(a, b, [20]byte{31}, h, false)
+		err = account.SetAccountCommitments(a, b, [common.AddressLength]byte{31}, h, false)
 	case 3:
 		err = account.SetPendingPolicy(a, 20, 0, nil, h)
 	case 4:
@@ -125,13 +125,13 @@ func TestStoredBytesAreFunctionOfOperations(t *testing.T) {
 			for h := int64(1); h <= 300; h++ {
 				n, _ := applyGeneratedChange(t, r, h)
 				if pass == 1 {
-					addr := [20]byte{byte(h%12 + 1)}
+					addr := [common.AddressLength]byte{byte(h%12 + 1)}
 					bal := account.GetBalance(addr)
 					account.SetBalance(addr, bal+1)
 					account.SetBalance(addr, bal)
 					account.GetAccount(addr, h+999)
 					account.GetAccount(addr, h-1)
-					token := [20]byte{90, byte(n)}
+					token := [common.AddressLength]byte{90, byte(n)}
 					account.SetPool(token, account.GetPool(token))
 					account.SetShares(token, addr, account.GetShares(token, addr))
 					account.LiveView(h + 1)

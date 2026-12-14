@@ -23,7 +23,7 @@ func TestStateCommitNamesItsBlock(t *testing.T) {
 	withBalanceTestDB(t)
 	InitStateDB()
 	defer account.BindStoreForTest(State.Native())()
-	a := [20]byte{5}
+	a := [common.AddressLength]byte{5}
 	account.SetBalance(a, 1)
 	if err := PersistState(0); err == nil || stored(t, stateCommitKey(0)) {
 		t.Fatalf("a persist point with no block stored was accepted: %v", err)

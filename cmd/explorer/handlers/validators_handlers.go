@@ -146,7 +146,7 @@ func GetValidatorStakers(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Invalid delegated account", http.StatusBadRequest)
 		return
 	}
-	var cursor [20]byte
+	var cursor [common.AddressLength]byte
 	if after := r.URL.Query().Get("after"); after != "" {
 		b, err := hex.DecodeString(after)
 		if err != nil || len(b) != len(cursor) {

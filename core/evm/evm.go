@@ -423,6 +423,9 @@ func (evm *EVM) create(caller ContractRef, codeAndHash *codeAndHash, gas uint64,
 		evm.StateDB.AddAddressToAccessList(address)
 	}
 	// Ensure there's no existing contract already at the designated address
+	if _, err := common.EVMAddress(address); err != nil {
+		return nil, common.Address{}, 0, ErrContractAddressCollision
+	}
 	contractHash := evm.StateDB.GetCodeHash(address)
 	if evm.StateDB.GetNonce(address) != 0 || (contractHash != (common.Hash{}) && contractHash != emptyCodeHash) {
 		return nil, common.Address{}, 0, ErrContractAddressCollision
@@ -500,11 +503,17 @@ func (evm *EVM) create(caller ContractRef, codeAndHash *codeAndHash, gas uint64,
 
 // Create creates a new contract using code as deployment code.
 func (evm *EVM) Create(caller ContractRef, code []byte, gas uint64, value *big.Int, nonce uint64) (ret []byte, contractAddr common.Address, leftOverGas uint64, err error) {
+	if _, err := common.EVMAddress(caller.Address()); err != nil {
+		return nil, common.Address{}, gas, err
+	}
 	codeAndHash := &codeAndHash{code: code}
 	b := [32]byte{}
 	hval := common.RightPadBytes(common.GetByteInt64(value.Int64()), 32)
 	copy(b[:], hval)
 	contractAddr = crypto.CreateAddress2(caller.Address(), b, codeAndHash.Hash().Bytes())
+	if common.IsShadowedEVMAlias(contractAddr) {
+		return nil, common.Address{}, 0, ErrContractAddressCollision
+	}
 	contractAddr = crypto.CreateAddress(contractAddr, nonce)
 	return evm.create(caller, codeAndHash, gas, value, contractAddr, CREATE)
 }
@@ -514,6 +523,9 @@ func (evm *EVM) Create(caller ContractRef, code []byte, gas uint64, value *big.I
 // The different between Create2 with Create is Create2 uses keccak256(0xff ++ msg.sender ++ salt ++ keccak256(init_code))[12:]
 // instead of the usual sender-and-nonce-hash as the address where the contract is initialized at.
 func (evm *EVM) Create2(caller ContractRef, code []byte, gas uint64, endowment *big.Int, salt *uint256.Int) (ret []byte, contractAddr common.Address, leftOverGas uint64, err error) {
+	if _, err := common.EVMAddress(caller.Address()); err != nil {
+		return nil, common.Address{}, gas, err
+	}
 	codeAndHash := &codeAndHash{code: code}
 	contractAddr = crypto.CreateAddress2(caller.Address(), salt.Bytes32(), codeAndHash.Hash().Bytes())
 	return evm.create(caller, codeAndHash, gas, endowment, contractAddr, CREATE2)

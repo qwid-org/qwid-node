@@ -33,8 +33,8 @@ var updateEVMSourcePin = flag.Bool("update-evm-source-pin", false,
 // The EVMRules value the source pins were taken for, and the pins.
 const (
 	pinnedEVMRulesForSources   = "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails+bn256-geth-1.17.11"
-	pinnedEVMSourceHash        = "e2cdeaf01e539ae257074d44a65a0d40908488b2c3226894a35585ee715fa70e"
-	pinnedEVMLibrarySourceHash = "a6e71aaf22c8ee33bc7418264a57dab3ac0945520fb88d5a440bb2fc59e9a24b"
+	pinnedEVMSourceHash        = "56812393941bb2ff161177d57db476386138052a2792f1b5fe753efb496a1c75"
+	pinnedEVMLibrarySourceHash = "b5cae42f1c365a9daf96a3850ebdcdfdec5e9dc9310250cc71443cf4ff7e1c95"
 )
 
 // evmLibraryRoots are the libraries core/evm imports (gap G15), as package

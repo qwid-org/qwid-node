@@ -31,17 +31,18 @@ func (tp TxParam) GetBytes() []byte {
 
 func (tp TxParam) GetFromBytes(b []byte) (TxParam, []byte, error) {
 	var err error
-	if len(b) < 40 {
-		return TxParam{}, []byte{}, fmt.Errorf("not enough bytes in TxParam unmarshaling %v < 40", len(b))
+	const senderEnd = 2 + common.AddressLength + 1
+	if len(b) < senderEnd+16+4 {
+		return TxParam{}, []byte{}, fmt.Errorf("not enough bytes in TxParam unmarshaling %v < %v", len(b), senderEnd+20)
 	}
 	tp.ChainID = common.GetInt16FromByte(b[:2])
-	tp.Sender, err = common.BytesToAddress(b[2:23])
+	tp.Sender, err = common.BytesToAddress(b[2:senderEnd])
 	if err != nil {
 		return TxParam{}, []byte{}, err
 	}
-	tp.SendingTime = common.GetInt64FromByte(b[23:31])
-	tp.Nonce = common.GetInt64FromByte(b[31:39])
-	vb, left, err := common.BytesWithLenToBytes(b[39:])
+	tp.SendingTime = common.GetInt64FromByte(b[senderEnd : senderEnd+8])
+	tp.Nonce = common.GetInt64FromByte(b[senderEnd+8 : senderEnd+16])
+	vb, left, err := common.BytesWithLenToBytes(b[senderEnd+16:])
 	if err != nil {
 		return TxParam{}, []byte{}, fmt.Errorf("not enough bytes in TxParam unmarshaling (multisig hash tx)")
 	}

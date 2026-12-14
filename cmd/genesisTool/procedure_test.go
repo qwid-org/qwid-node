@@ -57,6 +57,8 @@ func loadOperatorWallet(t *testing.T, n uint8, password string) *wallet.Wallet {
 // and a bare address.
 func procedureConfig(op, second genesis.WalletKeys, bare common.Address) genesis.Genesis {
 	return genesis.Genesis{
+		ConsensusRules:         common.ConsensusRulesV2,
+		MultisigExpiryHeight:   1,
 		Timestamp:              1_765_000_000,
 		ChainID:                23,
 		Difficulty:             820, // stage 3E: within 500..12800

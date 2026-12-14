@@ -22,9 +22,9 @@ func FuzzNativeTreeAgainstReference(f *testing.F) {
 		}
 		defer account.BindStoreForTest(s.Native())()
 		want := map[common.Hash]common.Hash{}
-		var token [20]byte
+		var token [common.AddressLength]byte
 		for i := 1; i < len(seq); i += 2 {
-			addr := [20]byte{seq[i-1]}
+			addr := [common.AddressLength]byte{seq[i-1]}
 			v := int64(seq[i])
 			account.SetShares(token, addr, v)
 			path := stateDB.NativePath(account.TypeDexShare, account.KeyDexShare(token, addr))

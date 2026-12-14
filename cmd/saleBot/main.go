@@ -46,6 +46,10 @@ import (
 )
 
 func main() {
+	if common.AddressLength != 20 {
+		fmt.Fprintln(os.Stderr, "saleBot: this sale contract requires 20-byte QWID recipients")
+		os.Exit(1)
+	}
 	if isAdminCommand(os.Args[1:]) {
 		if err := runAdmin(os.Args[1:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "saleBot:", err)
@@ -201,7 +205,11 @@ func run(cfg config) error {
 	ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
 	tag, err := common.ChainTag()
 	if err == nil {
-		err = eth.CheckCampaign(ctx, client, sale, cfg.Contract, tag, hot.ByteValue)
+		if len(hot.ByteValue) != 20 {
+			cancel()
+			return errors.New("sale campaign requires a 20-byte QWID delivery account")
+		}
+		err = eth.CheckCampaign(ctx, client, sale, cfg.Contract, tag, [20]byte(hot.ByteValue[:]))
 	}
 	if err != nil {
 		cancel()

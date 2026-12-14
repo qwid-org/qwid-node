@@ -11,6 +11,30 @@ The test `cmd/genesisTool` `TestGenesisProcedureEndToEnd` runs these steps in
 code (two operator wallets in a temporary HOME, a config built from their keys,
 signed, loaded and started), so the procedure and the code cannot drift apart.
 
+## New 256-bit network
+
+Build the node, wallets, RPC clients and genesis tool with `-tags qwid256`.
+Use a fresh operating-system account or isolated home directory for this network.
+Start with `genesis/config/genesis.pq256.template.json`. Set the launch timestamp
+and chain ID, fill the operator and staking entries with the output of
+`go run -tags qwid256 ./cmd/genesisTool keys`, and enter the intended allocations.
+Generate the operator wallet with `go run -tags qwid256 ./cmd/generateNewWallet -genesis`.
+Use the same tag for the signing and verification commands below.
+
+Native addresses, key identifiers and recovery commitments use 32-byte BLAKE2b
+digests. The genesis primary is ML-DSA-87. MAYO-5 is the independent spare.
+The signed `pq256-v1` rules select the wire format and signing roster.
+An operator creating this genesis must supply fresh public keys, allocations
+and the block-zero signature.
+
+Wallets that call EVM contracts need an entry in the optional `evm_aliases`
+object **before genesis is signed**. Each entry maps a 64-digit lowercase
+native identity to a unique 40-digit lowercase EVM alias beginning with `fe`.
+Use the alias in Solidity calldata and the full identity for native payments.
+The genesis fixes this directory for the network's lifetime. Wallets outside
+the directory can make native transactions. The existing Ethereum sale and
+its delivery proofs use a separate 20-byte recipient protocol.
+
 ## Roles
 
 - **Operators** run validating nodes. Each one has a wallet on its node.

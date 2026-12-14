@@ -181,8 +181,8 @@ func keysWithPrefix(d map[string][]byte, prefix []byte) int {
 	return n
 }
 
-func tAddr(i int) [20]byte {
-	var a [20]byte
+func tAddr(i int) [common.AddressLength]byte {
+	var a [common.AddressLength]byte
 	a[0] = 0xA0
 	a[19] = byte(i)
 	return a
@@ -224,12 +224,12 @@ type modelRec struct {
 // refModel is the EVM state as plain maps; its root is computed with
 // ReferenceRoot and RecordHash only.
 type refModel struct {
-	slots map[[20]byte]map[common.Hash]common.Hash
-	recs  map[[20]byte]modelRec
+	slots map[[common.AddressLength]byte]map[common.Hash]common.Hash
+	recs  map[[common.AddressLength]byte]modelRec
 }
 
 func newRefModel() *refModel {
-	return &refModel{slots: map[[20]byte]map[common.Hash]common.Hash{}, recs: map[[20]byte]modelRec{}}
+	return &refModel{slots: map[[common.AddressLength]byte]map[common.Hash]common.Hash{}, recs: map[[common.AddressLength]byte]modelRec{}}
 }
 
 func (m *refModel) clone() *refModel {
@@ -258,7 +258,7 @@ func cloneToken(t TokenRecord) TokenRecord {
 	return t
 }
 
-func (m *refModel) setSlot(a [20]byte, k, v common.Hash) {
+func (m *refModel) setSlot(a [common.AddressLength]byte, k, v common.Hash) {
 	s := m.slots[a]
 	if s == nil {
 		s = map[common.Hash]common.Hash{}
@@ -271,9 +271,11 @@ func (m *refModel) setSlot(a [20]byte, k, v common.Hash) {
 	}
 }
 
-func (m *refModel) slot(a [20]byte, k common.Hash) common.Hash { return m.slots[a][k] }
+func (m *refModel) slot(a [common.AddressLength]byte, k common.Hash) common.Hash {
+	return m.slots[a][k]
+}
 
-func (m *refModel) storageRoot(a [20]byte) common.Hash {
+func (m *refModel) storageRoot(a [common.AddressLength]byte) common.Hash {
 	pairs := map[common.Hash]common.Hash{}
 	for k, v := range m.slots[a] {
 		pairs[PathOf(k[:])] = v
@@ -288,13 +290,13 @@ func tokenHashOf(t *TokenRecord) common.Hash {
 	return TokenHash(t.RegHeight, t.Decimals, t.Name, t.Symbol)
 }
 
-func (m *refModel) nonDefault(a [20]byte) bool {
+func (m *refModel) nonDefault(a [common.AddressLength]byte) bool {
 	r := m.recs[a]
 	return r.nonce != 0 || len(r.code) != 0 || r.token != nil || len(m.slots[a]) != 0
 }
 
-func (m *refModel) addresses() map[[20]byte]bool {
-	out := map[[20]byte]bool{}
+func (m *refModel) addresses() map[[common.AddressLength]byte]bool {
+	out := map[[common.AddressLength]byte]bool{}
 	for a := range m.recs {
 		out[a] = true
 	}
@@ -316,8 +318,8 @@ func (m *refModel) root() common.Hash {
 	return ReferenceRoot(ContractTreeTags, pairs)
 }
 
-func (m *refModel) tokens() map[[20]byte]TokenRecord {
-	out := map[[20]byte]TokenRecord{}
+func (m *refModel) tokens() map[[common.AddressLength]byte]TokenRecord {
+	out := map[[common.AddressLength]byte]TokenRecord{}
 	for a, r := range m.recs {
 		if r.token != nil {
 			out[a] = *r.token
@@ -351,7 +353,7 @@ func writeModel(t *testing.T, s *Store, m *refModel) {
 
 // checkStoreEqualsModel compares root, records, slots of the model's keys,
 // HasState and Tokens.
-func checkStoreEqualsModel(t *testing.T, s *Store, m *refModel, addrs [][20]byte, keys []common.Hash, ctx string) {
+func checkStoreEqualsModel(t *testing.T, s *Store, m *refModel, addrs [][common.AddressLength]byte, keys []common.Hash, ctx string) {
 	t.Helper()
 	got, err := s.EVMRoot()
 	if err != nil {

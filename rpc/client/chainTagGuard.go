@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/internal/networkprofile"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/wallet"
 )
@@ -82,7 +83,7 @@ func EnsureChainTag() error {
 	}
 	// Cleared before asking: a redial during the fetch sets it again.
 	tagStale.Store(false)
-	tag, err := chainTagFromReply(callForTag(common.BytesToLenAndBytes([]byte("CHTG"))))
+	tag, err := chainTagFromReply(callForTag(common.BytesToLenAndBytes([]byte(networkprofile.ChainTagRPC))))
 	if err != nil {
 		if heldErr != nil {
 			return fmt.Errorf("network tag not known yet: node unreachable (%v)", err)

@@ -93,7 +93,7 @@ func (da *DexAccount) Unmarshal(data []byte) error {
 		return fmt.Errorf("invalid dex balance count %d for %d bytes", detailsCount, buffer.Len())
 	}
 	da.Balances = make(map[[common.AddressLength]byte]CoinTokenDetails, safeMapHint(detailsCount))
-	addrb20 := [20]byte{}
+	addrb20 := [common.AddressLength]byte{}
 	for i := int64(0); i < detailsCount; i++ {
 		// Ensure there's enough data for the key and the detail count
 		if buffer.Len() < 16+common.AddressLength {

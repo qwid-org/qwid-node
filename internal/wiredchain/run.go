@@ -99,7 +99,7 @@ func RequireNativeInvariants(t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := account.CheckInvariantsForTest(func(a [20]byte) bool { _, ok := tokens[a]; return ok }); err != nil {
+	if err := account.CheckInvariantsForTest(func(a [common.AddressLength]byte) bool { _, ok := tokens[a]; return ok }); err != nil {
 		t.Fatal(err)
 	}
 }

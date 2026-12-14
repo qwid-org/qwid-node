@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/qwid-org/qwid-node/internal/networkprofile"
 )
 
 // FixedLengthSignatureSchemes are the liboqs signature schemes whose every
@@ -67,6 +69,9 @@ func IsFixedLengthSignatureScheme(name string) bool {
 // ProtocolSchemeAllowed is the new genesis and governance roster. The
 // fixed-length table also describes historical keys used by recovery tools.
 func ProtocolSchemeAllowed(name string) bool {
+	if networkprofile.AddressBytes == 32 {
+		return name == networkprofile.PrimarySignature || name == networkprofile.SpareSignature || name == "Falcon-padded-1024"
+	}
 	return IsFixedLengthSignatureScheme(name) && !strings.HasPrefix(name, "OV-")
 }
 

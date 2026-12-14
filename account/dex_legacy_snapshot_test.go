@@ -8,7 +8,7 @@ import (
 )
 
 type DexAccountsType struct {
-	AllDexAccounts map[[20]byte]DexAccount `json:"all_dex_accounts"`
+	AllDexAccounts map[[common.AddressLength]byte]DexAccount `json:"all_dex_accounts"`
 }
 
 // Marshal converts DexAccountsType to a binary format.

@@ -16,9 +16,9 @@ func TestOperatorCandidateByIndexEqualsWalk(t *testing.T) {
 		UseMemStoreForTest()
 		f := &liveStaking
 		for i := 1; i <= 32; i++ {
-			e := StakingEntry{Staker: [20]byte{byte(i)}, Stake: int64(1 + r.Intn(5)), Operational: r.Intn(5) > 0, OperationalSince: int64(r.Intn(3))}
+			e := StakingEntry{Staker: [common.AddressLength]byte{byte(i)}, Stake: int64(1 + r.Intn(5)), Operational: r.Intn(5) > 0, OperationalSince: int64(r.Intn(3))}
 			if trial%3 != 0 && r.Intn(2) == 0 {
-				e.Locks = []Lock{{Amount: int64(1 + r.Intn(int(e.Stake))), InitBlock: 70, Sender: [20]byte{99}, Slots: 1}}
+				e.Locks = []Lock{{Amount: int64(1 + r.Intn(int(e.Stake))), InitBlock: 70, Sender: [common.AddressLength]byte{99}, Slots: 1}}
 			}
 			f.putEntry(2, e)
 		}
@@ -42,7 +42,7 @@ func TestStakingIndexMatchesEntries(t *testing.T) {
 	f := &liveStaking
 	for i := 0; i < 2000; i++ {
 		n := 1 + r.Intn(3)
-		e := StakingEntry{Staker: [20]byte{byte(r.Intn(20))}, LastStakeHeight: int64(r.Intn(50))}
+		e := StakingEntry{Staker: [common.AddressLength]byte{byte(r.Intn(20))}, LastStakeHeight: int64(r.Intn(50))}
 		switch r.Intn(4) {
 		case 0:
 			e.LastStakeHeight = 0
@@ -64,7 +64,7 @@ func TestStakingIndexMatchesEntries(t *testing.T) {
 		var want [3][]string
 		for key, b := range f.records(TypeStakingEntry, nil) {
 			id := int(key[0])
-			addr := [20]byte([]byte(key[1:]))
+			addr := [common.AddressLength]byte([]byte(key[1:]))
 			v := decoded(DecodeStakingEntry(addr, b))
 			if v.Stake == 0 && v.Rewards == 0 && v.LastStakeHeight > 0 {
 				want[0] = append(want[0], string(KeyPacingExpiry(v.LastStakeHeight, id, addr)))
@@ -95,7 +95,7 @@ func TestCleanYoungLockIndexOldestFirst(t *testing.T) {
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	for i := 0; i < 70; i++ {
-		liveStaking.putEntry(1, StakingEntry{Staker: [20]byte{byte(i)}, Stake: 1, Locks: []Lock{{Amount: 1, InitBlock: int64(i), Slots: 1}}})
+		liveStaking.putEntry(1, StakingEntry{Staker: [common.AddressLength]byte{byte(i)}, Stake: 1, Locks: []Lock{{Amount: 1, InitBlock: int64(i), Slots: 1}}})
 	}
 	if got := CleanYoungLockIndex(common.RecoveryCommitMaturityBlocks + 65); got != 64 {
 		t.Fatalf("cleaned %d", got)
@@ -120,9 +120,9 @@ func TestVoidLocksByIndexEqualsWalk(t *testing.T) {
 		ResetStateForTest()
 		mask := byte(1 + r.Intn(3))
 		var payouts int64
-		payer := [20]byte{99}
+		payer := [common.AddressLength]byte{99}
 		for i := 1; i <= 16; i++ {
-			addr := [20]byte{byte(i)}
+			addr := [common.AddressLength]byte{byte(i)}
 			e := StakingEntry{Staker: addr, Stake: 2000000}
 			for j := 0; j < 4; j++ {
 				age := common.RecoveryCommitMaturityBlocks + int64(r.Intn(3)) - 1
@@ -140,7 +140,7 @@ func TestVoidLocksByIndexEqualsWalk(t *testing.T) {
 		}
 		var states []expected
 		for n := 1; n <= 3; n++ {
-			for _, e := range ScanStakers(n, [20]byte{}, 1000) {
+			for _, e := range ScanStakers(n, [common.AddressLength]byte{}, 1000) {
 				var kept []Lock
 				for j, l := range e.Locks {
 					if l.Slots&mask == 0 || h-l.InitBlock >= common.RecoveryCommitMaturityBlocks {
@@ -177,14 +177,14 @@ func TestReleasedLocksCleanupBudgetAndNextExpiry(t *testing.T) {
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	for i := 0; i <= common.LockExpiryCleanupPerBlock; i++ {
-		staker := [20]byte{byte(i)}
+		staker := [common.AddressLength]byte{byte(i)}
 		SetStakingEntryForTest(1, StakingEntry{Staker: staker, Stake: 4, Locks: []Lock{
 			{Amount: 1, Release: 1, InitBlock: 100, Sender: staker},
 			{Amount: 3, Release: 1, InitBlock: 100, Sender: staker},
 		}})
 	}
 	CleanReleasedLocks(101)
-	last := [20]byte{byte(common.LockExpiryCleanupPerBlock)}
+	last := [common.AddressLength]byte{byte(common.LockExpiryCleanupPerBlock)}
 	e := GetStakingEntry(1, last)
 	if len(e.Locks) != 2 || e.ActiveLocks(101).Total != 1 {
 		t.Fatal("backlog changed available slots")

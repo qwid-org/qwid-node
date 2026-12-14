@@ -270,12 +270,12 @@ type StakePosition struct {
 // non-empty entry, its locks as of height (every lock when height <= 0) and,
 // from ops (ParseVALS; may be nil), the account's operator. An unreadable
 // reply gives none.
-func StakePositions(accsReply []byte, staker [20]byte, height int64, ops map[int]OperatorInfo) []StakePosition {
+func StakePositions(accsReply []byte, staker [common.AddressLength]byte, height int64, ops map[int]OperatorInfo) []StakePosition {
 	out, _ := ReadStakePositions(accsReply, staker, height, ops)
 	return out
 }
 
-func ReadStakePositions(accsReply []byte, staker [20]byte, height int64, ops map[int]OperatorInfo) ([]StakePosition, error) {
+func ReadStakePositions(accsReply []byte, staker [common.AddressLength]byte, height int64, ops map[int]OperatorInfo) ([]StakePosition, error) {
 	var out []StakePosition
 	positions, err := account.DecodePositions(accsReply)
 	if err != nil {
@@ -435,7 +435,7 @@ type StakingHistoryRow struct {
 	Counterparty string `json:"counterparty,omitempty"`
 }
 
-func StakingHistoryPage(addr [20]byte, before int64, call func([]byte) []byte) ([]StakingHistoryRow, int64, error) {
+func StakingHistoryPage(addr [common.AddressLength]byte, before int64, call func([]byte) []byte) ([]StakingHistoryRow, int64, error) {
 	if before < 0 {
 		return nil, 0, fmt.Errorf("negative history cursor")
 	}
@@ -449,7 +449,7 @@ func StakingHistoryPage(addr [20]byte, before int64, call func([]byte) []byte) (
 	rows := make([]StakingHistoryRow, len(events))
 	for i, e := range events {
 		rows[i] = StakingHistoryRow{Sequence: seqs[i], Height: e.Height, Delegated: e.ID, Action: StakingEventText(e), Amount: displayUnits(e.Amount, 8)}
-		if e.Counterparty != ([20]byte{}) {
+		if e.Counterparty != ([common.AddressLength]byte{}) {
 			rows[i].Counterparty = hex.EncodeToString(e.Counterparty[:])
 		}
 	}

@@ -289,7 +289,7 @@ func TestJournalPerTouchAtLockCap(t *testing.T) {
 		target[0] = 0x72
 		entry := account.StakingEntry{Staker: target, Stake: common.MinStakingUser + int64(planted)*60480, Locks: make([]account.Lock, planted)}
 		for j := range entry.Locks {
-			var sender [20]byte
+			var sender [common.AddressLength]byte
 			_, _ = rand.Read(sender[:])
 			entry.Locks[j] = account.Lock{Amount: 60480, Release: 1, InitBlock: int64(40 + j), Sender: sender, Slots: 1}
 		}

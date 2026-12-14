@@ -101,11 +101,14 @@ func TestRecoveryCommitmentOfTagMatches(t *testing.T) {
 	if RecoveryCommitmentOfTag(tag) != c {
 		t.Fatal("RecoveryCommitment(S) is not RecoveryCommitmentOfTag(RecoveryTag(S))")
 	}
-	want, _ := recoveryHash(20, "qwid-recovery-commit-v2", tag[:])
+	want, _ := recoveryHash(AddressLength, "qwid-recovery-commit-v2", tag[:])
 	if !bytes.Equal(c.GetBytes(), want) {
 		t.Fatal("C is not H160(LB(qwid-recovery-commit-v2) || LB(tag))")
 	}
-	const pinned = "fa26117f4d0bcf7e2227e5f557a66f239b0e2058"
+	pinned := "fa26117f4d0bcf7e2227e5f557a66f239b0e2058"
+	if AddressLength == 32 {
+		pinned = "4320432ee153935fe8a08ad3c8cd494a0bcc1a68042d3b48663050b39e6e19c7"
+	}
 	if got := hex.EncodeToString(c.GetBytes()); got != pinned {
 		t.Fatalf("RecoveryCommitment(0x01 x 32) = %s, pinned %s", got, pinned)
 	}

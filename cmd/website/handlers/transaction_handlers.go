@@ -90,6 +90,9 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reply := clientrpc.Call(SignMessage(append([]byte("DETS"), b...)))
+	if common.AddressLength == common.HashLength && len(b) == common.AddressLength && string(reply) == "TX" {
+		reply = clientrpc.Call(SignMessage(common.AccountDetailsRequest(b)))
+	}
 	if len(reply) <= 2 {
 		JsonError(w, "Not found", http.StatusNotFound)
 		return

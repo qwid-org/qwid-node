@@ -12,7 +12,7 @@ import (
 func TestSettersAssertWriterRole(t *testing.T) {
 	withBalanceTestDB(t)
 	InitStateDB()
-	a := [20]byte{1}
+	a := [common.AddressLength]byte{1}
 	require.Panics(t, func() { account.SetBalance(a, 7) })
 	common.BlockMutex.Lock()
 	defer common.BlockMutex.Unlock()

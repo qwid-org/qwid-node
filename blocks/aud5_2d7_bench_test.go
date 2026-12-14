@@ -53,7 +53,7 @@ func (c *slotReadCounter) count(p [2]byte) int {
 type slotStore struct {
 	b      *slotReadCounter
 	s      *stateDB.Store
-	addr   [20]byte
+	addr   [common.AddressLength]byte
 	n      int
 	height int64
 }

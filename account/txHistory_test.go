@@ -81,7 +81,7 @@ func TestCountersSurviveSnapshotAndRewind(t *testing.T) {
 	defer logger.CloseLogger()
 	withHistoryTempDB(t)
 	withFreshAccounts(t)
-	addr := [20]byte{0xBB}
+	addr := [common.AddressLength]byte{0xBB}
 	SetBalance(addr, 5)
 	for i := byte(1); i <= 3; i++ {
 		AddTransactionsSender(addr, hashOf(i))
@@ -150,7 +150,7 @@ func TestHistoryOnlyAddressSurvivesRewindWithoutAccount(t *testing.T) {
 	defer logger.CloseLogger()
 	withHistoryTempDB(t)
 	withFreshAccounts(t)
-	addr := [20]byte{0x71}
+	addr := [common.AddressLength]byte{0x71}
 	AddTransactionsRecipient(addr, hashOf(1))
 	if AccountStored(addr) {
 		t.Fatal("history entry created a sender account")

@@ -23,6 +23,7 @@ import (
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/database"
+	"github.com/qwid-org/qwid-node/internal/networkprofile"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/message"
 	"github.com/qwid-org/qwid-node/pubkeys"
@@ -563,7 +564,7 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleMINE(byt, reply)
 	case "ENCR":
 		handleENCR(byt, reply)
-	case "CHTG":
+	case networkprofile.ChainTagRPC:
 		handleCHTG(reply)
 	case "VOTE":
 		handleVOTE(byt, reply)
@@ -892,7 +893,7 @@ func handleGTBL(byt []byte, reply *[]byte) {
 }
 
 // ltknUsage answers an LTKN request of another shape.
-const ltknUsage = "LTKN needs a 20-byte token address or a page request ('P', limit 1-256, optional cursor)"
+const ltknUsage = "LTKN needs a native token address or a page request ('P', limit 1-256, optional cursor)"
 
 // handleLTKN answers one token (payload: its 20-byte address) or a page of
 // tokens ('P' ‖ uint16 BE limit 1..256 ‖ optional 20-byte cursor: the
@@ -903,24 +904,24 @@ const ltknUsage = "LTKN needs a 20-byte token address or a page request ('P', li
 func handleLTKN(line []byte, reply *[]byte) {
 	var tokens []stateDB.AddrToken
 	switch {
-	case len(line) == 20:
-		t, found, err := blocks.PersistedToken(common.Address{ByteValue: [20]byte(line)})
+	case len(line) == common.AddressLength:
+		t, found, err := blocks.PersistedToken(common.Address{ByteValue: [common.AddressLength]byte(line)})
 		if err != nil {
 			*reply = []byte(fmt.Sprintf("cannot read the token registry: %v", err))
 			return
 		}
 		if found {
-			tokens = []stateDB.AddrToken{{Address: [20]byte(line), Token: t}}
+			tokens = []stateDB.AddrToken{{Address: [common.AddressLength]byte(line), Token: t}}
 		}
-	case (len(line) == 3 || len(line) == 23) && line[0] == 'P':
+	case (len(line) == 3 || len(line) == 3+common.AddressLength) && line[0] == 'P':
 		limit := int(binary.BigEndian.Uint16(line[1:3]))
 		if limit < 1 || limit > 256 {
 			*reply = []byte(ltknUsage)
 			return
 		}
-		var after *[20]byte
-		if len(line) == 23 {
-			after = (*[20]byte)(line[3:23])
+		var after *[common.AddressLength]byte
+		if len(line) == 3+common.AddressLength {
+			after = (*[common.AddressLength]byte)(line[3:])
 		}
 		page, err := blocks.PersistedTokenPage(after, limit)
 		if err != nil {
@@ -948,15 +949,15 @@ func handleLTKN(line []byte, reply *[]byte) {
 }
 
 func handleADEX(byt []byte, reply *[]byte) {
-	if len(byt) != 20 && len(byt) != 40 {
+	if len(byt) != common.AddressLength && len(byt) != 2*common.AddressLength {
 		*reply = []byte("invalid ADEX request length")
 		return
 	}
-	var provider *[20]byte
-	if len(byt) == 40 {
-		provider = (*[20]byte)(byt[20:])
+	var provider *[common.AddressLength]byte
+	if len(byt) == 2*common.AddressLength {
+		provider = (*[common.AddressLength]byte)(byt[common.AddressLength:])
 	}
-	v, err := blocks.DexViewOf(common.Address{ByteValue: [20]byte(byt[:20])}, provider)
+	v, err := blocks.DexViewOf(common.Address{ByteValue: [common.AddressLength]byte(byt[:common.AddressLength])}, provider)
 	if err != nil {
 		*reply = []byte(err.Error())
 		return
@@ -1072,8 +1073,9 @@ func txLocation(inConfirmed, inPoolDB, inMain, inEscrow, inMultisig bool, voided
 
 func handleDETS(line []byte, reply *[]byte) {
 
-	switch len(line) {
-	case common.AddressLength:
+	switch {
+	case len(line) == common.AddressLength && common.AddressLength != common.HashLength, common.AddressLength == common.HashLength && len(line) == 1+common.AddressLength && line[0] == 'A':
+		line = line[len(line)-common.AddressLength:]
 		byt := [common.AddressLength]byte{}
 		copy(byt[:], line)
 		acc := account.GetAccount(byt, common.GetHeight()+1)
@@ -1086,7 +1088,7 @@ func handleDETS(line []byte, reply *[]byte) {
 		am := account.EncodeAccountReply(byt, acc, acc.SentCount, acc.ReceivedCount)
 		*reply = append([]byte("AC"), am...)
 		break
-	case common.HashLength:
+	case len(line) == common.HashLength:
 		// Confirmed = a block of our stored chain carried it: its inclusion
 		// mark IX, or block 0's list (genesis writes no IX). The TT body
 		// archive outlives a rewind, so a body there whose block was rewound
@@ -1140,7 +1142,7 @@ func handleDETS(line []byte, reply *[]byte) {
 		*reply = append(*reply, locationBytes...)
 		*reply = append(*reply, txb...)
 		break
-	case 8:
+	case len(line) == 8:
 		height := common.GetInt64FromByte(line)
 		block, err := blocks.LoadBlock(height)
 		if err != nil {
@@ -1176,27 +1178,27 @@ func handleACCT(line []byte, reply *[]byte) {
 }
 
 func handleSTAK(line []byte, reply *[]byte) {
-	if len(line) != 21 || line[20] == 0 {
+	if len(line) != 1+common.AddressLength || line[common.AddressLength] == 0 {
 		*reply = []byte("invalid STAK request")
 		return
 	}
-	*reply = account.EncodePosition(account.PositionOf(int(line[20]), [20]byte(line[:20])))
+	*reply = account.EncodePosition(account.PositionOf(int(line[common.AddressLength]), [common.AddressLength]byte(line[:common.AddressLength])))
 }
 func handleACCS(line []byte, reply *[]byte) {
-	if len(line) != 20 {
+	if len(line) != common.AddressLength {
 		*reply = []byte("invalid ACCS request length")
 		return
 	}
-	*reply = account.EncodePositions(account.StakingOf([20]byte(line)))
+	*reply = account.EncodePositions(account.StakingOf([common.AddressLength]byte(line)))
 }
 func handleSHIS(line []byte, reply *[]byte) {
-	if len(line) != 30 {
+	if len(line) != 10+common.AddressLength {
 		*reply = []byte("invalid SHIS request length")
 		return
 	}
-	before := int64(binary.LittleEndian.Uint64(line[20:28]))
-	limit := int(binary.LittleEndian.Uint16(line[28:]))
-	events, seqs, next, err := account.ReadStakingEvents([20]byte(line[:20]), before, limit)
+	before := int64(binary.LittleEndian.Uint64(line[common.AddressLength : common.AddressLength+8]))
+	limit := int(binary.LittleEndian.Uint16(line[common.AddressLength+8:]))
+	events, seqs, next, err := account.ReadStakingEvents([common.AddressLength]byte(line[:common.AddressLength]), before, limit)
 	if err != nil {
 		*reply = []byte(err.Error())
 		return
@@ -1204,16 +1206,16 @@ func handleSHIS(line []byte, reply *[]byte) {
 	*reply = account.EncodeStakingEvents(events, seqs, next)
 }
 func handleSTKR(line []byte, reply *[]byte) {
-	if len(line) != 23 || line[0] == 0 {
+	if len(line) != 3+common.AddressLength || line[0] == 0 {
 		*reply = []byte("invalid STKR request")
 		return
 	}
-	limit := int(binary.LittleEndian.Uint16(line[21:]))
+	limit := int(binary.LittleEndian.Uint16(line[1+common.AddressLength:]))
 	if limit < 1 || limit > 200 {
 		*reply = []byte("invalid STKR limit")
 		return
 	}
-	rows, more := account.StakerPage(int(line[0]), [20]byte(line[1:21]), limit)
+	rows, more := account.StakerPage(int(line[0]), [common.AddressLength]byte(line[1:1+common.AddressLength]), limit)
 	*reply = account.EncodeStakers(rows, more)
 }
 
@@ -1843,7 +1845,7 @@ func handleVALS(line []byte, reply *[]byte) {
 			OperatorAddress:  hex.EncodeToString(operatorAddr[:]),
 			TotalStaked:      account.Int64toFloat64(sum),
 			StakerCount:      activeStakers,
-			IsOperational:    operatorAddr != ([20]byte{}),
+			IsOperational:    operatorAddr != ([common.AddressLength]byte{}),
 		}
 		// A recorded change is never in force yet for the next block: it is
 		// promoted at the end of the block before it takes effect.

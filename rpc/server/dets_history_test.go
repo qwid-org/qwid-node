@@ -49,7 +49,7 @@ func TestHandleDETSFillsTxHistory(t *testing.T) {
 	account.AddTransactionsRecipient(addr, recv)
 
 	var reply []byte
-	handleDETS(addr[:], &reply)
+	handleDETS(common.AccountDetailsRequest(addr[:])[4:], &reply)
 
 	if len(reply) < 2 || string(reply[:2]) != "AC" {
 		t.Fatalf("DETS reply = %q, expected the AC prefix", reply[:2])
@@ -97,8 +97,8 @@ func TestRepliesAreNormalised(t *testing.T) {
 		return [][]byte{acct, dets, puba}
 	}
 	want := before()
-	a.RecoveryPendingCommit = [20]byte{18}
-	a.SparePendingCommit = [20]byte{15}
+	a.RecoveryPendingCommit = [common.AddressLength]byte{18}
+	a.SparePendingCommit = [common.AddressLength]byte{15}
 	a.RecoveryPendingHeight = h
 	a.PendingTransactionDelay = 20
 	a.PolicyPendingHeight = h

@@ -148,7 +148,7 @@ func promoteDuePoliciesLocked(height int64) int {
 		return 0
 	}
 	last := height - (common.RecoveryCommitMaturityBlocks - 1)
-	bound := string(KeyPolicyDue(last+1, [20]byte{})[:8])
+	bound := string(KeyPolicyDue(last+1, [common.AddressLength]byte{})[:8])
 	idx := &nativeAccounts.policyDue
 	n := 0
 	for {
@@ -156,7 +156,7 @@ func promoteDuePoliciesLocked(height int64) int {
 		if !ok {
 			break
 		}
-		addr := [20]byte([]byte(k[8:]))
+		addr := [common.AddressLength]byte([]byte(k[8:]))
 		acc := nativeAccounts.normalised(addr, height)
 		if acc.HasPendingPolicy() {
 			acc.promotePendingPolicy()

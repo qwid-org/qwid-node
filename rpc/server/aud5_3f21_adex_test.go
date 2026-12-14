@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/common"
 )
 
 func TestADEXFixedSize(t *testing.T) {
@@ -22,7 +23,7 @@ func TestADEXFixedSize(t *testing.T) {
 	const issued int64 = 100_000_000
 	const total = issued*n + 1000
 	account.SetPool(token, account.Pool{CoinPool: coins, TokenPool: units, TotalShares: total})
-	var provider [20]byte
+	var provider [common.AddressLength]byte
 	for i := 1; i <= n; i++ {
 		binary.BigEndian.PutUint64(provider[12:], uint64(i))
 		account.SetShares(token, provider, issued)

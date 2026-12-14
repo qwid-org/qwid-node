@@ -34,7 +34,7 @@ func decoded[T any](v T, err error) T {
 	}
 	return v
 }
-func (f *accountFamily) account(addr [20]byte) (Account, bool) {
+func (f *accountFamily) account(addr [common.AddressLength]byte) (Account, bool) {
 	b := f.read(TypeAccount, string(addr[:]))
 	if b == nil {
 		return Account{Address: addr}, false
@@ -86,14 +86,14 @@ func (f *accountFamily) store(a Account) error {
 	f.put(TypeAccount, string(a.Address[:]), value)
 	return nil
 }
-func (f *accountFamily) counters(addr [20]byte) Counters {
+func (f *accountFamily) counters(addr [common.AddressLength]byte) Counters {
 	b := f.read(TypeHistoryCounters, string(addr[:]))
 	if b == nil {
 		return Counters{}
 	}
 	return decoded(DecodeCounters(b))
 }
-func (f *accountFamily) setCounters(addr [20]byte, c Counters) {
+func (f *accountFamily) setCounters(addr [common.AddressLength]byte, c Counters) {
 	f.put(TypeHistoryCounters, string(addr[:]), EncodeCounters(c))
 }
 func (f *accountFamily) bind(key [32]byte) (RecoveryBind, bool) {
@@ -114,7 +114,7 @@ func (f *accountFamily) checkedTotal() int64 {
 		nativeRecordScans.Add(1)
 		var sum int64
 		for key, b := range f.records(TypeAccount, nil) {
-			a := decoded(DecodeAccount([20]byte([]byte(key)), b))
+			a := decoded(DecodeAccount([common.AddressLength]byte([]byte(key)), b))
 			var ok bool
 			sum, ok = common.AddInt64Checked(sum, a.Balance)
 			if !ok {

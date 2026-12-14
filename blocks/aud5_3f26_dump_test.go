@@ -2,17 +2,19 @@ package blocks
 
 import (
 	"fmt"
-	"github.com/qwid-org/qwid-node/account"
-	"github.com/stretchr/testify/require"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/stretchr/testify/require"
 )
 
 func TestStateDumpListsChangedNativeRecords(t *testing.T) {
 	defer account.TakeWriterForTest()()
 	switchDB(t)
-	a, b := [20]byte{1}, [20]byte{2}
+	a, b := [common.AddressLength]byte{1}, [common.AddressLength]byte{2}
 	account.SetBalance(a, 7)
 	indexTestBlock(t, 0)
 	require.NoError(t, PersistState(0))

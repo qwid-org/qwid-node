@@ -868,12 +868,12 @@ func KeyStakingEntry(n int, staker [common.AddressLength]byte) []byte {
 
 // KeyDexShare is the key of record 0x06: token(20) || provider(20).
 func KeyDexShare(token, provider [common.AddressLength]byte) []byte {
-	return append(append(make([]byte, 0, 40), token[:]...), provider[:]...)
+	return append(append(make([]byte, 0, 2*common.AddressLength), token[:]...), provider[:]...)
 }
 
 // KeyPolicyDue is the key of index 0x80: pendingHeight(u64be) || addr(20).
 func KeyPolicyDue(pendingHeight int64, addr [common.AddressLength]byte) []byte {
-	return append(appendU64BE(make([]byte, 0, 28), pendingHeight, "pending height"), addr[:]...)
+	return append(appendU64BE(make([]byte, 0, 8+common.AddressLength), pendingHeight, "pending height"), addr[:]...)
 }
 
 // KeyBindExpiry is the key of index 0x81: bindHeight(u64be) || bind key(32).
@@ -884,7 +884,7 @@ func KeyBindExpiry(height int64, bindKey [32]byte) []byte {
 // KeyYoungLock is the key of index 0x82: initBlock(u64be) || id(1) ||
 // staker(20).
 func KeyYoungLock(initBlock int64, n int, staker [common.AddressLength]byte) []byte {
-	b := appendU64BE(make([]byte, 0, 29), initBlock, "lock init block")
+	b := appendU64BE(make([]byte, 0, 9+common.AddressLength), initBlock, "lock init block")
 	return append(append(b, delegatedID(n)), staker[:]...)
 }
 
@@ -893,7 +893,7 @@ func KeyYoungLock(initBlock int64, n int, staker [common.AddressLength]byte) []b
 // keys sort by descending stake, then ascending operationalSince, then
 // staker (design 6.1).
 func KeyOperatorCandidate(n int, stake, operationalSince int64, staker [common.AddressLength]byte) []byte {
-	b := append(make([]byte, 0, 37), delegatedID(n))
+	b := append(make([]byte, 0, 17+common.AddressLength), delegatedID(n))
 	if stake < 0 {
 		panic(fmt.Sprintf("native key: negative stake %d (a caller bug)", stake))
 	}
@@ -905,6 +905,6 @@ func KeyOperatorCandidate(n int, stake, operationalSince int64, staker [common.A
 // KeyPacingExpiry is the key of index 0x84: lastStakeHeight(u64be) || id(1)
 // || staker(20).
 func KeyPacingExpiry(lastStakeHeight int64, n int, staker [common.AddressLength]byte) []byte {
-	b := appendU64BE(make([]byte, 0, 29), lastStakeHeight, "lastStakeHeight")
+	b := appendU64BE(make([]byte, 0, 9+common.AddressLength), lastStakeHeight, "lastStakeHeight")
 	return append(append(b, delegatedID(n)), staker[:]...)
 }

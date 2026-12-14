@@ -63,7 +63,7 @@ func startRecoveryNode(t *testing.T, c0 common.Address, tip int64) *recoveryNode
 					h+common.RecoveryBindExpiryBlocks, line[4+32:4+32+common.AddressLength], c0.GetBytes(), c0.GetBytes(),
 					end, end+common.RecoveryBindExpiryBlocks, exists && h >= 1000 && h < end))
 			case op == "ACCT" && len(line) == 4+common.AddressLength:
-				reply = account.Account{Address: [20]byte(line[4:]), Balance: 1 << 50}.ReplyBytes()
+				reply = account.Account{Address: [common.AddressLength]byte(line[4:]), Balance: 1 << 50}.ReplyBytes()
 			case op == "TRAN":
 				n.trans++
 				reply = []byte("transaction sent")

@@ -13,7 +13,7 @@ func TestOnlyStakeChangeCutsDeposits(t *testing.T) {
 
 	t.Cleanup(SnapshotStateForTest())
 	ResetStakingForTest()
-	addr := [20]byte{0x36}
+	addr := [common.AddressLength]byte{0x36}
 	const n = 2
 	const h = int64(100)
 	if err := Stake(addr, n, common.MinStakingUser, h, 1000, false); err != nil {
@@ -46,9 +46,9 @@ func TestOnlyStakeChangeCutsDeposits(t *testing.T) {
 func TestLiveViewReadsNoStakingEntries(t *testing.T) {
 	t.Cleanup(SnapshotStateForTest())
 	ResetStakingForTest()
-	op := [20]byte{0xce}
+	op := [common.AddressLength]byte{0xce}
 	for i := 1; i <= 10000; i++ {
-		a := [20]byte{byte(i), byte(i >> 8)}
+		a := [common.AddressLength]byte{byte(i), byte(i >> 8)}
 		SetStakingEntryForTest(7, StakingEntry{Staker: a, Stake: common.MinStakingForNode/10000 + 1})
 	}
 	SetDelegatedForTest(7, func(d *Delegated) { d.Operator = op })
@@ -68,7 +68,7 @@ func TestSupplyTotalsPreserveEachComponent(t *testing.T) {
 
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
-	a := [20]byte{0x52}
+	a := [common.AddressLength]byte{0x52}
 	if err := SetGenesisStake(a, 1, 1000, 0, 0, 10, false); err != nil {
 		t.Fatal(err)
 	}
@@ -105,10 +105,10 @@ func TestDelegatedAggregatesAfterTwoThousandStakeChanges(t *testing.T) {
 	}
 	var positions [ids][owners]position
 	r := rand.New(rand.NewSource(315))
-	payer := [20]byte{99}
+	payer := [common.AddressLength]byte{99}
 	for h := int64(100); h < 2100; h++ {
 		id, k := r.Intn(ids), r.Intn(owners)
-		a := [20]byte{byte(k + 1)}
+		a := [common.AddressLength]byte{byte(k + 1)}
 		pos := &positions[id][k]
 		amount := int64(1 + r.Intn(10000))
 		if pos.stake > 0 && h-pos.lastOwner >= common.MinNumberOfBlocksInStake && r.Intn(4) == 0 {
@@ -173,11 +173,11 @@ func TestScheduleAtMost37Items(t *testing.T) {
 	t.Cleanup(SnapshotStateForTest())
 	ResetStakingForTest()
 	for h := int64(1); h <= 60; h++ {
-		if err := StakeLockedFor([20]byte{1}, [20]byte{2}, 3, 100, 100, 100, h, h, 1); err != nil {
+		if err := StakeLockedFor([common.AddressLength]byte{1}, [common.AddressLength]byte{2}, 3, 100, 100, 100, h, h, 1); err != nil {
 			t.Fatal(err)
 		}
 		want := int(min(h, common.MinNumberOfBlocksInStake+1))
-		d, e := GetDelegated(3), GetStakingEntry(3, [20]byte{1})
+		d, e := GetDelegated(3), GetStakingEntry(3, [common.AddressLength]byte{1})
 		if len(d.Schedule) != want || len(e.Deposits) != want {
 			t.Fatalf("height %d: schedule %d, deposits %d, want %d", h, len(d.Schedule), len(e.Deposits), want)
 		}

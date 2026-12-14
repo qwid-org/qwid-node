@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"iter"
 	"sync/atomic"
+
+	"github.com/qwid-org/qwid-node/common"
 )
 
 // recordStore reads immutable canonical values. The family lock protects a
@@ -51,15 +53,15 @@ func (s recordStore) page(typ byte, prefix, after []byte, limit int) ([][]byte, 
 		size := 0
 		switch typ {
 		case TypeAccount, TypeDexPool, TypeHistoryCounters:
-			size = 20
+			size = common.AddressLength
 		case TypeRecoveryBind, TypeEscrowCredit:
 			size = 32
 		case TypeDelegated:
 			size = 1
 		case TypeStakingEntry:
-			size = 21
+			size = 1 + common.AddressLength
 		case TypeDexShare:
-			size = 40
+			size = 2 * common.AddressLength
 		case TypeSupplyTotals, TypeSchemeBreaks:
 		default:
 			validateIndex(typ, key, v[i])
@@ -76,13 +78,13 @@ func validateIndex(typ byte, key, value []byte) {
 	var size int
 	switch typ {
 	case TypePolicyDueIndex:
-		size = 28
+		size = 8 + common.AddressLength
 	case TypeBindExpiryIndex:
 		size = 40
 	case TypeYoungLockIndex, TypePacingExpiryIndex, TypeLockExpiryIndex:
-		size = 29
+		size = 9 + common.AddressLength
 	case TypeOperatorCandidateIndex:
-		size = 37
+		size = 17 + common.AddressLength
 	default:
 		panic("unknown native index")
 	}

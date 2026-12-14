@@ -13,16 +13,16 @@ const identityDomain = "QWID-identity-v1"
 // IdentityAddress is the address of the identity whose two keys have the ids
 // first (slot 1) and second (slot 2), each the PubKeyToAddress of the key:
 //
-//	H160( LB("QWID-identity-v1") ‖ first(20) ‖ second(20) )
+//	BLAKE2b( LB("QWID-identity-v1") ‖ first ‖ second, digest_size=AddressLength )
 //
 // The address commits to both keys, so an opening registration - one key and
 // its partner's id - can only open the address those two keys make: a forged
 // opening naming another partner opens another address (KEYS-03). The order
 // matters; the slot flag of a key id does not.
 func IdentityAddress(first, second Address) Address {
-	h, err := blake2b.New160(nil)
+	h, err := blake2b.New(AddressLength, nil)
 	if err != nil {
-		// New160 fails only for an over-long MAC key; nil is none.
+		// AddressLength is a valid digest size in both compiled profiles.
 		panic(err)
 	}
 	h.Write(BytesToLenAndBytes([]byte(identityDomain)))

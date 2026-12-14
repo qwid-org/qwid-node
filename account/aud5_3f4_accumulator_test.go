@@ -23,9 +23,9 @@ var two64 = new(mb.Int).Lsh(mb.NewInt(1), 64)
 
 func TestAccumulatorWorkedExample(t *testing.T) {
 	d := &Delegated{}
-	a := &StakingEntry{Staker: [20]byte{0xa}}
-	b := &StakingEntry{Staker: [20]byte{0xb}}
-	o := &StakingEntry{Staker: [20]byte{0xc}} // the operator, without stake
+	a := &StakingEntry{Staker: [common.AddressLength]byte{0xa}}
+	b := &StakingEntry{Staker: [common.AddressLength]byte{0xb}}
+	o := &StakingEntry{Staker: [common.AddressLength]byte{0xc}} // the operator, without stake
 	if err := EntryStakeChange(d, a, 1, 3, 3, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func (s *accSim) step(t testing.TB, r *rand.Rand) {
 func newAccSim(n int) *accSim {
 	s := &accSim{entries: make([]StakingEntry, n)}
 	for i := range s.entries {
-		s.entries[i].Staker = [20]byte{byte(i + 1)}
+		s.entries[i].Staker = [common.AddressLength]byte{byte(i + 1)}
 	}
 	return s
 }
@@ -163,7 +163,7 @@ func FuzzAccumulator(f *testing.F) {
 func TestSettleBeforeStakeChange(t *testing.T) {
 	mk := func() (*Delegated, []StakingEntry) {
 		d := &Delegated{}
-		es := []StakingEntry{{Staker: [20]byte{1}}, {Staker: [20]byte{2}}}
+		es := []StakingEntry{{Staker: [common.AddressLength]byte{1}}, {Staker: [common.AddressLength]byte{2}}}
 		_ = EntryStakeChange(d, &es[0], 1, 3, 3, nil)
 		_ = EntryStakeChange(d, &es[1], 1, 4, 4, nil)
 		_ = d.Distribute(100)
@@ -192,7 +192,7 @@ func TestAccumulatorBounds(t *testing.T) {
 	M := common.MaxTotalSupply
 	// the largest supply in one Distribute at total 1, then the staker settles
 	d := &Delegated{}
-	e := &StakingEntry{Staker: [20]byte{1}}
+	e := &StakingEntry{Staker: [common.AddressLength]byte{1}}
 	if err := EntryStakeChange(d, e, 1, 1, 1, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestAccumulatorBounds(t *testing.T) {
 		t.Fatalf("settle: %v rewards %d unsettled %d", err, e.Rewards, d.Unsettled)
 	}
 	// a 2^58 stake settling after the largest supply
-	d, e = &Delegated{}, &StakingEntry{Staker: [20]byte{2}}
+	d, e = &Delegated{}, &StakingEntry{Staker: [common.AddressLength]byte{2}}
 	S := int64(1) << 58
 	if err := EntryStakeChange(d, e, 1, S, S, nil); err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestAccumulatorBounds(t *testing.T) {
 		t.Fatalf("rewards %d, want %v", e.Rewards, new(mb.Int).Rsh(r, 64))
 	}
 	// a settlement whose fraction is 2^64 - 1: total 3, Distribute(1)
-	d, e = &Delegated{}, &StakingEntry{Staker: [20]byte{3}}
+	d, e = &Delegated{}, &StakingEntry{Staker: [common.AddressLength]byte{3}}
 	if err := EntryStakeChange(d, e, 1, 3, 3, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -269,13 +269,13 @@ func TestAccumulatorBounds(t *testing.T) {
 		t.Fatalf("an acc overflow was accepted: %v %+v", err, d)
 	}
 	d = &Delegated{Total: 1, Stakers: 1, Acc: U128{Hi: 1 << 60}, Unsettled: math.MaxInt64}
-	e = &StakingEntry{Staker: [20]byte{4}, Stake: math.MaxInt64}
+	e = &StakingEntry{Staker: [common.AddressLength]byte{4}, Stake: math.MaxInt64}
 	bd, be := *d, *e
 	if err := Settle(d, e); err == nil || d.Acc != bd.Acc || d.Unsettled != bd.Unsettled || e.Rewards != be.Rewards || e.AccPaid != be.AccPaid {
 		t.Fatalf("a product beyond int64 was accepted: %v", err)
 	}
 	d = &Delegated{Total: 1, Stakers: 1, Acc: U128{Lo: 5}}
-	e = &StakingEntry{Staker: [20]byte{5}, Stake: 1, AccPaid: U128{Lo: 6}}
+	e = &StakingEntry{Staker: [common.AddressLength]byte{5}, Stake: 1, AccPaid: U128{Lo: 6}}
 	if err := Settle(d, e); err == nil {
 		t.Fatal("accPaid above acc was accepted")
 	}

@@ -95,7 +95,7 @@ func TestTradeTouchesOnlyPool(t *testing.T) {
 	order(2, 50000, 50000)
 	token := r.token.ByteValue
 	for i := 1; i <= 10000; i++ {
-		var a [20]byte
+		var a [common.AddressLength]byte
 		binary.BigEndian.PutUint64(a[12:], uint64(i))
 		account.SetShares(token, a, 1)
 	}

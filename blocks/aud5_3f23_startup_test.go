@@ -36,7 +36,7 @@ func TestStartupReadsBoundedKeySet(t *testing.T) {
 	defer WrapStateBackendForTest(func(b stateDB.Backend) stateDB.Backend { reads.Backend = b; return reads })()
 	InitStateDB()
 	defer account.BindStoreForTest(State.Native())()
-	a := [20]byte{1}
+	a := [common.AddressLength]byte{1}
 	account.SetBalance(a, 75)
 	account.SetStakingEntryForTest(7, account.StakingEntry{Staker: a, Stake: 200})
 	count, stakers := 500, 50
@@ -44,7 +44,7 @@ func TestStartupReadsBoundedKeySet(t *testing.T) {
 		count, stakers = 50000, 5000
 	}
 	for i := 1; i <= count; i++ {
-		var address [20]byte
+		var address [common.AddressLength]byte
 		binary.BigEndian.PutUint64(address[12:], uint64(i))
 		account.SetBalance(address, 1)
 		if i <= stakers {

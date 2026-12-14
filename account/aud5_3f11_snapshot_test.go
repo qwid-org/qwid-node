@@ -48,7 +48,7 @@ func TestPolicyDueIndexMatchesAccounts(t *testing.T) {
 	t.Cleanup(SnapshotStateForTest())
 	ResetStateForTest()
 	for i := 0; i < 60; i++ {
-		addr := [20]byte{byte(i)}
+		addr := [common.AddressLength]byte{byte(i)}
 		if err := SetPendingPolicy(addr, 10, 0, nil, 10+int64(i%7)); err != nil {
 			t.Fatal(err)
 		}
@@ -68,7 +68,7 @@ func TestPolicyDueIndexMatchesAccounts(t *testing.T) {
 		idx := &nativeAccounts.policyDue
 		n := 0
 		for key := range nativeAccounts.records(TypeAccount, nil) {
-			addr := [20]byte([]byte(key))
+			addr := [common.AddressLength]byte([]byte(key))
 			a, _ := nativeAccounts.account(addr)
 			if !a.HasPendingPolicy() {
 				continue

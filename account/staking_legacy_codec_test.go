@@ -309,7 +309,7 @@ type legacyStakingAccount struct {
 	StakingDetails map[int64][]StakingDetail
 }
 type StakingAccountsType struct {
-	AllStakingAccounts map[[20]byte]legacyStakingAccount `json:"all_staking_accounts"`
+	AllStakingAccounts map[[common.AddressLength]byte]legacyStakingAccount `json:"all_staking_accounts"`
 	// StakeChangedAt is the containing block timestamp of the change that most
 	// recently established this delegated account's current total stake.
 	StakeChangedAt int64 `json:"stake_changed_at,omitempty"`
@@ -333,9 +333,9 @@ type StakingAccountsType struct {
 
 func (f *stakingFamily) group(n int) StakingAccountsType {
 	d := f.delegated[n]
-	g := StakingAccountsType{AllStakingAccounts: make(map[[20]byte]legacyStakingAccount), StakeChangedAt: d.StakeChangedAt, Operator: d.Operator, PendingOperator: d.PendingOperator, PendingSince: d.PendingSince, RandCommit: d.RandCommit, RandCommitHeight: d.RandCommitHeight}
+	g := StakingAccountsType{AllStakingAccounts: make(map[[common.AddressLength]byte]legacyStakingAccount), StakeChangedAt: d.StakeChangedAt, Operator: d.Operator, PendingOperator: d.PendingOperator, PendingSince: d.PendingSince, RandCommit: d.RandCommit, RandCommitHeight: d.RandCommitHeight}
 	for key, b := range f.records(TypeStakingEntry, []byte{byte(n)}) {
-		addr := [20]byte([]byte(key[1:]))
+		addr := [common.AddressLength]byte([]byte(key[1:]))
 		g.AllStakingAccounts[addr] = legacyStakingAccount{StakingAccount: stakingAccountFromEntry(n, decoded(DecodeStakingEntry(addr, b)))}
 	}
 	return g

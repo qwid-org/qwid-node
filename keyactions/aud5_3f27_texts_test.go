@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/common"
 	"github.com/stretchr/testify/require"
 )
 
@@ -26,7 +27,7 @@ func TestStakingEventTexts(t *testing.T) {
 		require.NotEqual(t, "Unknown staking event", name)
 		names[name] = true
 	}
-	addr := [20]byte{33}
+	addr := [common.AddressLength]byte{33}
 	rows, next, err := StakingHistoryPage(addr, 8, func(req []byte) []byte {
 		require.Equal(t, "SHIS", string(req[:4]))
 		require.Equal(t, addr[:], req[4:24])

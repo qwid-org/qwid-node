@@ -72,7 +72,7 @@ func TestGenesisSignerChecksPoliciesOnFreshState(t *testing.T) {
 	w := genesisTestWallet(t)
 	common.ClearChainTagForTest(t)
 	t.Cleanup(account.SnapshotStateForTest())
-	me := common.IdentityAddress(common.Address{ByteValue: [20]byte{21}}, common.Address{ByteValue: [20]byte{22}})
+	me := common.IdentityAddress(common.Address{ByteValue: [common.AddressLength]byte{21}}, common.Address{ByteValue: [common.AddressLength]byte{22}})
 	account.SetAccountForTest(account.Account{Address: me.ByteValue, Balance: 9, TransactionDelay: 720})
 	g := signableConfig(t, hex.EncodeToString(w.Account1.PublicKey.GetBytes()), hex.EncodeToString(w.Account2.PublicKey.GetBytes()), me)
 	g.Transactions[0].EscrowTransactionsDelay = 720
