@@ -72,11 +72,11 @@ func OpenIdentity(net *Network, phrase []byte, identityPrimary, identitySecondar
 // FindIdentitySchemes is "primaryScheme,secondaryScheme": the schemes under
 // which the phrase gives the two key ids (hex). wallet_mismatch when none.
 func FindIdentitySchemes(phrase []byte, primaryKeyIdHex, secondaryKeyIdHex string) (string, error) {
-	p, err := core.ParseAddress(primaryKeyIdHex)
+	p, err := core.ParseHexAddress(primaryKeyIdHex)
 	if err != nil {
 		return "", err
 	}
-	s, err := core.ParseAddress(secondaryKeyIdHex)
+	s, err := core.ParseHexAddress(secondaryKeyIdHex)
 	if err != nil {
 		return "", err
 	}
@@ -130,6 +130,9 @@ func (n *Network) RegistrationFee(identityPrimary, identitySecondary string, vou
 // Address is the wallet's address, 40 hex digits.
 func (w *Wallet) Address() string { a := w.w.Address(); return hex.EncodeToString(a[:]) }
 
+// AddressText is the wallet's address as a person reads it: "qwd2…".
+func (w *Wallet) AddressText() string { return core.AddressText(w.w.Address()) }
+
 // KeyIDs is "primaryKeyId,secondaryKeyId" in hex, for the API's /keys query.
 func (w *Wallet) KeyIDs() string {
 	p, s := w.w.KeyIDs()
@@ -149,7 +152,7 @@ func (t *SignedTx) Height() int64  { return t.t.Height }
 
 // BuildTransfer signs a transfer of amount base units.
 func (w *Wallet) BuildTransfer(recipientHex string, amount, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
-	to, err := core.ParseAddress(recipientHex)
+	to, err := core.ParseHexAddress(recipientHex)
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +206,25 @@ func (w *Wallet) OpeningFee(gasPrice int64) int64 { return w.w.OpeningGas() * ga
 // Close wipes the keys.
 func (w *Wallet) Close() { w.w.Close() }
 
+// SetHome makes dir the home directory the core's logger writes under
+// (dir/.qwid/logs, should liboqs ever log). Android sets HOME before the
+// library loads; on iOS the core is linked into the app and its runtime has
+// copied the environment before the app runs, and the container's root is
+// not writable, so the host calls this first with a directory of its own.
+// An error text starts with internal.
+func SetHome(dir string) error {
+	if dir == "" {
+		return &core.Error{Code: core.CodeInternal, Detail: "no home directory"}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return &core.Error{Code: core.CodeInternal, Detail: "home directory: " + err.Error()}
+	}
+	if err := os.Setenv("HOME", dir); err != nil {
+		return &core.Error{Code: core.CodeInternal, Detail: "home directory: " + err.Error()}
+	}
+	return nil
+}
+
 // SelfTest checks liboqs and the built-in known answers on this device.
 func SelfTest() error { return core.SelfTest() }
 
@@ -218,16 +240,51 @@ func ParseAmount(text string) (int64, error) { return core.ParseAmount(text) }
 // FormatAmount turns base units into "1.5".
 func FormatAmount(units int64) string { return core.FormatAmount(units) }
 
-// ValidRecipient is "" when coins may be sent from senderHex to recipientHex,
+// ValidRecipient is "" when coins may be sent from senderHex to the address a
+// person gave as recipientText ("qwd2…" or 0x…; ParseAddress),
 // else the code of the reason.
-func ValidRecipient(recipientHex, senderHex string) string {
-	to, err := core.ParseAddress(recipientHex)
+func ValidRecipient(recipientText, senderHex string) string {
+	to, err := core.ParseAddress(recipientText)
 	if err != nil {
+		var e *core.Error
+		if errors.As(err, &e) {
+			return string(e.Code)
+		}
 		return string(core.CodeRecipientFormat)
 	}
-	from, err := core.ParseAddress(senderHex)
+	from, err := core.ParseHexAddress(senderHex)
 	if err != nil {
 		return string(core.CodeRecipientFormat)
 	}
 	return string(core.RecipientRefusal(to, from))
+}
+
+// AddressText is the text form ("qwd2…") of an address given as 40 hex digits.
+func AddressText(addressHex string) (string, error) {
+	a, err := core.ParseHexAddress(addressHex)
+	if err != nil {
+		return "", err
+	}
+	return core.AddressText(a), nil
+}
+
+// KeyIdText is the text form ("qwdkey2…") of a key id given as 40 hex digits.
+func KeyIdText(keyIdHex string) (string, error) {
+	a, err := core.ParseHexAddress(keyIdHex)
+	if err != nil {
+		return "", err
+	}
+	return core.KeyIDText(a), nil
+}
+
+// ParseAddress reads an address a person typed, pasted or scanned ("qwd2…"
+// or 0x and 40 hex digits) and returns its 40 hex digits; the error carries
+// the code of the reason (address_bare_hex, address_checksum, address_key_id,
+// address_version, recipient_format).
+func ParseAddress(text string) (string, error) {
+	a, err := core.ParseAddress(text)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(a[:]), nil
 }
