@@ -361,7 +361,10 @@ func (a *Address) GetHex() string {
 }
 
 type PubKey struct {
-	ByteValue   []byte  `json:"byte_value"`
+	ByteValue []byte `json:"byte_value"`
+	// Scheme is the name of the key's signature scheme (protocol 3G-1): a
+	// key is identified by it, never by its length.
+	Scheme      string  `json:"scheme,omitempty"`
 	Address     Address `json:"address"`
 	MainAddress Address `json:"mainAddress"`
 	Primary     bool    `json:"primary"`
