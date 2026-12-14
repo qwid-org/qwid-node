@@ -17,7 +17,7 @@ const (
 	KindRPC    = "QWID-rpc-v1"
 	// KindP2P: the node-to-node handshake (stage 3B, tcpip), signing
 	// H(transcript).
-	KindP2P = "QWID-p2p-v2"
+	KindP2P = "QWID-p2p-v3"
 )
 
 // ErrChainTagUnset is what every reader of the tag gets before the process

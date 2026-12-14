@@ -24,14 +24,15 @@ const (
 	// the scheme a primary replacement may vote in (stage 3E section 8a): the
 	// P2P handshake carries the node's primary public key in msg1 and that
 	// key with its signature in msg2, each within one 16,384-byte handshake
-	// frame. msg1: 15-byte prelude, LB("ML-KEM-768") 14, LB(pub) 4, nonce 32,
-	// LB(kemPub) 4 + 1,184 = pub + 1,253. msg2: LB(pub) 4, nonce 32, LB(kemCt)
-	// 4 + 1,088, LB(sig) 4 + the slot byte = pub + sig + 1,133. Consensus
+	// frame. msg1: 15-byte prelude, LB("ML-KEM-768") 14, LB(scheme name) 4 +
+	// at most 32 (protocol 3G-1), LB(pub) 4, nonce 32, LB(kemPub) 4 + 1,184 =
+	// pub + 1,289. msg2: LB(scheme name) 36, LB(pub) 4, nonce 32, LB(kemCt)
+	// 4 + 1,088, LB(sig) 4 + the slot byte = pub + sig + 1,169. Consensus
 	// constants, kept apart from the P2P ones and tied to them only by tests
 	// (tcpip TestHandshakeFitsPrimaryPubKeyBound / ...SchemeBound): a
 	// handshake change that shrinks the room fails those tests, never a vote.
-	MaxPrimaryPubKeyHandshakeBytes = 15131
-	MaxPrimarySchemeHandshakeBytes = 15251
+	MaxPrimaryPubKeyHandshakeBytes = 15095
+	MaxPrimarySchemeHandshakeBytes = 15215
 	// SecondFactorKeyAgeBlocks: a spare key registered on another key's word
 	// (voidable) serves as a validator's second signature only this long after
 	// its registration (audit 2026-11-14). An attacker who broke the primary

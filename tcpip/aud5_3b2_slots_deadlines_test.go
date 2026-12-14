@@ -289,7 +289,7 @@ func helloFrom(t *testing.T, id HandshakeIdentity, topic [2]byte) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return encodeHello(topic, netTag, kemAlg, id.PubKey, nonce, kemPubForTest(t))
+	return encodeHello(topic, netTag, kemAlg, id.Scheme, id.PubKey, nonce, kemPubForTest(t))
 }
 
 func isTimeout(err error) bool {
