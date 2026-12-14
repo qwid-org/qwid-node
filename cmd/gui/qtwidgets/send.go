@@ -104,13 +104,15 @@ func ShowSendPage() *widgets.QTabWidget {
 			ar = common.GetDelegatedAccountAddress(int16(i))
 		} else {
 
-			bar, err := hex.DecodeString(Recipient.Text())
+			// An address is typed as qwd2… or as 0x and 40 hex digits; bare
+			// hex has no checksum and is refused with what to write.
+			bar, err := common.ParseAddressInput(Recipient.Text())
 			if err != nil {
-				v = fmt.Sprint(err)
+				v = "Recipient: " + err.Error()
 				info = &v
 				return
 			}
-			err = ar.Init(bar)
+			err = ar.Init(bar[:])
 			if err != nil {
 				v = fmt.Sprint(err)
 				info = &v
@@ -198,13 +200,13 @@ func ShowSendPage() *widgets.QTabWidget {
 			lar = common.GetDelegatedAccountAddress(int16(i))
 		} else {
 
-			bar, err := hex.DecodeString(DelegatedAccountForLocking.Text())
+			bar, err := common.ParseAddressInput(DelegatedAccountForLocking.Text())
 			if err != nil {
-				v = fmt.Sprint(err)
+				v = "Delegated account for locking: a number, or " + err.Error()
 				info = &v
 				return
 			}
-			err = lar.Init(bar)
+			err = lar.Init(bar[:])
 			if err != nil {
 				v = fmt.Sprint(err)
 				info = &v

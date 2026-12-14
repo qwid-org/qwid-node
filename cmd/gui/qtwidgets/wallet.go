@@ -417,7 +417,7 @@ func ShowWalletPage() *widgets.QTabWidget {
 			return
 		}
 		done := fmt.Sprintf("Keys restored and saved to %v.\nWallet address:\n%v",
-			walletFilePathOf(MainWallet), MainWallet.MainAddress.GetHex())
+			walletFilePathOf(MainWallet), MainWallet.MainAddress.Text())
 		if backup != "" {
 			done += fmt.Sprintf("\n\nThe replaced wallet file is kept at:\n%v", backup)
 		}

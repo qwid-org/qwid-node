@@ -85,8 +85,13 @@ func GetDetails(h string) string {
 			return "Cannot decode string. Is it really integer?"
 		}
 		b = common.GetByteInt64(int64(height))
+	} else if a, aerr := common.ParseAddressAny(h); aerr == nil {
+		// A lookup: the text form, 0x and bare hex all name the account.
+		b = a[:]
+	} else if t := strings.TrimSpace(h); strings.HasPrefix(strings.ToLower(t), "qwd") {
+		return "Address: " + aerr.Error()
 	} else {
-		b, err = hex.DecodeString(h)
+		b, err = hex.DecodeString(t)
 		if err != nil {
 			return "Cannot decode string. Is it in hexadecimal format?"
 		}

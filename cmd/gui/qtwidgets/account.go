@@ -113,7 +113,7 @@ func UpdateAccountStats() {
 		locks += account.Int64toFloat64(p.Locked)
 	}
 
-	txt += fmt.Sprintln("\n\nYour Address:", MainWallet.MainAddress.GetHex())
+	txt += fmt.Sprintln("\n\nYour Address:", MainWallet.MainAddress.Text())
 	txt += fmt.Sprintf("Your holdings: %18.8f QWD\n", conf+stake+rewards+uncTx+uncStake+uncRewards)
 	txt += fmt.Sprintf("Confirmed balance: %18.8f QWD\n", conf)
 	//txt += fmt.Sprintf("Transactions unconfirmed balance: %18.8f QWD\n", uncTx)

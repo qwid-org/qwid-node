@@ -183,8 +183,12 @@ func ShowSmartContractPage() *widgets.QTabWidget {
 			infoBox("Info", *nfo)
 		}(info)
 		address := common.Address{}
-		ba, _ := hex.DecodeString(addressData.Text())
-		address.Init(ba)
+		ba, aerr := common.ParseAddressInput(addressData.Text())
+		if aerr != nil {
+			v = "Contract address: " + aerr.Error()
+			return
+		}
+		address.Init(ba[:])
 		od, _ := hex.DecodeString(inputData.ToPlainText())
 		pf := blocks.PasiveFunction{Height: 0,
 			OptData: od,
