@@ -169,7 +169,7 @@ class FakeCore implements QwidCore {
   );
   final List<String> calls = [];
   bool open = false;
-  int openingFee_ = (30000 + 100 * (897 + 40)) * 10;
+  int openingFee_ = (30000 + 100 * (897 + 4 + 17 + 40)) * 10;
 
   @override
   Future<void> selfTest() async {

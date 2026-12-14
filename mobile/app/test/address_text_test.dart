@@ -9,6 +9,7 @@ import 'fakes.dart';
 final toHex = 'cd' * 20;
 
 void main() {
+  openingFeeTests();
   test('the fake address text is the real shape and round-trips', () {
     final t = fakeAddressText(toHex);
     expect(t.length, 42);
@@ -78,5 +79,16 @@ void main() {
     expect(s.textOf(toHex), anyOf('0x$toHex', fakeAddressText(toHex)));
     await Future<void>.delayed(Duration.zero);
     expect(s.textOf(toHex), fakeAddressText(toHex), reason: 'resolved by the core');
+  });
+}
+
+// Found by the device test: since protocol 3G-1 the key of an opening
+// travels with its scheme's name (4 bytes of length and the name), which is
+// priced like the key. The app's quote must be the fee the core signs, or
+// [Session.send] refuses every activation.
+void openingFeeTests() {
+  test('the activation fee counts the scheme name that travels with the key', () {
+    expect(Session.openingFeeFor(netInfo(), 10), 1258000, reason: 'Falcon-padded-512: 897 + 4 + 17 + 40 bytes');
+    expect(Session.openingFeeFor(netInfo(primaryPaused: true), 10), 5262000, reason: 'MAYO-2: 4912 + 4 + 6 + 40 bytes');
   });
 }

@@ -41,8 +41,8 @@ void main() {
     final h = Harness(keys: unopened);
     await review(t, h, '1');
     expect(find.byKey(const Key('activation-row')), findsOneWidget);
-    expect(find.text('0.01237 QWD'), findsOneWidget);
-    expect(find.text('1.01537 QWD'), findsOneWidget);
+    expect(find.text('0.01258 QWD'), findsOneWidget);
+    expect(find.text('1.01558 QWD'), findsOneWidget);
     await t.tap(find.byKey(const Key('confirm-send')));
     await t.pump();
     await t.pump(const Duration(seconds: 6));

@@ -588,8 +588,8 @@ void main() {
       s.quote(typed, '1').then((v) => q = v);
       a.flushMicrotasks();
       expect(q.plan, isA<OpenThenSend>());
-      expect(q.openingFee, 1237000);
-      expect(q.total, 100000000 + 300000 + 1237000);
+      expect(q.openingFee, 1258000);
+      expect(q.total, 100000000 + 300000 + 1258000);
 
       final steps = <SendStep>[];
       PendingSend? rec;
@@ -611,7 +611,7 @@ void main() {
       h.api.net = netInfo(height: 103);
       h.api.acct = AccountInfo(
         address: h.core.info.address,
-        balance: 500000000 - 1237000,
+        balance: 500000000 - 1258000,
         height: 103,
         hasPolicy: false,
       );

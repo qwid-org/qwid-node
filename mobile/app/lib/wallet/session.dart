@@ -566,14 +566,15 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The activation's fee, from the live scheme's key size (as the core
-  /// computes it: 30,000 gas and 100 per byte of the key and its 40 bytes of
-  /// data). [send] refuses to post an opening whose real fee differs.
+  /// The activation's fee, from the live scheme (as the core computes it:
+  /// 30,000 gas and 100 per byte of the key as it travels - 4 bytes of
+  /// length, the scheme's name, the key (protocol 3G-1) - and of its 40
+  /// bytes of data). [send] refuses to post an opening whose real fee
+  /// differs.
   static int openingFeeFor(NetworkInfo n, int gasPrice) {
-    final key = n.primary.paused
-        ? n.secondary.publicKeyBytes
-        : n.primary.publicKeyBytes;
-    return (30000 + 100 * (key + 40)) * gasPrice;
+    final live = n.primary.paused ? n.secondary : n.primary;
+    final named = 4 + utf8.encode(live.name).length + live.publicKeyBytes;
+    return (30000 + 100 * (named + 40)) * gasPrice;
   }
 
   Future<SendPlan> _plan(
