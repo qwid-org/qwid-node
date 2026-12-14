@@ -51,7 +51,7 @@ func protocolExclusions() map[string]string {
 	add(whyGenesisSet, "common", `MaxTotalSupply InitSupply RewardRatio RewardRatioPerE10 BlockTimeInterval
 		MaxGasUsage MaxGasPrice MaxPeersConnected NumberOfHashesInBucket NumberOfBlocksInBucket MinStakingForNode
 		MinStakingUser AttestationSlots AttestationProducerPerMille MinStakingForAttester OraclesHeightDistance
-		VotingHeightDistance MaxTransactionDelay MaxTransactionInMultiSigPool MessageInitialization MaxMessageSizeBytes`)
+		VotingHeightDistance MaxTransactionDelay MaxTransactionInMultiSigPool MultisigExpiryHeight MessageInitialization MaxMessageSizeBytes`)
 	add(whyNodeLocal, "common", `ValidationTag MaxPeersSharedInHi MaxNumberOfTxBans NumberWhenWillBan RPCViewGasLimit
 		RPCViewConcurrency MaxNumberTransactionInChunk ConnectionMaxTries BannedTimeSeconds MaxBannedTimeSeconds
 		DefaultWalletHomePath DefaultBlockchainHomePath ConnectionsWithoutVerification CurrentHeightOfNetwork

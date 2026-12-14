@@ -233,3 +233,22 @@ func TestReadFrameRejectsOversize(t *testing.T) {
 		t.Fatalf("readFrame must reject an oversize length with ErrHandshakeFrameTooLarge, got %v", err)
 	}
 }
+
+func TestSelfNonceRequiresProcessCredential(t *testing.T) {
+	self := newTestIdentity(t)
+	transcript := []byte("self-nonce test transcript")
+	walletProof, err := signTranscript(self, transcript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verifyHandshakeProof(SelfNonceTopic, transcript, walletProof, self.PubKey) {
+		t.Fatal("wallet signature authorized the process-only connection")
+	}
+	localProof, err := handshakeProof(SelfNonceTopic, self, transcript)
+	if err != nil || !verifyHandshakeProof(SelfNonceTopic, transcript, localProof, self.PubKey) {
+		t.Fatalf("local proof failed: %v", err)
+	}
+	if verifyHandshakeProof(SelfNonceTopic, []byte("different session"), localProof, self.PubKey) {
+		t.Fatal("local proof accepted for another transcript")
+	}
+}

@@ -7,6 +7,11 @@ Accepted one from day 22 -, `ownerRefund`) and the optional EIP-712 voucher gate
 with a per-address USD cap. The QWID side is `cmd/saleBot`; operations are in
 `docs/sale-runbook.md`.
 
+QWID post-quantum signatures authorize native transfers and prove control of
+the delivery wallet. On Ethereum, vouchers use ECDSA and payments, owner and
+confirmer actions rely on Ethereum account security. In attested mode, two
+of three configured Ethereum accounts establish delivery.
+
 The website delivers purchased QWD to the external QWID address the buyer enters.
 With the local QWID Web UI running on the same computer at `http://127.0.0.1:8080`,
 the buyer connects their Ethereum wallet at wallet.qwid.org, enters the external

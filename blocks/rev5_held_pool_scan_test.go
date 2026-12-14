@@ -133,8 +133,8 @@ func TestMultisigExpiryWithNothingDueAllocatesLittle(t *testing.T) {
 	multisigBacklog(t, int(common.MaxTransactionInPool), 0, height)
 
 	for i, h := range []int64{height, height + common.MaxTransactionInMultiSigPool} {
-		expireAbsentMultisigSenders(h)
-		got := allocatedBy(func() { expireAbsentMultisigSenders(h + 1) })
+		expireMultisigGroups(h)
+		got := allocatedBy(func() { expireMultisigGroups(h + 1) })
 		// Inside the window the walk copies nothing. Past it, with every
 		// owner stored, it copies the hash and sender of each main
 		// transaction (52 bytes; 2,605,272 B measured on a full pool) and

@@ -5,6 +5,12 @@
 Builds on Ubuntu 24.04 use Go 1.26.12. The module requires Go 1.26.12 or later.
 With `GOTOOLCHAIN=auto` (the default), an older Go downloads Go 1.26.12 and builds with it; with `GOTOOLCHAIN=local` it stops.
 
+Native transactions and block headers use post-quantum signatures. The default
+primary is Falcon-padded-512 and the spare is MAYO-2. Account identities and
+recovery commitments are 160-bit hashes. For one fixed target, ideal generic
+quantum preimage search takes about 2⁸⁰ evaluations. The Ethereum sale uses
+Ethereum accounts for payments and administrative roles and ECDSA for vouchers.
+
 Only one network interface should be with external public IP
 
 ## Server requirements for a node
@@ -298,8 +304,8 @@ In the case you are the first who run blockchain and generate genesis block you 
   missing transaction(s) - fetching them through the fallback slot`) for as
   long as they keep serving them. A trusted peer serving the real chain gets
   past all three.
-- **Port 17023 (self-nonce) accepts only your own node.** Nothing to
-  configure. It carries your node's own nonces and blocks back to it: while the link is down the node neither receives its
+- **Port 17023 (self-nonce) authenticates this process.** Both ends prove
+  possession of a random 256-bit secret generated on node startup. It carries your node's own nonces and blocks back to it: while the link is down the node neither receives its
   own nonces nor applies its own blocks (it learns them only through sync). The node re-dials its own link every 15 s
   while it is down and logs `no self-nonce link` at most once a minute. If the log says
   `self-nonce address ... is answered by another node`, or keeps saying
@@ -403,7 +409,7 @@ Examples:
 Then open http://localhost:9090 in a web browser. Users register with username+password and each gets their own wallet.
 
 Website Features:
-- **Multi-user**: Each user registers and gets a unique quantum-resistant wallet. These wallets have **no** 24-word recovery phrase (it would have to cross the network) — the server-side encrypted wallet file and the user's password are the only way back in; see "Wallet backup & recovery"
+- **Multi-user**: Each user registers and gets a unique wallet with post-quantum signing keys. These wallets have **no** 24-word recovery phrase (it would have to cross the network) — the server-side encrypted wallet file and the user's password are the only way back in; see "Wallet backup & recovery"
 - **Dashboard**: View balance, staking, rewards, network stats, receive address
 - **Send**: Send QWD to any address or delegated account
 - **Staking**: Stake, unstake, withdraw rewards to any delegated account

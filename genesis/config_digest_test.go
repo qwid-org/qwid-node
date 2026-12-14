@@ -46,3 +46,17 @@ func TestGenesisConfigDigestCoversConsensusParamsAndStaking(t *testing.T) {
 		}
 	}
 }
+
+func TestMultisigExpiryHeightIsSigned(t *testing.T) {
+	old, err := ChainTagOf(Genesis{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled, err := ChainTagOf(Genesis{MultisigExpiryHeight: 1})
+	if err != nil || old == enabled {
+		t.Fatalf("expiry height did not select a new chain: %v", err)
+	}
+	if _, err := ChainTagOf(Genesis{MultisigExpiryHeight: -1}); err == nil {
+		t.Fatal("negative expiry height accepted")
+	}
+}

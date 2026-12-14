@@ -27,6 +27,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Cross-check ML-DSA wallet and signature vectors with OpenSSL
+        run: node crypto/oqs/testdata/check-mldsa.mjs
+
       - name: Install apt build dependencies
         run: |
           sudo apt-get update

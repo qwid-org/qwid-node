@@ -192,3 +192,50 @@ func TestAbsentMultisigSenderWaitsForExpiry(t *testing.T) {
 		}
 	}
 }
+
+func TestFullMultisigPoolExpiresStoredOwnerAtActivation(t *testing.T) {
+	defer account.TakeWriterForTest()()
+	logger.InitLogger()
+	withBalanceTestDB(t)
+	t.Cleanup(account.SnapshotStateForTest())
+	account.ResetStateForTest()
+	oldPool, oldHeight := transactionsPool.PoolTxMultiSign, common.MultisigExpiryHeight
+	t.Cleanup(func() {
+		transactionsPool.PoolTxMultiSign, common.MultisigExpiryHeight = oldPool, oldHeight
+	})
+	pool := transactionsPool.NewTransactionPool(2, 2)
+	transactionsPool.PoolTxMultiSign = pool
+	main := msTestTx(t, 1, common.EmptyHash())
+	approval := msTestTx(t, 2, main.Hash)
+	transactionsPool.MarkTxIncluded(main.Hash[:], main.Height)
+	transactionsPool.MarkTxIncluded(approval.Hash[:], approval.Height)
+	account.SetAccountForTest(account.Account{Address: main.TxParam.Sender.ByteValue, Balance: 100})
+	if !account.AccountStored(main.TxParam.Sender.ByteValue) || !transactionsPool.AddMultiSignTransaction(main) || !transactionsPool.AddMultiSignTransaction(approval) || pool.FreeSlots() != 0 {
+		t.Fatal("failed to fill the pool for a stored owner")
+	}
+	activation := main.Height + common.MaxTransactionInMultiSigPool + 2
+	common.MultisigExpiryHeight = activation
+	expireMultisigGroups(activation - 1)
+	if pool.FreeSlots() != 0 {
+		t.Fatal("old rules must retain the stored owner's group")
+	}
+	expireMultisigGroups(activation)
+	if pool.FreeSlots() != 2 {
+		t.Fatal("expiry did not release the full group")
+	}
+	transactionsPool.PoolTxMultiSign = transactionsPool.NewTransactionPool(2, 2)
+	if err := transactionsPool.LoadMultiSignPoolFromDB(); err != nil {
+		t.Fatal(err)
+	}
+	if transactionsPool.PoolTxMultiSign.HasTransaction(main.Hash[:]) || transactionsPool.PoolTxMultiSign.HasTransaction(approval.Hash[:]) {
+		t.Fatal("restart restored an expired group")
+	}
+	if err := transactionsPool.UndoPendingPoolsAbove(activation - 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, hash := range []common.Hash{main.Hash, approval.Hash} {
+		if !transactionsPool.PoolTxMultiSign.HasTransaction(hash[:]) {
+			t.Fatal("rewind lost a member of the group")
+		}
+	}
+}

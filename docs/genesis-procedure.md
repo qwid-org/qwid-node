@@ -50,6 +50,18 @@ when:
 A staking entry with neither `pub_key` nor `pub_key_2` stakes for a bare
 address: genesis registers no key for it.
 
+### Automatic expiry of pending multisig transfers
+
+For a new network, set `"multisig_expiry_height": 1` before signing the
+genesis. A positive height activates the rule at the end of that block,
+including groups whose deadlines have already passed. The main transaction
+and its approvals stay pending through the last permitted height. Starting
+with the next block's maintenance, expired groups free their slots even
+when their owners still exist. Omission or zero preserves historical behavior.
+
+The height enters the signed genesis and ChainTag. Setting it in an existing
+genesis file selects a different network and invalidates the old signature.
+
 ## Step 1: every operator makes a wallet and sends its keys
 
 On its node machine, with this version of the code. **Stop the previous

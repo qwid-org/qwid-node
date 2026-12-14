@@ -119,7 +119,9 @@ var (
 	// EVMGasEstimateHeadroom: wallets declare this multiple of the minimum for
 	// contract calls and deployments. The EVM runs on exactly the declared
 	// gas, so the headroom is paid for, not given away (S6-03).
-	EVMGasEstimateHeadroom       int64 = 10
+	EVMGasEstimateHeadroom int64 = 10
+	// MultisigExpiryHeight activates automatic expiry for every owner. Zero preserves historical rules.
+	MultisigExpiryHeight         int64
 	MaxTransactionInMultiSigPool int64 = 60480 //one week
 	// MaxNumberTransactionInChunk sizes one bt request / bx answer during
 	// missing-transaction recovery. 500 txs ≈ up to ~3MB with embedded pubkeys,

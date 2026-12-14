@@ -1345,7 +1345,7 @@ var recoveryMaintenance = applyRecoveryMaintenance
 // maintenance makes is recorded in the same block and a clock it restarts is
 // seen before promotion. It returns the delegated accounts promoted.
 func endOfBlockMaintenance(newBlock, lastBlock Block) []int {
-	expireAbsentMultisigSenders(newBlock.GetHeader().Height)
+	expireMultisigGroups(newBlock.GetHeader().Height)
 	recoveryMaintenance(newBlock, lastBlock)
 	height := newBlock.GetHeader().Height
 	promoted := applyOperatorChanges(height)

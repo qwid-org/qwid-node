@@ -52,6 +52,7 @@ type GenesisTransactions struct {
 
 // Genesis represents the genesis file.
 type Genesis struct {
+	MultisigExpiryHeight   int64                 `json:"multisig_expiry_height,omitempty"`
 	ConsensusRules         string                `json:"consensus_rules,omitempty"`
 	Timestamp              int64                 `json:"date"`
 	ChainID                int16                 `json:"chain_id"`   // The chain id represents an unique id for this running instance.
@@ -112,6 +113,9 @@ const genesisDigestKind = "QWID-genesis-v2"
 func GenesisConfigDigest(g Genesis) (common.Hash, error) {
 	if g.ConsensusRules != "" && g.ConsensusRules != common.ConsensusRulesV2 {
 		return common.Hash{}, fmt.Errorf("unknown consensus_rules %q", g.ConsensusRules)
+	}
+	if g.MultisigExpiryHeight < 0 {
+		return common.Hash{}, fmt.Errorf("negative multisig_expiry_height")
 	}
 	g.Signature = ""
 	b, err := json.Marshal(g)
@@ -1250,6 +1254,9 @@ func setInitParams(genesisConfig Genesis) {
 // applyGenesisParams checks the consensus parameters of a genesis config and
 // sets them - everything setInitParams does but the ChainTag.
 func applyGenesisParams(genesisConfig Genesis) error {
+	if genesisConfig.MultisigExpiryHeight < 0 {
+		return fmt.Errorf("negative multisig_expiry_height")
+	}
 	if genesisConfig.ConsensusRules != "" {
 		if genesisConfig.ConsensusRules != common.ConsensusRulesV2 {
 			return fmt.Errorf("unknown consensus_rules %q", genesisConfig.ConsensusRules)
@@ -1290,6 +1297,7 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	if err := validateRequiredParams(genesisConfig); err != nil {
 		return err
 	}
+	common.MultisigExpiryHeight = genesisConfig.MultisigExpiryHeight
 	common.ConsensusRules = genesisConfig.ConsensusRules
 	common.SetHeight(0)
 	common.SetChainID(genesisConfig.ChainID)

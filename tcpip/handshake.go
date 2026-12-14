@@ -2,6 +2,7 @@ package tcpip
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -35,7 +36,8 @@ import (
 // net is the first 8 bytes of the ChainTag. Each signature signs
 // common.SigningMessage(KindP2P, H(T)) of the transcript T with the signer's
 // role (handshakeTranscript), so it binds the ChainTag, the role, the topic,
-// the KEM name and material, and both node ids.
+// the KEM name and material, and both node ids. On SelfNonceTopic the two
+// proofs are process-local MACs over the full ChainTag and role-specific transcript.
 var handshakeMagic = [4]byte{'Q', 'W', 'P', '2'}
 
 const (
@@ -274,6 +276,41 @@ func signTranscript(self HandshakeIdentity, t []byte) ([]byte, error) {
 	return self.Sign(msg)
 }
 
+// The self-nonce connection joins two goroutines in the same node. Its
+// credential rotates on every restart and is independent of the wallet.
+var selfLinkKey = sync.OnceValue(func() [32]byte {
+	var key [32]byte
+	rand.Read(key[:])
+	return key
+})
+
+func selfLinkProof(t []byte) ([]byte, error) {
+	tag, err := common.ChainTag()
+	if err != nil {
+		return nil, err
+	}
+	key := selfLinkKey()
+	mac := hmac.New(sha256.New, key[:])
+	mac.Write(tag[:])
+	mac.Write(t)
+	return mac.Sum(nil), nil
+}
+
+func handshakeProof(topic [2]byte, self HandshakeIdentity, t []byte) ([]byte, error) {
+	if topic == SelfNonceTopic {
+		return selfLinkProof(t)
+	}
+	return signTranscript(self, t)
+}
+
+func verifyHandshakeProof(topic [2]byte, t, proof, pub []byte) bool {
+	if topic == SelfNonceTopic {
+		want, err := selfLinkProof(t)
+		return err == nil && hmac.Equal(want, proof)
+	}
+	return verifyPeer(t, proof, pub)
+}
+
 func writeFrame(c net.Conn, payload []byte) error {
 	var hdr [4]byte
 	binary.BigEndian.PutUint32(hdr[:], uint32(len(payload)))
@@ -430,7 +467,7 @@ func HandshakeInitiator(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 	if err := checkSelfRule(topic, idR, self.Address); err != nil {
 		return common.Address{}, nil, err
 	}
-	if !verifyPeer(handshakeTranscript(roleResponder, topic, kemAlg, nonceI, nonceR, kemPubI, kemCt, self.Address, idR), sigR, peerPub) {
+	if !verifyHandshakeProof(topic, handshakeTranscript(roleResponder, topic, kemAlg, nonceI, nonceR, kemPubI, kemCt, self.Address, idR), sigR, peerPub) {
 		return common.Address{}, nil, fmt.Errorf("handshake: responder: %w", ErrHandshakeSignature)
 	}
 	// decapsulate -> shared secret; derive keys
@@ -448,7 +485,7 @@ func HandshakeInitiator(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 	}
 
 	// msg3: sigI
-	sigI, err := signTranscript(self, handshakeTranscript(roleInitiator, topic, kemAlg, nonceI, nonceR, kemPubI, kemCt, self.Address, idR))
+	sigI, err := handshakeProof(topic, self, handshakeTranscript(roleInitiator, topic, kemAlg, nonceI, nonceR, kemPubI, kemCt, self.Address, idR))
 	if err != nil {
 		return common.Address{}, nil, err
 	}
@@ -539,7 +576,7 @@ func HandshakeResponder(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 		return common.Address{}, nil, err
 	}
 
-	sigR, err := signTranscript(self, handshakeTranscript(roleResponder, topic, kemAlg, h.nonce, nonceR, h.kemPub, kemCt, idI, self.Address))
+	sigR, err := handshakeProof(topic, self, handshakeTranscript(roleResponder, topic, kemAlg, h.nonce, nonceR, h.kemPub, kemCt, idI, self.Address))
 	if err != nil {
 		return common.Address{}, nil, err
 	}
@@ -557,7 +594,7 @@ func HandshakeResponder(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 	if err != nil {
 		return common.Address{}, nil, fmt.Errorf("handshake: %w: initiator confirm", ErrHandshakeMalformed)
 	}
-	if !verifyPeer(handshakeTranscript(roleInitiator, topic, kemAlg, h.nonce, nonceR, h.kemPub, kemCt, idI, self.Address), sigI, h.pub) {
+	if !verifyHandshakeProof(topic, handshakeTranscript(roleInitiator, topic, kemAlg, h.nonce, nonceR, h.kemPub, kemCt, idI, self.Address), sigI, h.pub) {
 		return common.Address{}, nil, fmt.Errorf("handshake: initiator: %w", ErrHandshakeSignature)
 	}
 	return idI, keys, nil

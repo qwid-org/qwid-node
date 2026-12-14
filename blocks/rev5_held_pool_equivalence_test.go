@@ -148,10 +148,10 @@ func TestEscrowSettlementOverBlocksMatchesWholePool(t *testing.T) {
 	require.NotZero(t, rewinds, "the cases never rewound")
 }
 
-// expireAbsentMultisigSendersScan is expireAbsentMultisigSenders as it was
+// expireMultisigGroupsScan is expireMultisigGroups as it was
 // before REV5-11, the reference: it read the whole multisig pool at every
 // block.
-func expireAbsentMultisigSendersScan(height int64) {
+func expireMultisigGroupsScan(height int64) {
 	pool := transactionsPool.PoolTxMultiSign
 	if pool == nil || height <= common.MaxTransactionInMultiSigPool {
 		return
@@ -265,8 +265,8 @@ func TestMultisigExpiryOverBlocksMatchesWholePool(t *testing.T) {
 	var expired, rewinds int
 	for seed := int64(1); seed <= 20; seed++ {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
-			before, beforeDB, n := rev5MultisigRun(t, seed, expireAbsentMultisigSendersScan)
-			after, afterDB, _ := rev5MultisigRun(t, seed, expireAbsentMultisigSenders)
+			before, beforeDB, n := rev5MultisigRun(t, seed, expireMultisigGroupsScan)
+			after, afterDB, _ := rev5MultisigRun(t, seed, expireMultisigGroups)
 			require.Equal(t, before, after)
 			require.Equal(t, beforeDB, afterDB, "database records differ (void markers, persisted pool, pending-pool journal)")
 			for k, v := range beforeDB {

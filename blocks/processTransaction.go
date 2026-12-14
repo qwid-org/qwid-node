@@ -1534,8 +1534,8 @@ func applyAccountPolicy(tx transactionsDefinition.Transaction, height int64) {
 	}
 }
 
-// A missing owner cannot authorize a further approval to trigger expiry.
-func expireAbsentMultisigSenders(height int64) {
+// Before the signed activation height, only groups with missing owners expire automatically.
+func expireMultisigGroups(height int64) {
 	pool := transactionsPool.PoolTxMultiSign
 	if pool == nil || height <= common.MaxTransactionInMultiSigPool {
 		return
@@ -1551,7 +1551,12 @@ func expireAbsentMultisigSenders(height int64) {
 	}
 	stored := map[[common.AddressLength]byte]bool{}
 	var expired []common.Hash
+	allOwners := common.MultisigExpiryHeight > 0 && height >= common.MultisigExpiryHeight
 	for _, ref := range refs {
+		if allOwners {
+			expired = append(expired, ref.Hash)
+			continue
+		}
 		known, ok := stored[ref.Sender]
 		if !ok {
 			known = account.AccountStored(ref.Sender)
