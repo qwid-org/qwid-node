@@ -14,7 +14,7 @@ API=${ANDROID_API:-26}
 src="$MOBILE_SDK/liboqs/src"; out="$MOBILE_SDK/liboqs/android"
 # The roster, in liboqs's option names. mobile/core's TestRosterBuiltForPhones
 # keeps this list equal to oqs.ProtocolSchemes.
-ALGS="SIG_dilithium_2;SIG_dilithium_3;SIG_dilithium_5;SIG_falcon_padded_1024;SIG_falcon_padded_512;SIG_mayo_1;SIG_mayo_2;SIG_mayo_3;SIG_mayo_5;SIG_ml_dsa_44;SIG_ml_dsa_65;SIG_ml_dsa_87;SIG_cross_rsdp_128_fast;SIG_cross_rsdp_128_small;SIG_cross_rsdp_192_fast;SIG_cross_rsdp_192_small;SIG_cross_rsdp_256_fast;SIG_cross_rsdp_256_small;SIG_cross_rsdpg_128_fast;SIG_cross_rsdpg_192_fast;SIG_cross_rsdpg_256_fast"
+ALGS="SIG_cross_rsdp_128_fast;SIG_cross_rsdp_128_small;SIG_cross_rsdp_192_fast;SIG_cross_rsdp_192_small;SIG_cross_rsdp_256_fast;SIG_cross_rsdp_256_small;SIG_cross_rsdpg_128_fast;SIG_cross_rsdpg_192_fast;SIG_cross_rsdpg_256_fast;SIG_dilithium_2;SIG_dilithium_3;SIG_dilithium_5;SIG_falcon_padded_1024;SIG_falcon_padded_512;SIG_mayo_1;SIG_mayo_2;SIG_mayo_3;SIG_mayo_5;SIG_ml_dsa_44;SIG_ml_dsa_65;SIG_ml_dsa_87;SIG_sphincs_sha2_128s_simple;SIG_sphincs_shake_128s_simple"
 
 if [ ! -d "$src/.git" ]; then
   mkdir -p "$(dirname "$src")"

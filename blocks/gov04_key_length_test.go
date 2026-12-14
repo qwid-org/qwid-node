@@ -370,9 +370,11 @@ func TestGOV04PauseChangesNoLength(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !common.IsValidPubKeyLength(common.PubKeyLength(), true, sigName, sigName2) ||
-		!common.IsValidPubKeyLength(common.PubKeyLength2(), false, sigName, sigName2) {
-		t.Fatal("a pause changed the key length of a slot")
+	if p, ok := common.SlotOfScheme(common.SigName(), sigName, sigName2); !ok || !p {
+		t.Fatal("a pause changed the scheme of the primary slot")
+	}
+	if p, ok := common.SlotOfScheme(common.SigName2(), sigName, sigName2); !ok || p {
+		t.Fatal("a pause changed the scheme of the secondary slot")
 	}
 	key := freshPrimaryKey(t)
 	if err := applyKeyBlock(t, vouchedBy(t, owner.addr, key, true, *owner.spare, false), 300, pausedParent); err != nil {
@@ -398,8 +400,7 @@ func TestGOV04AddressRevealOldKeyOfARetiredSchemeOfAnotherLength(t *testing.T) {
 	}
 	o.scheme = retired
 	o.old = schemeKey(t, retired, true)
-	if common.IsValidPubKeyLength(len(o.old.pub), true, common.SigName(), common.SigName2()) ||
-		common.IsValidPubKeyLength(len(o.old.pub), false, common.SigName(), common.SigName2()) {
+	if len(o.old.pub) == common.PubKeyLength() || len(o.old.pub) == common.PubKeyLength2() {
 		t.Fatalf("setup: %s keys have a length of a scheme in force", retired)
 	}
 	o.id = common.IdentityAddress(o.old.addr, o.partner.addr)
