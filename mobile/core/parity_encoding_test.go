@@ -120,16 +120,16 @@ func TestRecipientRefusal(t *testing.T) {
 	}
 }
 
-func TestParseAddress(t *testing.T) {
+func TestParseHexAddress(t *testing.T) {
 	var a common.Address
 	a.Init(rnd(t, 20))
-	got, err := core.ParseAddress(a.GetHex())
+	got, err := core.ParseHexAddress(a.GetHex())
 	if err != nil || got != addr20(a) {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"", "0x" + a.GetHex(), a.GetHex()[:39], a.GetHex() + "0", "zz" + a.GetHex()[2:], " " + a.GetHex()} {
-		if _, err := core.ParseAddress(bad); err == nil {
-			t.Errorf("%q parsed", bad)
+	for _, bad := range []string{"", "0x" + a.GetHex(), a.GetHex()[:39], a.GetHex() + "0", "zz" + a.GetHex()[2:], " " + a.GetHex(), a.Text()} {
+		if _, err := core.ParseHexAddress(bad); err == nil {
+			t.Errorf("%q parsed as a stored hex address", bad)
 		}
 	}
 }
