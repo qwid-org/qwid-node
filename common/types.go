@@ -269,7 +269,6 @@ func BytesToAddress(b []byte) (Address, error) {
 	return a, nil
 }
 
-
 func (a *Address) GetBytes() []byte {
 	return a.ByteValue[:]
 }

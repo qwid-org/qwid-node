@@ -212,7 +212,7 @@ func TestEVMForksCoverChainConfigAndRules(t *testing.T) {
 func TestHashTagLines(t *testing.T) {
 	for _, want := range []string{
 		"StorageTreeTags=00,01", "ContractTreeTags=02,03", "RecordHashTag=04", "TokenHashTag=05",
-		"TxMerkleTags=00,01", "SchemeNameFieldBytes=20",
+		"TxMerkleTags=00,01", "SchemeNameFieldBytes=32",
 	} {
 		if !containsString(ProtocolConstants(), want) {
 			t.Errorf("no line %q", want)

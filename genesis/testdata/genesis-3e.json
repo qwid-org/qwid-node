@@ -18,7 +18,7 @@
     "voting_height_distance": 60,
     "staked_balances": [
         {
-            "account": "ef75ec7fa7e6c8e0e4705c1fc85147049c6648c2",
+            "account": "b4f629f7a9bd2b4a703e9c4d5128a2dcdf328c59",
             "amount": 100000000000000,
             "locked_amount": 0,
             "released_per_block": 0,

@@ -149,7 +149,7 @@ const (
 // (genesis.ProtocolConstants, line SigningDomains): another domain is
 // another network.
 func HashDomains() []string {
-	return []string{KindTx, KindNonce, KindHeader, KindRPC, KindP2P, keyPossessionDomain, identityDomain,
+	return []string{KindTx, KindNonce, KindHeader, KindRPC, KindP2P, keyPossessionDomain, KeyIDDomain, identityDomain,
 		recoveryCommitDomain, recoveryTagDomain, recoveryPayloadDomain, recoveryBindKeyDomain,
 		addressOpenDomain, addressOpenPayloadDomain, ProtocolConstantsKind}
 }

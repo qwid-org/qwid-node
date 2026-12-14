@@ -60,7 +60,7 @@ func internalTestsGenesisHeader(t *testing.T) (string, string) {
 // every restart of the network, and the test compares the hash of a fresh
 // process with the hash under another process configuration.
 const (
-	internalTestsHeaderEnc = "46616c636f6e2d7061646465642d35313200000081030000010500009a020000004d41594f2d3200000000000000000000000000003013000018000000ba00000001"
+	internalTestsHeaderEnc = "46616c636f6e2d7061646465642d35313200000000000000000000000000000081030000010500009a020000004d41594f2d3200000000000000000000000000000000000000000000000000003013000018000000ba00000001"
 )
 
 // GOV-04 fix round 1: genesis's header schemes come from genesisSigNames,
