@@ -428,37 +428,28 @@ func TestGOV04AddressRevealOldKeyOfARetiredSchemeOfAnotherLength(t *testing.T) {
 	}
 }
 
-// A key's slot is told by its length (common.PubKeyInSlots), so the two slots
-// never run schemes of one public-key length: a replacement whose scheme has
-// the other slot's key length is refused - by validators and, through the
-// same shape rule, by producers (EncryptionChangeRefusal) - with the stage 3E
-// error of a used key length (errUsedKeyLength, section 8b).
-func TestGOV04ReplacementWithTheOtherSlotsKeyLengthIsRefused(t *testing.T) {
+// A key's slot is told by its scheme's name (common.NamedKeyInSlots), so the
+// two slots never run one scheme: a replacement by the other slot's scheme
+// is refused - by validators and, through the same shape rule, by producers
+// (EncryptionChangeRefusal). A scheme of the other slot's key length under
+// another name is accepted (protocol 3G-1; it was refused by length before).
+func TestGOV04ReplacementWithTheOtherSlotsSchemeIsRefused(t *testing.T) {
 	logger.InitLogger()
-	withTempRegistry(t) // the shape rule reads the retired schemes (stage 3E section 8b)
-	if common.SigName() != "Falcon-padded-512" {
-		t.Skipf("the test network runs %s", common.SigName())
-	}
-	// Primary ML-DSA-44 live, spare paused (derived): replacing the spare with
-	// Dilithium2 (1,312-byte keys, as the primary's) is refused. Both are
-	// fixed-length (stage 3E section 5; this was Falcon-512 against
-	// Falcon-padded-512, which the fixed-length list now refuses first).
+	withTempRegistry(t) // the shape rule reads the retired schemes
 	parent := blockWithEnc(99, schemeCfg(t, "ML-DSA-44", false), schemeCfg(t, common.SigName2(), true))
-	want := schemeCfg(t, "Dilithium2", true)
-	if _, err := checkEncryptionChangeShape(want, parent, false, 100); !errors.Is(err, errUsedKeyLength) {
-		t.Fatal("a spare replacement with the primary's key length passed the shape check")
+	want := schemeCfg(t, "ML-DSA-44", true)
+	if _, err := checkEncryptionChangeShape(want, parent, false, 100); !errors.Is(err, errUsedSchemeName) {
+		t.Fatalf("a spare replacement by the primary's scheme passed the shape check: %v", err)
 	}
-	if err := EncryptionChangeRefusal(nil, parent, want, false, 100, common.Address{}); !errors.Is(err, errUsedKeyLength) {
-		t.Fatalf("a producer may propose a spare with the primary's key length: %v", err)
+	if err := EncryptionChangeRefusal(nil, parent, want, false, 100, common.Address{}); !errors.Is(err, errUsedSchemeName) {
+		t.Fatalf("a producer may propose the primary's scheme as the spare: %v", err)
 	}
-	// Another length is still a valid shape.
-	if changed, err := checkEncryptionChangeShape(schemeCfg(t, "MAYO-5", true), parent, false, 100); err != nil || !changed {
-		t.Fatalf("a spare replacement of another key length was refused: %v", err)
+	// Dilithium2: the primary's key length (1,312), another name.
+	if changed, err := checkEncryptionChangeShape(schemeCfg(t, "Dilithium2", true), parent, false, 100); err != nil || !changed {
+		t.Fatalf("a spare of the primary's key length and another name was refused: %v", err)
 	}
-	// A primary replacement (the primary paused) with the spare's key length:
-	// ML-DSA-44 against a Dilithium2 spare.
 	pausedPrimary2 := blockWithEnc(99, schemeCfg(t, "Falcon-padded-1024", true), schemeCfg(t, "Dilithium2", false))
-	if _, err := checkEncryptionChangeShape(schemeCfg(t, "ML-DSA-44", true), pausedPrimary2, true, 100); !errors.Is(err, errUsedKeyLength) {
-		t.Fatal("a primary replacement with the spare's key length passed the shape check")
+	if _, err := checkEncryptionChangeShape(schemeCfg(t, "Dilithium2", true), pausedPrimary2, true, 100); !errors.Is(err, errUsedSchemeName) {
+		t.Fatalf("a primary replacement by the spare's scheme passed the shape check: %v", err)
 	}
 }

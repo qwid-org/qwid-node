@@ -227,12 +227,13 @@ func genesisSchemesRefusal(sigName, sigName2 string) error {
 	if err != nil {
 		return fmt.Errorf("genesis primary scheme %q: %w", sigName, err)
 	}
-	l2, err := oqs.PubKeyLength(sigName2)
-	if err != nil {
+	if _, err := oqs.PubKeyLength(sigName2); err != nil {
 		return fmt.Errorf("genesis secondary scheme %q: %w", sigName2, err)
 	}
-	if l1 == l2 {
-		return fmt.Errorf("genesis schemes %q and %q have one public-key length (%d): the slots must differ in it", sigName, sigName2, l1)
+	// A key's slot is told by its scheme's name (protocol 3G-1): the two
+	// slots run two schemes. Their key lengths may be equal.
+	if sigName == sigName2 {
+		return fmt.Errorf("genesis schemes: %q in both slots - the two slots must run two different schemes", sigName)
 	}
 	// The primary key and its signature travel in the P2P handshake: the
 	// bounds a voted primary obeys hold for the default too (ruling R10).
