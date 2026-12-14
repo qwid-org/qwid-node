@@ -119,7 +119,8 @@ func (sv *server) keys(w http.ResponseWriter, r *http.Request) {
 	}
 	keys := make([]map[string]any, len(k.Keys))
 	for i, rk := range k.Keys {
-		keys[i] = map[string]any{"keyId": hexOf(rk.Address[:]), "primary": rk.Primary}
+		// scheme: the key's signature scheme, part of its id (protocol 3G-1).
+		keys[i] = map[string]any{"keyId": hexOf(rk.Address[:]), "primary": rk.Primary, "scheme": rk.Scheme}
 	}
 	writeJSON(w, map[string]any{"address": hexOf(a[:]),
 		"hasPrimary": k.HasPrimary, "hasSecondary": k.HasSecondary, "anyPrimary": k.AnyPrimary, "anySecondary": k.AnySecondary,
