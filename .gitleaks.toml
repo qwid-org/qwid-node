@@ -18,4 +18,7 @@ paths = [
 # (mobile/app/lib/storage/secret_store.dart) - an identifier, not a secret.
 regexes = [
   '''qwidchain\.phrase\.v1''',
+  # A Go field read in genesis/pq256_test.go (stake.PubKey2 = cfg.OperatorPubKey2),
+  # which the generic rule takes for an API key.
+  '''^cfg\.OperatorPubKey2$''',
 ]
