@@ -1,0 +1,5 @@
+# Findings of the secret scan that are not secrets (gitleaks fingerprints:
+# commit:file:rule:line). Keep each with the reason.
+# A Go field assignment, stake.PubKey2 = cfg.OperatorPubKey2, which the generic
+# rule takes for an API key.
+c349eb386269948cb5e5fec051970f977f6844a4:genesis/pq256_test.go:generic-api-key:46

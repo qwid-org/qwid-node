@@ -1,3 +1,5 @@
+//go:build !qwid256
+
 package node
 
 import (

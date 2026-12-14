@@ -1,3 +1,5 @@
+//go:build !qwid256
+
 // Package node is cmd/api's view of its QWID node: the RPC commands that need
 // no wallet signature, each reply read as a verdict or as no answer at all.
 package node

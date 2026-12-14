@@ -1,3 +1,5 @@
+//go:build !qwid256
+
 // Package httpapi is the public /v1 HTTP interface of cmd/api: reads from
 // the index and the node, and relays signed transactions. It never sees a
 // key and builds nothing for a client.

@@ -1,3 +1,5 @@
+//go:build !qwid256
+
 // Command api is the public QWID API: an indexer that follows one node over
 // its loopback RPC into a SQLite index, and the /v1 HTTP interface on both
 // (docs/api-v1.md, docs/api-runbook.md). It holds no key and signs nothing.

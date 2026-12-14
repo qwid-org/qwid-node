@@ -1,3 +1,5 @@
+//go:build !qwid256
+
 // Package index is cmd/api's own record of the chain: transactions by
 // address, and the credit events an exchange follows.
 package index

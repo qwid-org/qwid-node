@@ -34,6 +34,8 @@ Use the alias in Solidity calldata and the full identity for native payments.
 The genesis fixes this directory for the network's lifetime. Wallets outside
 the directory can make native transactions. The existing Ethereum sale and
 its delivery proofs use a separate 20-byte recipient protocol.
+The public API (`cmd/api`) and the phone wallet serve 20-byte addresses only:
+`cmd/api` built with `-tags qwid256` exits at start.
 
 ## Roles
 
