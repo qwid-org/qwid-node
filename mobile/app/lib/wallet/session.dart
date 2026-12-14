@@ -71,6 +71,7 @@ class AppError implements Exception {
 class Quote {
   const Quote({
     required this.to,
+    this.toText = '',
     required this.amount,
     required this.gasPrice,
     required this.fee,
@@ -81,8 +82,12 @@ class Quote {
     this.registration,
   });
 
-  /// The recipient; for a staking operation the delegated account's address.
+  /// The recipient as 40 hex digits; for a staking operation the delegated
+  /// account's address.
   final String to;
+
+  /// The recipient as people write it ("qwd2…"), for a transfer.
+  final String toText;
 
   /// Null for a transfer; else the staking operation and its account.
   final StakeKind? kind;
@@ -146,6 +151,52 @@ class Session extends ChangeNotifier {
   String refreshError = '';
   String apiAddress = '';
 
+  // Address text. The app keeps addresses as 40 hex digits (the wallet
+  // record, pending sends, comparisons) and shows them as text ("qwd2…"),
+  // which only the Go core computes.
+  final _addressTexts = <String, String>{};
+  final _resolvingTexts = <String>{};
+  static final _hex40 = RegExp(r'^[0-9a-f]{40}$');
+
+  /// The text form of an address held as hex. Until the core has answered
+  /// (the first frame) it is "0x" and the hex - also a form every address
+  /// field takes - and listeners are told when the text is there.
+  String textOf(String hex) {
+    final known = _addressTexts[hex];
+    if (known != null) return known;
+    if (!_hex40.hasMatch(hex)) return hex;
+    if (_resolvingTexts.add(hex)) {
+      resolveText(hex).whenComplete(() => _resolvingTexts.remove(hex));
+    }
+    return '0x$hex';
+  }
+
+  /// [textOf], waited for.
+  Future<String> resolveText(String hex) async {
+    final known = _addressTexts[hex];
+    if (known != null) return known;
+    if (!_hex40.hasMatch(hex)) return hex;
+    try {
+      final t = await s.core.addressText(hex);
+      final fresh = _addressTexts[hex] != t;
+      _addressTexts[hex] = t;
+      if (fresh && !_gone) notifyListeners();
+      return t;
+    } catch (_) {
+      return '0x$hex';
+    }
+  }
+
+  /// This wallet's address as people write it; '' without a wallet.
+  String get addressText => wallet == null ? '' : textOf(wallet!.address);
+
+  bool _gone = false;
+  @override
+  void dispose() {
+    _gone = true;
+    super.dispose();
+  }
+
   void _set(Stage st, [String code = '']) {
     stage = st;
     blockCode = code;
@@ -179,6 +230,7 @@ class Session extends ChangeNotifier {
     try {
       apiAddress = (await s.store.get(keyApiBase)) ?? s.defaultApi;
       wallet = await loadWalletInfo(s.store);
+      if (wallet != null) await resolveText(wallet!.address);
     } catch (_) {
       return _set(Stage.blocked, 'store_unreadable');
     }
@@ -404,6 +456,7 @@ class Session extends ChangeNotifier {
     phraseLost = false;
     await saveWalletInfo(s.store, w);
     wallet = w;
+    await resolveText(w.address);
     await _bindTracker();
   }
 
@@ -688,10 +741,13 @@ class Session extends ChangeNotifier {
     String gasPriceText = '',
   }) async {
     final w = wallet!;
-    to = to.trim().toLowerCase();
     try {
+      // What the person typed, pasted or scanned: the core reads it
+      // ("qwd2…", in capitals too, or 0x and hex) and says why not.
       final refusal = await s.core.validRecipient(to, w.address);
       if (refusal.isNotEmpty) throw AppError(refusal);
+      to = await s.core.parseAddress(to);
+      final toText = await resolveText(to);
       final amount = await s.core.parseAmount(amountText.trim());
       if (amount <= 0) throw const AppError('amount_range');
       final n = await _network();
@@ -701,6 +757,7 @@ class Session extends ChangeNotifier {
       final plan = await _plan(n, to, amount, fee, opening);
       return Quote(
         to: to,
+        toText: toText,
         amount: amount,
         gasPrice: gp,
         fee: fee,

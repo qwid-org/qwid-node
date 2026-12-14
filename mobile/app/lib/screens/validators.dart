@@ -188,12 +188,24 @@ class ValidatorDetailScreen extends StatelessWidget {
                       LabeledRow(l.stakersLabel, '${v.stakerCount}'),
                       LabeledRow(
                         l.operatorLabel,
-                        v.hasOperator ? shortAddress(v.operator) : l.noOperator,
+                        v.hasOperator
+                            ? shortAddress(
+                                v.operatorText.isEmpty
+                                    ? v.operator
+                                    : v.operatorText,
+                              )
+                            : l.noOperator,
                       ),
                       if (v.pendingOperator != null)
                         Text(
                           l.pendingOperatorNote(
-                            shortAddress(v.pendingOperator!),
+                            v.pendingOperator!.isEmpty
+                                ? l.noOperator
+                                : shortAddress(
+                                    v.pendingOperatorText.isEmpty
+                                        ? v.pendingOperator!
+                                        : v.pendingOperatorText,
+                                  ),
                             '${v.pendingOperatorFrom ?? 0}',
                           ),
                           key: const Key('pending-operator'),

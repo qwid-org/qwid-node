@@ -20,7 +20,10 @@ import 'package:qwidchain/wallet/session.dart';
 /// (Falcon-padded-512, MAYO-2), the address the desktop core derives from it.
 const phrase =
     'letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless';
-const address = '1a78b81c590fd1b259c2fcc6656082bb6dbce63e';
+const address = '38c23251f12afb91a6e56f4b2338fe5143a4c69d';
+
+/// The same address as people write it (go run ./mobile/cmd/qwidcore address).
+const addressText = 'qwd28rpry5039taerfh9da9jxw8729p6f35aqwfa7w';
 
 Uint8List bytesOf(String s) => Uint8List.fromList(utf8.encode(s));
 
@@ -61,8 +64,24 @@ void main() {
     final o = await core.buildOpening(gasPrice: gp, height: net.nodeHeight, sendingTime: 1797145200, nonce: 8);
     expect(o.fee, Session.openingFeeFor(net, gp), reason: 'the fee the app quotes is the fee the core signs');
 
-    expect(await core.validRecipient(to, w.address), '');
-    expect(await core.validRecipient(w.address, w.address), 'recipient_self');
+    // Address text: the device's core writes and reads what the desktop
+    // core does - the app itself never computes it.
+    expect(await core.addressText(address), addressText);
+    expect(await core.parseAddress(addressText), address);
+    expect(await core.parseAddress(addressText.toUpperCase()), address);
+    expect(await core.parseAddress('0x$address'), address);
+    final keyText = await core.keyIdText(w.primaryKeyId);
+    expect(keyText, matches(RegExp(r'^qwdkey2[a-z0-9]{38}$')));
+    Future<void> refused(String typed, String code) => expectLater(
+        core.parseAddress(typed), throwsA(isA<CoreError>().having((e) => e.code, 'code', code)), reason: typed);
+    await refused(address, 'address_bare_hex');
+    await refused(keyText, 'address_key_id');
+    await refused('${addressText.substring(0, 41)}${addressText.endsWith('q') ? 'p' : 'q'}', 'address_checksum');
+    final toText = await core.addressText(to);
+    expect(await core.validRecipient(toText, w.address), '');
+    expect(await core.validRecipient('0x$to', w.address), '');
+    expect(await core.validRecipient(to, w.address), 'address_bare_hex');
+    expect(await core.validRecipient(addressText, w.address), 'recipient_self');
     expect(await core.parseAmount('1.25'), 125000000);
 
     await core.closeWallet();

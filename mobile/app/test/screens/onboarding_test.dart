@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qwidchain/storage/app_store.dart';
 import 'package:qwidchain/api/models.dart';
+import 'package:qwidchain/screens/common.dart';
 
 import '../fakes.dart';
 import 'pump.dart';
@@ -34,7 +35,7 @@ void main() {
     await tapKey(t, 'confirm-continue');
     expect(String.fromCharCodes(h.secrets.stored!), FakeCore.phrase);
     expect(find.byKey(const Key('address')), findsOneWidget);
-    expect(find.text('abababab…abababab'), findsOneWidget);
+    expect(find.text(shortAddress(fakeAddressText('ab' * 20))), findsOneWidget);
     expect(h.core.secure, false);
     await endApp(t);
   });

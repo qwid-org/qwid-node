@@ -115,8 +115,22 @@ abstract class QwidCore {
   /// "1.5" -> base units.
   Future<int> parseAmount(String text);
 
-  /// '' when coins may go from [from] to [to], else the code of the reason.
+  /// '' when coins may go from [from] (40 hex digits) to the address a
+  /// person gave as [to] ("qwd2…" or 0x and 40 hex digits), else the code
+  /// of the reason.
   Future<String> validRecipient(String to, String from);
+
+  /// The text form ("qwd2…") of an address held as 40 hex digits. The app
+  /// keeps addresses as hex and never computes the text or its checksum.
+  Future<String> addressText(String hex);
+
+  /// The text form ("qwdkey2…") of a key id held as 40 hex digits.
+  Future<String> keyIdText(String hex);
+
+  /// The 40 hex digits of an address a person typed, pasted or scanned;
+  /// throws [CoreError] with address_bare_hex, address_checksum,
+  /// address_key_id, address_version or recipient_format.
+  Future<String> parseAddress(String text);
 
   /// Keeps the screen out of screenshots and the app switcher.
   Future<void> setSecure(bool on);
@@ -329,6 +343,16 @@ class ChannelQwidCore implements QwidCore {
   @override
   Future<String> validRecipient(String to, String from) =>
       _call<String>('validRecipient', {'to': to, 'from': from});
+
+  @override
+  Future<String> addressText(String hex) => _call<String>('addressText', hex);
+
+  @override
+  Future<String> keyIdText(String hex) => _call<String>('keyIdText', hex);
+
+  @override
+  Future<String> parseAddress(String text) =>
+      _call<String>('parseAddress', text);
 
   @override
   Future<void> setSecure(bool on) => _call<void>('setSecure', on);

@@ -381,9 +381,20 @@ class FakeCore implements QwidCore {
   }
 
   @override
-  Future<String> validRecipient(String to, String from) async => to == from
-      ? 'recipient_self'
-      : (RegExp(r'^[0-9a-f]{40}$').hasMatch(to) ? '' : 'recipient_format');
+  Future<String> validRecipient(String to, String from) async {
+    try {
+      return (await parseAddress(to)) == from ? 'recipient_self' : '';
+    } on CoreError catch (e) {
+      return e.code;
+    }
+  }
+
+  @override
+  Future<String> addressText(String hex) async => fakeAddressText(hex);
+  @override
+  Future<String> keyIdText(String hex) async => fakeKeyIdText(hex);
+  @override
+  Future<String> parseAddress(String text) async => fakeParseAddress(text);
 
   bool secure = false;
   @override
@@ -497,4 +508,46 @@ class Harness {
     if (session.stage == Stage.locked) await session.unlock('r');
     return session;
   }
+}
+
+// The fake core's address text: the shape of the real one (prefix, version
+// "2", 32 characters over bech32's alphabet, 6 more), with a stand-in for
+// the checksum - the real codec is the Go core's (mobile/core), which the
+// app calls for every conversion and never reimplements.
+const _alphabet = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+const _fakeSum = 'cccccc';
+
+String _fakeText(String prefix, String hex) {
+  final acc = BigInt.parse(hex.isEmpty ? '0' : hex, radix: 16);
+  final out = StringBuffer();
+  for (var i = 0; i < 32; i++) {
+    out.write(_alphabet[((acc >> (5 * (31 - i))) & BigInt.from(31)).toInt()]);
+  }
+  return '${prefix}2$out$_fakeSum';
+}
+
+/// "qwd2…" for 40 hex digits (other test ids pass through as they are).
+String fakeAddressText(String hex) =>
+    RegExp(r'^[0-9a-f]{40}$').hasMatch(hex) ? _fakeText('qwd', hex) : hex;
+String fakeKeyIdText(String hex) =>
+    RegExp(r'^[0-9a-f]{40}$').hasMatch(hex) ? _fakeText('qwdkey', hex) : hex;
+
+/// The core's ParseAddress with its codes.
+String fakeParseAddress(String typed) {
+  final t = typed.trim();
+  if (RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(t)) return t.substring(2).toLowerCase();
+  if (RegExp(r'^[0-9a-fA-F]{40}$').hasMatch(t)) throw const CoreError('address_bare_hex');
+  if (t != t.toLowerCase() && t != t.toUpperCase()) throw const CoreError('recipient_format');
+  final s = t.toLowerCase();
+  if (s.startsWith('qwdkey')) throw const CoreError('address_key_id');
+  if (!s.startsWith('qwd') || s.length != 42) throw const CoreError('recipient_format');
+  final body = s.substring(4, 36);
+  if (body.split('').any((c) => !_alphabet.contains(c))) throw const CoreError('recipient_format');
+  if (s.substring(36) != _fakeSum) throw const CoreError('address_checksum');
+  if (s[3] != '2') throw const CoreError('address_version');
+  var acc = BigInt.zero;
+  for (final c in body.split('')) {
+    acc = (acc << 5) | BigInt.from(_alphabet.indexOf(c));
+  }
+  return acc.toRadixString(16).padLeft(40, '0');
 }
