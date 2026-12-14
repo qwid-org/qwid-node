@@ -103,7 +103,7 @@ go test ./genesis -run TestChainTagVectorsDocumentMatchesCode -update-chain-tag-
 ## Required System Dependencies
 
 - RocksDB v10.4.2 (build from source, install with `make static_lib && sudo make install-static`)
-- liboqs 0.13.0 for post-quantum cryptography (release tag, not a commit). CI checks that its clone of the tag is commit `21b3f8b0fadbb19e2c6a5df0f165c953ead164e1` (`LIBOQS_COMMIT` in `.github/workflows/ci.yml`, CRYPTOIMPL-04) and stops otherwise, so a moved tag fails the build. Every binary that verifies chain signatures but `cmd/sendingTransaction` checks it at start (`oqs.RequireLibraryVersion`: `cmd/mining`, `cmd/genesisTool`, `cmd/recoverKey`, `cmd/saleBot`, `cmd/webui`, `cmd/gui`, `cmd/website`, `cmd/generateNewWallet`, `cmd/resetWallet`, `cmd/signSaleRecipient`; `cmd/sendingTransaction` has no version gate and only consults `oqs.KnownAnswerRefusal`) (stage 3E, CRYPTOIMPL-04/-05, node-local; `crypto/oqs/pin.go`, `kat.go`): `oqs.PinnedRelease` = "0.13.0"; `CheckLiboqsVersion` refuses an older or unreadable version (`liboqs X is older than the pinned 0.13.0`, the process stops) and only warns for the pin with a suffix (`0.13.0-dev`) or a newer release (`WARNING: liboqs X is not the pinned release 0.13.0 - the known answers of the signature schemes decide`). The known answers (`crypto/oqs/testdata/kat.json`, embedded, 21 vectors: every scheme of the fixed-length list but the OV variants; a stored signature must verify at the scheme's exact lengths and the same signature with one bit flipped must not) are checked once per process and scheme (memoised, sticky) for the schemes the process RUNS: the node for the tip's two schemes at start-up (`installTipSchemes`, `errLiboqsKnownAnswer`), every scheme a block installs (`blocks.EnsureSchemesKnownAnswers`, before the install, in `ProcessBlockEncryption`) and a rewind's target schemes, the compiled defaults only without a chain (before genesis creation); a scheme it merely verifies (a handshake key, a peer's header) is never checked and never stops it (ruling R12). A failure reads `this liboqs does not implement <scheme> as the pinned release does - install liboqs 0.13.0 and restart`. `cmd/mining`, `cmd/genesisTool` (`keys`, `sign`), `cmd/recoverKey` and `cmd/saleBot` stop (`oqs.StopProcessOnKnownAnswerFailure`, one FATAL line); the wallet front ends never exit (ruling R11): webui and Qt (and `cmd/sendingTransaction`) stay up, install nothing and refuse every chain signature (`oqs.KnownAnswerRefusal`, HTTP 503 with that text, `wallet.Sign` refuses) while read-only views work; the website exits when its node does not answer ENCR (as before) and, on a refusal, runs without its paying wallet - the file is not opened, login, registration and identity completion are refused, `users.json` addresses are not recomputed, welcome payments are deferred (rulings R12, R13). A scheme without a vector (the OV variants) logs a `WARNING:` and producers never vote for it (`services.withoutUncheckedScheme` in `ownSchemeVotes`). Residual (R12): in a sync batch block k+1 is prechecked under block k's new scheme before k is applied and its known answer checked - a wrong library can misjudge k+1 (and charge its peer once) before the stop at k. kat.json in the tree was generated on a `0.13.0-dev` build whose `src/sig` is byte-identical to the 0.13.0 tag (its `source` field says so); CI on the release decides.
+- liboqs 0.13.0 for post-quantum cryptography (release tag, not a commit). CI checks that its clone of the tag is commit `21b3f8b0fadbb19e2c6a5df0f165c953ead164e1` (`LIBOQS_COMMIT` in `.github/workflows/ci.yml`, CRYPTOIMPL-04) and stops otherwise, so a moved tag fails the build. Every binary that verifies chain signatures but `cmd/sendingTransaction` checks it at start (`oqs.RequireLibraryVersion`: `cmd/mining`, `cmd/genesisTool`, `cmd/recoverKey`, `cmd/saleBot`, `cmd/webui`, `cmd/gui`, `cmd/website`, `cmd/generateNewWallet`, `cmd/resetWallet`, `cmd/signSaleRecipient`; `cmd/sendingTransaction` has no version gate and only consults `oqs.KnownAnswerRefusal`) (stage 3E, CRYPTOIMPL-04/-05, node-local; `crypto/oqs/pin.go`, `kat.go`): `oqs.PinnedRelease` = "0.13.0"; `CheckLiboqsVersion` refuses an older or unreadable version (`liboqs X is older than the pinned 0.13.0`, the process stops) and only warns for the pin with a suffix (`0.13.0-dev`) or a newer release (`WARNING: liboqs X is not the pinned release 0.13.0 - the known answers of the signature schemes decide`). The known answers (`crypto/oqs/testdata/kat.json`, embedded, 23 vectors since protocol 3G-1: every scheme of the fixed-length list but the OV variants; a stored signature must verify at the scheme's exact lengths and the same signature with one bit flipped must not) are checked once per process and scheme (memoised, sticky) for the schemes the process RUNS: the node for the tip's two schemes at start-up (`installTipSchemes`, `errLiboqsKnownAnswer`), every scheme a block installs (`blocks.EnsureSchemesKnownAnswers`, before the install, in `ProcessBlockEncryption`) and a rewind's target schemes, the compiled defaults only without a chain (before genesis creation); a scheme it merely verifies (a handshake key, a peer's header) is never checked and never stops it (ruling R12). A failure reads `this liboqs does not implement <scheme> as the pinned release does - install liboqs 0.13.0 and restart`. `cmd/mining`, `cmd/genesisTool` (`keys`, `sign`), `cmd/recoverKey` and `cmd/saleBot` stop (`oqs.StopProcessOnKnownAnswerFailure`, one FATAL line); the wallet front ends never exit (ruling R11): webui and Qt (and `cmd/sendingTransaction`) stay up, install nothing and refuse every chain signature (`oqs.KnownAnswerRefusal`, HTTP 503 with that text, `wallet.Sign` refuses) while read-only views work; the website exits when its node does not answer ENCR (as before) and, on a refusal, runs without its paying wallet - the file is not opened, login, registration and identity completion are refused, `users.json` addresses are not recomputed, welcome payments are deferred (rulings R12, R13). A scheme without a vector (the OV variants) logs a `WARNING:` and producers never vote for it (`services.withoutUncheckedScheme` in `ownSchemeVotes`). Residual (R12): in a sync batch block k+1 is prechecked under block k's new scheme before k is applied and its known answer checked - a wrong library can misjudge k+1 (and charge its peer once) before the stop at k. kat.json in the tree was generated on a `0.13.0-dev` build whose `src/sig` is byte-identical to the 0.13.0 tag (its `source` field says so); CI on the release decides.
 - Qt5 for GUI (qtbase5-dev) - optional, only for GUI wallet
 - ZMQ (libzmq3-dev)
 - Compression libs: libsnappy, liblz4, libzstd, libbz2
@@ -540,9 +540,9 @@ producer's `EncryptionChangeRefusal`; a pause or un-pause of the scheme in
 force is not a replacement), in this order: (1) the new scheme must be in
 `oqs.FixedLengthSignatureSchemes` (`errVariableLengthScheme`; below, "Dual
 Signature System"); (2) the primary slot only: `length_public_key <=
-common.MaxPrimaryPubKeyHandshakeBytes` (15,131: handshake msg1 is pub + 1,253
-bytes) and public key + signature `<= common.MaxPrimarySchemeHandshakeBytes`
-(15,251: msg2 is pub + sig + 1,133 bytes) within the 16,384-byte
+common.MaxPrimaryPubKeyHandshakeBytes` (15,095: handshake msg1 is pub + 1,289
+bytes since protocol 3G-1, which carries the key's scheme name) and public key + signature `<= common.MaxPrimarySchemeHandshakeBytes`
+(15,215: msg2 is pub + sig + 1,169 bytes) within the 16,384-byte
 `maxHandshakeFrame` (`blocks.PrimaryHandshakeBoundRefusal`,
 `errPrimaryHandshakeBound`; genesis applies it to its default primary,
 `genesisSchemesRefusal`); the consensus constants are tied to the handshake by
@@ -550,11 +550,12 @@ bytes) and public key + signature `<= common.MaxPrimarySchemeHandshakeBytes`
 (each bound fits, one byte more does not), so a handshake change that shrinks
 the room fails them. Refused as primary: cross-rsdp-128-fast, every
 cross-rsdp/rsdpg 192/256 variant and every OV variant (README's table gives the primary fit of each roster scheme); the
-spare is not bounded; (3) either slot: the new public-key length must differ
-from the REPLACED scheme's, the other slot's and every scheme's the chain
-retired as of the parent (`blocks.usedKeyLengthRefusal`, `errUsedKeyLength`,
+spare is not bounded; (3) either slot, BY NAME since protocol 3G-1 ("Protocol 3G-1" below; the
+length rule that follows in this paragraph is history): the new scheme's NAME must differ
+from the replaced scheme's, the other slot's and every scheme's the chain
+retired as of the parent (`blocks.usedSchemeNameRefusal`, `errUsedSchemeName`,
 the `PS` names through `pubkeys.RetiredSchemeNamesAsOf`; a `PS` read fault is a
-local fault) - the former operating rule "never vote a replacement by a scheme
+local fault); two schemes of one public-key length may follow each other and may sit in the two slots - the former operating rule "never vote a replacement by a scheme
 of the same key length" is consensus, also for A -> B -> A' chains (stage 2B
 known limit (5) closed); colliding families never replace one another
 (Dilithium2/ML-DSA-44, Dilithium3/ML-DSA-65, Dilithium5/ML-DSA-87, the CROSS
@@ -847,15 +848,16 @@ the primary or replace either scheme, and the scheme names a block uses are in i
 Canonical signatures (stage 3E section 5, CRYPTOIMPL-02, consensus from genesis). Only schemes whose
 every signature has exactly `length_signature` bytes may be in force: `oqs.FixedLengthSignatureSchemes`
 (`crypto/oqs/fixedLength.go`, compiled and sorted - liboqs exposes no such property), cut to the names a
-header's 20-byte scheme-name field can carry (`oqs.GenerateBytesFromParams` refuses a longer name, ruling
-R9): 33 schemes (`TestFixedLengthSchemesFitAHeader`;
-the signing sweep of `TestFixedLengthListMatchesLiboqs` runs with `QWID_HEAVY_TESTS=1`). Every SPHINCS+
-variant, the cross-*-balanced variants and cross-rsdpg-*-small (names over 20 bytes) and Falcon-512 /
-Falcon-1024 (variable length; their padded forms are listed) are out. Only the 21 of `oqs.ProtocolSchemes` - the list
-without the 12 OV variants (`oqs.ProtocolSchemeAllowed`), README's table (`TestFixedLengthListMatchesReadme`) - may be
+header's 32-byte scheme-name field (20 before protocol 3G-1) can carry (`oqs.GenerateBytesFromParams` refuses a longer name, ruling
+R9): all 54 fixed-length schemes of liboqs 0.13.0 (33 before 3G-1; `TestFixedLengthSchemesFitAHeader`;
+the signing sweep of `TestFixedLengthListMatchesLiboqs` runs with `QWID_HEAVY_TESTS=1`). Falcon-512 /
+Falcon-1024 (variable length; their padded forms are listed) are out. Only the 23 of `oqs.ProtocolSchemes` - the 21 of
+before 3G-1 and the two hash-based `SPHINCS+-SHA2-128s-simple` and `SPHINCS+-SHAKE-128s-simple` (public key 32 bytes,
+signature 7,856), without the 12 OV variants, the other SPHINCS+ variants, cross-*-balanced and cross-rsdpg-*-small
+(`oqs.ProtocolSchemeAllowed`), README's table (`TestFixedLengthListMatchesReadme`) - may be
 in force: genesis refuses another default (`genesisSchemesRefusal`), a replacement by one is `errExcludedScheme`, and a
 validator nonce whose scheme vote names one breaks the nonce shape (`oqs.CanonicalVote`, in `nonceShapeError`); the
-list still gives each of the 33 its exact signature length (`oqs.SignatureLengthOf`). Genesis refuses a default outside
+list still gives each of the 54 its exact signature length (`oqs.SignatureLengthOf`). Genesis refuses a default outside
 the list (`genesisSchemesRefusal`) and a vote refuses a replacement by one (`errVariableLengthScheme`,
 "Block header commitments"). The roster is a protocol constant: adding a scheme is a consensus change. A
 QWID signature is `flag ‖ body`: the flag exactly 0x00 (primary slot) or 0x01 (secondary), `len(body)`
@@ -975,7 +977,7 @@ over every numeric gas cost, refund and limit of package params, and
 `EVMForks`, every field of the chain config execution uses
 (`blocks.EVMChainConfig()`) and the `params.Rules` booleans at height 1, by
 reflection. Covered ONLY by two hand-bumped strings: `common.ProtocolVersion`
-("3F-4") - wire and record layouts and rule literals written inline or as
+("3G-1") - wire and record layouts and rule literals written inline or as
 unexported constants (e.g. `blocks.baseHeaderFixedBytes`,
 `transactionsDefinition.nonceHeadLen`, `pubkeys.schemeChangeEntryLen`), any
 consensus rule no listed value captures - and `common.EVMRules` (the EVM rule
@@ -1330,10 +1332,10 @@ Genesis config: `~/.qwid/genesis/config/genesis.json`. The repository ships one 
 - Max transaction pool: 50,000 (compiled `common.MaxTransactionInPool`, likewise)
 - Max gas per transaction / EVM call: 13,700,000 (`common.MaxGasUsage`); per block: `common.MaxGasUsagePerBlock` = 150,000,000 (its own compiled constant since stage 3E)
 - Max initcode of a deployment / CREATE / CREATE2: 49,152 bytes (`params.MaxInitCodeSize`), 2 gas per 32-byte word (`params.InitCodeWordGas`)
-- Consensus rules (testnet genesis): `consensus_rules` "v2" (protocol digest `0c492529...`; a legacy config's is `5321aef0...`)
+- Consensus rules (testnet genesis): `consensus_rules` "v2" (protocol digest `91e789d9...`; a legacy config's is `b19b0a72...`; protocol 3G-1)
 - Attestations (testnet genesis): `attestation_slots` 254, `attestation_producer_per_mille` 900, `min_staking_for_attester` 100,000,000,000 (1,000 QWD); bonus resolution 1000 (`AttestationBonusResolution`)
 - Spare-replacement spacing: 60,480 blocks (~1 week) after any scheme change (`SchemeChangeSpacingBlocks`)
-- Primary scheme handshake bounds: public key <= 15,131 bytes, public key + signature <= 15,251 bytes
+- Primary scheme handshake bounds: public key <= 15,095 bytes, public key + signature <= 15,215 bytes (protocol 3G-1)
 - Max peers: 6
 - Decimals: 8
 - Minimum staking for node: 100,000,000,000,000 (1,000,000 QWD with 8 decimals)
@@ -1472,6 +1474,67 @@ The epoch narrows the copier's race; it does not close it. Not covered:
    reorg (or a re-pooled reveal) places before the reveal is stored the same way and holds its payload
    for X (a copier can extend it); a bind for another new key still works.
 
+## Protocol 3G-1 (crypto-agility, part A)
+
+Design `docs/superpowers/specs/2026-12-14-crypto-agility-design.md`, plan
+`docs/superpowers/plans/2026-12-14-crypto-agility-a-consensus.md`. Consensus from the NEXT genesis, no
+activation height. **Where an earlier section of this file identifies a key by its LENGTH, names
+`PubKeyToAddress`, `KeySlotOf`, `IsValidPubKeyLength`, `PubKeyInSlots`, `usedKeyLengthRefusal`, a 20-byte
+scheme name, a 33-byte scheme record, handshake v2, `QWID-identity-v1` or wallet file version 2 as current,
+this section replaces it.**
+
+- **Scheme name field: 32 bytes** (`oqs.SchemeNameFieldBytes()`); a scheme record in a header, a vote and
+  the `ENCR` reply is 45 bytes (name 32, three uint32 lengths, pause byte). Roster: 23 schemes (above).
+- **A key is identified by its scheme's NAME, never by its length.** `common.KeyID(scheme, key)` =
+  H160(LB("QWID-key-v2") ‖ LB(scheme) ‖ key) (`common/keyid.go`, `KeyIDDomain`); the identity is
+  H160(LB("QWID-identity-v2") ‖ id1 ‖ id2). So every address and key id differs from those of 3F-4. An
+  enclosed key travels as LB(scheme name) ‖ key (`common.EncodeNamedKey`/`DecodeNamedKey`,
+  `PubKey.Scheme`, `PubKey.WireBytes()`), and the name's bytes are priced like the key's. A key's slot is
+  the slot whose scheme, AS OF THE PARENT, has that name (`common.SlotOfScheme`, `NamedKeyInSlots`: the
+  name must be the slot's and the key exactly that scheme's public-key length). The registry selects by
+  name (`pubkeys.LoadPubKeyOfScheme`, `LoadPubKeyOfSchemeAsOf`, `HasKeySurvivingBreakAt(identity, scheme,
+  ...)`, `SecondFactorKeysAsOf(identity, scheme, asOf)`); a stored key without a scheme is a registry read
+  fault. RPC `PUBA` lists `scheme` per key; `cmd/api` `/v1/accounts/{a}/keys` returns it.
+- **Replacement rule by name:** a replacement by the name of the replaced scheme, of the other slot or of
+  any scheme the chain retired is refused (`blocks.usedSchemeNameRefusal`, `errUsedSchemeName`): a retired
+  scheme never returns. Two schemes of one public-key length may follow each other
+  (Dilithium2 -> ML-DSA-44) and may hold the two slots at once (the SPHINCS+ pair, 32-byte keys both;
+  `TestChainRunsOnSphincsPair`). Genesis refuses only one scheme in both slots. This closes stage 2B's
+  limit (5) by construction and replaces stage 3E limit (8).
+- **Handshake v3** (`tcpip/handshake.go`): version byte 3, msg1 and msg2 carry LB(scheme name) before the
+  presented key, the peer id is `KeyID(scheme, key)` (a name outside the roster or a key of another length
+  is `ErrHandshakeMalformed`), the signature is verified under the named scheme only (no fallback by key
+  length), kind `QWID-p2p-v3`, transcript tag `QWID-P2P-HS-v3`. Bounds for a primary scheme: public key
+  <= 15,095 bytes, key + signature <= 15,215. A v3 node and an older node refuse each other (flag day).
+  The KEM is still chosen by the build (ML-KEM-768), and the self-nonce link still dials `NODE_IP_SELF_NONCE`.
+- **Wallet file version 3** (`wallet/fileFormat.go`): the associated data of every ciphertext is
+  LB("QWID-wallet-field-v3") ‖ LB(field) ‖ LB(scheme) ‖ BLAKE2b-160(key bytes) ‖ `main_address`. A version 2
+  (or earlier) file moves at its first load with the password: its keys are re-identified by scheme name,
+  `identity_keys` and `main_address` become the new ids and identity, a copy
+  `wallet<n>.json.pre-v3-<UTC time>` is kept, and `AddressMigration()` reports old -> new once
+  (`KeyRule`). A file whose identity keys are not the old ids of its own keys is refused; a failed copy or
+  write leaves the file untouched. Older binaries cannot open a version 3 file.
+- **Source guard:** `common.TestNoLengthBasedKeyIdentification` fails on any non-test use of the removed
+  helpers or of `QWID-identity-v1`. Tests build keys through `internal/testkeys`.
+- **Sizes at a SPHINCS+ 128s pair** (signature 7,856 bytes): a transfer is about 7.9 KB;
+  `transactionsPool.FallbackPayerBytes()` 71,355,000 and `RunPayerBytes()` 1,498,455,000 (35,405,000 and
+  743,505,000 at the defaults), so every byte bound derived from them about doubles. The larger SPHINCS+
+  variants are not in the roster: two of their signatures do not fit a validator nonce's budget.
+- **Phone core** (`mobile/core`): same formulas, parity-tested; the phone's liboqs builds the 23 roster
+  schemes (`mobile/build/liboqs-android.sh`). A wallet record the app stored under 3F-4 names the old
+  address: remove the wallet and restore it from its phrase.
+- **Sale prover** (`ethereum/sale/prover`): the Rust and the exporter follow 3G-1; the four genesis fixture
+  tests are `#[ignore]` and `TestGenesisContextMatchesRiscZeroFixture` skips until the fixtures are
+  regenerated from the owner's re-signed genesis - the Rust genesis path is unverified until then.
+- **Rollout:** `ProtocolVersion` "3G-1"; protocol digests legacy
+  `b19b0a7292566db31140e23e88226c63bb167011993c5915e916235092ae4a95`, `consensus_rules: "v2"`
+  `91e789d9057f37a2d240cf0f46d4dd9edf61e14964031185e531836ec4a42ae3`. Every identity address changes, so a
+  genesis config must name the NEW addresses of its staking keys (`go run ./cmd/genesisTool keys`) before
+  it is signed again; the shipped `genesis/config/genesis.json` is of 3F-3 and `TestShippedGenesisIs3E`
+  skips, naming that. Every node starts from a fresh database, all nodes together; wallets move to
+  version 3; the website's `users.json` addresses are recomputed at start; the saleBot needs a new store;
+  the phone app is rebuilt. Not yet done: the address TEXT format `qwd2...` (part B, its own plan).
+
 ## Rollout of stage 3F
 
-Deploy 3E and 3F together from a fresh genesis. **This release needs a new signed genesis on every network, the live testnet included.** `ProtocolVersion` 3F-4 (RF-1, the multisig rules above: settle once, the group leaves together, no archive fallback, staking, lock and reward transactions name no multisig transaction) changes the protocol digests (legacy `5321aef0...`, was `a7a961a6...` under 3F-3; `consensus_rules: "v2"` `0c492529...`) and so every ChainTag, again. The shipped `genesis/config/genesis.json` is signed under 3F-3 (legacy rules, `attestation_slots` 255); the owner's steps: set `"consensus_rules": "v2"`, `attestation_slots` 254 and a new `date` (the owner's decision for the restart; `genesis/testdata/genesis-3e.json` is that shape, unsigned), set its `signature` fields to `""`, sign it once with this build (`go run ./cmd/genesisTool sign -genesis genesis/config/genesis.json`, the genesis operator's wallet 0), check that `go run ./cmd/genesisTool tag -genesis genesis/config/genesis.json` prints `protocol digest: 91e789d9057f37a2d240cf0f46d4dd9edf61e14964031185e531836ec4a42ae3` (the v2 digest; `b19b0a7292566db31140e23e88226c63bb167011993c5915e916235092ae4a95` is a legacy config's, so the field is missing; `TestProtocolDigestsNamedInProcedure` pins both and requires docs/genesis-procedure.md to name them) and the same `chain tag:` on every operator's machine with the same release build, distribute that exact file, and start every node from a fresh database. Until then `TestShippedGenesisIs3E` skips, naming the 3F-3 digest; a file that verifies under neither digest fails it. The bind epoch (KEYS-12, `ProtocolVersion` 3F-3) applies under both rule sets, and its constant line `RecoveryBindWindowBlocks` and the recovery commitment's new domain `qwid-recovery-commit-v2` enter the base protocol constant list that the legacy and the `consensus_rules: "v2"` digests both build on. So every configuration's protocol digest and ChainTag change: the promise of `Genesis.ProtocolDigest` that legacy configurations retain their original compiled digest no longer holds from this release. A running network cannot upgrade in place - its nodes stop at `startChainTag` on their database ("genesis.json does not match the stored chain"), and nodes of the two builds refuse each other at the handshake ("peer is on another network"). The owner re-signs the genesis config with this build, the prover fixtures are regenerated from it (until then `TestShippedGenesisIs3E`, `TestProverGenesisExecution` and `TestGenesisContextMatchesRiscZeroFixture` skip, naming that action), and every node starts from a fresh database. Older database formats are refused at startup by the EM length check. The network owner regenerates and signs the production genesis as described in `docs/genesis-procedure.md`. Upgrade all nodes, wallets, explorer and offline tools together. After the first day stop a node and run `go run ./cmd/checkState` with journal replay.
+Deploy 3E and 3F together from a fresh genesis. **This release needs a new signed genesis on every network, the live testnet included.** `ProtocolVersion` 3G-1 ("Protocol 3G-1" above; 3F-4 before it, RF-1, the multisig rules above: settle once, the group leaves together, no archive fallback, staking, lock and reward transactions name no multisig transaction) changes the protocol digests (legacy `b19b0a72...`, was `5321aef0...` under 3F-4; `consensus_rules: "v2"` `91e789d9...`, was `0c492529...`) and so every ChainTag, again; under 3G-1 the owner also replaces each staking `account` by the identity its two keys make now (`go run ./cmd/genesisTool keys`). The shipped `genesis/config/genesis.json` is signed under 3F-3 (legacy rules, `attestation_slots` 255); the owner's steps: set `"consensus_rules": "v2"`, `attestation_slots` 254 and a new `date` (the owner's decision for the restart; `genesis/testdata/genesis-3e.json` is that shape, unsigned), set its `signature` fields to `""`, sign it once with this build (`go run ./cmd/genesisTool sign -genesis genesis/config/genesis.json`, the genesis operator's wallet 0), check that `go run ./cmd/genesisTool tag -genesis genesis/config/genesis.json` prints `protocol digest: 91e789d9057f37a2d240cf0f46d4dd9edf61e14964031185e531836ec4a42ae3` (the v2 digest; `b19b0a7292566db31140e23e88226c63bb167011993c5915e916235092ae4a95` is a legacy config's, so the field is missing; `TestProtocolDigestsNamedInProcedure` pins both and requires docs/genesis-procedure.md to name them) and the same `chain tag:` on every operator's machine with the same release build, distribute that exact file, and start every node from a fresh database. Until then `TestShippedGenesisIs3E` skips, naming the 3F-3 digest; a file that verifies under neither digest fails it. The bind epoch (KEYS-12, `ProtocolVersion` 3F-3) applies under both rule sets, and its constant line `RecoveryBindWindowBlocks` and the recovery commitment's new domain `qwid-recovery-commit-v2` enter the base protocol constant list that the legacy and the `consensus_rules: "v2"` digests both build on. So every configuration's protocol digest and ChainTag change: the promise of `Genesis.ProtocolDigest` that legacy configurations retain their original compiled digest no longer holds from this release. A running network cannot upgrade in place - its nodes stop at `startChainTag` on their database ("genesis.json does not match the stored chain"), and nodes of the two builds refuse each other at the handshake ("peer is on another network"). The owner re-signs the genesis config with this build, the prover fixtures are regenerated from it (until then `TestShippedGenesisIs3E`, `TestProverGenesisExecution` and `TestGenesisContextMatchesRiscZeroFixture` skip, naming that action), and every node starts from a fresh database. Older database formats are refused at startup by the EM length check. The network owner regenerates and signs the production genesis as described in `docs/genesis-procedure.md`. Upgrade all nodes, wallets, explorer and offline tools together. After the first day stop a node and run `go run ./cmd/checkState` with journal replay.
