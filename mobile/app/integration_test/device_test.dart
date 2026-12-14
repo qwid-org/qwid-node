@@ -148,6 +148,8 @@ void main() {
     expect((await vault.keyInfo())['exists'], false);
 
     // A phrase stored by the earlier app moves into the vault at first read.
+    // Only Android ever shipped that earlier store (deviceSecretStore).
+    if (defaultTargetPlatform != TargetPlatform.android) return;
     final old = StoredLegacyPhrase();
     await old.write(bytesOf(phrase));
     expect(await store.hasPhrase(), true);

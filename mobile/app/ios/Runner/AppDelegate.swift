@@ -12,7 +12,7 @@ import UIKit
 //   qwidchain/vault  the recovery phrase in the Keychain, behind the device's
 //                    lock check.
 //
-// Written on Linux and NOT yet compiled: docs/mobile-wallet.md, "iOS".
+// docs/mobile-wallet.md, "iOS".
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -25,6 +25,11 @@ import UIKit
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  override func applicationWillTerminate(_ application: UIApplication) {
+    core.close()  // as Android's onDestroy: the keys are wiped
+    super.applicationWillTerminate(application)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
@@ -60,6 +65,25 @@ private final class CoreChannel {
   private var network: QwidmobileNetwork?
   private var wallet: QwidmobileWallet?
   private var schemes = ("", "")
+
+  init() {
+    // As Android's Os.setenv("HOME", filesDir): the core's logger writes
+    // under $HOME/.qwid/logs, and the container's root is not writable. The
+    // core is linked in and its runtime copied the environment at launch,
+    // so the core sets its own HOME.
+    let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    if let dir = dir {
+      var err: NSError?
+      _ = QwidmobileSetHome(dir.path, &err)
+    }
+  }
+
+  func close() {
+    queue.sync {
+      wallet?.close()
+      wallet = nil
+    }
+  }
 
   func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
     queue.async {
@@ -107,6 +131,14 @@ private final class CoreChannel {
       throw ChannelError(code: "internal", detail: "missing \(name)")
     }
     return d.data
+  }
+
+  /// Runs f with a copy of the phrase and overwrites the copy afterwards, as
+  /// Android's phrase.fill(0).
+  private func withPhrase<T>(_ phrase: Data, _ f: (Data) throws -> T) rethrows -> T {
+    var copy = Data(phrase)
+    defer { copy.resetBytes(in: 0..<copy.count) }
+    return try f(copy)
   }
 
   private func open() throws -> QwidmobileWallet {
@@ -166,14 +198,15 @@ private final class CoreChannel {
       guard let p = call.arguments as? FlutterStandardTypedData else {
         throw ChannelError(code: "internal", detail: "checkPhrase: no phrase")
       }
-      _ = try checked { QwidmobileCheckPhrase(p.data, $0) }
+      _ = try withPhrase(p.data) { phrase in try checked { QwidmobileCheckPhrase(phrase, $0) } }
       return nil
     case "openWallet":
       let m = try args(call)
-      let phrase = try bytes(m, "phrase")
       let n = try net()
-      let opened = try checked {
-        QwidmobileOpenIdentity(n, phrase, text(m, "identityPrimary"), text(m, "identitySecondary"), $0)
+      let opened = try withPhrase(try bytes(m, "phrase")) { phrase in
+        try checked {
+          QwidmobileOpenIdentity(n, phrase, text(m, "identityPrimary"), text(m, "identitySecondary"), $0)
+        }
       }
       guard let w = opened else { throw ChannelError(code: "internal", detail: "no wallet") }
       wallet?.close()
@@ -192,9 +225,10 @@ private final class CoreChannel {
       ]
     case "findIdentitySchemes":
       let m = try args(call)
-      let phrase = try bytes(m, "phrase")
-      return try checked {
-        QwidmobileFindIdentitySchemes(phrase, text(m, "primaryKeyId"), text(m, "secondaryKeyId"), $0)
+      return try withPhrase(try bytes(m, "phrase")) { phrase in
+        try checked {
+          QwidmobileFindIdentitySchemes(phrase, text(m, "primaryKeyId"), text(m, "secondaryKeyId"), $0)
+        }
       }
     case "buildRegisterSpare", "buildRegisterVouched":
       let m = try args(call)

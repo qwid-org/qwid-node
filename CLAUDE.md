@@ -60,7 +60,7 @@ go test ./mobile/...                                   # core against wallet/tra
 go run ./mobile/cmd/qwidcore selftest                  # liboqs and the built-in vectors, as the phone checks them at start
 mobile/build/setup.sh && mobile/build/liboqs-android.sh && mobile/build/bind-android.sh   # toolchain into ~/mobile-sdk, liboqs.a per ABI, qwidmobile.aar
 (. mobile/build/env.sh && cd mobile/app && flutter test && flutter analyze && flutter build apk --debug)
-mobile/build/liboqs-ios.sh && mobile/build/bind-ios.sh   # on a Mac with Xcode only, never run yet (docs/mobile-wallet.md, "iOS"): liboqs.a per target, ios/QwidCore/Qwidmobile.xcframework
+mobile/build/liboqs-ios.sh && mobile/build/bind-ios.sh   # on a Mac with Xcode only (docs/mobile-wallet.md, "iOS"): liboqs.a per target, ios/QwidCore/Qwidmobile.xcframework (liboqs merged into each slice)
 mobile/build/device-test.sh                            # integration test on its own Android emulator (port 5580; QWID_EMU_PORT) against cmd/api on localhost:8091 (reads only; QWID_API_PORT=<port> for another)
 
 # New genesis config (docs/genesis-procedure.md): an operator's identity and keys,

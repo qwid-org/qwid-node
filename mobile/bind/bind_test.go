@@ -223,3 +223,21 @@ func TestSelfTest(t *testing.T) {
 		t.Fatal("FormatAmount")
 	}
 }
+
+func TestSetHome(t *testing.T) {
+	old := os.Getenv("HOME")
+	t.Cleanup(func() { os.Setenv("HOME", old) })
+	dir := t.TempDir() + "/app/Library/Application Support"
+	if err := SetHome(dir); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("HOME") != dir {
+		t.Fatal("HOME not set")
+	}
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		t.Fatal("home directory not made")
+	}
+	if err := SetHome(""); err == nil || !strings.HasPrefix(err.Error(), "internal: ") {
+		t.Fatalf("empty home: %v", err)
+	}
+}
