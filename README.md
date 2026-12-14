@@ -32,7 +32,7 @@ Reference measurements from the public testnet reset on 2026-11-27:
   (`state-<height>-mismatch.txt`, 16 MiB each, kept 7 days); every stop is
   recorded in `~/.qwid/logs/stops.log` with the 200 lines before it.
 - **Inbound TCP ports (open them):** 19023 (transactions), 18023 (nonce),
-  17023 (self-nonce), 16023 (sync).
+  16023 (sync). 17023 (self-nonce) is bound to 127.0.0.1: leave it closed.
 - **Keep closed:** 19009 (wallet <-> node RPC), bound to 127.0.0.1 by
   default. Never expose it.
 - **Keys:** the node signs nonces and blocks with the operator wallet in
@@ -209,7 +209,8 @@ Optional node settings (leave unset for the secure defaults):
 
     RPC_BIND_ADDRESS= host the internal wallet<->node RPC binds to. Defaults to 127.0.0.1 (loopback only). Only set this if you deliberately run the wallet/UI on a different host than the node, and understand it exposes unauthenticated RPC operations (e.g. TRAN) to that network.
     RPC_ALLOWED_IPS= comma-separated non-loopback addresses the RPC serves (e.g. the wallet/UI host). Loopback is always served; any other source is closed at accept. A non-loopback RPC_BIND_ADDRESS without this list serves only local connections (the node logs a WARNING), so set both to reach the node from another host, and firewall the port to that host.
-    NODE_IP_SELF_NONCE= IP the node uses to connect to itself on the self-nonce topic (port 17023). Unset does NOT mean loopback: it falls back to NODE_IP, which works only behind a router with hairpin NAT. Set 127.0.0.1 on any host that cannot reach its own public address (CGNAT, mobile internet), or the node never receives its own nonces and blocks.
+    NODE_IP_SELF_NONCE= ignored: the node always reaches itself on the self-nonce topic at 127.0.0.1, and that listener (port 17023) is bound to 127.0.0.1. Nothing to set, no hairpin NAT needed.
+    P2P_KEMS= comma-separated key-exchange suites this node accepts on peer links, in order of preference (the first is offered). Default: every suite its liboqs can run, the hybrid X25519+ML-KEM-768+BIKE-L3 first, then X25519+ML-KEM-768+sntrup761, X25519+ML-KEM-768, ML-KEM-768. Set it only to stop using a component you no longer trust. A value naming no runnable suite leaves none and the node makes no peer link.
 
 
 In the case you are the first who run blockchain and generate genesis block you need to set in .env: DELEGATED_ACCOUNT=1. In other case if you join to other node which is running you can choose unique DELEGATED_ACCOUNT > 1 and < 255.
@@ -298,15 +299,10 @@ In the case you are the first who run blockchain and generate genesis block you 
   missing transaction(s) - fetching them through the fallback slot`) for as
   long as they keep serving them. A trusted peer serving the real chain gets
   past all three.
-- **Port 17023 (self-nonce) accepts only your own node.** Nothing to
-  configure. It carries your node's own nonces and blocks back to it: while the link is down the node neither receives its
-  own nonces nor applies its own blocks (it learns them only through sync). The node re-dials its own link every 15 s
-  while it is down and logs `no self-nonce link` at most once a minute. If the log says
-  `self-nonce address ... is answered by another node`, or keeps saying
-  `outbound handshake failed with <your address>:17023 : EOF` (another
-  node of this version answers that address and refuses us), or the host
-  sits behind a NAT that cannot reach its own public address, set
-  `NODE_IP_SELF_NONCE=127.0.0.1` and restart.
+- **Port 17023 (self-nonce) is local.** The node dials itself at 127.0.0.1 and
+  listens for that link on 127.0.0.1 only: do not open or forward the port. The
+  link carries the node's own nonces and blocks back to it; while it is down the
+  node re-dials every 15 s and logs `no self-nonce link` at most once a minute.
 
 ### P2P handshake compatibility
 
@@ -320,6 +316,9 @@ In the case you are the first who run blockchain and generate genesis block you 
 - `WARNING: inbound handshake from <ip> refused: handshake: peer is on
   another network`: that node runs another genesis config (another chain
   tag); compare its `genesis.json` with yours.
+- `handshake: peer uses another key exchange: the peer accepts "...", we accept "..."`: the
+  two nodes share no key-exchange suite (`P2P_KEMS` on one side, or a liboqs
+  build without a component). Nobody is banned; make the lists overlap.
 - Each kind of refusal is logged at most once per address every 10 minutes.
 - A wallet action answered with `request was signed before this node
   started - send it again` was signed just before the node restarted:

@@ -29,8 +29,7 @@ const peerSendBufferBytes = 512 * 1024
 // keepalive with a 30 s period on every topic, and the send buffer cap on
 // every topic but SelfNonceTopic. The self-nonce link carries the node's own
 // nonces back to itself (the production trigger) and is recognised by its
-// topic, never by address: with NODE_IP_SELF_NONCE unset it dials the public
-// NODE_IP. A failure is logged and the connection goes on.
+// topic, never by address (it always dials 127.0.0.1). A failure is logged and the connection goes on.
 func tuneTCPConn(c *net.TCPConn, topic [2]byte) {
 	if err := c.SetKeepAlive(true); err != nil {
 		logger.GetLogger().Printf("tcp keepalive on topic %c%c: %v", topic[0], topic[1], err)
@@ -206,7 +205,7 @@ var listenerFatal = func(msg string) { logger.GetLogger().Fatal(msg) }
 func StartNewListener(topic [2]byte) {
 
 	port := portOf(topic)
-	conn, err := Listen([4]byte{0, 0, 0, 0}, port)
+	conn, err := Listen(listenIPOf(topic), port)
 	if err != nil {
 		listenerFatal(fmt.Sprintf("FATAL: cannot listen on TCP port %d (topic %c%c): %v - is another node running, or is the port taken?", port, topic[0], topic[1], err))
 		return
@@ -433,7 +432,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	if hsErr != nil {
 		tcpConn.Close()
 		if errors.Is(hsErr, ErrHandshakeNotSelf) {
-			logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node - link refused (set NODE_IP_SELF_NONCE=127.0.0.1 if this host cannot reach its own public address): %v", ipport, hsErr)
+			logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node - link refused (another process on this host answers 127.0.0.1:17023): %v", ipport, hsErr)
 			return
 		}
 		logger.GetLogger().Println("outbound handshake failed with", ipport, ":", hsErr)
@@ -450,7 +449,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	// the authenticated node id. Another node answering our self-nonce
 	// address (a NAT forwarding it elsewhere) is refused, without a ban.
 	if topic == SelfNonceTopic && !bytes.Equal(peerID.GetBytes(), self.Address.GetBytes()) {
-		logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node %x - link refused (set NODE_IP_SELF_NONCE=127.0.0.1 if this host cannot reach its own public address)", ipport, peerID.GetBytes())
+		logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node %x - link refused (another process on this host answers 127.0.0.1:17023)", ipport, peerID.GetBytes())
 		tcpConn.Close()
 		return
 	}

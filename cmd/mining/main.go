@@ -53,6 +53,11 @@ func main() {
 	// never checked (ruling R12). Any known-answer failure stops the node.
 	oqs.RequireLibraryVersion()
 	oqs.StopProcessOnKnownAnswerFailure()
+	// Without a key-exchange suite no peer link can be made - nor the node's
+	// own self-nonce link, which carries its nonces and blocks back to it.
+	if err := tcpip.RequireKEMSuites(); err != nil {
+		logger.GetLogger().Fatalf("FATAL: %v", err)
+	}
 	// The net/http/pprof import registers its handlers on the default mux.
 	// Loopback-only, and opt-in with -pprof (S10-01): left always on, any
 	// local user - or a DNS-rebinding page in the operator's browser - could

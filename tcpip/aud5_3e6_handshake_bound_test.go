@@ -41,10 +41,10 @@ func TestHandshakeFitsPrimaryPubKeyBound(t *testing.T) {
 		return encodeHello(NonceTopic, [8]byte{1, 2, 3, 4, 5, 6, 7, 8}, "ML-KEM-768", longestSchemeName,
 			bytes.Repeat([]byte{7}, pubLen), make([]byte, 32), make([]byte, kemPub))
 	}
-	if n := len(msg1(common.MaxPrimaryPubKeyHandshakeBytes)); n > maxHandshakeFrame {
+	if n := len(msg1(common.MaxPrimaryPubKeyHandshakeBytes)); !helloWithinFrame(n, len("ML-KEM-768"), kemPub) {
 		t.Fatalf("msg1 with a %d-byte key is %d bytes, over the %d-byte frame", common.MaxPrimaryPubKeyHandshakeBytes, n, maxHandshakeFrame)
 	}
-	if n := len(msg1(common.MaxPrimaryPubKeyHandshakeBytes + 1)); n <= maxHandshakeFrame {
+	if n := len(msg1(common.MaxPrimaryPubKeyHandshakeBytes + 1)); helloWithinFrame(n, len("ML-KEM-768"), kemPub) {
 		t.Fatalf("msg1 with a key one byte over the bound is %d bytes and still fits: the bound is not tight", n)
 	}
 }
@@ -53,15 +53,15 @@ func TestHandshakeFitsPrimarySchemeBound(t *testing.T) {
 	_, kemCt := handshakeKEMLengths(t)
 	// The signature travels with its slot byte first (wallet.Sign output).
 	msg2 := func(pubLen, sigLen int) []byte {
-		return encodeResponse(longestSchemeName, bytes.Repeat([]byte{7}, pubLen), make([]byte, 32), make([]byte, kemCt),
+		return encodeResponse(longestSchemeName, bytes.Repeat([]byte{7}, pubLen), make([]byte, 32), make([]byte, kemCt), "",
 			append([]byte{0}, bytes.Repeat([]byte{9}, sigLen)...))
 	}
 	for _, pub := range []int{32, 897, 5554, common.MaxPrimaryPubKeyHandshakeBytes} {
 		sig := common.MaxPrimarySchemeHandshakeBytes - pub
-		if n := len(msg2(pub, sig)); n > maxHandshakeFrame {
+		if n := len(msg2(pub, sig)); !responseWithinFrame(n, kemCt, 0) {
 			t.Fatalf("msg2 with pub %d + sig %d is %d bytes, over the %d-byte frame", pub, sig, n, maxHandshakeFrame)
 		}
-		if n := len(msg2(pub, sig+1)); n <= maxHandshakeFrame {
+		if n := len(msg2(pub, sig+1)); responseWithinFrame(n, kemCt, 0) {
 			t.Fatalf("msg2 with pub %d + sig %d is %d bytes and still fits: the bound is not tight", pub, sig+1, n)
 		}
 	}

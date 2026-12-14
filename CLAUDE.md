@@ -883,7 +883,7 @@ Dependencies").
 
 ### Network Ports
 
-Open these TCP ports: 19023 (transactions), 18023 (nonce), 17023 (self-nonce), 16023 (sync)
+Open these TCP ports: 19023 (transactions), 18023 (nonce), 16023 (sync). 17023 (self-nonce) is bound to 127.0.0.1 and is not opened
 
 Internal ports (localhost only): 19009 (wallet-node RPC), 8000 (Qt requirements)
 
@@ -1249,20 +1249,12 @@ RPC_ALLOWED_IPS=<ips>        # Optional, comma-separated (LEDGER-07). The non-lo
                              # closed at accept, before it takes a connection slot, whatever RPC_BIND_ADDRESS says. Loopback is
                              # always served. With a non-loopback bind and no list the node logs a WARNING and serves only local
                              # connections: list the wallet/UI host here.
-NODE_IP_SELF_NONCE=<ip>      # IP the node uses to connect to ITSELF on the self-nonce topic (port 17023).
-                             # UNSET DOES NOT MEAN LOOPBACK: it falls back to NODE_IP, i.e. the node dials its
-                             # own EXTERNAL address (tcpip/recieverTcpService.go, init). That only works where the
-                             # router supports hairpin NAT. Behind CGNAT — mobile internet in particular — the
-                             # connection can never be made and the node never receives its own nonce - and, since
-                             # stage 3B, never applies its own blocks (they travel back to it on this link; it
-                             # learns them only through sync, a lone validator not at all). Set it to
-                             # 127.0.0.1 on any host that cannot reach its own public address.
-                             # Stage 3A (NETWORK-04): the self-nonce peer must prove this node's own id
-                             # in the handshake - nothing to set; another node answering that address
-                             # is refused (no ban). A 3B node there refuses our hello (ErrHandshakeNotSelf
-                             # in ITS log), so ours shows `outbound handshake failed with <ip>:17023 : EOF`
-                             # every 15 s; the WARNING naming NODE_IP_SELF_NONCE=127.0.0.1 appears only
-                             # when the answering node completes the handshake (stage 3B).
+NODE_IP_SELF_NONCE=<ip>      # Ignored: the self-nonce link always uses 127.0.0.1 ("Protocol 3G-1", self-nonce item).
+P2P_KEMS=<suites>            # Optional, comma separated, in order of preference: the KEM suites this node accepts on peer
+                             # links; the first is offered. Default: every catalogue suite its liboqs can run, the hybrid
+                             # X25519+ML-KEM-768+BIKE-L3 first. List only the suites you trust to drop a component
+                             # (e.g. P2P_KEMS=X25519+ML-KEM-768+sntrup761,X25519+ML-KEM-768). A setting that names no
+                             # runnable suite leaves none: the node makes no peer link.
 ```
 
 Service/web env vars (read by `cmd/website` / `cmd/explorer` handlers, not from `.env`):
@@ -1501,12 +1493,42 @@ this section replaces it.**
   (Dilithium2 -> ML-DSA-44) and may hold the two slots at once (the SPHINCS+ pair, 32-byte keys both;
   `TestChainRunsOnSphincsPair`). Genesis refuses only one scheme in both slots. This closes stage 2B's
   limit (5) by construction and replaces stage 3E limit (8).
-- **Handshake v3** (`tcpip/handshake.go`): version byte 3, msg1 and msg2 carry LB(scheme name) before the
+- **Handshake v4** (`tcpip/handshake.go`; v3 was 3G-1 before the KEM suites below and never ran on a network): version byte 4, msg1 and msg2 carry LB(scheme name) before the
   presented key, the peer id is `KeyID(scheme, key)` (a name outside the roster or a key of another length
   is `ErrHandshakeMalformed`), the signature is verified under the named scheme only (no fallback by key
-  length), kind `QWID-p2p-v3`, transcript tag `QWID-P2P-HS-v3`. Bounds for a primary scheme: public key
-  <= 15,095 bytes, key + signature <= 15,215. A v3 node and an older node refuse each other (flag day).
-  The KEM is still chosen by the build (ML-KEM-768), and the self-nonce link still dials `NODE_IP_SELF_NONCE`.
+  length), kind `QWID-p2p-v3`, transcript tag `QWID-P2P-HS-v4`, key-derivation label `QWID-P2P-ENC-v4`. Bounds for a primary scheme: public key
+  <= 15,095 bytes, key + signature <= 15,215. A v4 node and any older node refuse each other as "another handshake version", nobody charged (flag day).
+  The KEM and the self-nonce link: next two items.
+- **KEM suites** (`tcpip/kemsuite.go`, node-local, no consensus rule): the session keys of a peer link come from a
+  SUITE of key exchanges joined by "+", each with its own ephemeral key; the session secret is all component secrets
+  together (HKDF, salt = H(transcript), which binds the suite name, every public key and ciphertext), so a link stays
+  confidential while one component stands. Compiled catalogue, in order of preference: `X25519+ML-KEM-768+BIKE-L3`
+  (classical + module lattice + code-based; the default), `X25519+ML-KEM-768+sntrup761` (where liboqs builds no BIKE:
+  32-bit ARM, Windows), `X25519+ML-KEM-768`, `ML-KEM-768`. HQC is not used: liboqs 0.13.0 disables it for a security
+  flaw. A node ACCEPTS the catalogue suites its liboqs can run - or those of `P2P_KEMS` (.env, comma separated, in its
+  order; a name outside the catalogue or not runnable is left out with a `WARNING:`, and a setting that leaves nothing
+  leaves NO suite: `cmd/mining` stops at start, `FATAL: P2P_KEMS="..." names no key-exchange suite this node can run`,
+  `tcpip.RequireKEMSuites`) - and OFFERS the first. Peers whose lists differ agree without a new connection:
+  a responder answers a hello naming a suite it does not accept with `"QWKR"` ‖ LB(its list), once, and the initiator
+  sends a second hello with its first suite of that list (no common suite: `ErrHandshakeKEM`, nobody charged). msg2 is
+  LB(schemeR) ‖ LB(pubR) ‖ nonceR ‖ LB(kemCt) ‖ LB(kemList) ‖ LB(sigR), and the transcript carries LB(kemList) after
+  LB(kem): the responder SIGNS what it accepts, and the initiator refuses a suite that is not its first of that list
+  (`TestForgedSuiteHintIsRefused`: a forged list on the path cannot talk an initiator below its own first common suite;
+  the INITIATOR's order decides, so a node that lists plain `ML-KEM-768` first gets it from any responder). A hello may
+  be as long as the heaviest accepted suite needs (`helloFrameCap`, 19,514 bytes with the default list) and msg2 as its
+  suite needs (`responseFrameCap`); more is `ErrHandshakeFrameTooLarge`, charged, as over 16,384 bytes was. A KEM key or
+  ciphertext must have exactly its suite's length (else malformed), and the suite's KEM part is not counted against the
+  16,384 bytes the node's key and signature have (`helloWithinFrame`, `responseWithinFrame`), so the primary-scheme
+  bounds hold for every suite (`TestIdentityRoomIsTheSameForEverySuite`, `TestOversizedHandshakeFramesAreStillCharged`). The KEM gives confidentiality only - peer
+  identity rests on the signatures - so a broken KEM lets an eavesdropper read links, never forge a peer, a block or
+  a transaction. Cost: the default suite adds about 3.1 KB each way and one BIKE and one X25519 operation per
+  handshake. A node that must drop a component lists the suites it still trusts in `P2P_KEMS`; a new suite needs a
+  new build, which still connects to builds of handshake v4 through the common suites.
+- **Self-nonce link on loopback only** (`tcpip.selfNonceAddress`, `listenIPOf`): the node dials itself at 127.0.0.1
+  and its self-nonce listener binds 127.0.0.1, whatever `NODE_IP_SELF_NONCE` says (accepted and ignored, one log line
+  when it names another address). Port 17023 is not reachable from outside and need not be opened; no hairpin NAT is
+  needed and CGNAT does not matter. Everything this file says elsewhere about dialling the public address on that
+  topic, hairpin NAT and `NODE_IP_SELF_NONCE=127.0.0.1` is history; the self rule of the handshake stays.
 - **Wallet file version 3** (`wallet/fileFormat.go`): the associated data of every ciphertext is
   LB("QWID-wallet-field-v3") ‖ LB(field) ‖ LB(scheme) ‖ BLAKE2b-160(key bytes) ‖ `main_address`. A version 2
   (or earlier) file moves at its first load with the password: its keys are re-identified by scheme name,
