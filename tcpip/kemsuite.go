@@ -327,18 +327,64 @@ const (
 	kemBaselineName = len("ML-KEM-768")
 	kemBaselinePub  = 1184
 	kemBaselineCt   = 1088
-	// maxHandshakeWire is what a handshake frame may declare at all.
+	// maxHandshakeWire is what a handshake frame may declare when the
+	// reader does not know the suite's lengths (tests, relays).
 	maxHandshakeWire = 64 * 1024
 )
 
-// helloWithinFrame: msg1 of total bytes whose suite name and KEM key have
-// these lengths.
+// helloWithinFrame: msg1 of total bytes under a suite whose name and KEM key
+// have these lengths (the SUITE's, never lengths the frame declares).
 func helloWithinFrame(total, kemName, kemPub int) bool {
 	return total-kemName-kemPub <= maxHandshakeFrame-kemBaselineName-kemBaselinePub
 }
 
-// responseWithinFrame: msg2 of total bytes whose KEM ciphertext and suite
-// list have these lengths.
+// responseWithinFrame: msg2 of total bytes under a suite whose ciphertext
+// has kemCt bytes, carrying a suite list of kemList bytes.
 func responseWithinFrame(total, kemCt, kemList int) bool {
 	return total-kemCt-(4+kemList) <= maxHandshakeFrame-kemBaselineCt
+}
+
+// helloFrameCap is the largest msg1 any of suites can need: the room of the
+// node's key beside the heaviest suite's name and key. A longer frame is
+// refused as oversized before it is parsed (the charged refusal, as a frame
+// over 16,384 bytes was before suites).
+func helloFrameCap(suites []*kemSuite) int {
+	most := kemBaselineName + kemBaselinePub
+	for _, s := range suites {
+		if n := len(s.name) + s.pubLen; n > most {
+			most = n
+		}
+	}
+	return maxHandshakeFrame - kemBaselineName - kemBaselinePub + most
+}
+
+// responseFrameCap is the largest msg2 a responder can send under suite.
+func responseFrameCap(suite *kemSuite) int {
+	return maxHandshakeFrame - kemBaselineCt + suite.ctLen + 4 + kemListMaxBytes
+}
+
+// kemSuitesRefusal is non-nil when the node has no KEM suite: every peer
+// link, the node's own self-nonce link included, would fail.
+func kemSuitesRefusal(suites []*kemSuite, setting string) error {
+	if len(suites) > 0 {
+		return nil
+	}
+	if strings.TrimSpace(setting) != "" {
+		return fmt.Errorf("P2P_KEMS=%q names no key-exchange suite this node can run (the suites: %s) - correct or remove the setting", setting, strings.Join(kemSuiteCatalogue, ", "))
+	}
+	return errors.New("this liboqs build has none of the key-exchange algorithms of the P2P handshake (ML-KEM-768) - install liboqs 0.13.0")
+}
+
+// RequireKEMSuites is the node's start-up check: an error when no peer link
+// could be made for want of a key-exchange suite.
+func RequireKEMSuites() error {
+	return kemSuitesRefusal(acceptedKEMSuites(), os.Getenv("P2P_KEMS"))
+}
+
+// shortName cuts a peer-supplied name for an error or a log line.
+func shortName(s string) string {
+	if len(s) > 64 {
+		return s[:64] + "..."
+	}
+	return s
 }

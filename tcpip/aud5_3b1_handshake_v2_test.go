@@ -151,7 +151,7 @@ func TestHandshakeTranscriptV2Layout(t *testing.T) {
 
 	var want []byte
 	want = append(want, 0, 0, 0, 14)
-	want = append(want, "QWID-P2P-HS-v3"...)
+	want = append(want, "QWID-P2P-HS-v4"...)
 	want = append(want, 'I', 'N', 'N')
 	want = append(want, 0, 0, 0, 10)
 	want = append(want, "ML-KEM-768"...)
@@ -193,7 +193,7 @@ func TestHelloRefusedBeforeKEMWork(t *testing.T) {
 	magic1 := good(NonceTopic, net0, kemAlg, foreign.PubKey)
 	copy(magic1, "QWP1")
 	ver3 := good(NonceTopic, net0, kemAlg, foreign.PubKey)
-	ver3[4] = 4 // a version this build does not speak
+	ver3[4] = handshakeVersion + 1 // a version this build does not speak
 	cut := good(NonceTopic, net0, kemAlg, foreign.PubKey)[:4+1+2+8]
 
 	cases := []struct {

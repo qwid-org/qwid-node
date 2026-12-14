@@ -50,8 +50,8 @@ func TestHandshakeV3WithASphincsPrimary(t *testing.T) {
 func TestHelloOfVersion2IsAnotherVersion(t *testing.T) {
 	self, peer := newTestIdentity(t), newTestIdentity(t)
 	hello := encodeHello(NonceTopic, ourNetTag(t), kemAlg, peer.Scheme, peer.PubKey, bytes.Repeat([]byte{4}, 32), kemPubForTest(t))
-	if hello[4] != 3 {
-		t.Fatalf("this build's hello has version %d, want 3", hello[4])
+	if hello[4] != handshakeVersion {
+		t.Fatalf("this build's hello has version %d, want %d", hello[4], handshakeVersion)
 	}
 	hello[4] = 2
 	before := kemEncapsulations.Load()

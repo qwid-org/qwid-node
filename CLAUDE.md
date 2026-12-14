@@ -1493,11 +1493,11 @@ this section replaces it.**
   (Dilithium2 -> ML-DSA-44) and may hold the two slots at once (the SPHINCS+ pair, 32-byte keys both;
   `TestChainRunsOnSphincsPair`). Genesis refuses only one scheme in both slots. This closes stage 2B's
   limit (5) by construction and replaces stage 3E limit (8).
-- **Handshake v3** (`tcpip/handshake.go`): version byte 3, msg1 and msg2 carry LB(scheme name) before the
+- **Handshake v4** (`tcpip/handshake.go`; v3 was 3G-1 before the KEM suites below and never ran on a network): version byte 4, msg1 and msg2 carry LB(scheme name) before the
   presented key, the peer id is `KeyID(scheme, key)` (a name outside the roster or a key of another length
   is `ErrHandshakeMalformed`), the signature is verified under the named scheme only (no fallback by key
-  length), kind `QWID-p2p-v3`, transcript tag `QWID-P2P-HS-v3`. Bounds for a primary scheme: public key
-  <= 15,095 bytes, key + signature <= 15,215. A v3 node and an older node refuse each other (flag day).
+  length), kind `QWID-p2p-v3`, transcript tag `QWID-P2P-HS-v4`, key-derivation label `QWID-P2P-ENC-v4`. Bounds for a primary scheme: public key
+  <= 15,095 bytes, key + signature <= 15,215. A v4 node and any older node refuse each other as "another handshake version", nobody charged (flag day).
   The KEM and the self-nonce link: next two items.
 - **KEM suites** (`tcpip/kemsuite.go`, node-local, no consensus rule): the session keys of a peer link come from a
   SUITE of key exchanges joined by "+", each with its own ephemeral key; the session secret is all component secrets
@@ -1507,19 +1507,23 @@ this section replaces it.**
   32-bit ARM, Windows), `X25519+ML-KEM-768`, `ML-KEM-768`. HQC is not used: liboqs 0.13.0 disables it for a security
   flaw. A node ACCEPTS the catalogue suites its liboqs can run - or those of `P2P_KEMS` (.env, comma separated, in its
   order; a name outside the catalogue or not runnable is left out with a `WARNING:`, and a setting that leaves nothing
-  leaves NO suite: links fail closed) - and OFFERS the first. Peers whose lists differ agree without a new connection:
+  leaves NO suite: `cmd/mining` stops at start, `FATAL: P2P_KEMS="..." names no key-exchange suite this node can run`,
+  `tcpip.RequireKEMSuites`) - and OFFERS the first. Peers whose lists differ agree without a new connection:
   a responder answers a hello naming a suite it does not accept with `"QWKR"` ‖ LB(its list), once, and the initiator
   sends a second hello with its first suite of that list (no common suite: `ErrHandshakeKEM`, nobody charged). msg2 is
   LB(schemeR) ‖ LB(pubR) ‖ nonceR ‖ LB(kemCt) ‖ LB(kemList) ‖ LB(sigR), and the transcript carries LB(kemList) after
   LB(kem): the responder SIGNS what it accepts, and the initiator refuses a suite that is not its first of that list
-  (`TestForgedSuiteHintIsRefused`: a forged list on the path cannot talk a node down). A frame may declare up to 64 KiB
-  (`maxHandshakeWire`; more is `ErrHandshakeFrameTooLarge`, charged), and the KEM part is not counted against the
+  (`TestForgedSuiteHintIsRefused`: a forged list on the path cannot talk an initiator below its own first common suite;
+  the INITIATOR's order decides, so a node that lists plain `ML-KEM-768` first gets it from any responder). A hello may
+  be as long as the heaviest accepted suite needs (`helloFrameCap`, 19,514 bytes with the default list) and msg2 as its
+  suite needs (`responseFrameCap`); more is `ErrHandshakeFrameTooLarge`, charged, as over 16,384 bytes was. A KEM key or
+  ciphertext must have exactly its suite's length (else malformed), and the suite's KEM part is not counted against the
   16,384 bytes the node's key and signature have (`helloWithinFrame`, `responseWithinFrame`), so the primary-scheme
-  bounds hold for every suite (`TestIdentityRoomIsTheSameForEverySuite`). The KEM gives confidentiality only - peer
+  bounds hold for every suite (`TestIdentityRoomIsTheSameForEverySuite`, `TestOversizedHandshakeFramesAreStillCharged`). The KEM gives confidentiality only - peer
   identity rests on the signatures - so a broken KEM lets an eavesdropper read links, never forge a peer, a block or
   a transaction. Cost: the default suite adds about 3.1 KB each way and one BIKE and one X25519 operation per
   handshake. A node that must drop a component lists the suites it still trusts in `P2P_KEMS`; a new suite needs a
-  new build, which still connects to older ones through the common suites.
+  new build, which still connects to builds of handshake v4 through the common suites.
 - **Self-nonce link on loopback only** (`tcpip.selfNonceAddress`, `listenIPOf`): the node dials itself at 127.0.0.1
   and its self-nonce listener binds 127.0.0.1, whatever `NODE_IP_SELF_NONCE` says (accepted and ignored, one log line
   when it names another address). Port 17023 is not reachable from outside and need not be opened; no hairpin NAT is

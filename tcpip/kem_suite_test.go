@@ -3,6 +3,7 @@ package tcpip
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -229,5 +230,79 @@ func TestIdentityRoomIsTheSameForEverySuite(t *testing.T) {
 				t.Errorf("%s: msg2 does not fit exactly key %d + signature %d", s.name, pub, sig)
 			}
 		}
+	}
+}
+
+// Final review 2: a frame larger than any accepted suite can need is refused
+// as oversized - the charged refusal - whatever it holds, and a KEM key or
+// ciphertext padded beyond its suite's length buys no room.
+func TestOversizedHandshakeFramesAreStillCharged(t *testing.T) {
+	all := suitesForTest(t, hybridSuite, plainSuite)
+	self, peer := newTestIdentity(t), newTestIdentity(t)
+	respond := func(payload []byte) error {
+		ca, cb := net.Pipe()
+		defer ca.Close()
+		defer cb.Close()
+		go func() {
+			_ = writeFrame(ca, payload)
+			io.Copy(io.Discard, ca)
+		}()
+		_, _, err := handshakeResponderWith(cb, self, NonceTopic, all)
+		return err
+	}
+	junk := bytes.Repeat([]byte{0xAB}, helloFrameCap(all)+1)
+	if err := respond(junk); !errors.Is(err, ErrHandshakeFrameTooLarge) || !handshakePenalised(err) {
+		t.Fatalf("a %d-byte junk hello: %v, want the charged oversize refusal", len(junk), err)
+	}
+	if helloFrameCap(all) > maxHandshakeFrame+8*1024 {
+		t.Fatalf("the hello cap is %d bytes: far more than the suites need", helloFrameCap(all))
+	}
+	// A hybrid hello whose KEM key is padded: malformed, and its padding is
+	// not subtracted from the frame - it cannot carry an oversized identity.
+	h := all[0]
+	padded := encodeHello(NonceTopic, ourNetTag(t), h.name, peer.Scheme, peer.PubKey, make([]byte, 32), make([]byte, h.pubLen+100))
+	if err := respond(padded); !errors.Is(err, ErrHandshakeMalformed) {
+		t.Fatalf("a padded KEM key: %v, want malformed", err)
+	}
+	big := encodeHello(NonceTopic, ourNetTag(t), h.name, longestSchemeName,
+		bytes.Repeat([]byte{7}, common.MaxPrimaryPubKeyHandshakeBytes+1), make([]byte, 32), make([]byte, h.pubLen))
+	if err := respond(big); !errors.Is(err, ErrHandshakeFrameTooLarge) {
+		t.Fatalf("a key one byte over the primary bound under the hybrid: %v, want oversize", err)
+	}
+	long := encodeHello(NonceTopic, ourNetTag(t), strings.Repeat("K", 5000), peer.Scheme, peer.PubKey, make([]byte, 32), make([]byte, 32))
+	if err := respond(long); err == nil || len(err.Error()) > 600 {
+		t.Fatalf("a 5,000-byte suite name: error of %d bytes (it is logged)", len(fmt.Sprint(err)))
+	}
+}
+
+// Final review 3: a P2P_KEMS setting that leaves no suite takes every link
+// down, the node's own self-nonce link included - the node says so and stops
+// at start instead of running without peers and without its own blocks.
+func TestNoKEMSuiteIsAStartUpError(t *testing.T) {
+	if err := kemSuitesRefusal(nil, "NO-SUCH"); err == nil || !strings.Contains(err.Error(), "P2P_KEMS") {
+		t.Fatalf("no suite from a setting: %v", err)
+	}
+	if err := kemSuitesRefusal(nil, ""); err == nil || !strings.Contains(err.Error(), "liboqs") {
+		t.Fatalf("no suite from the build: %v", err)
+	}
+	if err := kemSuitesRefusal(suitesForTest(t, plainSuite), "x"); err != nil {
+		t.Fatalf("a usable list refused: %v", err)
+	}
+}
+
+// Final review 1: the frames and the transcript differ from handshake
+// version 3's, so the version byte, the transcript tag and the key
+// derivation label differ too - an older node is refused as "another
+// version", never misread (and charged) as a bad signature.
+func TestHandshakeVersionFollowsTheWireChange(t *testing.T) {
+	if handshakeVersion != 4 || handshakeTranscriptTag != "QWID-P2P-HS-v4" || string(handshakeEncInfo) != "QWID-P2P-ENC-v4" {
+		t.Fatalf("version %d, tag %q, label %q", handshakeVersion, handshakeTranscriptTag, handshakeEncInfo)
+	}
+	self, peer := newTestIdentity(t), newTestIdentity(t)
+	old := encodeHello(NonceTopic, ourNetTag(t), plainSuite, peer.Scheme, peer.PubKey, make([]byte, 32), make([]byte, 1184))
+	old[4] = 3
+	err := respondTo(t, self, NonceTopic, old)
+	if !errors.Is(err, ErrHandshakeVersion) || handshakePenalised(err) {
+		t.Fatalf("a version 3 hello: %v, want the uncharged version refusal", err)
 	}
 }

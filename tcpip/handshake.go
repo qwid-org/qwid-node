@@ -29,7 +29,8 @@ import (
 //
 //	"QWP2" ‖ version(1) ‖ topic(2) ‖ net(8) ‖ LB(kem) ‖ LB(schemeI) ‖ LB(pubI) ‖ nonceI(32) ‖ LB(kemPubI)
 //
-// msg2 (responder -> initiator): LB(schemeR) ‖ LB(pubR) ‖ nonceR(32) ‖ LB(kemCt) ‖ LB(sigR)
+// msg2 (responder -> initiator): LB(schemeR) ‖ LB(pubR) ‖ nonceR(32) ‖ LB(kemCt) ‖ LB(kemList) ‖ LB(sigR)
+// (or, once, "QWKR" ‖ LB(kemList) to a hello whose suite it does not accept; kemsuite.go)
 //
 // Version 3 (protocol 3G-1): each presented key travels with its signature
 // scheme's name. The node id is common.KeyID(name, key) and a signature is
@@ -45,8 +46,8 @@ import (
 var handshakeMagic = [4]byte{'Q', 'W', 'P', '2'}
 
 const (
-	handshakeVersion       byte = 3
-	handshakeTranscriptTag      = "QWID-P2P-HS-v3"
+	handshakeVersion       byte = 4
+	handshakeTranscriptTag      = "QWID-P2P-HS-v4"
 	roleInitiator          byte = 'I'
 	roleResponder          byte = 'R'
 
@@ -99,7 +100,7 @@ var kemAlg = func() string {
 	return ""
 }()
 
-var handshakeEncInfo = []byte("QWID-P2P-ENC-v2")
+var handshakeEncInfo = []byte("QWID-P2P-ENC-v4")
 
 // kemEncapsulations counts the responder's KEM encapsulations (tests show
 // that a refused hello cost none).
@@ -232,7 +233,7 @@ func parseHello(b []byte) (hello, error) {
 // handshakeTranscript is what a signature covers, through H(T) and
 // common.SigningMessage(KindP2P, ·):
 //
-//	LB("QWID-P2P-HS-v3") ‖ role ‖ topic ‖ LB(kem) ‖ LB(kemList) ‖ nonceI ‖ nonceR ‖ LB(kemPubI) ‖ LB(kemCt) ‖ idI(20) ‖ idR(20)
+//	LB("QWID-P2P-HS-v4") ‖ role ‖ topic ‖ LB(kem) ‖ LB(kemList) ‖ nonceI ‖ nonceR ‖ LB(kemPubI) ‖ LB(kemCt) ‖ idI(20) ‖ idR(20)
 //
 // role is the SIGNER's ('I' or 'R'; 0 for the key-derivation salt). With
 // both ids in both signatures and the role byte, a responder's signature
@@ -414,7 +415,7 @@ func handshakeInitiatorWith(c net.Conn, self HandshakeIdentity, topic [2]byte, s
 		if err := writeFrame(c, encodeHello(topic, netTag, suite.name, self.Scheme, self.PubKey, nonceI, keys.pub)); err != nil {
 			return common.Address{}, nil, err
 		}
-		if m2, err = readFrame(c, maxHandshakeWire); err != nil {
+		if m2, err = readFrame(c, responseFrameCap(suite)); err != nil {
 			return common.Address{}, nil, err
 		}
 		list, isHint, herr := parseKEMHint(m2)
@@ -426,7 +427,7 @@ func handshakeInitiatorWith(c net.Conn, self HandshakeIdentity, topic [2]byte, s
 		}
 		next := firstCommonSuite(suites, list)
 		if attempt > 0 || next == nil || next == suite {
-			return common.Address{}, nil, fmt.Errorf("handshake: %w: the peer accepts %q, we accept %q", ErrHandshakeKEM, list, kemListOf(suites))
+			return common.Address{}, nil, fmt.Errorf("handshake: %w: the peer accepts %q, we accept %q", ErrHandshakeKEM, shortName(list), kemListOf(suites))
 		}
 		suite = next
 	}
@@ -456,7 +457,10 @@ func handshakeInitiatorWith(c net.Conn, self HandshakeIdentity, topic [2]byte, s
 	if err != nil {
 		return common.Address{}, nil, fmt.Errorf("handshake: %w: responder sig", ErrHandshakeMalformed)
 	}
-	if !responseWithinFrame(len(m2), len(kemCt), len(kemList)) {
+	if len(kemCt) != suite.ctLen {
+		return common.Address{}, nil, fmt.Errorf("handshake: %w: kem ciphertext of %d bytes", ErrHandshakeMalformed, len(kemCt))
+	}
+	if !responseWithinFrame(len(m2), suite.ctLen, len(kemList)) {
 		return common.Address{}, nil, fmt.Errorf("handshake: %w: responder key and signature", ErrHandshakeFrameTooLarge)
 	}
 	idR, err := peerIDOf(peerScheme, peerPub)
@@ -473,7 +477,7 @@ func handshakeInitiatorWith(c net.Conn, self HandshakeIdentity, topic [2]byte, s
 	// our first of them. Otherwise something on the path answered our first
 	// hello in its place to talk us down - refused, nobody charged.
 	if want := firstCommonSuite(suites, kemList); want != suite {
-		return common.Address{}, nil, fmt.Errorf("handshake: %w: suite %q in use although the peer accepts %q (a forged suite answer on the path)", ErrHandshakeKEM, suite.name, kemList)
+		return common.Address{}, nil, fmt.Errorf("handshake: %w: suite %q in use although the peer accepts %q (a forged suite answer on the path)", ErrHandshakeKEM, suite.name, shortName(kemList))
 	}
 	// decapsulate -> shared secret; derive keys
 	ss, err := keys.decap(kemCt)
@@ -538,7 +542,7 @@ func handshakeResponderWith(c net.Conn, self HandshakeIdentity, topic [2]byte, s
 	// with our list, once, and the initiator may send another.
 	for attempt := 0; ; attempt++ {
 		_ = c.SetDeadline(earlier(time.Now().Add(helloWait), end))
-		if m1, err = readFrame(c, maxHandshakeWire); err != nil {
+		if m1, err = readFrame(c, helloFrameCap(suites)); err != nil {
 			if attempt > 0 && !errors.Is(err, ErrHandshakeFrameTooLarge) {
 				// We answered its suite with our list and no second
 				// hello came: it accepts none of ours.
@@ -563,7 +567,7 @@ func handshakeResponderWith(c net.Conn, self HandshakeIdentity, topic [2]byte, s
 		if h.through >= helloParsedKEM {
 			if suite = suiteNamed(suites, h.kem); suite == nil {
 				if attempt > 0 {
-					return common.Address{}, nil, fmt.Errorf("handshake: %w: %q, we accept %q", ErrHandshakeKEM, h.kem, kemList)
+					return common.Address{}, nil, fmt.Errorf("handshake: %w: %q, we accept %q", ErrHandshakeKEM, shortName(h.kem), kemList)
 				}
 				if err := writeFrame(c, encodeKEMHint(kemList)); err != nil {
 					return common.Address{}, nil, err
@@ -576,7 +580,12 @@ func handshakeResponderWith(c net.Conn, self HandshakeIdentity, topic [2]byte, s
 		}
 		break
 	}
-	if !helloWithinFrame(len(m1), len(h.kem), len(h.kemPub)) {
+	// The KEM key has exactly its suite's length; then the node's key must
+	// fit the room every suite leaves it.
+	if len(h.kemPub) != suite.pubLen {
+		return common.Address{}, nil, fmt.Errorf("handshake: %w: kem key of %d bytes", ErrHandshakeMalformed, len(h.kemPub))
+	}
+	if !helloWithinFrame(len(m1), len(suite.name), suite.pubLen) {
 		return common.Address{}, nil, fmt.Errorf("handshake: %w: initiator key", ErrHandshakeFrameTooLarge)
 	}
 	idI, err := peerIDOf(h.scheme, h.pub)
@@ -585,9 +594,6 @@ func handshakeResponderWith(c net.Conn, self HandshakeIdentity, topic [2]byte, s
 	}
 	if err := checkSelfRule(topic, idI, self.Address); err != nil {
 		return common.Address{}, nil, err
-	}
-	if len(h.kemPub) != suite.pubLen {
-		return common.Address{}, nil, fmt.Errorf("handshake: %w: kem key of %d bytes", ErrHandshakeMalformed, len(h.kemPub))
 	}
 
 	nonceR, err := randNonce()
