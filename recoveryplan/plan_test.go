@@ -238,7 +238,7 @@ func TestAddressOpeningPlanRefusesAnAddressOfASchemeInForce(t *testing.T) {
 	}
 	keys := wallet.RegisteredKeys{BoundElsewhere: [][common.AddressLength]byte{w.Account1.Address.ByteValue}}
 	_, err := Make(w, keys, false, nil)
-	if err == nil || !strings.Contains(err.Error(), w.Account2.Address.GetHex()) {
+	if err == nil || !strings.Contains(err.Error(), common.KeyIDText(w.Account2.Address.ByteValue)) {
 		t.Fatalf("the plan did not name the other key to open with: %v", err)
 	}
 	keys.BoundElsewhere = append(keys.BoundElsewhere, w.Account2.Address.ByteValue)

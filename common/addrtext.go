@@ -243,3 +243,15 @@ func ParseAddressAny(s string) ([AddressLength]byte, error) {
 	}
 	return ParseAddressInput(s)
 }
+
+// AddressForCopy is how a tool prints an address a person will copy: the
+// text form, then the hex - "qwd2… (0x<40 hex>)" - which scripts, genesis.json
+// and EVM tools take.
+func AddressForCopy(a [AddressLength]byte) string {
+	return AddressText(a) + " (0x" + hex.EncodeToString(a[:]) + ")"
+}
+
+// KeyIDForCopy is AddressForCopy for a key id: "qwdkey2… (0x<40 hex>)".
+func KeyIDForCopy(id [AddressLength]byte) string {
+	return KeyIDText(id) + " (0x" + hex.EncodeToString(id[:]) + ")"
+}

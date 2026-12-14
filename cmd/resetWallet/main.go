@@ -248,7 +248,7 @@ func complete(out io.Writer, in *bufio.Reader, password func() ([]byte, error), 
 	if m := w.AddressMigration(); m != nil {
 		fmt.Fprintln(out, m.Notice())
 	}
-	fmt.Fprintf(out, "wallet %d now holds both keys; address (identity) %s\n", walletNumber, w.MainAddress.GetHex())
+	fmt.Fprintf(out, "wallet %d now holds both keys; address (identity) %s\n", walletNumber, common.AddressForCopy(w.MainAddress.ByteValue))
 	return nil
 }
 
@@ -286,7 +286,7 @@ func inspect(walletNumber uint8) error {
 		fmt.Println("identity keys:            (absent: a file from before identity addresses; its first load moves it)")
 	}
 	if id, err := wallet.IdentityAddressOfWalletFile(path); err == nil {
-		fmt.Printf("address after loading:    %s (under the schemes the file stores)\n", id.Address.GetHex())
+		fmt.Printf("address after loading:    %s (under the schemes the file stores)\n", common.AddressForCopy(id.Address.ByteValue))
 	} else {
 		fmt.Println("address after loading:   ", err)
 	}
@@ -507,8 +507,8 @@ func rewriteWallet(out io.Writer, in *bufio.Reader, password func() ([]byte, err
 		}
 	}
 	fmt.Fprintf(out, "wrote %s (the file as it was: %s)\n", path, backup)
-	fmt.Fprintf(out, "  primary   %s  key %s\n", w.SigName, w.Account1.Address.GetHex())
-	fmt.Fprintf(out, "  secondary %s  key %s\n", w.SigName2, w.Account2.Address.GetHex())
-	fmt.Fprintf(out, "  address (identity) %s\n", w.MainAddress.GetHex())
+	fmt.Fprintf(out, "  primary   %s  key %s\n", w.SigName, common.KeyIDForCopy(w.Account1.Address.ByteValue))
+	fmt.Fprintf(out, "  secondary %s  key %s\n", w.SigName2, common.KeyIDForCopy(w.Account2.Address.ByteValue))
+	fmt.Fprintf(out, "  address (identity) %s\n", common.AddressForCopy(w.MainAddress.ByteValue))
 	return nil
 }

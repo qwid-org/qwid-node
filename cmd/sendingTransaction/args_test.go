@@ -1,11 +1,28 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/qwid-org/qwid-node/common"
+)
 
 // S10-03: the load tool spends the node wallet's funds. It needs an explicit
 // recipient, a finite count and a typed testnet acknowledgement.
 func TestParseLoadArgs(t *testing.T) {
-	to := "265b58a9f02dd71108e3a81e9312bb982db84426"
+	const bare = "265b58a9f02dd71108e3a81e9312bb982db84426"
+	to := "0x" + bare
+	// The recipient is a wallet input: the text form names the same bytes
+	// as 0x and hex, and bare hex (no checksum) is refused.
+	if _, err := parseLoadArgs([]string{"-testnet", "-to", bare}); err == nil {
+		t.Fatal("a bare hex recipient was accepted")
+	}
+	parsed, perr := common.ParseAddressInput(to)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if cfg, err := parseLoadArgs([]string{"-testnet", "-to", common.AddressText(parsed)}); err != nil || cfg.recipient.ByteValue != parsed {
+		t.Fatalf("the text form: %v, recipient %x", err, cfg.recipient.ByteValue)
+	}
 	if _, err := parseLoadArgs([]string{"-to", to, "-count", "5"}); err == nil {
 		t.Fatal("ran without the testnet acknowledgement")
 	}
@@ -22,7 +39,7 @@ func TestParseLoadArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.count != 7 || cfg.workers != 2 || cfg.node != "10.0.0.5" || cfg.recipient.GetHex() != to || cfg.gasPrice != 10 {
+	if cfg.count != 7 || cfg.workers != 2 || cfg.node != "10.0.0.5" || cfg.recipient.GetHex() != bare || cfg.gasPrice != 10 {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 	// COORD-04: -gas-price goes through keyactions.GasPrice.

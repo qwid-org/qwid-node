@@ -208,10 +208,10 @@ func confirmerRefusal(ours, onChain ethcommon.Address) string {
 func hotAccountRefusal(hot common.Address, accBytes []byte, keys wallet.RegisteredKeys) string {
 	var acc account.Account
 	if err := acc.ReadReply(accBytes); err != nil {
-		return fmt.Sprintf("hot account %s: node reply unreadable: %v", hot.GetHex(), err)
+		return fmt.Sprintf("hot account %s: node reply unreadable: %v", common.AddressForCopy(hot.ByteValue), err)
 	}
 	if !bytes.Equal(acc.Address[:], hot.GetBytes()) {
-		return fmt.Sprintf("hot account %s does not exist on the node (fund it first)", hot.GetHex())
+		return fmt.Sprintf("hot account %s does not exist on the node (fund it first)", common.AddressForCopy(hot.ByteValue))
 	}
 	if acc.TransactionDelay == 0 && acc.HasPendingPolicy() {
 		// Stage 2C: a policy takes force a week after its transaction; the
@@ -221,23 +221,23 @@ func hotAccountRefusal(hot common.Address, accBytes []byte, keys wallet.Register
 		case acc.PendingTransactionDelay == 0:
 			return fmt.Sprintf("hot account %s has a multisig policy (%d of %d) pending, taking force at block %d: "+
 				"the bot needs an escrow account with delay %d blocks, which this account can then never become",
-				hot.GetHex(), acc.PendingMultiSignNumber, len(acc.PendingMultiSignAddresses), at, hotEscrowDelay)
+				common.AddressForCopy(hot.ByteValue), acc.PendingMultiSignNumber, len(acc.PendingMultiSignAddresses), at, hotEscrowDelay)
 		case acc.PendingTransactionDelay != hotEscrowDelay:
 			return fmt.Sprintf("hot account %s has an escrow delay of %d blocks pending, taking force at block %d; "+
 				"it will be refused once in force: the delay must be exactly %d (send a policy with %d now; it replaces the pending one and restarts the week)",
-				hot.GetHex(), acc.PendingTransactionDelay, at, hotEscrowDelay, hotEscrowDelay)
+				common.AddressForCopy(hot.ByteValue), acc.PendingTransactionDelay, at, hotEscrowDelay, hotEscrowDelay)
 		}
 		return fmt.Sprintf("hot account %s has its escrow delay of %d blocks still pending: it takes force at block %d; start the bot from then",
-			hot.GetHex(), acc.PendingTransactionDelay, at)
+			common.AddressForCopy(hot.ByteValue), acc.PendingTransactionDelay, at)
 	}
 	if acc.TransactionDelay == 0 {
-		return fmt.Sprintf("hot account %s is not an escrow account; set its escrow delay to %d blocks", hot.GetHex(), hotEscrowDelay)
+		return fmt.Sprintf("hot account %s is not an escrow account; set its escrow delay to %d blocks", common.AddressForCopy(hot.ByteValue), hotEscrowDelay)
 	}
 	if acc.TransactionDelay != hotEscrowDelay {
-		return fmt.Sprintf("hot account %s has escrow delay %d blocks; it must be exactly %d", hot.GetHex(), acc.TransactionDelay, hotEscrowDelay)
+		return fmt.Sprintf("hot account %s has escrow delay %d blocks; it must be exactly %d", common.AddressForCopy(hot.ByteValue), acc.TransactionDelay, hotEscrowDelay)
 	}
 	if r := wallet.SendRefusal(keys, false, false, false, nil, false, wallet.TxShape{}); r != "" {
-		return fmt.Sprintf("hot account %s is not open (no spare cover): %s", hot.GetHex(), r)
+		return fmt.Sprintf("hot account %s is not open (no spare cover): %s", common.AddressForCopy(hot.ByteValue), r)
 	}
 	return ""
 }

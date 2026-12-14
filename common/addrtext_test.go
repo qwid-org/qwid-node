@@ -318,3 +318,19 @@ func TestAddressTextVectors(t *testing.T) {
 		}
 	}
 }
+
+// AddressForCopy is what a tool prints for an address a person will copy:
+// the text form, then the hex a script or genesis.json needs.
+func TestAddressForCopy(t *testing.T) {
+	var a [AddressLength]byte
+	for i := range a {
+		a[i] = byte(i + 1)
+	}
+	want := AddressText(a) + " (0x" + hex.EncodeToString(a[:]) + ")"
+	if got := AddressForCopy(a); got != want {
+		t.Fatalf("AddressForCopy = %q, want %q", got, want)
+	}
+	if got := KeyIDForCopy(a); got != KeyIDText(a)+" (0x"+hex.EncodeToString(a[:])+")" {
+		t.Fatalf("KeyIDForCopy = %q", got)
+	}
+}

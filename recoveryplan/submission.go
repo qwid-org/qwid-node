@@ -155,5 +155,5 @@ func FundingAdvice(identity common.Address, gas, startPrice, maxPrice int64) str
 	qwd := func(price int64) float64 { return float64(gas) * float64(price) / math.Pow10(int(common.Decimals)) }
 	return fmt.Sprintf("The identity %s pays the reveal's fee: %.8f QWD at gas price %d. While the reveal waits it is signed "+
 		"again at a doubling price, up to %d and what the balance pays (at most %.8f QWD): fund the identity before the bind matures.",
-		identity.GetHex(), qwd(startPrice), startPrice, maxPrice, qwd(maxPrice))
+		identity.Text(), qwd(startPrice), startPrice, maxPrice, qwd(maxPrice))
 }

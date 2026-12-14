@@ -177,7 +177,7 @@ func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primar
 			continue
 		}
 		if keys.KeyBoundElsewhere(key.Address.ByteValue) {
-			lastErr = fmt.Errorf("the wallet's %s key %s is bound to another identity on chain", slotName(key.Primary), key.Address.GetHex())
+			lastErr = fmt.Errorf("the wallet's %s key %s is bound to another identity on chain", slotName(key.Primary), common.KeyIDText(key.Address.ByteValue))
 			continue
 		}
 		// Opened with a paused slot's key whose partner is no key of a
@@ -190,7 +190,7 @@ func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primar
 			lastErr = fmt.Errorf("your only key of a scheme in force behind %s, %s, is of the paused %s slot, and its partner %s "+
 				"is of a retired scheme: an opening would leave the account holding only a paused key, unable to send anything. "+
 				"Open it by an address reveal instead (cmd/recoverKey prepare|bind|reveal, or the web UI's Recovery tab)",
-				w.MainAddress.GetHex(), key.Address.GetHex(), slotName(key.Primary), partner.GetHex())
+				w.MainAddress.Text(), common.KeyIDText(key.Address.ByteValue), slotName(key.Primary), common.KeyIDText(partner.ByteValue))
 			continue
 		}
 		needsProof := slotPaused(key.Primary, primaryPaused, secondaryPaused)
@@ -206,7 +206,7 @@ func AccountOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primar
 		}
 		recipient, opt := transactionsDefinition.CommitmentRegistration(partner, rec)
 		note := "This registration opens your account with your " + slotName(key.Primary) + " key (" +
-			key.Address.GetHex() + "); it names your other key's address (" + partner.GetHex() +
+			common.KeyIDText(key.Address.ByteValue) + "); it names your other key's address (" + common.KeyIDText(partner.ByteValue) +
 			") as the spare without publishing that key"
 		if rec != nil {
 			note += ", and attaches your recovery commitment"
@@ -244,7 +244,7 @@ func commitmentChange(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPause
 		recipient, opt := transactionsDefinition.CommitmentRegistration(spare, rec)
 		return Action{Kind: CommitmentChange, Key: ownKey(w, primary), SignPrimary: primary, Recipient: recipient,
 			OptData: opt, Note: "Your account has a registered key but no spare: this commits to your " +
-				slotName(!primary) + " key's address (" + spare.GetHex() + ") as the spare, without publishing it. Fee only."}, nil
+				slotName(!primary) + " key's address (" + common.KeyIDText(spare.ByteValue) + ") as the spare, without publishing it. Fee only."}, nil
 	}
 	return Action{}, fmt.Errorf("none of this wallet's keys registered on chain belongs to a live signature scheme, " +
 		"which alone may set a spare commitment; wait until its scheme is un-paused")
@@ -276,7 +276,7 @@ func RegisterKey(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primaryPa
 		candidates++
 		if keys.KeyBoundElsewhere(acc.Address.ByteValue) {
 			reasons = append(reasons, fmt.Sprintf("your %s key %s is bound to another identity on chain; generate another key of that scheme",
-				slotName(primary), acc.Address.GetHex()))
+				slotName(primary), common.KeyIDText(acc.Address.ByteValue)))
 			continue
 		}
 		voucher := walletAccount(w, !primary)
@@ -288,14 +288,14 @@ func RegisterKey(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primaryPa
 		switch {
 		case committed:
 			return Action{Kind: CommittedSpare, Key: key, SignPrimary: primary, Recipient: w.MainAddress,
-				Note: "Registers your committed spare key (" + acc.Address.GetHex() + "), signed by itself: your account " +
+				Note: "Registers your committed spare key (" + common.KeyIDText(acc.Address.ByteValue) + "), signed by itself: your account " +
 					"committed to its address, so no other key has to vouch for it and no scheme break can void it. " +
 					"Sent to your own address, amount 0. Fee only."}, nil
 		case voucherLive:
 			return Action{Kind: Vouched, Key: key, SignPrimary: !primary, Recipient: common.KeyRegisterAddress,
-				Note: "Registers your " + slotName(primary) + " key (" + acc.Address.GetHex() + "), vouched for by your registered " +
+				Note: "Registers your " + slotName(primary) + " key (" + common.KeyIDText(acc.Address.ByteValue) + "), vouched for by your registered " +
 					slotName(!primary) + " key, with the new key's proof of possession; sent to the key-register address " +
-					common.KeyRegisterAddress.GetHex() + ". Fee only."}, nil
+					common.KeyRegisterAddress.Text() + ". Fee only."}, nil
 		case !ok || newest != voucher.Address.ByteValue:
 			reasons = append(reasons, fmt.Sprintf("your %s key needs your registered %s key to vouch for it, and this wallet's %s key is not the one registered on chain",
 				slotName(primary), slotName(!primary), slotName(!primary)))
@@ -364,7 +364,7 @@ func SetRecoveryCommitment(w *wallet.Wallet, keys wallet.RegisteredKeys, primary
 		}
 		recipient, opt := transactionsDefinition.CommitmentRegistration(spare, rec)
 		return Action{Kind: RecoveryCommitment, Key: ownKey(w, primary), SignPrimary: primary, Recipient: recipient,
-			OptData: opt, Note: "Sets your recovery commitment (derived from your recovery phrase), keeping " + spare.GetHex() +
+			OptData: opt, Note: "Sets your recovery commitment (derived from your recovery phrase), keeping " + common.KeyIDText(spare.ByteValue) +
 				" as your spare. It matures like any commitment change; from an escrow or multisig account it waits for " +
 				"the delay or the approvals first, and pays the hold."}, nil
 	}
