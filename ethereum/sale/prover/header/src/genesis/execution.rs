@@ -222,7 +222,7 @@ pub(super) fn run(
         (b"MAYO-2".as_slice(), 4912, 24, 186, 1),
     ] {
         let mut enc = name.to_vec();
-        enc.resize(20, 0);
+        enc.resize(32, 0); // the scheme-name field is 32 bytes since protocol 3G-1
         enc.extend(pk.to_le_bytes());
         enc.extend(sk.to_le_bytes());
         enc.extend(sig.to_le_bytes());
