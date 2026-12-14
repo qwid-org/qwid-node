@@ -122,7 +122,34 @@ func SinceLastInbound(topic [2]byte, ip [4]byte) (time.Duration, bool) {
 	return time.Since(t), true
 }
 
+// MyIPSelfNonce is the address the node dials ITSELF at on the self-nonce
+// topic: always 127.0.0.1 (selfNonceAddress).
 var MyIPSelfNonce [4]byte
+
+// selfNonceLoopback: the self-nonce link never leaves the host.
+var selfNonceLoopback = [4]byte{127, 0, 0, 1}
+
+// selfNonceAddress is the address of the self-nonce link, given the
+// NODE_IP_SELF_NONCE setting: 127.0.0.1 whatever it says. The link carries
+// this node's own nonces and blocks back to it; dialled at the public address
+// (the default before) it needed hairpin NAT, failed behind CGNAT, and put
+// port 17023 on the network for nothing. The setting is accepted and
+// ignored, with one line when it names another address.
+func selfNonceAddress(env string) [4]byte {
+	if env != "" && env != "127.0.0.1" {
+		logger.GetLogger().Printf("NODE_IP_SELF_NONCE=%s is ignored: the self-nonce link always uses 127.0.0.1", env)
+	}
+	return selfNonceLoopback
+}
+
+// listenIPOf is the address topic's listener binds: 127.0.0.1 for the
+// self-nonce topic, every interface for the others.
+func listenIPOf(topic [2]byte) [4]byte {
+	if topic == SelfNonceTopic {
+		return selfNonceLoopback
+	}
+	return [4]byte{}
+}
 var InternalIP [4]byte
 
 func init() {
@@ -135,6 +162,7 @@ func init() {
 	}()
 	MyIP = GetIp()
 	copy(InternalIP[:], MyIP[:])
+	MyIPSelfNonce = selfNonceAddress(os.Getenv("NODE_IP_SELF_NONCE"))
 
 	logger.GetLogger().Println("Discover MyIP: ", MyIP)
 	for k := range Ports {
@@ -160,27 +188,6 @@ func init() {
 	}
 	// Assign the parsed IP to tcpip.MyIP
 	MyIP = [4]byte(ip4)
-
-	// Get NODE_IP_SELF_NONCE environment variable
-	ips = os.Getenv("NODE_IP_SELF_NONCE")
-	if ips == "" {
-		logger.GetLogger().Println("Warning: NODE_IP_SELF_NONCE environment variable is not set")
-		MyIPSelfNonce = [4]byte(MyIP)
-	} else {
-
-		// Parse the IP address
-		ip := net.ParseIP(ips)
-		if ip == nil {
-			logger.GetLogger().Fatalf("Failed to parse NODE_IP_SELF_NONCE '%s' as an IP address", ips)
-		}
-
-		ip4 := ip.To4()
-		if ip4 == nil {
-			logger.GetLogger().Fatalf("Failed to parse NODE_IP_SELF_NONCE '%s' as 4 byte format", ips)
-		}
-		// Assign the parsed IP to tcpip.MyIP
-		MyIPSelfNonce = [4]byte(ip4)
-	}
 
 	AddWhiteListIPs(MyIP)
 	AddWhiteListIPs(MyIPSelfNonce)
