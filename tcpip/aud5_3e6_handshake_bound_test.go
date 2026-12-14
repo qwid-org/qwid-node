@@ -2,6 +2,7 @@ package tcpip
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -30,10 +31,14 @@ func handshakeKEMLengths(t *testing.T) (pub, ct int) {
 	return d.LengthPublicKey, d.LengthCiphertext
 }
 
+// longestSchemeName: the bounds are computed for a name filling the 32-byte
+// scheme-name field (protocol 3G-1), so they hold for every roster scheme.
+var longestSchemeName = strings.Repeat("S", 32)
+
 func TestHandshakeFitsPrimaryPubKeyBound(t *testing.T) {
 	kemPub, _ := handshakeKEMLengths(t)
 	msg1 := func(pubLen int) []byte {
-		return encodeHello(NonceTopic, [8]byte{1, 2, 3, 4, 5, 6, 7, 8}, "ML-KEM-768",
+		return encodeHello(NonceTopic, [8]byte{1, 2, 3, 4, 5, 6, 7, 8}, "ML-KEM-768", longestSchemeName,
 			bytes.Repeat([]byte{7}, pubLen), make([]byte, 32), make([]byte, kemPub))
 	}
 	if n := len(msg1(common.MaxPrimaryPubKeyHandshakeBytes)); n > maxHandshakeFrame {
@@ -48,7 +53,7 @@ func TestHandshakeFitsPrimarySchemeBound(t *testing.T) {
 	_, kemCt := handshakeKEMLengths(t)
 	// The signature travels with its slot byte first (wallet.Sign output).
 	msg2 := func(pubLen, sigLen int) []byte {
-		return encodeResponse(bytes.Repeat([]byte{7}, pubLen), make([]byte, 32), make([]byte, kemCt),
+		return encodeResponse(longestSchemeName, bytes.Repeat([]byte{7}, pubLen), make([]byte, 32), make([]byte, kemCt),
 			append([]byte{0}, bytes.Repeat([]byte{9}, sigLen)...))
 	}
 	for _, pub := range []int{32, 897, 5554, common.MaxPrimaryPubKeyHandshakeBytes} {

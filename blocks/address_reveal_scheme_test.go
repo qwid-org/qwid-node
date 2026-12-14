@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -58,7 +59,7 @@ func squatThenAddressReveal(t *testing.T, squat bool) (transactionsDefinition.Tr
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldID, _ := common.PubKeyToAddress(oldPub, true)
+	oldID, _ := testkeys.ID(oldPub, true)
 	if oldID.ByteValue != v.IdentityKeys[0].ByteValue {
 		t.Fatal("setup: the old key is not K1")
 	}

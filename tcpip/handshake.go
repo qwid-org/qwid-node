@@ -27,9 +27,15 @@ import (
 //
 // msg1 (initiator -> responder), handshake v2:
 //
-//	"QWP2" ‖ version(1) ‖ topic(2) ‖ net(8) ‖ LB(kem) ‖ LB(pubI) ‖ nonceI(32) ‖ LB(kemPubI)
+//	"QWP2" ‖ version(1) ‖ topic(2) ‖ net(8) ‖ LB(kem) ‖ LB(schemeI) ‖ LB(pubI) ‖ nonceI(32) ‖ LB(kemPubI)
 //
-// msg2 (responder -> initiator): LB(pubR) ‖ nonceR(32) ‖ LB(kemCt) ‖ LB(sigR)
+// msg2 (responder -> initiator): LB(schemeR) ‖ LB(pubR) ‖ nonceR(32) ‖ LB(kemCt) ‖ LB(sigR)
+//
+// Version 3 (protocol 3G-1): each presented key travels with its signature
+// scheme's name. The node id is common.KeyID(name, key) and a signature is
+// judged under that name alone - a key names its scheme everywhere, so the
+// handshake has no second derivation by key length. A version 2 hello is
+// another version (flag day, as 3B was).
 // msg3 (initiator -> responder): LB(sigI)
 //
 // net is the first 8 bytes of the ChainTag. Each signature signs
@@ -39,8 +45,8 @@ import (
 var handshakeMagic = [4]byte{'Q', 'W', 'P', '2'}
 
 const (
-	handshakeVersion       byte = 2
-	handshakeTranscriptTag      = "QWID-P2P-HS-v2"
+	handshakeVersion       byte = 3
+	handshakeTranscriptTag      = "QWID-P2P-HS-v3"
 	roleInitiator          byte = 'I'
 	roleResponder          byte = 'R'
 
@@ -144,28 +150,31 @@ func deriveSessionKeys(ss, salt []byte, initiator bool) (*SessionKeys, error) {
 
 // HandshakeIdentity is this node's signing identity for the handshake.
 type HandshakeIdentity struct {
-	PubKey  []byte                            // Falcon-512 primary public key bytes
-	Address common.Address                    // nodeID = PubKeyToAddress(PubKey, true)
+	Scheme  string                            // the signature scheme PubKey is of (the node's primary)
+	PubKey  []byte                            // primary public key bytes
+	Address common.Address                    // nodeID = common.KeyID(Scheme, PubKey)
 	Sign    func(data []byte) ([]byte, error) // returns scheme-flagged sig bytes wallet.Verify accepts
 }
 
 // encodeHello builds msg1.
-func encodeHello(topic [2]byte, netTag [8]byte, kem string, pub, nonceI, kemPubI []byte) []byte {
-	b := make([]byte, 0, helloPreludeLen+12+len(kem)+len(pub)+len(nonceI)+len(kemPubI))
+func encodeHello(topic [2]byte, netTag [8]byte, kem, scheme string, pub, nonceI, kemPubI []byte) []byte {
+	b := make([]byte, 0, helloPreludeLen+16+len(kem)+len(scheme)+len(pub)+len(nonceI)+len(kemPubI))
 	b = append(b, handshakeMagic[:]...)
 	b = append(b, handshakeVersion)
 	b = append(b, topic[:]...)
 	b = append(b, netTag[:]...)
 	b = append(b, common.BytesToLenAndBytes([]byte(kem))...)
+	b = append(b, common.BytesToLenAndBytes([]byte(scheme))...)
 	b = append(b, common.BytesToLenAndBytes(pub)...)
 	b = append(b, nonceI...)
 	b = append(b, common.BytesToLenAndBytes(kemPubI)...)
 	return b
 }
 
-// encodeResponse builds msg2: LB(pubR) || nonceR || LB(kemCt) || LB(sigR).
-func encodeResponse(pub, nonceR, kemCt, sig []byte) []byte {
-	m2 := append(common.BytesToLenAndBytes(pub), nonceR...)
+// encodeResponse builds msg2: LB(schemeR) || LB(pubR) || nonceR || LB(kemCt) || LB(sigR).
+func encodeResponse(scheme string, pub, nonceR, kemCt, sig []byte) []byte {
+	m2 := append(common.BytesToLenAndBytes([]byte(scheme)), common.BytesToLenAndBytes(pub)...)
+	m2 = append(m2, nonceR...)
 	m2 = append(m2, common.BytesToLenAndBytes(kemCt)...)
 	return append(m2, common.BytesToLenAndBytes(sig)...)
 }
@@ -177,6 +186,7 @@ type hello struct {
 	topic   [2]byte
 	netTag  [8]byte
 	kem     string
+	scheme  string
 	pub     []byte
 	nonce   []byte
 	kemPub  []byte
@@ -210,6 +220,11 @@ func parseHello(b []byte) (hello, error) {
 	}
 	h.kem = string(kem)
 	h.through = helloParsedKEM
+	scheme, rest, err := common.BytesWithLenToBytes(rest)
+	if err != nil {
+		return h, fmt.Errorf("handshake: %w: hello scheme name", ErrHandshakeMalformed)
+	}
+	h.scheme = string(scheme)
 	pub, rest, err := common.BytesWithLenToBytes(rest)
 	if err != nil || len(rest) < handshakeNonceLen {
 		return h, fmt.Errorf("handshake: %w: hello key or nonce", ErrHandshakeMalformed)
@@ -226,7 +241,7 @@ func parseHello(b []byte) (hello, error) {
 // handshakeTranscript is what a signature covers, through H(T) and
 // common.SigningMessage(KindP2P, ·):
 //
-//	LB("QWID-P2P-HS-v2") ‖ role ‖ topic ‖ LB(kem) ‖ nonceI ‖ nonceR ‖ LB(kemPubI) ‖ LB(kemCt) ‖ idI(20) ‖ idR(20)
+//	LB("QWID-P2P-HS-v3") ‖ role ‖ topic ‖ LB(kem) ‖ nonceI ‖ nonceR ‖ LB(kemPubI) ‖ LB(kemCt) ‖ idI(20) ‖ idR(20)
 //
 // role is the SIGNER's ('I' or 'R'; 0 for the key-derivation salt). With
 // both ids in both signatures and the role byte, a responder's signature
@@ -316,7 +331,7 @@ func randNonce() ([]byte, error) {
 // very blocks that would teach it the new scheme. Pause flags are a
 // consensus policy and are deliberately not applied to transport
 // authentication.
-func verifyPeer(t, sig, peerPubKey []byte) bool {
+func verifyPeer(t, sig []byte, scheme string, peerPubKey []byte) bool {
 	if len(sig) < 1 {
 		return false
 	}
@@ -328,33 +343,27 @@ func verifyPeer(t, sig, peerPubKey []byte) bool {
 	if err != nil {
 		return false
 	}
-	// Fast path: the schemes this node currently runs.
-	if wallet.Verify(msg, sig, peerPubKey, common.SigName(), common.SigName2(), false, false) {
-		return true
-	}
-	// The peer may already (or still) be on the other side of a scheme change:
-	// try every enabled scheme whose public-key length matches the presented key.
-	for _, name := range oqs.SchemesForPubKeyLength(len(peerPubKey)) {
-		if name == common.SigName() || name == common.SigName2() {
-			continue
-		}
-		if wallet.Verify(msg, sig, peerPubKey, name, name, false, false) {
-			return true
-		}
-	}
-	return false
+	// Under the scheme the peer named, whichever slot byte its signature
+	// carries: the peer may be on the other side of a scheme change, and the
+	// name it presents says what its key is (peerIDOf judged name and key).
+	return wallet.Verify(msg, sig, peerPubKey, scheme, scheme, false, false)
 }
 
-// peerIDOf is the node id of a presented key, refused (no charge) when the
-// key's length is that of no signature scheme this build knows.
-func peerIDOf(pub []byte) (common.Address, error) {
-	if len(oqs.SchemesForPubKeyLength(len(pub))) == 0 {
-		return common.Address{}, fmt.Errorf("handshake: %w: a key of %d bytes is of no known signature scheme", ErrHandshakeMalformed, len(pub))
+// peerIDOf is the node id of a presented key: common.KeyID of the scheme it
+// names. Refused (no charge) when the name is no scheme of the protocol
+// roster or the key is not of that scheme's length.
+func peerIDOf(scheme string, pub []byte) (common.Address, error) {
+	if !oqs.IsFixedLengthSignatureScheme(scheme) || !oqs.ProtocolSchemeAllowed(scheme) {
+		return common.Address{}, fmt.Errorf("handshake: %w: %q is no signature scheme of the protocol roster", ErrHandshakeMalformed, scheme)
 	}
-	id, err := common.PubKeyToAddress(pub, true)
+	if n, err := oqs.PubKeyLength(scheme); err != nil || n != len(pub) {
+		return common.Address{}, fmt.Errorf("handshake: %w: a key of %d bytes is no %s key", ErrHandshakeMalformed, len(pub), scheme)
+	}
+	id, err := common.KeyID(scheme, pub)
 	if err != nil {
 		return common.Address{}, fmt.Errorf("handshake: %w: %v", ErrHandshakeMalformed, err)
 	}
+	id.Primary = true
 	return id, nil
 }
 
@@ -401,7 +410,7 @@ func HandshakeInitiator(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 		return common.Address{}, nil, err
 	}
 
-	if err := writeFrame(c, encodeHello(topic, netTag, kemAlg, self.PubKey, nonceI, kemPubI)); err != nil {
+	if err := writeFrame(c, encodeHello(topic, netTag, kemAlg, self.Scheme, self.PubKey, nonceI, kemPubI)); err != nil {
 		return common.Address{}, nil, err
 	}
 
@@ -410,7 +419,12 @@ func HandshakeInitiator(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 	if err != nil {
 		return common.Address{}, nil, err
 	}
-	peerPub, rest, err := common.BytesWithLenToBytes(m2)
+	peerSchemeBytes, m2rest, err := common.BytesWithLenToBytes(m2)
+	if err != nil {
+		return common.Address{}, nil, fmt.Errorf("handshake: %w: responder scheme name", ErrHandshakeMalformed)
+	}
+	peerScheme := string(peerSchemeBytes)
+	peerPub, rest, err := common.BytesWithLenToBytes(m2rest)
 	if err != nil || len(rest) < handshakeNonceLen {
 		return common.Address{}, nil, fmt.Errorf("handshake: %w: responder hello", ErrHandshakeMalformed)
 	}
@@ -423,14 +437,14 @@ func HandshakeInitiator(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 	if err != nil {
 		return common.Address{}, nil, fmt.Errorf("handshake: %w: responder sig", ErrHandshakeMalformed)
 	}
-	idR, err := peerIDOf(peerPub)
+	idR, err := peerIDOf(peerScheme, peerPub)
 	if err != nil {
 		return common.Address{}, nil, err
 	}
 	if err := checkSelfRule(topic, idR, self.Address); err != nil {
 		return common.Address{}, nil, err
 	}
-	if !verifyPeer(handshakeTranscript(roleResponder, topic, kemAlg, nonceI, nonceR, kemPubI, kemCt, self.Address, idR), sigR, peerPub) {
+	if !verifyPeer(handshakeTranscript(roleResponder, topic, kemAlg, nonceI, nonceR, kemPubI, kemCt, self.Address, idR), sigR, peerScheme, peerPub) {
 		return common.Address{}, nil, fmt.Errorf("handshake: responder: %w", ErrHandshakeSignature)
 	}
 	// decapsulate -> shared secret; derive keys
@@ -504,7 +518,7 @@ func HandshakeResponder(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 	if perr != nil {
 		return common.Address{}, nil, perr
 	}
-	idI, err := peerIDOf(h.pub)
+	idI, err := peerIDOf(h.scheme, h.pub)
 	if err != nil {
 		return common.Address{}, nil, err
 	}
@@ -543,7 +557,7 @@ func HandshakeResponder(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 	if err != nil {
 		return common.Address{}, nil, err
 	}
-	if err := writeFrame(c, encodeResponse(self.PubKey, nonceR, kemCt, sigR)); err != nil {
+	if err := writeFrame(c, encodeResponse(self.Scheme, self.PubKey, nonceR, kemCt, sigR)); err != nil {
 		return common.Address{}, nil, err
 	}
 	_ = c.SetDeadline(earlier(time.Now().Add(finishWait), end))
@@ -557,7 +571,7 @@ func HandshakeResponder(c net.Conn, self HandshakeIdentity, topic [2]byte) (comm
 	if err != nil {
 		return common.Address{}, nil, fmt.Errorf("handshake: %w: initiator confirm", ErrHandshakeMalformed)
 	}
-	if !verifyPeer(handshakeTranscript(roleInitiator, topic, kemAlg, h.nonce, nonceR, h.kemPub, kemCt, idI, self.Address), sigI, h.pub) {
+	if !verifyPeer(handshakeTranscript(roleInitiator, topic, kemAlg, h.nonce, nonceR, h.kemPub, kemCt, idI, self.Address), sigI, h.scheme, h.pub) {
 		return common.Address{}, nil, fmt.Errorf("handshake: initiator: %w", ErrHandshakeSignature)
 	}
 	return idI, keys, nil
@@ -583,11 +597,13 @@ func activeWalletIdentity() (HandshakeIdentity, error) {
 		return HandshakeIdentity{}, fmt.Errorf("handshake: no active wallet")
 	}
 	pub := w.Account1.PublicKey.GetBytes()
-	addr, err := common.PubKeyToAddress(pub, true)
+	addr, err := common.KeyID(w.SigName, pub)
 	if err != nil {
 		return HandshakeIdentity{}, err
 	}
+	addr.Primary = true
 	return HandshakeIdentity{
+		Scheme:  w.SigName,
 		PubKey:  pub,
 		Address: addr,
 		Sign: func(d []byte) ([]byte, error) {

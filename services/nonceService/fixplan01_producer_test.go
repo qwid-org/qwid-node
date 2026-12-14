@@ -12,6 +12,7 @@ package nonceServices
 // turned into those of the fixed layers.
 
 import (
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 	"time"
 
@@ -43,11 +44,11 @@ func r4NewSender(t *testing.T, balance int64) *r4Key {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k.addr, err = common.PubKeyToAddress(pub, true); err != nil {
+	if k.addr, err = testkeys.ID(pub, true); err != nil {
 		t.Fatal(err)
 	}
 	var pk common.PubKey
-	if err := pk.Init(pub, k.addr); err != nil {
+	if err := testkeys.Init(&pk, pub, k.addr); err != nil {
 		t.Fatal(err)
 	}
 	pk.Primary = true

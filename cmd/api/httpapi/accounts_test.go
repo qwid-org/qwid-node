@@ -80,14 +80,14 @@ func TestPendingPolicyTakesForceAt(t *testing.T) {
 func TestKeys(t *testing.T) {
 	e := newEnv(t, Config{})
 	e.f.SetKeys(addr(7).ByteValue, wallet.RegisteredKeys{HasPrimary: true, AnyPrimary: true, SpareCommit: addr(40),
-		Keys: []wallet.RegisteredKey{{Address: addr(41).ByteValue, Primary: true}}, BoundElsewhere: [][20]byte{addr(50).ByteValue}})
+		Keys: []wallet.RegisteredKey{{Address: addr(41).ByteValue, Primary: true, Scheme: "Falcon-padded-512"}}, BoundElsewhere: [][20]byte{addr(50).ByteValue}})
 	r := e.get("/v1/accounts/" + hexAddr(7) + "/keys?keyId=" + hexAddr(50) + "&keyId=" + hexAddr(51))
 	if r.Code != 200 || r.Body["hasPrimary"] != true || r.Body["hasSecondary"] != false || r.Body["anyPrimary"] != true ||
 		r.Body["spareCommit"] != hexAddr(40) || r.Body["recoveryCommit"] != "" || r.Body["sparePending"] != "" {
 		t.Fatalf("%d %s", r.Code, r.Raw)
 	}
 	k := r.Body["keys"].([]any)[0].(map[string]any)
-	if k["keyId"] != hexAddr(41) || k["primary"] != true {
+	if k["keyId"] != hexAddr(41) || k["primary"] != true || k["scheme"] != "Falcon-padded-512" {
 		t.Fatalf("%v", k)
 	}
 	if b := r.Body["boundElsewhere"].([]any); len(b) != 1 || b[0] != hexAddr(50) {

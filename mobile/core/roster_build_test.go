@@ -29,7 +29,7 @@ func TestRosterBuiltForPhones(t *testing.T) {
 	}
 	var want []string
 	for _, name := range oqs.ProtocolSchemes() {
-		want = append(want, "SIG_"+strings.ToLower(strings.NewReplacer("-", "_", "Dilithium", "dilithium_").Replace(name)))
+		want = append(want, "SIG_"+strings.ToLower(strings.NewReplacer("-", "_", "+", "", "Dilithium", "dilithium_").Replace(name)))
 	}
 	sort.Strings(built)
 	sort.Strings(want)

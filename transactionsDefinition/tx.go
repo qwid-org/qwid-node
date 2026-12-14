@@ -135,7 +135,11 @@ func (md TxData) GetBytes() ([]byte, error) {
 	bl = append(bl, opt...)
 	adb := common.BytesToLenAndBytes(md.Pubkey.MainAddress.GetBytesWithPrimary())
 	bl = append(bl, adb...)
-	pk := common.BytesToLenAndBytes(md.Pubkey.GetBytes())
+	// An enclosed key travels with its scheme's name (protocol 3G-1).
+	if len(md.Pubkey.GetBytes()) > 0 && md.Pubkey.Scheme == "" {
+		return nil, fmt.Errorf("the enclosed public key names no signature scheme")
+	}
+	pk := common.BytesToLenAndBytes(md.Pubkey.WireBytes())
 	bl = append(bl, pk...)
 	bl = append(bl, common.BytesToLenAndBytes(common.GetByteInt64(md.LockedAmount))...)
 	bl = append(bl, common.BytesToLenAndBytes(common.GetByteInt64(md.ReleasePerBlock))...)
@@ -215,9 +219,19 @@ func (TxData) GetFromBytes(data []byte) (TxData, []byte, error) {
 	if err != nil {
 		return TxData{}, nil, err
 	}
-	err = md.Pubkey.Init(pk, mainAddress)
-	if err != nil && len(pk) > 0 {
-		return TxData{}, nil, err
+	if len(pk) > 0 {
+		// LB(scheme) ‖ key. The id commits to the name; the slot is not known
+		// here - it is the parent's to say (common.NamedKeyInSlots in Verify
+		// and block application), so Primary stays unset.
+		scheme, key, err := common.DecodeNamedKey(pk)
+		if err != nil {
+			return TxData{}, nil, err
+		}
+		id, err := common.KeyID(scheme, key)
+		if err != nil {
+			return TxData{}, nil, err
+		}
+		md.Pubkey = common.PubKey{ByteValue: key, Scheme: scheme, Address: id, MainAddress: mainAddress}
 	}
 	la, left, err := common.BytesWithLenToBytes(left)
 	if err != nil {

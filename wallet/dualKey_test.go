@@ -174,8 +174,8 @@ func TestSendRefusalCommittedSpareInAPausedSlot(t *testing.T) {
 	pub := make([]byte, 64)
 	pub[0] = 7
 	var pk common.PubKey
-	pk.ByteValue, pk.Primary = pub, false
-	spare, err := common.PubKeyToAddress(pub, false)
+	pk.ByteValue, pk.Scheme, pk.Primary = pub, "MAYO-2", false
+	spare, err := common.KeyID("MAYO-2", pub)
 	if err != nil {
 		t.Fatal(err)
 	}

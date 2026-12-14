@@ -28,28 +28,29 @@ func TestQWID09_GetUintFromSCByteToleratesShortInput(t *testing.T) {
 // parent's). Arbitrary lengths - the vector for bloating the pubkey trie and
 // decode cache with unverifiable bytes - are rejected, and zero/negative
 // lengths never validate.
-func TestQWID16_IsValidPubKeyLengthGatesRegistration(t *testing.T) {
+func TestQWID16_NamedKeyLengthGatesRegistration(t *testing.T) {
 	const prim, sec = "Falcon-padded-512", "MAYO-2"
 	const primLen, secLen = 897, 4912
 	cases := []struct {
-		name    string
-		n       int
-		primary bool
-		want    bool
+		name   string
+		scheme string
+		n      int
+		want   bool
 	}{
-		{"primary length accepted", primLen, true, true},
-		{"secondary length accepted", secLen, false, true},
-		{"primary length wrong slot rejected", primLen, false, false},
-		{"secondary length wrong slot rejected", secLen, true, false},
-		{"arbitrary large junk rejected (primary)", 1 << 20, true, false},
-		{"arbitrary large junk rejected (secondary)", 1 << 20, false, false},
-		{"off-by-one rejected", primLen + 1, true, false},
-		{"zero length rejected", 0, true, false},
-		{"negative length rejected", -1, false, false},
+		{"primary key under the primary's name accepted", prim, primLen, true},
+		{"secondary key under the secondary's name accepted", sec, secLen, true},
+		{"primary length under the secondary's name rejected", sec, primLen, false},
+		{"secondary length under the primary's name rejected", prim, secLen, false},
+		{"arbitrary large junk rejected (primary)", prim, 1 << 20, false},
+		{"arbitrary large junk rejected (secondary)", sec, 1 << 20, false},
+		{"off-by-one rejected", prim, primLen + 1, false},
+		{"zero length rejected", prim, 0, false},
+		{"a scheme in neither slot rejected", "MAYO-1", 1420, false},
 	}
 	for _, c := range cases {
-		if got := IsValidPubKeyLength(c.n, c.primary, prim, sec); got != c.want {
-			t.Errorf("%s: IsValidPubKeyLength(%d, primary=%v)=%v, want %v", c.name, c.n, c.primary, got, c.want)
+		_, err := NamedKeyInSlots(c.scheme, make([]byte, c.n), prim, sec)
+		if (err == nil) != c.want {
+			t.Errorf("%s: NamedKeyInSlots(%s, %d bytes) = %v, want accepted=%v", c.name, c.scheme, c.n, err, c.want)
 		}
 	}
 }

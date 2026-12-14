@@ -83,7 +83,7 @@ func TestRegisterSpareParity(t *testing.T) {
 		if len(want.TxData.OptData) != 0 || want.TxData.Recipient != nw.MainAddress || want.TxData.Amount != 0 {
 			t.Fatal("not a pure registration to the identity")
 		}
-		if got.Gas != w.RegistrationGas(false, c.slotPrimary) || got.Gas != int64(30000+100*len(key.GetBytes())) {
+		if got.Gas != w.RegistrationGas(false, c.slotPrimary) || got.Gas != int64(30000+100*len(key.WireBytes())) {
 			t.Fatal("gas", got.Gas)
 		}
 	}
@@ -132,7 +132,7 @@ func TestRegisterVouchedParity(t *testing.T) {
 		if slotPrimary {
 			keyFlag, voucherFlag = 0, 1
 		}
-		keyID, _ := common.PubKeyToAddress(key.GetBytes(), slotPrimary)
+		keyID, _ := common.KeyID(keyScheme, key.GetBytes())
 		pop, _ := common.KeyPossessionMessage(nw.MainAddress, keyID)
 		if proof[0] != keyFlag || !verifies(t, keyScheme, key.GetBytes(), pop, proof[1:]) {
 			t.Fatal("the proof is not the new key's signature over the possession message")
@@ -141,7 +141,7 @@ func TestRegisterVouchedParity(t *testing.T) {
 		if sig[0] != voucherFlag || !verifies(t, voucherScheme, voucher.GetBytes(), msg, sig[1:]) {
 			t.Fatal("not signed by the key of the other slot")
 		}
-		if got.Gas != w.RegistrationGas(true, slotPrimary) || got.Gas != int64(30000+100*(len(proof)+len(key.GetBytes()))) {
+		if got.Gas != w.RegistrationGas(true, slotPrimary) || got.Gas != int64(30000+100*(len(proof)+len(key.WireBytes()))) {
 			t.Fatal("gas", got.Gas)
 		}
 	}

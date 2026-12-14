@@ -255,11 +255,10 @@ func ProofCountsAsOf(tx *transactionsDefinition.Transaction, lastBlock Block, as
 	if err != nil {
 		return false
 	}
-	len2, err := oqs.PubKeyLength(sigName2)
-	if err != nil {
+	if _, err := oqs.PubKeyLength(sigName2); err != nil {
 		return true // no known spare scheme: no second factor to require
 	}
-	eligible, err := pubkeys.SecondFactorKeysAsOf(tx.GetSenderAddress(), false, len2, asOf)
+	eligible, err := pubkeys.SecondFactorKeysAsOf(tx.GetSenderAddress(), sigName2, asOf)
 	// A failed read decides nothing about the proof - it changes the price
 	// and the vote tallies: a local fault (AUD5-3A-2).
 	transactionsDefinition.RaiseRegistryFault(err)

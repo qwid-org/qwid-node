@@ -60,7 +60,7 @@ func contextData(g genesis.Genesis) ([]byte, []byte, error) {
 			if len(pub) != []int{897, 4912}[i] {
 				return common.Address{}, errors.New("unsupported genesis scheme pair")
 			}
-			id, err := common.PubKeyToAddress(pub, i == 0)
+			id, err := common.KeyID([]string{"Falcon-padded-512", "MAYO-2"}[i], pub)
 			if err != nil {
 				return common.Address{}, err
 			}

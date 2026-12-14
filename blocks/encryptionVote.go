@@ -127,12 +127,14 @@ var errExcludedScheme = errors.New("excluded from protocol roster")
 
 var errPrimaryHandshakeBound = errors.New("does not fit the P2P handshake as the primary scheme")
 
-// errUsedKeyLength: a replacement by a scheme whose public-key length is the
-// replaced scheme's, the other slot's or that of a scheme the chain retired
-// (stage 3E section 8b, E3). A key's slot and scheme are told by its length
-// (common.PubKeyInSlots), so a length in use, or once in use, would let a key
-// of one scheme pass for a key of another.
-var errUsedKeyLength = errors.New("public-key length already used on this chain")
+// errUsedSchemeName: a replacement by the replaced scheme itself, the other
+// slot's scheme or a scheme the chain retired (protocol 3G-1; it replaced the
+// key-length rule of stage 3E section 8b). A key's slot and id come from its
+// scheme's NAME (common.NamedKeyInSlots, common.KeyID), so one name never
+// runs in both slots, and a retired name never returns: its old keys - in the
+// registry, in identities' key lists, in wallets - would be keys of the
+// scheme in force again, the ones a break of that scheme had voided included.
+var errUsedSchemeName = errors.New("scheme already used on this chain")
 
 // ErrSpareReplacementSpaced: a replacement of the spare within
 // SchemeChangeSpacingBlocks after the previous scheme change of any slot
@@ -167,21 +169,23 @@ func PrimaryHandshakeBoundRefusal(name string, pub, sig int) error {
 	return nil
 }
 
-// usedKeyLengthRefusal refuses next when its public-key length equals the
-// replaced scheme's (cur), the other slot's or that of any scheme retired as
-// of block asOf. A scheme unknown to liboqs is refused all the same: its
-// length cannot be told apart (every retired name passed VerifyEncConfig,
-// so this build knows it). A failed read of the retired schemes is a local
-// fault (the StorageError panic).
-func usedKeyLengthRefusal(next, cur, other string, asOf int64) error {
-	refuse := func(role, name string) error {
-		return fmt.Errorf("replacement scheme %q: %w: it has the public-key length of %s %q", next, errUsedKeyLength, role, name)
+// usedSchemeNameRefusal refuses the replacement scheme next when it is the
+// replaced scheme (cur), the other slot's (other) or one retired as of block
+// asOf, and when liboqs does not know it (no key of it can be judged). A
+// failed read of the retired schemes is a local fault (the StorageError
+// panic).
+func usedSchemeNameRefusal(next, cur, other string, asOf int64) error {
+	refuse := func(what string) error {
+		return fmt.Errorf("replacement scheme %q: %w: it is %s", next, errUsedSchemeName, what)
 	}
-	if sameKeyLength(next, cur) {
-		return refuse("the replaced scheme", cur)
+	if _, err := oqs.PubKeyLength(next); err != nil {
+		return fmt.Errorf("replacement scheme %q: unknown to this liboqs: %w", next, err)
 	}
-	if sameKeyLength(next, other) {
-		return refuse("the other slot's scheme", other)
+	if next == cur {
+		return refuse("the replaced scheme")
+	}
+	if next == other {
+		return refuse("the other slot's scheme")
 	}
 	retired, err := pubkeys.RetiredSchemeNamesAsOf(asOf)
 	transactionsDefinition.RaiseRegistryFault(err)
@@ -189,8 +193,8 @@ func usedKeyLengthRefusal(next, cur, other string, asOf int64) error {
 		return err
 	}
 	for _, name := range retired {
-		if sameKeyLength(next, name) {
-			return refuse("the retired scheme", name)
+		if next == name {
+			return refuse("a scheme this chain retired")
 		}
 	}
 	return nil
@@ -260,7 +264,7 @@ func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool, hei
 		return false, err
 	}
 	if next.SigName == other.SigName {
-		return false, fmt.Errorf("both slots cannot hold %q", next.SigName)
+		return false, fmt.Errorf("both slots cannot hold %q: %w", next.SigName, errUsedSchemeName)
 	}
 	if next.SigName != cur.SigName {
 		// Only a fixed-length scheme is voted in (stage 3E section 5),
@@ -285,13 +289,11 @@ func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool, hei
 				return false, fmt.Errorf("replacement %w", err)
 			}
 		}
-		// A key's slot is told by its length (common.PubKeyInSlots, GOV-04):
-		// a scheme of the other slot's key length would leave one slot's keys
-		// unregistrable - a rule from genesis, which refuses such defaults.
-		// The replaced scheme's and every retired scheme's length are refused
-		// too (stage 3E section 8b): a key of the old scheme would pass for
-		// one of the new (A -> B -> A' included).
-		if err := usedKeyLengthRefusal(next.SigName, cur.SigName, other.SigName, height-1); err != nil {
+		// A key's slot is told by its scheme's name (common.NamedKeyInSlots,
+		// protocol 3G-1): the other slot's scheme would leave one slot's keys
+		// unregistrable - a rule from genesis, which refuses such defaults -
+		// and a retired scheme never returns (A -> B -> A included).
+		if err := usedSchemeNameRefusal(next.SigName, cur.SigName, other.SigName, height-1); err != nil {
 			return false, err
 		}
 		if oqs.IsFixedLengthSignatureScheme(next.SigName) && !oqs.ProtocolSchemeAllowed(next.SigName) {
@@ -418,7 +420,7 @@ func checkEncryptionSlotChanges(newBlock, lastBlock Block) ([2]bool, error) {
 // old or registered again through a path that is not voidable.
 func checkSpareReplacementKeyQuorum(want []byte, parent Block, primary bool, total int64,
 	stakeAndOperator func(id int) (int64, common.Address),
-	hasSurvivingKey func(op common.Address, primary bool, keyLen int) bool) error {
+	hasSurvivingKey func(op common.Address, scheme string) bool) error {
 	next, err := oqs.FromBytesToEncryptionConfig(want)
 	if err != nil {
 		return err
@@ -440,7 +442,7 @@ func checkSpareReplacementKeyQuorum(want []byte, parent Block, primary bool, tot
 	withKeys := int64(0)
 	for id := 1; id < 256; id++ {
 		staked, op := stakeAndOperator(id)
-		if staked > 0 && hasSurvivingKey(op, true, live.PubKeyLength) {
+		if staked > 0 && hasSurvivingKey(op, live.SigName) {
 			withKeys += staked
 		}
 	}
@@ -455,9 +457,9 @@ func checkSpareReplacementKeyQuorum(want []byte, parent Block, primary bool, tot
 // operatorHasKeySurvivingSpareBreak answers, from the registry as of the
 // parent, whether an operator holds a key a slot-2 break at breakHeight does
 // not void.
-func operatorHasKeySurvivingSpareBreak(asOf, breakHeight int64) func(common.Address, bool, int) bool {
-	return func(op common.Address, primary bool, keyLen int) bool {
-		has, err := pubkeys.HasKeySurvivingBreakAt(op, primary, keyLen, asOf, breakHeight, pubkeys.Slot2)
+func operatorHasKeySurvivingSpareBreak(asOf, breakHeight int64) func(common.Address, string) bool {
+	return func(op common.Address, scheme string) bool {
+		has, err := pubkeys.HasKeySurvivingBreakAt(op, scheme, asOf, breakHeight, pubkeys.Slot2)
 		// A failed read decides no quorum: a local fault (AUD5-3A-2).
 		transactionsDefinition.RaiseRegistryFault(err)
 		return err == nil && has
@@ -488,7 +490,7 @@ func checkSchemeChangeKeyQuorums(want []byte, parent Block, primary bool, view *
 // scheme by the parent block - the same share that must vote for it.
 func checkUnpauseKeyQuorum(want []byte, parent Block, primary bool, total int64,
 	stakeAndOperator func(id int) (int64, common.Address),
-	hasKey func(op common.Address, primary bool, keyLen int) bool) error {
+	hasKey func(op common.Address, scheme string) bool) error {
 	next, err := oqs.FromBytesToEncryptionConfig(want)
 	if err != nil {
 		return err
@@ -506,7 +508,7 @@ func checkUnpauseKeyQuorum(want []byte, parent Block, primary bool, total int64,
 	withKeys := int64(0)
 	for id := 1; id < 256; id++ {
 		staked, op := stakeAndOperator(id)
-		if staked > 0 && hasKey(op, primary, next.PubKeyLength) {
+		if staked > 0 && hasKey(op, next.SigName) {
 			withKeys += staked
 		}
 	}
@@ -534,9 +536,9 @@ func stakeAndOperatorOfDelegated(view *account.DelegatedView) func(id int) (int6
 
 // operatorHasKeyAsOf answers from the key registry as of the parent block, so
 // every node judges an un-pause alike whatever it has applied since.
-func operatorHasKeyAsOf(asOf int64) func(common.Address, bool, int) bool {
-	return func(op common.Address, primary bool, keyLen int) bool {
-		_, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, keyLen, asOf)
+func operatorHasKeyAsOf(asOf int64) func(common.Address, string) bool {
+	return func(op common.Address, scheme string) bool {
+		_, err := pubkeys.LoadPubKeyOfSchemeAsOf(op, scheme, asOf)
 		// A failed read decides no quorum: a local fault (AUD5-3A-2).
 		transactionsDefinition.RaiseRegistryFault(err)
 		return err == nil
@@ -647,12 +649,3 @@ func encryptionChangeRefusal(proofs [][]byte, lastBlock Block, want []byte, prim
 
 // IsNoChange reports whether a refusal only means the vote equals the parent.
 func IsNoChange(err error) bool { return err == errNoChange }
-
-// sameKeyLength reports whether schemes a and b have one public-key length,
-// or either is unknown to liboqs (refused all the same: its length cannot be
-// told apart).
-func sameKeyLength(a, b string) bool {
-	la, errA := oqs.PubKeyLength(a)
-	lb, errB := oqs.PubKeyLength(b)
-	return errA != nil || errB != nil || la == lb
-}

@@ -227,12 +227,13 @@ func genesisSchemesRefusal(sigName, sigName2 string) error {
 	if err != nil {
 		return fmt.Errorf("genesis primary scheme %q: %w", sigName, err)
 	}
-	l2, err := oqs.PubKeyLength(sigName2)
-	if err != nil {
+	if _, err := oqs.PubKeyLength(sigName2); err != nil {
 		return fmt.Errorf("genesis secondary scheme %q: %w", sigName2, err)
 	}
-	if l1 == l2 {
-		return fmt.Errorf("genesis schemes %q and %q have one public-key length (%d): the slots must differ in it", sigName, sigName2, l1)
+	// A key's slot is told by its scheme's name (protocol 3G-1): the two
+	// slots run two schemes. Their key lengths may be equal.
+	if sigName == sigName2 {
+		return fmt.Errorf("genesis schemes: %q in both slots - the two slots must run two different schemes", sigName)
 	}
 	// The primary key and its signature travel in the P2P handshake: the
 	// bounds a voted primary obeys hold for the default too (ruling R10).
@@ -260,19 +261,19 @@ func genesisKey(entry, field, keyHex string, primary bool) (common.PubKey, error
 			"take the keys from go run ./cmd/genesisTool keys, not from the wallet file", entry, field, len(keyHex), err)
 	}
 	sigName, sigName2 := genesisSigNames()
-	if !common.IsValidPubKeyLength(len(b), primary, sigName, sigName2) {
+	// A genesis key is of the genesis scheme of its slot: the config names
+	// the slot (pub_key / pub_key_2), the build names the scheme.
+	scheme := common.SchemeOfSlot(primary, sigName, sigName2)
+	pk, err := common.NamedKeyInSlots(scheme, b, sigName, sigName2)
+	if err != nil {
 		slot := "secondary"
 		if primary {
 			slot = "primary"
 		}
-		return common.PubKey{}, fmt.Errorf("%s: %s is %d bytes, which is no key of the %s scheme %s",
-			entry, field, len(b), slot, common.SchemeOfSlot(primary, sigName, sigName2))
+		return common.PubKey{}, fmt.Errorf("%s: %s is %d bytes, which is no key of the %s scheme %s: %w",
+			entry, field, len(b), slot, scheme, err)
 	}
-	id, err := common.PubKeyToAddress(b, primary)
-	if err != nil {
-		return common.PubKey{}, fmt.Errorf("%s: %s: %w", entry, field, err)
-	}
-	return common.PubKey{ByteValue: b, Address: id, Primary: primary}, nil
+	return pk, nil
 }
 
 // genesisIdentityOf derives the identity of a genesis entry from its two

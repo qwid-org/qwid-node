@@ -11,7 +11,7 @@ import (
 
 // Define constants or derive values for offsets and size
 const (
-	sigNameLength         int = 20 // Example fixed length for SigName
+	sigNameLength         int = 32 // a block header's scheme-name field (20 before protocol 3G-1)
 	pubKeyLengthBytes     int = 4  // int32
 	privateKeyLengthBytes int = 4  // int32
 	signatureLengthBytes  int = 4  // int32

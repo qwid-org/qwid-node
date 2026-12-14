@@ -22,7 +22,7 @@ type gateValidator struct {
 	hasKey bool
 }
 
-func gateFakes(vs map[int]gateValidator) (func(int) (int64, common.Address), func(common.Address, bool, int) bool, int64) {
+func gateFakes(vs map[int]gateValidator) (func(int) (int64, common.Address), func(common.Address, string) bool, int64) {
 	total := int64(0)
 	for _, v := range vs {
 		total += v.stake
@@ -31,8 +31,8 @@ func gateFakes(vs map[int]gateValidator) (func(int) (int64, common.Address), fun
 		v := vs[id]
 		return v.stake, v.op
 	}
-	hasKey := func(op common.Address, primary bool, keyLen int) bool {
-		if !primary || keyLen != 1793 { // the un-paused scheme is Falcon-padded-1024
+	hasKey := func(op common.Address, scheme string) bool {
+		if scheme != "Falcon-padded-1024" { // the un-paused scheme
 			return false
 		}
 		for _, v := range vs {
@@ -137,7 +137,7 @@ func TestUnpauseQuorumCountsOnlyEligibleAccounts(t *testing.T) {
 	stake(2, testAddress(2), min-1) // below the node minimum, holds a key
 
 	parent := blockWithEnc(99, falconPadded1024(t, true), mayo5(t))
-	hasKey := func(op common.Address, primary bool, keyLen int) bool {
+	hasKey := func(op common.Address, scheme string) bool {
 		want := testAddress(2)
 		return bytes.Equal(op.GetBytes(), want.GetBytes())
 	}

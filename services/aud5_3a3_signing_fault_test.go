@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"errors"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 	"time"
 
@@ -30,12 +31,12 @@ func TestSigningSlotFault(t *testing.T) {
 	t.Cleanup(func() { pubkeys.GlobalMerkleTree = saved })
 
 	own := bytes.Repeat([]byte{7}, common.PubKeyLength())
-	addr, err := common.PubKeyToAddress(own, true)
+	addr, err := testkeys.ID(own, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var pk common.PubKey
-	if err := pk.Init(own, addr); err != nil {
+	if err := testkeys.Init(&pk, own, addr); err != nil {
 		t.Skipf("cannot build key: %v", err)
 	}
 	pk.MainAddress = addr

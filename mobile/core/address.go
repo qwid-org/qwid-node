@@ -2,10 +2,23 @@ package core
 
 import "encoding/hex"
 
-const identityDomain = "QWID-identity-v1"
+const (
+	identityDomain = "QWID-identity-v2"
+	keyIDDomain    = "QWID-key-v2"
+)
 
-// KeyID is a public key's 20-byte id (the bytes of common.PubKeyToAddress).
-func KeyID(pub []byte) [20]byte { return hash160(pub) }
+// KeyID is the 20-byte id of the key pub of the named signature scheme
+// (common.KeyID, protocol 3G-1): the name is part of it, so one key's bytes
+// under two schemes are two keys.
+func KeyID(scheme string, pub []byte) [20]byte {
+	return hash160(LB([]byte(keyIDDomain)), LB([]byte(scheme)), pub)
+}
+
+// namedKey is an enclosed key as a transaction carries it: LB(scheme name)
+// before the key's bytes (common.EncodeNamedKey).
+func namedKey(scheme string, pub []byte) []byte {
+	return append(LB([]byte(scheme)), pub...)
+}
 
 // IdentityAddress is the address of the identity whose slot-1 and slot-2 key
 // ids are first and second (common.IdentityAddress).

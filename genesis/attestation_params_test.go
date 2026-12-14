@@ -92,8 +92,8 @@ func TestProtocolDigestsNamedInProcedure(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ rules, want string }{
-		{"", "5321aef0ec9e7cb074b675a4f1f4d69d7ec7e54abba619235b4abd7147ff4a3a"},
-		{common.ConsensusRulesV2, "0c492529c9ec94b1b5b31ed0a9311d22dbc3d65093ef9bde1d3896d0dfc9e746"},
+		{"", "b19b0a7292566db31140e23e88226c63bb167011993c5915e916235092ae4a95"},
+		{common.ConsensusRulesV2, "91e789d9057f37a2d240cf0f46d4dd9edf61e14964031185e531836ec4a42ae3"},
 	} {
 		pd := Genesis{ConsensusRules: c.rules}.ProtocolDigest()
 		if got := hex.EncodeToString(pd[:]); got != c.want {

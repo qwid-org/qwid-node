@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/qwid-org/qwid-node/crypto/blake2b"
 	"maps"
 	"slices"
 
@@ -24,9 +25,36 @@ import (
 // its associated data, so a version 2 file relabelled as an earlier one is
 // refused. An earlier file moves to version 2 on its first load with the
 // password, keeping a pre-v2 copy (loadWalletFromStruct).
-const walletFileVersion = 2
+//
+// Version 3 (protocol 3G-1) holds key ids and an address made by the rule
+// that names a key's scheme (common.KeyID, QWID-identity-v2); its
+// ciphertexts are sealed under their own domain. A version 2 file opens under
+// version 2's domain, is given its new key ids and address (reidentify) and
+// is written as version 3, keeping a pre-v3 copy.
+const walletFileVersion = 3
 
-const fieldADDomain = "QWID-wallet-field-v2"
+// fileVersionWithPlaces is the first version whose ciphertexts are sealed to
+// their places.
+const fileVersionWithPlaces = 2
+
+const (
+	fieldADDomainV2 = "QWID-wallet-field-v2"
+	fieldADDomain   = "QWID-wallet-field-v3"
+)
+
+// fileKeyTag binds a ciphertext to its public key inside a wallet file:
+// BLAKE2b-160 of the key bytes. It is a tag of the file format, not a key id
+// of the chain (before protocol 3G-1 the two were the same value, which is
+// how a version 2 file's identity keys are found again: reidentify).
+func fileKeyTag(pub []byte) (id [common.AddressLength]byte) {
+	h, err := blake2b.New160(nil)
+	if err != nil {
+		return id // only for an over-long MAC key; nil is none
+	}
+	h.Write(pub)
+	copy(id[:], h.Sum(nil))
+	return id
+}
 
 // place is where a ciphertext sits in a wallet file.
 type place struct {
@@ -48,13 +76,13 @@ func (p place) String() string {
 func (w *Wallet) fieldAD(p place) []byte {
 	var id [common.AddressLength]byte
 	if len(p.pub) > 0 {
-		// Fails only if blake2b-160 cannot be built: the zero id then
-		// seals and opens alike.
-		if a, err := common.PubKeyToAddress(p.pub, true); err == nil {
-			id = a.ByteValue
-		}
+		id = fileKeyTag(p.pub)
 	}
-	ad := common.BytesToLenAndBytes([]byte(fieldADDomain))
+	domain := fieldADDomain
+	if w.Version == fileVersionWithPlaces {
+		domain = fieldADDomainV2
+	}
+	ad := common.BytesToLenAndBytes([]byte(domain))
 	ad = append(ad, common.BytesToLenAndBytes([]byte(p.field))...)
 	ad = append(ad, common.BytesToLenAndBytes([]byte(p.scheme))...)
 	ad = append(ad, id[:]...)
@@ -205,11 +233,14 @@ func MnemonicWordsOfFile(data []byte, number uint8, password string) (string, er
 		return "", fmt.Errorf("wallet %d: its file is of version %d, which a newer wallet program wrote - upgrade this one", number, w.Version)
 	}
 	w.SetPassword(password)
-	if w.Version == walletFileVersion {
+	if w.Version >= fileVersionWithPlaces {
 		if err := w.openFile(); err != nil {
 			return "", err
 		}
 	}
+	// The view checks the phrase against the live keys by their bytes, so a
+	// version 2 file needs only its keys named.
+	w.nameHeldKeys()
 	return w.BackupMnemonicWords()
 }
 

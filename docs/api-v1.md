@@ -152,7 +152,8 @@ not in it). An address the chain never saw answers a balance of `"0"`.
 What a wallet needs before it builds an opening or a key registration:
 `hasPrimary`, `hasSecondary`, `anyPrimary`, `anySecondary`, `recoveryCommit`,
 `recoveryPending`, `spareCommit`, `sparePending` (addresses, `""` when none),
-`keys` (`[{"keyId","primary"}]`, the keys in force, in registration order) and
+`keys` (`[{"keyId","primary","scheme"}]`, the keys in force, in registration order; `scheme` is the
+key's signature scheme, which is part of its id: `keyId` = H160(LB("QWID-key-v2") ‖ LB(scheme) ‖ key)) and
 `boundElsewhere` (those of the up to 32 `keyId` values that are bound to another
 identity). When the node cannot read its key registry the answer is 503, never
 "no keys": do not open an account on a 503.

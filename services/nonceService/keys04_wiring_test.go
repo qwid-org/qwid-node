@@ -1,6 +1,7 @@
 package nonceServices
 
 import (
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"path/filepath"
 	"testing"
 
@@ -38,7 +39,7 @@ func newWiringKey(t *testing.T, primary bool) wiringKey {
 	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	if k.addr, err = common.PubKeyToAddress(k.pub, primary); err != nil {
+	if k.addr, err = testkeys.ID(k.pub, primary); err != nil {
 		t.Fatal(err)
 	}
 	return k
@@ -47,7 +48,7 @@ func newWiringKey(t *testing.T, primary bool) wiringKey {
 func registerWiringKey(t *testing.T, k wiringKey, identity common.Address, primary bool) {
 	t.Helper()
 	var pk common.PubKey
-	if err := pk.Init(k.pub, identity); err != nil {
+	if err := testkeys.Init(&pk, k.pub, identity); err != nil {
 		t.Fatal(err)
 	}
 	pk.Primary, pk.Address, pk.MainAddress = primary, k.addr, identity

@@ -9,9 +9,69 @@ import (
 )
 
 // fixedLengthSchemeCount is the size of the compiled list: the 54
-// fixed-length schemes of liboqs 0.13.0 less the 21 whose name does not fit a
-// block header's scheme-name field (stage 3E section 5, ruling R9).
-const fixedLengthSchemeCount = 33
+// fixed-length schemes of liboqs 0.13.0, all of whose names fit a block
+// header's 32-byte scheme-name field (it was 33 while the field was 20).
+const fixedLengthSchemeCount = 54
+
+// TestSchemeRecordIs45Bytes: a scheme record is a 32-byte name, three int32
+// lengths and the pause byte; a 32-byte name round-trips, a longer one is
+// refused.
+func TestSchemeRecordIs45Bytes(t *testing.T) {
+	if SchemeNameFieldBytes() != 32 || EncryptionConfigBytes() != 45 {
+		t.Fatalf("name field %d, record %d; want 32 and 45", SchemeNameFieldBytes(), EncryptionConfigBytes())
+	}
+	name := strings.Repeat("n", 32)
+	b, err := GenerateBytesFromParams(name, 7, 8, 9, true)
+	if err != nil || len(b) != 45 {
+		t.Fatalf("a 32-byte name: %d bytes, %v", len(b), err)
+	}
+	got, pub, priv, sig, paused, err := GenerateParamsEncryptionSchemesFromBytes(b)
+	if err != nil || got != name || pub != 7 || priv != 8 || sig != 9 || !paused {
+		t.Fatalf("decoded %q %d %d %d %v (%v)", got, pub, priv, sig, paused, err)
+	}
+	if _, err := GenerateBytesFromParams(name+"n", 7, 8, 9, false); err == nil {
+		t.Fatal("a 33-byte name was encoded")
+	}
+}
+
+// TestProtocolRosterHasSphincs128s: the roster is the 21 short-named schemes
+// and the two SPHINCS+ 128s variants - the only SPHINCS+ signatures the nonce
+// signature budget lets a slot hold. Every other long-named scheme is listed
+// as fixed-length and stays outside the roster, as the OV variants do.
+func TestProtocolRosterHasSphincs128s(t *testing.T) {
+	roster := ProtocolSchemes()
+	if len(roster) != 23 {
+		t.Fatalf("the roster has %d schemes, want 23: %v", len(roster), roster)
+	}
+	for _, in := range []string{"SPHINCS+-SHA2-128s-simple", "SPHINCS+-SHAKE-128s-simple", "Falcon-padded-512", "MAYO-2"} {
+		if !ProtocolSchemeAllowed(in) {
+			t.Errorf("%s is not on the roster", in)
+		}
+	}
+	for _, out := range []string{"SPHINCS+-SHA2-128f-simple", "SPHINCS+-SHA2-192s-simple", "SPHINCS+-SHAKE-256s-simple",
+		"cross-rsdp-128-balanced", "cross-rsdpg-128-small", "OV-Is"} {
+		if !IsFixedLengthSignatureScheme(out) {
+			t.Errorf("%s is not listed as fixed-length", out)
+		}
+		if ProtocolSchemeAllowed(out) {
+			t.Errorf("%s is on the roster", out)
+		}
+	}
+	for _, n := range []string{"SPHINCS+-SHA2-128s-simple", "SPHINCS+-SHAKE-128s-simple"} {
+		pub, err := PubKeyLength(n)
+		sig, err2 := SignatureLengthOf(n)
+		if err != nil || err2 != nil || pub != 32 || sig != 7856 {
+			t.Errorf("%s: key %d (%v), signature %d (%v); want 32 and 7856", n, pub, err, sig, err2)
+		}
+		b, err := GenerateBytesFromParams(n, 32, 64, 7856, false)
+		if err != nil || !CanonicalVote(b) {
+			t.Errorf("%s: its record is no canonical vote (%v)", n, err)
+		}
+	}
+	if CanonicalVote(make([]byte, 33)) {
+		t.Error("a 33-byte record passed as a vote")
+	}
+}
 
 // heavyTests reports whether QWID_HEAVY_TESTS=1 asks for the heavy cases
 // (never under -short).
@@ -110,7 +170,7 @@ func signsAtExactLength(name string, n int) (bool, error) {
 }
 
 // TestFixedLengthSchemesFitAHeader (ruling R9): a block header carries a
-// scheme name in a 20-byte field, and GenerateBytesFromParams refuses a
+// scheme name in a 32-byte field, and GenerateBytesFromParams refuses a
 // longer one - a listed name that does not fit could never be voted in or be
 // a genesis default. Every listed name fits and encodes.
 func TestFixedLengthSchemesFitAHeader(t *testing.T) {

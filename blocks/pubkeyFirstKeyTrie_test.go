@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"path/filepath"
 	"testing"
 
@@ -46,11 +47,11 @@ func TestFirstKeyNeedNotDeriveItsIdentity(t *testing.T) {
 	}
 
 	pk := common.PubKey{Primary: false, MainAddress: identity}
-	if err := pk.Init(make([]byte, common.PubKeyLength2()), identity); err != nil {
+	if err := testkeys.Init(&pk, make([]byte, common.PubKeyLength2()), identity); err != nil {
 		t.Skipf("cannot build a secondary pubkey for the active scheme: %v", err)
 	}
 
-	derived, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	derived, err := testkeys.ID(pk.GetBytes(), pk.Primary)
 	if err != nil {
 		t.Fatalf("could not derive the key address: %v", err)
 	}

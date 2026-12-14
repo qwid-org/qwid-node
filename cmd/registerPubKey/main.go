@@ -67,14 +67,22 @@ func main() {
 		describeHeader(os.Args[2])
 		return
 	}
-	if len(os.Args) != 4 || (os.Args[3] != "primary" && os.Args[3] != "secondary") {
-		fmt.Println("usage: registerPubKey [-dev] <mainAddressHex> <pubKeyHex> <primary|secondary>")
+	if (len(os.Args) != 4 && len(os.Args) != 5) || (os.Args[3] != "primary" && os.Args[3] != "secondary") {
+		fmt.Println("usage: registerPubKey [-dev] <mainAddressHex> <pubKeyHex> <primary|secondary> [<scheme name>]")
+		fmt.Println("       the scheme name is part of the key's id; default: this build's default scheme of the slot")
 		fmt.Println("       registerPubKey list <mainAddressHex>")
 		fmt.Println("run only while the node is stopped")
 		os.Exit(2)
 	}
 	mainAddrHex, pubKeyHex, slot := os.Args[1], os.Args[2], os.Args[3]
 	primary := slot == "primary"
+	scheme := common.SigName()
+	if !primary {
+		scheme = common.SigName2()
+	}
+	if len(os.Args) == 5 {
+		scheme = os.Args[4]
+	}
 
 	mainAddrBytes, err := hex.DecodeString(mainAddrHex)
 	if err != nil {
@@ -91,15 +99,16 @@ func main() {
 		fmt.Println("bad pubkey hex:", err)
 		os.Exit(1)
 	}
-	address, err := common.PubKeyToAddress(keyBytes, primary)
+	address, err := common.KeyID(scheme, keyBytes)
+	address.Primary = primary
 	if err != nil {
 		fmt.Println("cannot derive address from pubkey:", err)
 		os.Exit(1)
 	}
-	// Built directly (not via PubKey.Init) so a key of a scheme the local
-	// default config does not know yet (e.g. Falcon-1024) is accepted.
+	// Built directly: any scheme name the operator gives is accepted.
 	pk := common.PubKey{
 		ByteValue:   keyBytes,
+		Scheme:      scheme,
 		Address:     address,
 		MainAddress: mainAddress,
 		Primary:     primary,
@@ -189,7 +198,7 @@ func main() {
 		}
 	}
 	// Read back through the exact lookup the node's verifier uses.
-	got, err := pubkeys.LoadPubKeyWithPrimaryOfLength(mainAddress, primary, len(keyBytes))
+	got, err := pubkeys.LoadPubKeyOfScheme(mainAddress, scheme)
 	stopOnRegistryRead("the key was written but cannot be read back to verify it", err)
 	if err != nil || got.GetHex() != pubKeyHex {
 		fmt.Println("VERIFICATION FAILED: key not found back under the main address:", err)

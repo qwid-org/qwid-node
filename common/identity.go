@@ -8,12 +8,12 @@ import (
 
 // identityDomain separates identity addresses from every other hash of the
 // chain (stage 2B, KEYS-03).
-const identityDomain = "QWID-identity-v1"
+const identityDomain = "QWID-identity-v2"
 
 // IdentityAddress is the address of the identity whose two keys have the ids
-// first (slot 1) and second (slot 2), each the PubKeyToAddress of the key:
+// first (slot 1) and second (slot 2), each the KeyID of the key:
 //
-//	H160( LB("QWID-identity-v1") ‖ first(20) ‖ second(20) )
+//	H160( LB("QWID-identity-v2") ‖ first(20) ‖ second(20) )
 //
 // The address commits to both keys, so an opening registration - one key and
 // its partner's id - can only open the address those two keys make: a forged

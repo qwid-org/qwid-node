@@ -60,7 +60,7 @@ func internalTestsGenesisHeader(t *testing.T) (string, string) {
 // every restart of the network, and the test compares the hash of a fresh
 // process with the hash under another process configuration.
 const (
-	internalTestsHeaderEnc = "46616c636f6e2d7061646465642d35313200000081030000010500009a020000004d41594f2d3200000000000000000000000000003013000018000000ba00000001"
+	internalTestsHeaderEnc = "46616c636f6e2d7061646465642d35313200000000000000000000000000000081030000010500009a020000004d41594f2d3200000000000000000000000000000000000000000000000000003013000018000000ba00000001"
 )
 
 // GOV-04 fix round 1: genesis's header schemes come from genesisSigNames,
@@ -86,13 +86,18 @@ func TestGOV04GenesisHeaderIndependentOfProcessConfig(t *testing.T) {
 	check("process on another, paused primary")
 }
 
-// Equal public-key lengths in the two slots would make slot 2 unregistrable
-// (a key's slot is told by its length): genesis refuses such defaults.
-func TestGOV04GenesisRefusesSchemesOfOneKeyLength(t *testing.T) {
-	// Two fixed-length schemes of one key length (1,312 bytes): the length
-	// rule, not the fixed-length list (stage 3E section 5), refuses them.
-	if err := genesisSchemesRefusal("Dilithium2", "ML-DSA-44"); err == nil {
-		t.Fatal("genesis schemes of one public-key length were accepted")
+// A key's slot is told by its scheme's name: genesis refuses one scheme in
+// both slots, and accepts two schemes of one key length (protocol 3G-1) - a
+// chain may start on hash-based signatures alone.
+func TestGOV04GenesisRefusesOneSchemeInBothSlots(t *testing.T) {
+	if err := genesisSchemesRefusal("ML-DSA-44", "ML-DSA-44"); err == nil {
+		t.Fatal("one scheme in both genesis slots was accepted")
+	}
+	if err := genesisSchemesRefusal("Dilithium2", "ML-DSA-44"); err != nil {
+		t.Fatalf("two schemes of one key length were refused: %v", err)
+	}
+	if err := genesisSchemesRefusal("SPHINCS+-SHA2-128s-simple", "SPHINCS+-SHAKE-128s-simple"); err != nil {
+		t.Fatalf("the two SPHINCS+ 128s variants were refused as genesis schemes: %v", err)
 	}
 	n1, n2 := genesisSigNames()
 	if err := genesisSchemesRefusal(n1, n2); err != nil {

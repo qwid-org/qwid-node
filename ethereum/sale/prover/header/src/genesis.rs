@@ -5,10 +5,11 @@ use blake2::{digest::consts::U20, Blake2b, Digest};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-// genesis.ProtocolConstantsDigest() for 3F-2; checked against Go in the fixture.
+// genesis.ProtocolConstantsDigest() of protocol 3G-1 under consensus_rules "v2"
+// (docs/genesis-procedure.md names it); checked against Go in the fixture.
 const PROTOCOL: Hash = [
-    0xe1, 0x92, 0x99, 0x01, 0x08, 0x04, 0xec, 0x06, 0xa6, 0xe1, 0xa1, 0xec, 0x78, 0xd3, 0x29, 0x8c,
-    0x6a, 0x8f, 0x6d, 0xdc, 0xa7, 0x2f, 0xc4, 0x37, 0xa0, 0x35, 0xff, 0xe9, 0x88, 0x88, 0xa7, 0x7a,
+    0x91, 0xe7, 0x89, 0xd9, 0x05, 0x7f, 0x37, 0xa2, 0xd2, 0x40, 0xcf, 0x0f, 0x46, 0xd4, 0xdd, 0x9e,
+    0xdf, 0x61, 0xe1, 0x49, 0x64, 0x03, 0x11, 0x85, 0xe5, 0x31, 0x83, 0x6e, 0xc4, 0xa4, 0x2a, 0xe3,
 ];
 #[derive(Deserialize)]
 struct Config {
@@ -44,8 +45,21 @@ fn registry_pair(map: &mut BTreeMap<Hash, Hash>, first: &str, second: &str) -> R
     if keys[0].len() != 897 || keys[1].len() != 4912 {
         return Err("unsupported genesis scheme pair");
     }
-    let ids = [h160(&[&keys[0]]), h160(&[&keys[1]])];
-    let owner = h160(&[&16u32.to_be_bytes(), b"QWID-identity-v1", &ids[0], &ids[1]]);
+    // Protocol 3G-1: a key id names its scheme (common.KeyID),
+    // H160(LB("QWID-key-v2") ‖ LB(scheme name) ‖ key), and the identity is
+    // H160(LB("QWID-identity-v2") ‖ id1 ‖ id2).
+    let names: [&[u8]; 2] = [b"Falcon-padded-512", b"MAYO-2"];
+    let key_id = |i: usize| {
+        h160(&[
+            &11u32.to_be_bytes(),
+            b"QWID-key-v2",
+            &(names[i].len() as u32).to_be_bytes(),
+            names[i],
+            &keys[i],
+        ])
+    };
+    let ids = [key_id(0), key_id(1)];
+    let owner = h160(&[&16u32.to_be_bytes(), b"QWID-identity-v2", &ids[0], &ids[1]]);
     for i in 0..2 {
         let path = hash(&[&[0x01], &ids[i]]);
         let value = hash(&[&[i as u8], &owner, &hash(&[&keys[i]])]);

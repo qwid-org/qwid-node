@@ -28,11 +28,13 @@ func newTestIdentityWith(t *testing.T, sigName string) HandshakeIdentity {
 	if err != nil {
 		t.Skipf("oqs GenerateKeyPair unavailable: %v", err)
 	}
-	addr, err := common.PubKeyToAddress(pub, true)
+	addr, err := common.KeyID(sigName, pub)
 	if err != nil {
-		t.Fatalf("PubKeyToAddress: %v", err)
+		t.Fatalf("KeyID: %v", err)
 	}
+	addr.Primary = true
 	return HandshakeIdentity{
+		Scheme:  sigName,
 		PubKey:  pub,
 		Address: addr,
 		Sign: func(d []byte) ([]byte, error) {
@@ -167,18 +169,18 @@ func TestHandshakeRejectsTamperAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
-	if !verifyPeer(tr, sig, a.PubKey) {
+	if !verifyPeer(tr, sig, a.Scheme, a.PubKey) {
 		t.Fatal("valid handshake signature must verify")
 	}
 	// Tampered signature must be rejected (THE security assertion).
 	bad := append([]byte(nil), sig...)
 	bad[len(bad)-1] ^= 0xFF
-	if verifyPeer(tr, bad, a.PubKey) {
+	if verifyPeer(tr, bad, a.Scheme, a.PubKey) {
 		t.Fatal("tampered signature must NOT verify")
 	}
 	// Signature over a different session (different nonceR) must be rejected (replay/session binding).
 	trOther := handshakeTranscript(roleInitiator, NonceTopic, "ML-KEM-768", nI, bytes.Repeat([]byte{9}, 32), dummyKemPub, dummyKemCt, a.Address, peer)
-	if verifyPeer(trOther, sig, a.PubKey) {
+	if verifyPeer(trOther, sig, a.Scheme, a.PubKey) {
 		t.Fatal("signature must not verify against a different transcript (replay)")
 	}
 	// The bare transcript is never what is signed (stage 3B: the ChainTag
@@ -208,13 +210,13 @@ func TestHandshakeTranscriptBindsKEMMaterial(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
-	if !verifyPeer(tr(kemPubI, kemCt), sig, id.PubKey) {
+	if !verifyPeer(tr(kemPubI, kemCt), sig, id.Scheme, id.PubKey) {
 		t.Fatal("valid transcript with correct KEM material must verify")
 	}
-	if verifyPeer(tr(kemPubI, bytes.Repeat([]byte{0xEE}, 16)), sig, id.PubKey) {
+	if verifyPeer(tr(kemPubI, bytes.Repeat([]byte{0xEE}, 16)), sig, id.Scheme, id.PubKey) {
 		t.Fatal("signature must NOT verify when kemCt is swapped (MITM KEM-ciphertext substitution)")
 	}
-	if verifyPeer(tr(bytes.Repeat([]byte{0xFF}, 16), kemCt), sig, id.PubKey) {
+	if verifyPeer(tr(bytes.Repeat([]byte{0xFF}, 16), kemCt), sig, id.Scheme, id.PubKey) {
 		t.Fatal("signature must NOT verify when kemPubI is swapped (MITM KEM-key substitution)")
 	}
 }

@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -13,10 +14,13 @@ import (
 )
 
 type stageBKey struct {
-	s     oqs.Signature
-	pub   []byte
-	addr  common.Address
-	spare *stageBKey // the identity's registered secondary key, if any
+	s    oqs.Signature
+	pub  []byte
+	addr common.Address
+	// scheme: set for a key of a scheme the process does not run; "" means
+	// the process's scheme of the slot the key is used in.
+	scheme string
+	spare  *stageBKey // the identity's registered secondary key, if any
 }
 
 // registeredStageBKey is an identity with BOTH keys registered, as every
@@ -47,11 +51,11 @@ func primaryOnlyStageBKey(t *testing.T) stageBKey {
 	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	if k.addr, err = common.PubKeyToAddress(k.pub, true); err != nil {
+	if k.addr, err = testkeys.ID(k.pub, true); err != nil {
 		t.Fatal(err)
 	}
 	var pk common.PubKey
-	if err := pk.Init(k.pub, k.addr); err != nil {
+	if err := testkeys.Init(&pk, k.pub, k.addr); err != nil {
 		t.Fatal(err)
 	}
 	pk.MainAddress = k.addr
@@ -190,7 +194,7 @@ func TestNonceShapedTransferIsNotFree(t *testing.T) {
 func TestPauseExemptionCoversOnlyPureRegistration(t *testing.T) {
 	k := registeredStageBKey(t)
 	var pk common.PubKey
-	if err := pk.Init(k.pub, k.addr); err != nil {
+	if err := testkeys.Init(&pk, k.pub, k.addr); err != nil {
 		t.Fatal(err)
 	}
 	pk.MainAddress = k.addr

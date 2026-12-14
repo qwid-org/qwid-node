@@ -314,14 +314,14 @@ func CanSignWith(keys wallet.RegisteredKeys, w *wallet.Wallet, primaryPaused boo
 		return false
 	}
 	primary := !primaryPaused
-	pk, n, has := w.Account1.PublicKey.GetBytes(), common.PubKeyLength(), keys.HasPrimary
+	pk, name, n, has := w.Account1.PublicKey.GetBytes(), w.SigName, common.PubKeyLength(), keys.HasPrimary
 	if !primary {
-		pk, n, has = w.Account2.PublicKey.GetBytes(), common.PubKeyLength2(), keys.HasSecondary
+		pk, name, n, has = w.Account2.PublicKey.GetBytes(), w.SigName2, common.PubKeyLength2(), keys.HasSecondary
 	}
 	if !has || len(pk) == 0 || len(pk) != n {
 		return false
 	}
-	own, err := common.PubKeyToAddress(pk, primary)
+	own, err := common.KeyID(name, pk)
 	if err != nil {
 		return false
 	}

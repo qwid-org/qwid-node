@@ -50,7 +50,7 @@ func deriveKey(seed []byte, s Scheme, primary bool) (*key, error) {
 		signer.Clean()
 		return nil, errf(CodeInternal, "cannot derive the %s key", s.Name)
 	}
-	return &key{scheme: s, signer: signer, pub: append([]byte(nil), pub...), id: KeyID(pub)}, nil
+	return &key{scheme: s, signer: signer, pub: append([]byte(nil), pub...), id: KeyID(s.Name, pub)}, nil
 }
 
 // OpenWallet derives both keys of the network's schemes from the phrase

@@ -172,7 +172,7 @@ func planAddressOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPau
 		return r, fmt.Errorf("the key that would open %s is of the %s scheme, which is in force: %s",
 			w.MainAddress.GetHex(), r.OldScheme, openWithRegistration)
 	}
-	oldID, err := common.PubKeyToAddress(r.OldPub, true)
+	oldID, err := common.KeyID(r.OldScheme, r.OldPub)
 	if err != nil {
 		return r, err
 	}

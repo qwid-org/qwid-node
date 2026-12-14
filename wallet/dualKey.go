@@ -62,6 +62,8 @@ func (k RegisteredKeys) KeyBoundElsewhere(id [common.AddressLength]byte) bool {
 type RegisteredKey struct {
 	Address [common.AddressLength]byte
 	Primary bool
+	// Scheme the key is of, as the node answers it ("" from an older node).
+	Scheme string
 }
 
 // HasKey reports whether the key with address addr is registered in force in
@@ -102,6 +104,7 @@ func ParsePUBA(reply []byte) (RegisteredKeys, error) {
 		Addresses    []struct {
 			Address string `json:"address"`
 			Primary bool   `json:"primary"`
+			Scheme  string `json:"scheme"`
 		} `json:"addresses"`
 		RecoveryCommit  string   `json:"recoveryCommit"`
 		RecoveryPending string   `json:"recoveryPending"`
@@ -120,7 +123,7 @@ func ParsePUBA(reply []byte) (RegisteredKeys, error) {
 		if b, err := hex.DecodeString(a.Address); err == nil && len(b) == common.AddressLength {
 			var rk RegisteredKey
 			copy(rk.Address[:], b)
-			rk.Primary = a.Primary
+			rk.Primary, rk.Scheme = a.Primary, a.Scheme
 			k.Keys = append(k.Keys, rk)
 		}
 		if a.Primary {
@@ -261,6 +264,6 @@ func CommittedSpareRegistration(keys RegisteredKeys, pk common.PubKey, pure bool
 	if !pure || len(pk.GetBytes()) == 0 || keys.SpareCommit == zero {
 		return false
 	}
-	addr, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	addr, err := common.KeyID(pk.Scheme, pk.GetBytes())
 	return err == nil && addr == keys.SpareCommit
 }

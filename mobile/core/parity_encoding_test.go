@@ -36,19 +36,26 @@ func TestHashAndLB(t *testing.T) {
 	}
 }
 
-func TestKeyIDEqualsPubKeyToAddress(t *testing.T) {
+// The phone's key id is the node's common.KeyID: the scheme's name is part
+// of it (protocol 3G-1), so one key under two names has two ids.
+func TestKeyIDEqualsCommonKeyID(t *testing.T) {
 	for _, c := range []struct {
-		n       int
-		primary bool
-	}{{common.PubKeyLength(), true}, {common.PubKeyLength2(), false}} {
+		scheme string
+		n      int
+	}{{common.SigName(), common.PubKeyLength()}, {common.SigName2(), common.PubKeyLength2()},
+		{"SPHINCS+-SHA2-128s-simple", 32}, {"SPHINCS+-SHAKE-128s-simple", 32}} {
 		pub := rnd(t, c.n)
-		want, err := common.PubKeyToAddress(pub, c.primary)
+		want, err := common.KeyID(c.scheme, pub)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := core.KeyID(pub); got != addr20(want) {
-			t.Fatalf("key id differs (primary %v)", c.primary)
+		if got := core.KeyID(c.scheme, pub); got != addr20(want) {
+			t.Fatalf("key id of a %s key differs from the node's", c.scheme)
 		}
+	}
+	pub := rnd(t, 32)
+	if core.KeyID("SPHINCS+-SHA2-128s-simple", pub) == core.KeyID("SPHINCS+-SHAKE-128s-simple", pub) {
+		t.Fatal("one id for one key under two schemes")
 	}
 }
 

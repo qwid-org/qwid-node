@@ -2,6 +2,7 @@ package syncServices
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 	"time"
 
@@ -148,12 +149,12 @@ func signedForkBlockWithTxs(t *testing.T, h int64, parent blocks.Block, txs []co
 	if err != nil {
 		t.Fatal(err)
 	}
-	op, err := common.PubKeyToAddress(pub, true)
+	op, err := testkeys.ID(pub, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var pk common.PubKey
-	if err := pk.Init(pub, op); err != nil {
+	if err := testkeys.Init(&pk, pub, op); err != nil {
 		t.Fatal(err)
 	}
 	pk.MainAddress = op

@@ -59,6 +59,11 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	if transactionsDefinition.InitCodeSizeRefusal(t) != nil {
 		return true
 	}
+	// So is an enclosed key naming no roster scheme, or of another length
+	// than its named scheme's (protocol 3G-1, final review I2).
+	if transactionsDefinition.NamedKeyShapeRefusal(t) != nil {
+		return true
+	}
 	sig := t.GetSignature().GetBytes()
 	if len(sig) < 2 {
 		return true
@@ -97,7 +102,7 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 				return false
 			}
 		}
-		pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(sender, primary, expLen, pubkeys.NoHeightLimit)
+		pk, err := pubkeys.LoadPubKeyOfSchemeAsOf(sender, scheme, pubkeys.NoHeightLimit)
 		if errors.Is(err, pubkeys.ErrRegistryRead) {
 			return false
 		}
@@ -105,8 +110,9 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 			candidates = append(candidates, pk.GetBytes())
 		}
 	}
-	if enclosed := t.TxData.GetPubKey().GetBytes(); len(enclosed) == expLen {
-		candidates = append(candidates, enclosed)
+	// An enclosed key names its scheme: it is a candidate only for its own.
+	if enclosed := t.TxData.GetPubKey(); enclosed.Scheme == scheme && len(enclosed.GetBytes()) == expLen {
+		candidates = append(candidates, enclosed.GetBytes())
 	}
 	if len(candidates) == 0 {
 		return false // a key this node does not know: state
@@ -119,6 +125,15 @@ func judgeIntrinsicFailure(t transactionsDefinition.Transaction) bool {
 	// found. Either way it is refused before any liboqs work.
 	if wallet.SignatureEncodingRefusal(sig, common.SigName(), common.SigName2()) != nil {
 		return !protocolSignatureLength(len(sig) - 1)
+	}
+	// A right-length signature identifies no scheme since protocol 3G-1: a
+	// scheme may be replaced by one of the same signature length. One
+	// stamped before the chain's last scheme change may be honest under the
+	// scheme replaced since, relayed by a node that has not applied the
+	// change - state, not charged; an unreadable change record decides
+	// nothing either (final review I4; the deferred path's rule, NET-1).
+	if c, err := pubkeys.LastSchemeChangeAsOf(common.GetHeight()); err != nil || c > t.Height {
+		return false
 	}
 	// The message Verify checks (stage 2A): on the bare hash every honest
 	// transaction would look intrinsically broken. Without a tag nothing can
@@ -167,9 +182,12 @@ func badKeyPossession(t transactionsDefinition.Transaction) bool {
 	if uncertainScheme(t.Height) {
 		return false
 	}
-	scheme := common.SigName()
-	if !pk.Primary {
-		scheme = common.SigName2()
+	// The key names its scheme. One that is of neither scheme this node runs
+	// may be honest across a scheme replacement one side has not applied:
+	// state, never intrinsic.
+	scheme := pk.Scheme
+	if _, ours := common.SlotOfScheme(scheme, common.SigName(), common.SigName2()); !ours {
+		return false
 	}
 	if expLen, err := oqs.PubKeyLength(scheme); err != nil || expLen != len(pk.GetBytes()) {
 		return false
@@ -177,7 +195,7 @@ func badKeyPossession(t transactionsDefinition.Transaction) bool {
 	// The message the proof signs cannot be formed without the ChainTag:
 	// that is this node's state, no fault of the source - as on the
 	// signature path above.
-	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	keyID, err := common.KeyID(pk.Scheme, pk.GetBytes())
 	if err != nil {
 		return false
 	}
@@ -222,6 +240,7 @@ func bodyShapeFailure(t transactionsDefinition.Transaction) bool {
 	sig := t.GetSignature().GetBytes()
 	_, flagOK := common.SignatureFlag(sig)
 	return len(sig) < 2 || !flagOK || transactionsDefinition.InitCodeSizeRefusal(t) != nil ||
+		transactionsDefinition.NamedKeyShapeRefusal(t) != nil ||
 		t.GasUsage < t.MinGasUsage() || t.GasUsage > common.MaxGasUsage
 }
 

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/qwid-org/qwid-node/crypto/oqs"
+
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/wallet"
@@ -88,7 +90,7 @@ func (tx *Transaction) KeyPossessionRefusal(sigName, sigName2 string) error {
 		return err
 	}
 	// The key's slot and id under the given schemes, as Verify takes them.
-	pk, err := common.PubKeyInSlots(tx.TxData.Pubkey, sigName, sigName2)
+	pk, err := common.NamedKeyInSlots(tx.TxData.Pubkey.Scheme, tx.TxData.Pubkey.GetBytes(), sigName, sigName2)
 	if err != nil {
 		return err
 	}
@@ -105,7 +107,7 @@ func (tx *Transaction) RegisteredKeyID(asOf int64) (common.Address, bool) {
 	if len(pk.GetBytes()) == 0 {
 		return common.Address{}, false
 	}
-	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	keyID, err := common.KeyID(pk.Scheme, pk.GetBytes())
 	if err != nil {
 		return common.Address{}, false
 	}
@@ -147,7 +149,7 @@ func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPau
 	if len(pk.GetBytes()) == 0 {
 		return nil
 	}
-	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	keyID, err := common.KeyID(pk.Scheme, pk.GetBytes())
 	if err != nil {
 		return nil
 	}
@@ -274,7 +276,7 @@ func PrepareKeyRegistration(tx *Transaction, w *wallet.Wallet, signPrimary bool)
 	if !bytes.Equal(own.GetBytes(), pk.GetBytes()) {
 		return fmt.Errorf("the key to register is not this wallet's key of its slot")
 	}
-	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	keyID, err := common.KeyID(pk.Scheme, pk.GetBytes())
 	if err != nil {
 		return err
 	}
@@ -287,5 +289,32 @@ func PrepareKeyRegistration(tx *Transaction, w *wallet.Wallet, signPrimary bool)
 		return fmt.Errorf("cannot sign the key's proof of possession: %w", err)
 	}
 	tx.TxData.Recipient, tx.TxData.OptData = VouchedRegistration(pk, proof.GetBytes())
+	return nil
+}
+
+// NamedKeyShapeRefusal is non-nil when the transaction encloses a key that no
+// chain could accept, whatever its state (protocol 3G-1, final review I2):
+// the key names a scheme outside the protocol roster (oqs.ProtocolSchemes),
+// or its length is not that scheme's public-key length. Both facts are in the
+// transaction's own bytes and the compiled roster, so a relay of such a
+// transaction is charged (an intrinsic failure of gossip and of a sync
+// body). A well-formed key of a roster scheme that is not in force as of the
+// parent is refused by Verify too, but that is state - a replacement one side
+// has not applied - and is not judged here.
+func NamedKeyShapeRefusal(tx Transaction) error {
+	pk := tx.TxData.Pubkey
+	if len(pk.GetBytes()) == 0 {
+		return nil
+	}
+	if !oqs.ProtocolSchemeAllowed(pk.Scheme) {
+		return fmt.Errorf("the enclosed key names %q, which is no scheme of the protocol roster", pk.Scheme)
+	}
+	want, err := oqs.PubKeyLength(pk.Scheme)
+	if err != nil {
+		return fmt.Errorf("the enclosed key's scheme %q: %w", pk.Scheme, err)
+	}
+	if len(pk.GetBytes()) != want {
+		return fmt.Errorf("the enclosed %d-byte key is no %s key (%d bytes)", len(pk.GetBytes()), pk.Scheme, want)
+	}
 	return nil
 }

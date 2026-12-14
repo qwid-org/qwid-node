@@ -505,10 +505,11 @@ Encryption schemes summary:
 
 ### Signature schemes a chain may use
 
-The table lists the 21 signature schemes available at genesis and for on-chain
+The table lists the 23 signature schemes available at genesis and for on-chain
 replacement. Each uses fixed-length signatures and has a name that fits the
-20-byte block header field. The protocol excludes OV schemes and accepts the
-padded variants of Falcon. The allowlist is defined in
+32-byte block header field. The protocol excludes OV schemes, accepts the
+padded variants of Falcon, and of SPHINCS+ (hash-based) takes the two 128s
+variants, the only ones whose signature fits a validator nonce's budget. The allowlist is defined in
 [`crypto/oqs/fixedLength.go`](crypto/oqs/fixedLength.go).
 
 Sizes in bytes. "Primary" says whether the scheme fits the primary slot: the node's primary key and
@@ -523,6 +524,8 @@ scheme's signature length; any other encoding is invalid. Producers require a kn
 
 | Scheme | Public key | Signature | Primary |
 |---|---:|---:|:---:|
+| SPHINCS+-SHA2-128s-simple | 32 | 7,856 | yes |
+| SPHINCS+-SHAKE-128s-simple | 32 | 7,856 | yes |
 | cross-rsdp-128-fast | 77 | 18,432 | no |
 | cross-rsdp-128-small | 77 | 12,432 | yes |
 | cross-rsdp-192-fast | 115 | 41,406 | no |

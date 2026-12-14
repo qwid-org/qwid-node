@@ -265,6 +265,18 @@ mobile/build/device-test.sh` runs it against an API on another local port.
   commit or options change (the `BUILD` stamp beside each library), and the
   app's self-test refuses to start on a library that lacks a roster scheme.
 
+## Protocol 3G-1
+
+The core follows protocol 3G-1 (CLAUDE.md, "Protocol 3G-1"): a key id is
+H160(LB("QWID-key-v2") ‖ LB(scheme name) ‖ key), the identity uses `QWID-identity-v2`, and
+a key enclosed in an opening or a registration travels as LB(scheme name) ‖ key. Every
+address therefore differs from the one the same phrase gave under 3F-4, and an app built
+before 3G-1 cannot use a 3G-1 network (and the reverse). A wallet record stored by an
+earlier build names the old address: remove the wallet in the app and restore it from its
+recovery phrase. The phone's liboqs (`mobile/build/liboqs-android.sh`,
+`liboqs-ios.sh`) builds the 23 roster schemes, the two SPHINCS+ 128s variants included;
+`TestRosterBuiltForPhones` keeps the Android list equal to the node's roster.
+
 ## iOS
 
 The iPhone app is the same Flutter app: every screen, text and rule is the

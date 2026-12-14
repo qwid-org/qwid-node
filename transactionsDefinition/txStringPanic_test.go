@@ -1,6 +1,7 @@
 package transactionsDefinition
 
 import (
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"strings"
 	"testing"
 
@@ -48,7 +49,7 @@ func TestHexPrefixNeverPanicsAndMarksTruncation(t *testing.T) {
 // transaction. Printed beside a transfer it reads like a third party to it.
 func TestKeylessTransactionShowsNoDerivedAddress(t *testing.T) {
 	empty := common.PubKey{}
-	if err := empty.Init([]byte{}, common.Address{}); err != nil {
+	if err := testkeys.Init(&empty, []byte{}, common.Address{}); err != nil {
 		t.Skipf("cannot reproduce the decoder's call: %v", err)
 	}
 	if empty.Address.GetHex() == "" {
@@ -69,7 +70,7 @@ func TestKeylessTransactionShowsNoDerivedAddress(t *testing.T) {
 func TestPubKeyInitRejectsImpossiblyShortKeys(t *testing.T) {
 	for _, n := range []int{0, 1, 20} {
 		pk := common.PubKey{}
-		if err := pk.Init(make([]byte, n), common.Address{}); err == nil {
+		if err := testkeys.Init(&pk, make([]byte, n), common.Address{}); err == nil {
 			t.Fatalf("a %d-byte public key was accepted", n)
 		}
 		var zero common.Address
@@ -80,7 +81,7 @@ func TestPubKeyInitRejectsImpossiblyShortKeys(t *testing.T) {
 	// A real key must still be accepted; rejecting one would break decoding.
 	realKey := make([]byte, common.PubKeyLength())
 	pk := common.PubKey{}
-	if err := pk.Init(realKey, common.Address{}); err != nil {
+	if err := testkeys.Init(&pk, realKey, common.Address{}); err != nil {
 		t.Fatalf("a key of the primary scheme's length was rejected: %v", err)
 	}
 	if !pk.Primary {

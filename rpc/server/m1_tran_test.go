@@ -1,6 +1,7 @@
 package serverrpc
 
 import (
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -40,7 +41,7 @@ func m1RPCNewKey(t *testing.T) m1RPCKey {
 	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	if k.addr, err = common.PubKeyToAddress(k.pub, true); err != nil {
+	if k.addr, err = testkeys.ID(k.pub, true); err != nil {
 		t.Fatal(err)
 	}
 	return k
@@ -91,7 +92,7 @@ func m1RPCState(t *testing.T, victim m1RPCKey) {
 		restore()
 	})
 	var pk common.PubKey
-	if err := pk.Init(victim.pub, victim.addr); err != nil {
+	if err := testkeys.Init(&pk, victim.pub, victim.addr); err != nil {
 		t.Fatal(err)
 	}
 	pk.Primary, pk.MainAddress = true, victim.addr

@@ -15,17 +15,17 @@ func addrOf(t *testing.T, start byte) Address {
 	return a
 }
 
-// IdentityAddress = H160( LB("QWID-identity-v1") ‖ first(20) ‖ second(20) )
-// (stage 2B design section 1). The expected values were computed outside Go
+// IdentityAddress = H160( LB("QWID-identity-v2") ‖ first(20) ‖ second(20) )
+// (stage 2B design section 1; the v2 domain since protocol 3G-1). The expected values were computed outside Go
 // (Python hashlib.blake2b, digest_size=20).
 func TestIdentityAddressVector(t *testing.T) {
 	first, second := addrOf(t, 1), addrOf(t, 101)
 	got := IdentityAddress(first, second)
-	if h := hex.EncodeToString(got.GetBytes()); h != "94347c31cf8adc247c0c4abe4460ba526fe68061" {
+	if h := hex.EncodeToString(got.GetBytes()); h != "9ea63d5e954df20d5e3869f2476447c0ae2b355f" {
 		t.Fatalf("IdentityAddress(first, second) = %s", h)
 	}
 	rev := IdentityAddress(second, first)
-	if h := hex.EncodeToString(rev.GetBytes()); h != "87f5bcffe7e47372a797ac7cce60aae9c8a7429f" {
+	if h := hex.EncodeToString(rev.GetBytes()); h != "0a1493ada716b30caf2d916338b006e1a7210be4" {
 		t.Fatalf("IdentityAddress(second, first) = %s", h)
 	}
 	if got.ByteValue == rev.ByteValue {

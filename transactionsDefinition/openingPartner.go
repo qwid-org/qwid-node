@@ -41,7 +41,12 @@ func (tx *Transaction) partnerProofValid(primary bool, s1, s2 string, p1, p2 boo
 	if !ok || slot == primary {
 		return false
 	}
-	id, err := common.PubKeyToAddress(pub, slot)
+	// The partner's key is of the scheme of the slot its signature names.
+	scheme := s2
+	if slot {
+		scheme = s1
+	}
+	id, err := common.KeyID(scheme, pub)
 	if err != nil || [20]byte(data[:20]) != id.ByteValue {
 		return false
 	}

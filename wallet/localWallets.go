@@ -44,6 +44,14 @@ type WalletPublicKeys struct {
 // keeps the reader tolerant of format additions.
 type walletFileDoc struct {
 	WalletNumber uint8 `json:"wallet_number"`
+	// Version tells which rule made the file's identity keys (identityAddress).
+	Version int `json:"version"`
+	// The archived keys' public halves, by scheme name.
+	Accounts map[string]struct {
+		PublicKey struct {
+			ByteValue []byte `json:"byte_value"`
+		} `json:"public_key"`
+	} `json:"accounts"`
 	// Decoded as a string rather than a common.Address: the address type's
 	// UnmarshalJSON is strict about length and prefix, and a wallet file it
 	// rejects must still yield its public keys.
