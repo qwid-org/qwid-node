@@ -36,7 +36,7 @@ func TestDexInfoShowsTokenPoolInTokenDecimals(t *testing.T) {
 	t.Cleanup(func() { close(stop) })
 
 	rec := httptest.NewRecorder()
-	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil))
+	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=0x00000000000000000000000000000000000000aa", nil))
 	var resp struct {
 		Pool     map[string]float64 `json:"pool"`
 		Holdings struct {
@@ -101,7 +101,7 @@ func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
 	t.Cleanup(func() { close(stop) })
 
 	rec := httptest.NewRecorder()
-	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil))
+	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=0x00000000000000000000000000000000000000aa", nil))
 	if strings.Contains(rec.Body.String(), "tokenPool") || !strings.Contains(rec.Body.String(), "tokenError") {
 		t.Fatalf("token pool shown at a guessed scale: %s", rec.Body.String())
 	}
@@ -110,8 +110,8 @@ func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
 	}
 
 	for _, c := range []struct{ path, body string }{
-		{"/api/dex/trade", `{"tokenAddress":"00000000000000000000000000000000000000aa","action":"buy","amount":1}`},
-		{"/api/dex/execute", `{"tokenAddress":"00000000000000000000000000000000000000aa","operation":"addLiquidity","tokenAmount":1,"qwdAmount":1}`},
+		{"/api/dex/trade", `{"tokenAddress":"0x00000000000000000000000000000000000000aa","action":"buy","amount":1}`},
+		{"/api/dex/execute", `{"tokenAddress":"0x00000000000000000000000000000000000000aa","operation":"addLiquidity","tokenAmount":1,"qwdAmount":1}`},
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", c.path, strings.NewReader(c.body))
@@ -132,7 +132,7 @@ func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
 }
 
 func TestWebUIWithdrawBuildsOperation5(t *testing.T) {
-	const body = `{"operation":"withdrawShares","shares":"9007199254740993","tokenAddress":"00000000000000000000000000000000000000aa"}`
+	const body = `{"operation":"withdrawShares","shares":"9007199254740993","tokenAddress":"0x00000000000000000000000000000000000000aa"}`
 	wl := identityTestWallet(t)
 	useWallet(t, wl)
 	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), wl.Account2.Address.GetBytes(), nil))
@@ -178,8 +178,8 @@ func TestDexSignsWithLiveKey(t *testing.T) {
 			path, body string
 			handler    http.HandlerFunc
 		}{
-			{"/api/dex/execute", `{"operation":"addLiquidity","qwdAmount":"1","tokenAmount":"2","tokenAddress":"00000000000000000000000000000000000000aa"}`, ExecuteDex},
-			{"/api/dex/trade", `{"action":"buy","amount":"2","tokenAddress":"00000000000000000000000000000000000000aa"}`, TradeDex},
+			{"/api/dex/execute", `{"operation":"addLiquidity","qwdAmount":"1","tokenAmount":"2","tokenAddress":"0x00000000000000000000000000000000000000aa"}`, ExecuteDex},
+			{"/api/dex/trade", `{"action":"buy","amount":"2","tokenAddress":"0x00000000000000000000000000000000000000aa"}`, TradeDex},
 		} {
 			before := len(node.sent())
 			rec := call(order.handler, "POST", order.path, order.body)

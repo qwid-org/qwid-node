@@ -26,7 +26,7 @@ func TestWebUIModifyEscrowRefusesAMalformedPolicyLocally(t *testing.T) {
 	want := account.PolicyShapeRefusal(0, 1, [][common.AddressLength]byte{a, a}).Error()
 
 	rec := call(ModifyEscrow, "POST", "/api/escrow/modify",
-		`{"escrowDelay":0,"multiSigNumber":1,"multiSigAddresses":"`+signer+`, `+signer+`"}`)
+		`{"escrowDelay":0,"multiSigNumber":1,"multiSigAddresses":"0x`+signer+`, `+common.AddressText(a)+`"}`)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {
 		t.Fatalf("status %d %s: want 400 with %q", rec.Code, rec.Body.String(), want)
 	}

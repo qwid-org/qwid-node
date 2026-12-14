@@ -159,6 +159,7 @@ func TestKeyInfoViewPassesNoNodeMarkup(t *testing.T) {
 	addr := strings.Repeat("ab", common.AddressLength)
 	nodeReplyCase(t, "PUBA", GetPubKeyInfo, "/api/pubkey-info", map[string]string{
 		"address":     `{"hasPrimary":true,"hasSecondary":false,"addresses":[{"address":"` + nodeMarkup + `","primary":true}]}`,
+		"hex sibling": `{"hasPrimary":true,"hasSecondary":false,"addresses":[{"address":"` + addr + `","addressHex":"` + nodeMarkup + `","primary":true}]}`,
 		"extra field": `{"hasPrimary":true,"hasSecondary":false,"addresses":[{"address":"` + addr + `","primary":true}],"spareCommit":"` + nodeMarkup + `"}`,
 	})
 }
@@ -174,7 +175,7 @@ func TestPendingViewPassesNoNodeMarkup(t *testing.T) {
 		return string(b)
 	}
 	replies := map[string]string{}
-	for _, f := range []string{"hash", "sender", "recipient", "pool", "approves", "note"} {
+	for _, f := range []string{"hash", "sender", "recipient", "senderHex", "recipientHex", "pool", "approves", "note"} {
 		replies[f] = entry(f, nodeMarkup)
 	}
 	nodeReplyCase(t, "PEND", GetPendingTransactions, "/api/pending", replies)

@@ -17,7 +17,7 @@ func TestWebUISendAtUserGasPrice(t *testing.T) {
 	wl := identityTestWallet(t)
 	useWallet(t, wl)
 	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), wl.Account2.Address.GetBytes(), nil))
-	to := `"recipient":"` + strings.Repeat("ab", 20) + `","amount":"0.1"`
+	to := `"recipient":"0x` + strings.Repeat("ab", 20) + `","amount":"0.1"`
 	send := func(extra string) (int, map[string]interface{}) {
 		rec := httptest.NewRecorder()
 		SendTransaction(rec, httptest.NewRequest("POST", "/api/send", strings.NewReader(`{`+to+extra+`}`)))

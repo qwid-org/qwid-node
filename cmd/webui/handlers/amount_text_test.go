@@ -17,7 +17,7 @@ func TestWebUISendAndStakeParseTypedText(t *testing.T) {
 		SendTransaction(rec, httptest.NewRequest("POST", "/api/send", strings.NewReader(body)))
 		return rec.Code, rec.Body.String()
 	}
-	to := `"recipient":"` + strings.Repeat("ab", 20) + `"`
+	to := `"recipient":"0x` + strings.Repeat("ab", 20) + `"`
 	for body, want := range map[string]string{
 		`{` + to + `,"amount":"abc"}`:                                                   "Amount",
 		`{` + to + `,"amount":"1e3"}`:                                                   "Amount",

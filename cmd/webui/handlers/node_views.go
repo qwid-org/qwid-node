@@ -89,17 +89,22 @@ type pubKeyView struct {
 	HasPrimary   bool `json:"hasPrimary"`
 	HasSecondary bool `json:"hasSecondary"`
 	Addresses    []struct {
-		Address string `json:"address"`
-		Primary bool   `json:"primary"`
+		// Address: the key id as text (qwdkey2…); AddressHex: its 20 bytes.
+		// The node sends hex under "address"; both are written here from
+		// the checked bytes, whatever the reply carried.
+		Address    string `json:"address"`
+		AddressHex string `json:"addressHex"`
+		Primary    bool   `json:"primary"`
 	} `json:"addresses"`
 }
 
 func (v *pubKeyView) canonical() bool {
 	var ok bool
 	for i := range v.Addresses {
-		if v.Addresses[i].Address, ok = hexOfLen(v.Addresses[i].Address, common.AddressLength); !ok {
+		if v.Addresses[i].AddressHex, ok = hexOfLen(v.Addresses[i].Address, common.AddressLength); !ok {
 			return false
 		}
+		v.Addresses[i].Address = keyIDTextOfHex(v.Addresses[i].AddressHex)
 	}
 	return true
 }
@@ -108,23 +113,29 @@ func (v *pubKeyView) canonical() bool {
 var pendingPools = map[string]bool{"main": true, "escrow": true, "multisig": true}
 
 type pendingView struct {
-	Hash      string  `json:"hash"`
-	Sender    string  `json:"sender"`
-	Recipient string  `json:"recipient"`
-	Amount    float64 `json:"amount"`
-	Height    int64   `json:"height"`
-	Pool      string  `json:"pool"`
-	MaturesAt int64   `json:"maturesAt,omitempty"`
-	Approves  string  `json:"approves,omitempty"`
-	Approvals int     `json:"approvals,omitempty"`
-	Required  int     `json:"required,omitempty"`
+	Hash string `json:"hash"`
+	// Sender, Recipient: text (qwd2…); the Hex fields the 20 bytes. The node
+	// sends hex under "sender"/"recipient"; all four are written from the
+	// checked bytes, whatever the reply carried.
+	Sender       string  `json:"sender"`
+	SenderHex    string  `json:"senderHex"`
+	Recipient    string  `json:"recipient"`
+	RecipientHex string  `json:"recipientHex"`
+	Amount       float64 `json:"amount"`
+	Height       int64   `json:"height"`
+	Pool         string  `json:"pool"`
+	MaturesAt    int64   `json:"maturesAt,omitempty"`
+	Approves     string  `json:"approves,omitempty"`
+	Approvals    int     `json:"approvals,omitempty"`
+	Required     int     `json:"required,omitempty"`
 }
 
 func (p *pendingView) canonical() bool {
 	var hashOK, senderOK, recipientOK bool
 	p.Hash, hashOK = hexOfLen(p.Hash, common.HashLength)
-	p.Sender, senderOK = hexOfLen(p.Sender, common.AddressLength)
-	p.Recipient, recipientOK = hexOfLen(p.Recipient, common.AddressLength)
+	p.SenderHex, senderOK = hexOfLen(p.Sender, common.AddressLength)
+	p.RecipientHex, recipientOK = hexOfLen(p.Recipient, common.AddressLength)
+	p.Sender, p.Recipient = addressTextOfHex(p.SenderHex), addressTextOfHex(p.RecipientHex)
 	if p.Approves != "" {
 		var ok bool
 		if p.Approves, ok = hexOfLen(p.Approves, common.HashLength); !ok {

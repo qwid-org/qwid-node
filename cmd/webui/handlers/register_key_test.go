@@ -206,7 +206,7 @@ func TestWebUIRegisterKeySendsAVouchedRegistration(t *testing.T) {
 	prev := call(RegistrationRecipient, "GET", "/api/registration-recipient", "")
 	var p map[string]string
 	_ = json.Unmarshal(prev.Body.Bytes(), &p)
-	if p["recipient"] != common.KeyRegisterAddress.GetHex() || p["kind"] != "vouched registration" {
+	if p["recipient"] != common.KeyRegisterAddress.Text() || p["recipientHex"] != common.KeyRegisterAddress.GetHex() || p["kind"] != "vouched registration" {
 		t.Fatalf("preview %v: the note must show the real recipient", p)
 	}
 
@@ -272,7 +272,7 @@ func TestWebUISendCarriesNoKey(t *testing.T) {
 	wl := identityTestWallet(t)
 	useWallet(t, wl)
 	node := startKeyNodeStub(t, pubaWith(wl.Account1.Address.GetBytes(), wl.Account2.Address.GetBytes(), nil))
-	body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":1,"includePubKey":true,"usePrimaryEncryption":true}`
+	body := `{"recipient":"0x` + strings.Repeat("ab", common.AddressLength) + `","amount":1,"includePubKey":true,"usePrimaryEncryption":true}`
 	rec := call(SendTransaction, "POST", "/api/send", body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())

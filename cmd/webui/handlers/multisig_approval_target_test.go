@@ -41,12 +41,12 @@ func TestSendRefusesMultisigHashOnStakingTarget(t *testing.T) {
 
 	for _, target := range []string{
 		`"recipient":"7","amount":"0"`,
-		`"recipient":"` + hexOf(255) + `","amount":"0"`,
-		`"recipient":"` + hexOf(256) + `","amount":"0"`,
-		`"recipient":"` + hexOf(263) + `","amount":"0"`,
-		`"recipient":"` + hexOf(511) + `","amount":"0"`,
+		`"recipient":"0x` + hexOf(255) + `","amount":"0"`,
+		`"recipient":"0x` + hexOf(256) + `","amount":"0"`,
+		`"recipient":"0x` + hexOf(263) + `","amount":"0"`,
+		`"recipient":"0x` + hexOf(511) + `","amount":"0"`,
 		`"recipient":"7","amount":"1","lockedAmount":"1","releasePerBlock":"1"`,
-		`"recipient":"` + strings.Repeat("ab", 20) + `","amount":"1","lockedAmount":"1","releasePerBlock":"1"`,
+		`"recipient":"0x` + strings.Repeat("ab", 20) + `","amount":"1","lockedAmount":"1","releasePerBlock":"1"`,
 	} {
 		for _, quote := range []string{``, `,"quote":true`} {
 			body := `{` + target + `,"multiSigTxHash":"` + ms + `"` + quote + `}`
@@ -59,7 +59,7 @@ func TestSendRefusesMultisigHashOnStakingTarget(t *testing.T) {
 		t.Fatalf("refused sends called the node %d times: %v", n, node.calls)
 	}
 
-	to := `"recipient":"` + strings.Repeat("ab", 20) + `"`
+	to := `"recipient":"0x` + strings.Repeat("ab", 20) + `"`
 	if code, out := send(`{` + to + `,"amount":"0","multiSigTxHash":"` + ms + `"}`); code != 200 {
 		t.Fatalf("ordinary approval: %d %s", code, out)
 	}

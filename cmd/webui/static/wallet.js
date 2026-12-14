@@ -620,7 +620,7 @@
                 if (pk.error) throw new Error(pk.error);
                 if (typeof pk.hasPrimary !== 'boolean' || typeof pk.hasSecondary !== 'boolean' ||
                     (pk.addresses != null && (!Array.isArray(pk.addresses) ||
-                        pk.addresses.some(a => !a || !/^[0-9a-f]{40}$/i.test(a.address))))) {
+                        pk.addresses.some(a => !a || !/^qwdkey2[a-z0-9]{38}$/.test(a.address) || !/^[0-9a-f]{40}$/.test(a.addressHex))))) {
                     throw new Error('Invalid public key information from node');
                 }
                 const primaryEl = document.getElementById('primaryPubKeyStatus');
@@ -1281,6 +1281,12 @@
                         let p = params[i];
                         // Strip 0x prefix for address check
                         const stripped = p.startsWith('0x') ? p.slice(2) : p;
+                        if (/^qwd/i.test(p)) {
+                            // An address parameter goes into the call data as bytes; this
+                            // page does not decode the qwd2… text form.
+                            showMessage('Write an address parameter as 0x and its 40 hex digits, not as qwd2…', 'error');
+                            return;
+                        }
                         if (stripped.length === 40 && /^[0-9a-fA-F]+$/.test(stripped)) {
                             // address (20 bytes) - left-pad to 32 bytes
                             encoded += stripped.toLowerCase().padStart(64, '0');
@@ -1324,7 +1330,7 @@
         }
 
         async function callSmartContract() {
-            const address = document.getElementById('scAddress').value.trim().replace(/^0x/i, '');
+            const address = document.getElementById('scAddress').value.trim(); // qwd2… or 0x…: the server reads it
             const inputData = document.getElementById('scInputData').value.trim().replace(/^0x/i, '');
 
             if (!address) {
@@ -1347,7 +1353,7 @@
         }
 
         function prepareContractTx() {
-            const address = document.getElementById('scAddress').value.trim().replace(/^0x/i, '');
+            const address = document.getElementById('scAddress').value.trim(); // qwd2… or 0x…: the server reads it
             const inputData = document.getElementById('scInputData').value.trim().replace(/^0x/i, '');
             if (!address || !inputData) {
                 showMessage('Please enter address and encode input data first', 'error');
