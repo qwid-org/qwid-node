@@ -93,6 +93,14 @@ goes on, except for the three acts it records before doing them, which it withho
 
 Check the disk. On a filesystem whose directory sync always fails these three never happen.
 
+## Addresses in the files
+
+Users see and type addresses as `qwd2…` (42 characters with a checksum; the pages also
+take `0x` and 40 hex digits and refuse bare hex). **`users.json` keeps the `address` of
+every account as 40 hex digits**, as before, and so do the wallet files and the logs: when
+you edit or compare an account's address by hand you work with hex. The site's replies
+carry both (`address` and `addressHex`), and the explorer shows both forms of any address.
+
 ## Trusted-device cookies (`device_key`)
 
 A browser that logged in to an account successfully gets the `qwid_device` cookie (180 days, HttpOnly,

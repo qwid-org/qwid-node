@@ -547,6 +547,28 @@ scheme's signature length; any other encoding is invalid. Producers require a kn
 | ML-DSA-65 | 1,952 | 3,309 | yes |
 | ML-DSA-87 | 2,592 | 4,627 | yes |
 
+### Addresses as people write them
+
+An address is 20 bytes. Wallets, the explorer and the public API show it as text:
+
+    qwd2 + 32 characters + 6 checksum characters      42 characters, lowercase
+    qwd2qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4c8y4e        the zero address
+
+`qwd` is the prefix, `2` the version of the address rules, the rest the 20 bytes and a
+checksum (bech32's alphabet and the bech32m checksum, without the `1` separator). A
+mistyped address is refused before anything is signed. A key id is written the same way
+under `qwdkey` (45 characters) and cannot be used as an address.
+
+- **Typing an address:** the text form (lowercase or all capitals), or `0x` and its 40
+  hex digits - for contracts and EVM tools. Bare 40 hex digits are refused: they carry no
+  checksum. Search boxes and the explorer also take bare hex, so old links work.
+- **Files keep hex:** `genesis.json`, `users.json`, wallet files and the saleBot store hold
+  40 hex digits, as before. `go run ./cmd/genesisTool keys` prints both forms.
+- **Contracts:** an address inside EVM call data is still `0x…`.
+
+Nothing on the chain changed: this is how the same 20 bytes are written (CLAUDE.md,
+"Address text").
+
 ## Oracles in smart contracts
 
 Every QWID block seals two consensus oracle values: the price, which a majority

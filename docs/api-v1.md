@@ -212,7 +212,7 @@ by delegated account.
 
 ```json
 {"height": 5600, "pacingBlocks": 36, "minStake": "100000000000",
- "positions": [{"id": 1, "address": "0001000000000000000000000000000000000000",
+ "positions": [{"id": 1, "address": "qwd2…", "addressHex": "0001000000000000000000000000000000000000",
    "staked": "200000000000", "withdrawable": "4140000", "locked": "0",
    "lastStakeHeight": 5500, "nextChangeAt": 5536, "operational": false, "locks": []}]}
 ```
@@ -244,8 +244,8 @@ indexed blocks say about it. Built at most once a block interval.
 
 ```json
 {"height": 5600, "indexedHeight": 5600, "window": 1000,
- "validators": [{"id": 1, "address": "0001000000000000000000000000000000000000",
-   "operator": "9c0f...", "hasOperator": true,
+ "validators": [{"id": 1, "address": "qwd2…", "addressHex": "0001000000000000000000000000000000000000",
+   "operator": "qwd2…", "operatorHex": "9c0f...", "hasOperator": true,
    "totalStaked": "100000000000000", "totalStakedApproximate": false, "stakerCount": 3,
    "stats": {"blocksProduced": 998, "lastBlockHeight": 5600, "lastBlockTime": 1797000000,
      "attestations": 0, "lastAttestationHeight": 0,
@@ -311,7 +311,7 @@ Body `{"addresses":["qwd2…" or "0x…",...],"cursor":"<from the last reply>","
 1..1,000 addresses, `limit` 1..1,000.
 
 ```json
-{"events":[{"seq":"41","type":"credit","address":"...","txHash":"...","amount":"500",
+{"events":[{"seq":"41","type":"credit","address":"qwd2…","addressHex":"...","txHash":"...","amount":"500",
             "creditHeight":1180,"confirmations":21,"final":false}],
  "cursor":"9f3c2a17b6d04e55.41","indexedHeight":1200,"nodeHeight":1200}
 ```
