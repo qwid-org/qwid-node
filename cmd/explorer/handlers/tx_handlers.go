@@ -13,17 +13,19 @@ import (
 
 func txToJSON(tx transactionsDefinition.Transaction, location string) map[string]interface{} {
 	resp := map[string]interface{}{
-		"hash":      tx.Hash.GetHex(),
-		"sender":    tx.TxParam.Sender.GetHex(),
-		"recipient": tx.TxData.Recipient.GetHex(),
-		"amount":    account.Int64toFloat64(tx.TxData.Amount),
-		"height":    tx.Height,
-		"gasPrice":  tx.GasPrice,
-		"gasUsage":  tx.GasUsage,
-		"timestamp": tx.TxParam.SendingTime,
-		"nonce":     tx.TxParam.Nonce,
-		"chainId":   tx.TxParam.ChainID,
-		"location":  location,
+		"hash":         tx.Hash.GetHex(),
+		"sender":       tx.TxParam.Sender.Text(),
+		"senderHex":    tx.TxParam.Sender.GetHex(),
+		"recipient":    tx.TxData.Recipient.Text(),
+		"recipientHex": tx.TxData.Recipient.GetHex(),
+		"amount":       account.Int64toFloat64(tx.TxData.Amount),
+		"height":       tx.Height,
+		"gasPrice":     tx.GasPrice,
+		"gasUsage":     tx.GasUsage,
+		"timestamp":    tx.TxParam.SendingTime,
+		"nonce":        tx.TxParam.Nonce,
+		"chainId":      tx.TxParam.ChainID,
+		"location":     location,
 	}
 
 	if len(tx.TxData.OptData) > 0 {
@@ -32,7 +34,7 @@ func txToJSON(tx transactionsDefinition.Transaction, location string) map[string
 	if tx.TxData.LockedAmount != 0 {
 		resp["lockedAmount"] = account.Int64toFloat64(tx.TxData.LockedAmount)
 		resp["releasePerBlock"] = account.Int64toFloat64(tx.TxData.ReleasePerBlock)
-		resp["delegatedAccountForLocking"] = tx.TxData.DelegatedAccountForLocking.GetHex()
+		putAddress(resp, "delegatedAccountForLocking", tx.TxData.DelegatedAccountForLocking)
 	}
 	if tx.TxData.EscrowTransactionsDelay != 0 {
 		resp["escrowDelay"] = tx.TxData.EscrowTransactionsDelay
@@ -42,7 +44,8 @@ func txToJSON(tx transactionsDefinition.Transaction, location string) map[string
 	}
 	emptyAddr := common.EmptyAddress()
 	if !bytes.Equal(tx.ContractAddress.GetBytes(), emptyAddr.GetBytes()) {
-		resp["contractAddress"] = tx.ContractAddress.GetHex()
+		// A contract's page shows both forms: EVM tools use the hex.
+		putAddress(resp, "contractAddress", tx.ContractAddress)
 	}
 
 	return resp

@@ -427,7 +427,7 @@ async function renderValidators() {
                             <td>${esc(v.blocksProduced)}</td>
                             <td>${v.lastBlockTime ? timeAgo(v.lastBlockTime) : '-'}</td>
                             <td><span class="badge ${v.isOperational ? 'badge-confirmed' : 'badge-pool'}">${v.isOperational ? 'Active' : 'Inactive'}</span></td>
-                            <td class="mono">${v.pendingOperatorFrom ? (/^0+$/.test(v.pendingOperatorAddress || '') ? 'none' : `<a class="truncate" href="#/account/${esc(v.pendingOperatorAddress)}">${esc(truncHash(v.pendingOperatorAddress, 8))}</a>`) + ` from block ${esc(v.pendingOperatorFrom)}` : '-'}</td>
+                            <td class="mono">${v.pendingOperatorFrom ? (/^0+$/.test(v.pendingOperatorAddressHex || '') ? 'none' : `<a class="truncate" href="#/account/${esc(v.pendingOperatorAddress)}">${esc(truncHash(v.pendingOperatorAddress, 8))}</a>`) + ` from block ${esc(v.pendingOperatorFrom)}` : '-'}</td>
                         </tr>
                     `).join('')}
                 </table>
