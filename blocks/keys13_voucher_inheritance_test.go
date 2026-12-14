@@ -119,7 +119,7 @@ func TestInheritedSlotBlocksSpareReplacementGuard(t *testing.T) {
 				t.Fatalf("producer check: %v, want surviving=%v", err, c.survives)
 			}
 			hasKey := operatorHasKeySurvivingSpareBreak(151, 152)
-			if hasKey(id, true, common.PubKeyLength()) != c.survives {
+			if hasKey(id, common.SigName()) != c.survives {
 				t.Fatalf("quorum predicate disagrees, want surviving=%v", c.survives)
 			}
 		})

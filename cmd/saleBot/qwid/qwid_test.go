@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"strings"
 	"testing"
 
@@ -164,7 +165,7 @@ func ownKeys(t *testing.T, w *wallet.Wallet, k wallet.RegisteredKeys) wallet.Reg
 		pk      []byte
 		primary bool
 	}{{w.Account1.PublicKey.GetBytes(), true}, {w.Account2.PublicKey.GetBytes(), false}} {
-		a, err := common.PubKeyToAddress(s.pk, s.primary)
+		a, err := testkeys.ID(s.pk, s.primary)
 		if err != nil {
 			t.Fatal(err)
 		}

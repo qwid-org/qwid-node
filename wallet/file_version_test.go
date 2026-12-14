@@ -53,7 +53,7 @@ func heldSecrets(t *testing.T, w *Wallet) map[string]string {
 
 func preV2Copies(t *testing.T, w *Wallet) []string {
 	t.Helper()
-	m, err := filepath.Glob(walletFileOf(w) + ".pre-v2-*")
+	m, err := filepath.Glob(walletFileOf(w) + ".pre-v3-*")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,18 +80,28 @@ func TestV1WalletFileMovesToVersion2Once(t *testing.T) {
 			if err != nil || panicked != nil {
 				t.Fatalf("the version 1 file did not load: %v %v", err, panicked)
 			}
-			if m := loaded.AddressMigration(); m != nil {
-				t.Fatalf("a move that left nothing out reports: %s", m.Notice())
+			// Protocol 3G-1: the same two keys have new ids, so the address
+			// moves, and the move is reported with the copy of the old file.
+			m := loaded.AddressMigration()
+			if m == nil || !m.KeyRule || m.New != w.MainAddress || m.New != loaded.MainAddress || m.Old == m.New || len(m.LeftOut) != 0 {
+				t.Fatalf("the move to the new key ids is reported as %+v", m)
+			}
+			want := common.IdentityAddress(loaded.Account1.Address, loaded.Account2.Address)
+			if loaded.MainAddress.ByteValue != want.ByteValue {
+				t.Fatalf("address %s is not the identity %s of the two keys' new ids", loaded.MainAddress.GetHex(), want.GetHex())
+			}
+			if k, err := common.KeyID(loaded.SigName, loaded.Account1.PublicKey.GetBytes()); err != nil || k.ByteValue != loaded.Account1.Address.ByteValue {
+				t.Fatalf("the primary key's id is not KeyID of its scheme and bytes: %v", err)
 			}
 			if f := walletFileAsStored(t, w); f.Version != walletFileVersion {
 				t.Fatalf("the file is of version %d after the load", f.Version)
 			}
 			copies := preV2Copies(t, w)
 			if len(copies) != 1 {
-				t.Fatalf("want one pre-v2 copy, got %v", copies)
+				t.Fatalf("want one pre-v3 copy, got %v", copies)
 			}
 			if kept, _ := os.ReadFile(copies[0]); !bytes.Equal(kept, v1) {
-				t.Fatal("the pre-v2 copy is not the version 1 file")
+				t.Fatal("the pre-v3 copy is not the version 1 file")
 			}
 			if after := heldSecrets(t, loaded); !reflect.DeepEqual(after, before) {
 				t.Fatalf("the move changed what the wallet holds:\n before %v\n after  %v", before, after)
@@ -101,7 +111,7 @@ func TestV1WalletFileMovesToVersion2Once(t *testing.T) {
 				t.Fatalf("the version 2 file did not reload: %v %v", err, panicked)
 			}
 			if n := len(preV2Copies(t, w)); n != 1 {
-				t.Fatalf("a second load made another pre-v2 copy (%d)", n)
+				t.Fatalf("a second load made another pre-v3 copy (%d)", n)
 			}
 			if after := heldSecrets(t, again); !reflect.DeepEqual(after, before) {
 				t.Fatal("the reload changed what the wallet holds")
@@ -128,14 +138,15 @@ func TestWalletFileVersionPicksThePath(t *testing.T) {
 		{"relabelled as version 1", json.RawMessage("1"), ""},
 		{"relabelled as version 0", json.RawMessage("0"), ""},
 		{"version field removed", nil, ""},
-		{"version of a newer program", json.RawMessage("3"), "newer wallet program"},
+		{"relabelled as version 2", json.RawMessage("2"), ""},
+		{"version of a newer program", json.RawMessage("4"), "newer wallet program"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var doc map[string]json.RawMessage
 			if err := json.Unmarshal(orig, &doc); err != nil {
 				t.Fatal(err)
 			}
-			if string(doc["version"]) != "2" {
+			if string(doc["version"]) != "3" {
 				t.Fatalf("the stored file has version %s", doc["version"])
 			}
 			delete(doc, "version")
@@ -164,7 +175,7 @@ func TestWalletFileVersionPicksThePath(t *testing.T) {
 				t.Fatal("the refused load wrote the file")
 			}
 			if n := len(preV2Copies(t, w)); n != 0 {
-				t.Fatalf("the refused load made %d pre-v2 copies", n)
+				t.Fatalf("the refused load made %d pre-v3 copies", n)
 			}
 			t.Logf("refused: %v", err)
 		})
@@ -232,7 +243,7 @@ func TestPasswordlessReadersAgreeOnV1AndV2(t *testing.T) {
 // The move to version 2 carries no ciphertext the wallet key does not open:
 // a phrase that does not open and an archived key under another key are left
 // out - of the file and of the wallet in memory, so later writes succeed -
-// kept in the pre-v2 copy, and reported with the address move.
+// kept in the pre-v3 copy, and reported with the address move.
 func TestV1MoveLeavesOutWhatDoesNotOpen(t *testing.T) {
 	w := fieldBindingWallet(t, 244, true, nil)
 	otherKey := make([]byte, 32)
@@ -264,15 +275,16 @@ func TestV1MoveLeavesOutWhatDoesNotOpen(t *testing.T) {
 	if want := []string{"recovery phrase", "archived MAYO-1 key"}; !slices.Equal(m.LeftOut, want) {
 		t.Fatalf("left out %v, want %v", m.LeftOut, want)
 	}
-	if m.Old != m.New || m.Old != loaded.MainAddress {
-		t.Fatalf("the address moved: %s -> %s", m.Old.GetHex(), m.New.GetHex())
+	// Protocol 3G-1: the address moves with the key ids, in the same report.
+	if !m.KeyRule || m.Old == m.New || m.New != loaded.MainAddress || m.Backup != m.V2Backup {
+		t.Fatalf("the address move is reported as %s -> %s (%q)", m.Old.GetHex(), m.New.GetHex(), m.Backup)
 	}
 	if kept, _ := os.ReadFile(m.V2Backup); !bytes.Equal(kept, v1) {
 		t.Fatalf("the copy %q is not the version 1 file", m.V2Backup)
 	}
 	notice := m.Notice()
 	if !strings.Contains(notice, "WALLET FILE UPDATED") || !strings.Contains(notice, m.V2Backup) ||
-		!strings.Contains(notice, "archived MAYO-1 key") || strings.Contains(notice, "ADDRESS CHANGED") {
+		!strings.Contains(notice, "archived MAYO-1 key") || !strings.Contains(notice, "ADDRESS CHANGED") {
 		t.Fatalf("notice: %s", notice)
 	}
 	if loaded.HasSeed() || len(loaded.EncryptedMnemonic) != 0 {
@@ -412,7 +424,7 @@ func TestSaltlessLegacyFileMovesToVersion2InOneLoad(t *testing.T) {
 	}
 	copies := append(backupsOf(t, w), preV2Copies(t, w)...)
 	if len(copies) != 2 {
-		t.Fatalf("want a pre-identity and a pre-v2 copy, got %v", copies)
+		t.Fatalf("want a pre-identity and a pre-v3 copy, got %v", copies)
 	}
 	for _, c := range copies {
 		if kept, _ := os.ReadFile(c); !bytes.Equal(kept, original) {
@@ -486,8 +498,8 @@ func TestMigrateFileRecoveryRefusesV1File(t *testing.T) {
 	}
 }
 
-// A failed pre-v2 copy or a failed write of the moved file leaves the version
-// 1 file as it was. A pre-v2 copy restored over the file moves again with a
+// A failed pre-v3 copy or a failed write of the moved file leaves the version
+// 1 file as it was. A pre-v3 copy restored over the file moves again with a
 // copy of its own, the first copy untouched.
 func TestV1MoveFailsWholeAndRepeats(t *testing.T) {
 	w := fieldBindingWallet(t, 239, true, nil)
@@ -496,7 +508,7 @@ func TestV1MoveFailsWholeAndRepeats(t *testing.T) {
 		name string
 		hit  func(path string) bool
 	}{
-		{"the pre-v2 copy", func(path string) bool { return strings.Contains(filepath.Base(path), ".pre-v2-") }},
+		{"the pre-v3 copy", func(path string) bool { return strings.Contains(filepath.Base(path), ".pre-v3-") }},
 		{"the version 2 file", func(path string) bool { return path == walletFileOf(w) }},
 	} {
 		restore := setWriteHookForTest(func(path string) error {
@@ -522,7 +534,7 @@ func TestV1MoveFailsWholeAndRepeats(t *testing.T) {
 	}
 	first := preV2Copies(t, w)
 	if len(first) != 1 {
-		t.Fatalf("want one pre-v2 copy, got %v", first)
+		t.Fatalf("want one pre-v3 copy, got %v", first)
 	}
 	if err := os.WriteFile(walletFileOf(w), v1, 0600); err != nil {
 		t.Fatal(err)
@@ -800,5 +812,101 @@ func TestV1MoveCarriesAnArchivedKeyOfAnUnknownScheme(t *testing.T) {
 		if err := again.StoreJSON(); err != nil {
 			t.Fatalf("a write with the key of an unknown scheme failed: %v", err)
 		}
+	}
+}
+
+// Protocol 3G-1: a version 2 wallet file - old key ids, old address - opens
+// under version 2's domain, moves to version 3 once with a pre-v3 copy, and
+// holds the same secrets under the new ids and address. A version 2 file
+// relabelled 3 does not open: its ciphertexts are sealed under another domain.
+func TestV2WalletFileMovesToVersion3Once(t *testing.T) {
+	w := fieldBindingWallet(t, 232, true, nil)
+	before := heldSecrets(t, w)
+	v2 := writeV2File(t, w)
+	var asStored Wallet
+	if err := json.Unmarshal(v2, &asStored); err != nil {
+		t.Fatal(err)
+	}
+	if asStored.Version != 2 || asStored.MainAddress == w.MainAddress || asStored.Account1.PublicKey.Scheme != "" {
+		t.Fatalf("the fixture is not a version 2 file of before 3G-1 (version %d)", asStored.Version)
+	}
+	// The password-less reader already gives the address the load will give.
+	id, err := IdentityAddressOfWalletFile(walletFileOf(w))
+	if err != nil || id.Address.ByteValue != w.MainAddress.ByteValue {
+		t.Fatalf("password-less address of the version 2 file: %v %v, want %s", id.Address.GetHex(), err, w.MainAddress.GetHex())
+	}
+	loaded, err, panicked := loadNoPanic(w)
+	if err != nil || panicked != nil {
+		t.Fatalf("the version 2 file did not load: %v %v", err, panicked)
+	}
+	m := loaded.AddressMigration()
+	if m == nil || !m.KeyRule || m.Old != asStored.MainAddress || m.New != w.MainAddress {
+		t.Fatalf("the move is reported as %+v", m)
+	}
+	copies := preV2Copies(t, w)
+	if len(copies) != 1 || m.Backup != copies[0] {
+		t.Fatalf("want one pre-v3 copy named in the report, got %v and %q", copies, m.Backup)
+	}
+	if kept, _ := os.ReadFile(copies[0]); !bytes.Equal(kept, v2) {
+		t.Fatal("the pre-v3 copy is not the version 2 file")
+	}
+	if f := walletFileAsStored(t, w); f.Version != 3 || f.Account1.PublicKey.Scheme != w.SigName || f.IdentityKeys != w.IdentityKeys {
+		t.Fatalf("the stored file is version %d with scheme %q", f.Version, f.Account1.PublicKey.Scheme)
+	}
+	if after := heldSecrets(t, loaded); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the move changed what the wallet holds:\n before %v\n after  %v", before, after)
+	}
+	again, err, panicked := loadNoPanic(w)
+	if err != nil || panicked != nil {
+		t.Fatalf("the version 3 file did not reload: %v %v", err, panicked)
+	}
+	if again.AddressMigration() != nil || len(preV2Copies(t, w)) != 1 {
+		t.Fatal("a second load moved the file again")
+	}
+
+	// Relabelled as version 3, the version 2 file is refused and untouched.
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(v2, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["version"] = json.RawMessage("3")
+	relabelled, _ := json.MarshalIndent(doc, "", "    ")
+	if err := os.WriteFile(walletFileOf(w), relabelled, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err, panicked := loadNoPanic(w); err == nil || panicked != nil {
+		t.Fatalf("a version 2 file relabelled 3 loads: %v %v", err, panicked)
+	}
+	if now, _ := os.ReadFile(walletFileOf(w)); !bytes.Equal(now, relabelled) {
+		t.Fatal("the refused load changed the file")
+	}
+}
+
+// A version 2 file whose identity key is no key the file holds is refused,
+// and nothing is written.
+func TestV2FileWithAForeignIdentityKeyIsRefused(t *testing.T) {
+	w := fieldBindingWallet(t, 231, true, nil)
+	v2 := writeV2File(t, w)
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(v2, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var f Wallet
+	if err := json.Unmarshal(v2, &f); err != nil {
+		t.Fatal(err)
+	}
+	keys := f.IdentityKeys
+	keys[1].ByteValue[0] ^= 1
+	doc["identity_keys"], _ = json.Marshal(keys)
+	edited, _ := json.MarshalIndent(doc, "", "    ")
+	if err := os.WriteFile(walletFileOf(w), edited, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err, panicked := loadNoPanic(w)
+	if err == nil || panicked != nil || !strings.Contains(err.Error(), "no key of its identity key") {
+		t.Fatalf("want a refusal naming the identity key, got %v %v", err, panicked)
+	}
+	if now, _ := os.ReadFile(walletFileOf(w)); !bytes.Equal(now, edited) || len(preV2Copies(t, w)) != 0 {
+		t.Fatal("the refused load wrote something")
 	}
 }

@@ -2,6 +2,7 @@ package serverrpc
 
 import (
 	"errors"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func withStubbedPubKeyLookup(t *testing.T, key []byte, err error) {
 			return common.PubKey{}, err
 		}
 		pk := common.PubKey{}
-		_ = pk.Init(key, common.EmptyAddress())
+		_ = testkeys.Init(&pk, key, common.EmptyAddress())
 		return pk, nil
 	}
 	t.Cleanup(func() { lookupRegisteredPubKey = saved })
@@ -248,7 +249,7 @@ func TestSchemeSelectionIsPassedToTheLookup(t *testing.T) {
 	lookupRegisteredPubKey = func(_ common.Address, primary bool) (common.PubKey, error) {
 		askedPrimary = primary
 		pk := common.PubKey{}
-		_ = pk.Init(make([]byte, common.PubKeyLength()), common.EmptyAddress())
+		_ = testkeys.Init(&pk, make([]byte, common.PubKeyLength()), common.EmptyAddress())
 		return pk, nil
 	}
 	t.Cleanup(func() { lookupRegisteredPubKey = saved })

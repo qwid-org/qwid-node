@@ -88,7 +88,7 @@ func (tx *Transaction) KeyPossessionRefusal(sigName, sigName2 string) error {
 		return err
 	}
 	// The key's slot and id under the given schemes, as Verify takes them.
-	pk, err := common.PubKeyInSlots(tx.TxData.Pubkey, sigName, sigName2)
+	pk, err := common.NamedKeyInSlots(tx.TxData.Pubkey.Scheme, tx.TxData.Pubkey.GetBytes(), sigName, sigName2)
 	if err != nil {
 		return err
 	}
@@ -105,7 +105,7 @@ func (tx *Transaction) RegisteredKeyID(asOf int64) (common.Address, bool) {
 	if len(pk.GetBytes()) == 0 {
 		return common.Address{}, false
 	}
-	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	keyID, err := common.KeyID(pk.Scheme, pk.GetBytes())
 	if err != nil {
 		return common.Address{}, false
 	}
@@ -147,7 +147,7 @@ func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPau
 	if len(pk.GetBytes()) == 0 {
 		return nil
 	}
-	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	keyID, err := common.KeyID(pk.Scheme, pk.GetBytes())
 	if err != nil {
 		return nil
 	}
@@ -274,7 +274,7 @@ func PrepareKeyRegistration(tx *Transaction, w *wallet.Wallet, signPrimary bool)
 	if !bytes.Equal(own.GetBytes(), pk.GetBytes()) {
 		return fmt.Errorf("the key to register is not this wallet's key of its slot")
 	}
-	keyID, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	keyID, err := common.KeyID(pk.Scheme, pk.GetBytes())
 	if err != nil {
 		return err
 	}

@@ -55,6 +55,7 @@ var publicViewFields = func() map[string]bool {
 	addr("main_address")
 	for _, a := range []string{"account_1", "account_2"} {
 		keys[a], keys[a+".public_key"], keys[a+".public_key.byte_value"], keys[a+".public_key.primary"] = true, true, true, true
+		keys[a+".public_key.scheme"] = true // the key's scheme name: public, and part of its id
 		addr(a + ".public_key.address")
 		addr(a + ".public_key.mainAddress")
 		addr(a + ".address")

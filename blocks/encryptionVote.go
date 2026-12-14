@@ -418,7 +418,7 @@ func checkEncryptionSlotChanges(newBlock, lastBlock Block) ([2]bool, error) {
 // old or registered again through a path that is not voidable.
 func checkSpareReplacementKeyQuorum(want []byte, parent Block, primary bool, total int64,
 	stakeAndOperator func(id int) (int64, common.Address),
-	hasSurvivingKey func(op common.Address, primary bool, keyLen int) bool) error {
+	hasSurvivingKey func(op common.Address, scheme string) bool) error {
 	next, err := oqs.FromBytesToEncryptionConfig(want)
 	if err != nil {
 		return err
@@ -440,7 +440,7 @@ func checkSpareReplacementKeyQuorum(want []byte, parent Block, primary bool, tot
 	withKeys := int64(0)
 	for id := 1; id < 256; id++ {
 		staked, op := stakeAndOperator(id)
-		if staked > 0 && hasSurvivingKey(op, true, live.PubKeyLength) {
+		if staked > 0 && hasSurvivingKey(op, live.SigName) {
 			withKeys += staked
 		}
 	}
@@ -455,9 +455,9 @@ func checkSpareReplacementKeyQuorum(want []byte, parent Block, primary bool, tot
 // operatorHasKeySurvivingSpareBreak answers, from the registry as of the
 // parent, whether an operator holds a key a slot-2 break at breakHeight does
 // not void.
-func operatorHasKeySurvivingSpareBreak(asOf, breakHeight int64) func(common.Address, bool, int) bool {
-	return func(op common.Address, primary bool, keyLen int) bool {
-		has, err := pubkeys.HasKeySurvivingBreakAt(op, primary, keyLen, asOf, breakHeight, pubkeys.Slot2)
+func operatorHasKeySurvivingSpareBreak(asOf, breakHeight int64) func(common.Address, string) bool {
+	return func(op common.Address, scheme string) bool {
+		has, err := pubkeys.HasKeySurvivingBreakAt(op, scheme, asOf, breakHeight, pubkeys.Slot2)
 		// A failed read decides no quorum: a local fault (AUD5-3A-2).
 		transactionsDefinition.RaiseRegistryFault(err)
 		return err == nil && has
@@ -488,7 +488,7 @@ func checkSchemeChangeKeyQuorums(want []byte, parent Block, primary bool, view *
 // scheme by the parent block - the same share that must vote for it.
 func checkUnpauseKeyQuorum(want []byte, parent Block, primary bool, total int64,
 	stakeAndOperator func(id int) (int64, common.Address),
-	hasKey func(op common.Address, primary bool, keyLen int) bool) error {
+	hasKey func(op common.Address, scheme string) bool) error {
 	next, err := oqs.FromBytesToEncryptionConfig(want)
 	if err != nil {
 		return err
@@ -506,7 +506,7 @@ func checkUnpauseKeyQuorum(want []byte, parent Block, primary bool, total int64,
 	withKeys := int64(0)
 	for id := 1; id < 256; id++ {
 		staked, op := stakeAndOperator(id)
-		if staked > 0 && hasKey(op, primary, next.PubKeyLength) {
+		if staked > 0 && hasKey(op, next.SigName) {
 			withKeys += staked
 		}
 	}
@@ -534,9 +534,9 @@ func stakeAndOperatorOfDelegated(view *account.DelegatedView) func(id int) (int6
 
 // operatorHasKeyAsOf answers from the key registry as of the parent block, so
 // every node judges an un-pause alike whatever it has applied since.
-func operatorHasKeyAsOf(asOf int64) func(common.Address, bool, int) bool {
-	return func(op common.Address, primary bool, keyLen int) bool {
-		_, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, keyLen, asOf)
+func operatorHasKeyAsOf(asOf int64) func(common.Address, string) bool {
+	return func(op common.Address, scheme string) bool {
+		_, err := pubkeys.LoadPubKeyOfSchemeAsOf(op, scheme, asOf)
 		// A failed read decides no quorum: a local fault (AUD5-3A-2).
 		transactionsDefinition.RaiseRegistryFault(err)
 		return err == nil

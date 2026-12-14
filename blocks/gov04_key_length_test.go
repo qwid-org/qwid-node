@@ -40,9 +40,10 @@ func schemeKey(t *testing.T, name string, primary bool) stageBKey {
 	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	if k.addr, err = common.PubKeyToAddress(k.pub, primary); err != nil {
+	if k.addr, err = common.KeyID(name, k.pub); err != nil {
 		t.Fatal(err)
 	}
+	k.addr.Primary, k.scheme = primary, name
 	return k
 }
 
@@ -102,10 +103,8 @@ func decoded(t *testing.T, tx transactionsDefinition.Transaction) transactionsDe
 // the one derived for it.
 func registeredInSlot(t *testing.T, id common.Address, key stageBKey, primary bool) bool {
 	t.Helper()
-	want, err := common.PubKeyToAddress(key.pub, primary)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The key's id names its scheme (key.addr), whatever slot it lands in.
+	want := key.addr
 	pk, err := pubkeys.LoadPubKeyAsOf(want.GetBytes(), pubkeys.NoHeightLimit)
 	// The record's Address carries no slot flag through JSON; its Primary
 	// field and the identity's key list (21 bytes an entry) do.

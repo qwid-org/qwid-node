@@ -260,19 +260,19 @@ func genesisKey(entry, field, keyHex string, primary bool) (common.PubKey, error
 			"take the keys from go run ./cmd/genesisTool keys, not from the wallet file", entry, field, len(keyHex), err)
 	}
 	sigName, sigName2 := genesisSigNames()
-	if !common.IsValidPubKeyLength(len(b), primary, sigName, sigName2) {
+	// A genesis key is of the genesis scheme of its slot: the config names
+	// the slot (pub_key / pub_key_2), the build names the scheme.
+	scheme := common.SchemeOfSlot(primary, sigName, sigName2)
+	pk, err := common.NamedKeyInSlots(scheme, b, sigName, sigName2)
+	if err != nil {
 		slot := "secondary"
 		if primary {
 			slot = "primary"
 		}
-		return common.PubKey{}, fmt.Errorf("%s: %s is %d bytes, which is no key of the %s scheme %s",
-			entry, field, len(b), slot, common.SchemeOfSlot(primary, sigName, sigName2))
+		return common.PubKey{}, fmt.Errorf("%s: %s is %d bytes, which is no key of the %s scheme %s: %w",
+			entry, field, len(b), slot, scheme, err)
 	}
-	id, err := common.PubKeyToAddress(b, primary)
-	if err != nil {
-		return common.PubKey{}, fmt.Errorf("%s: %s: %w", entry, field, err)
-	}
-	return common.PubKey{ByteValue: b, Address: id, Primary: primary}, nil
+	return pk, nil
 }
 
 // genesisIdentityOf derives the identity of a genesis entry from its two

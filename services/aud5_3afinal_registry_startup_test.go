@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/blocks"
@@ -87,7 +88,7 @@ func TestStartupUndoesRegistryOfUnstoredBlock(t *testing.T) {
 	identity, err := common.BytesToAddress(bytes.Repeat([]byte{0x7A}, common.AddressLength))
 	require.NoError(t, err)
 	var pk common.PubKey
-	require.NoError(t, pk.Init(pub, identity))
+	require.NoError(t, testkeys.Init(&pk, pub, identity))
 	pk.MainAddress = identity
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: identity, SendingTime: 1, Nonce: 1},

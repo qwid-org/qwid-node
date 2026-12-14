@@ -303,7 +303,7 @@ func (tx *Transaction) revealedKey(asOf int64) (common.Address, account.Account,
 	if len(pkb) == 0 || !keyNamesSender(pk.MainAddress, sender) {
 		return common.Address{}, account.Account{}, fmt.Errorf("recovery reveal must enclose a key naming its sender")
 	}
-	pkAddr, err := common.PubKeyToAddress(pkb, pk.Primary)
+	pkAddr, err := common.KeyID(pk.Scheme, pkb)
 	if err != nil {
 		return common.Address{}, account.Account{}, err
 	}
@@ -429,7 +429,7 @@ func (tx *Transaction) revealBind(pkAddr common.Address, acc account.Account, as
 		// forger who squatted it - a vouched registration with a forged proof
 		// of possession - must not open the address with it as well. A record
 		// never moves, so the reveal can never apply.
-		oldID, err := common.PubKeyToAddress(r.OldPub, true)
+		oldID, err := common.KeyID(r.OldScheme, r.OldPub)
 		if err != nil {
 			return account.RecoveryBind{}, err
 		}
@@ -548,7 +548,7 @@ func (tx *Transaction) revealCapacity(asOf int64) error {
 // makes the sender's address (common.ProvesIdentity; stage 2B design section
 // 6). It used to be the hash of the old key alone.
 func (r AddressReveal) provesSender(sender common.Address) error {
-	oldID, err := common.PubKeyToAddress(r.OldPub, true)
+	oldID, err := common.KeyID(r.OldScheme, r.OldPub)
 	if err != nil {
 		return err
 	}

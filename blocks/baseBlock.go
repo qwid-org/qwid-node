@@ -238,15 +238,11 @@ func (bh *BaseHeader) Verify(sigName, sigName2 string, isPaused, isPaused2 bool)
 	if asOf < 0 {
 		asOf = 0
 	}
-	var pk common.PubKey
-	if expLen, lerr := oqs.PubKeyLength(schemeName); lerr == nil {
-		pk, err = pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(a, primary, expLen, asOf)
-		// A failed read of the registry is a local fault, never a verdict on
-		// the header (AUD5-3A-2): no fallback past it.
-		transactionsDefinition.RaiseRegistryFault(err)
-	} else {
-		err = lerr
-	}
+	// The operator's key of the signing slot's scheme, by name.
+	pk, err := pubkeys.LoadPubKeyOfSchemeAsOf(a, schemeName, asOf)
+	// A failed read of the registry is a local fault, never a verdict on
+	// the header (AUD5-3A-2): no fallback past it.
+	transactionsDefinition.RaiseRegistryFault(err)
 	if err != nil {
 		pk, err = pubkeys.LoadPubKeyWithPrimaryAsOf(a, primary, asOf)
 		transactionsDefinition.RaiseRegistryFault(err)

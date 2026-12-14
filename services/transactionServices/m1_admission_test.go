@@ -2,6 +2,7 @@ package transactionServices
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -35,7 +36,7 @@ func m1NewKey(t *testing.T) m1Key {
 	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	if k.addr, err = common.PubKeyToAddress(k.pub, true); err != nil {
+	if k.addr, err = testkeys.ID(k.pub, true); err != nil {
 		t.Fatal(err)
 	}
 	return k
@@ -45,7 +46,7 @@ func m1NewKey(t *testing.T) m1Key {
 func (k m1Key) enclosed(t *testing.T, identity common.Address) common.PubKey {
 	t.Helper()
 	var pk common.PubKey
-	if err := pk.Init(k.pub, identity); err != nil {
+	if err := testkeys.Init(&pk, k.pub, identity); err != nil {
 		t.Fatal(err)
 	}
 	pk.Primary = true

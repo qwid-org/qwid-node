@@ -3,6 +3,7 @@ package genesis
 import (
 	"encoding/hex"
 	"encoding/json"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"strings"
 	"testing"
 
@@ -33,11 +34,11 @@ func identityOfHex(t *testing.T, firstHex, secondHex string) common.Address {
 	t.Helper()
 	b1, _ := hex.DecodeString(firstHex)
 	b2, _ := hex.DecodeString(secondHex)
-	k1, err := common.PubKeyToAddress(b1, true)
+	k1, err := testkeys.ID(b1, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	k2, err := common.PubKeyToAddress(b2, false)
+	k2, err := testkeys.ID(b2, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestGenesisRefusesStatedAddressThatDisagrees(t *testing.T) {
 	g := identityConfig(op, other)
 	// What every shipped config states: the first key's own id.
 	b1, _ := hex.DecodeString(other.first)
-	kid1, _ := common.PubKeyToAddress(b1, true)
+	kid1, _ := testkeys.ID(b1, true)
 	g.StakedBalances[1].Account = kid1.GetHex()
 	_, err := loadConfig(t, g)
 	if err == nil {
@@ -259,7 +260,7 @@ func TestGenesisTransactionWritesNoKeyRecord(t *testing.T) {
 	}
 	stranger := newKeyPair(t)
 	b, _ := hex.DecodeString(stranger.first)
-	strangerKey, _ := common.PubKeyToAddress(b, true)
+	strangerKey, _ := testkeys.ID(b, true)
 	recipient := common.IdentityAddress(strangerKey, strangerKey)
 
 	const ts, nonce = int64(1_700_000_000), int64(0)

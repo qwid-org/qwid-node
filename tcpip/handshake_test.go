@@ -3,6 +3,7 @@ package tcpip
 import (
 	"bytes"
 	"errors"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"net"
 	"testing"
 
@@ -28,7 +29,7 @@ func newTestIdentityWith(t *testing.T, sigName string) HandshakeIdentity {
 	if err != nil {
 		t.Skipf("oqs GenerateKeyPair unavailable: %v", err)
 	}
-	addr, err := common.PubKeyToAddress(pub, true)
+	addr, err := testkeys.ID(pub, true)
 	if err != nil {
 		t.Fatalf("PubKeyToAddress: %v", err)
 	}

@@ -370,46 +370,39 @@ type PubKey struct {
 	Primary     bool    `json:"primary"`
 }
 
-func (pk *PubKey) Init(b []byte, mainAddress Address) error {
-	//logger.GetLogger().Println("PubKey.Init: len(b)=", len(b), "PubKeyLength=", PubKeyLength(), "PubKeyLength2=", PubKeyLength2())
-	// A lower bound, not an exact match. The previous condition was dead: it
-	// also required !IsPaused() && !IsPaused2(), and since IsPaused2 became
-	// derived from IsPaused exactly one scheme is always live, so that pair can
-	// never both be false. Init therefore accepted a key of ANY length,
-	// including an empty one — which it then hashed into a real-looking address
-	// (3345524abf6bbe1809449224b5972c41790b6cf2 for every keyless transaction).
-	//
-	// Checking against the exact scheme lengths instead was rejected on
-	// purpose: a node replaying history that crossed more than one scheme
-	// change would meet keys of a scheme it no longer lists, and turning that
-	// into a decode failure would break sync. A key shorter than an address
-	// cannot be one under any scheme, so this catches the empty and truncated
-	// cases without ever standing between the node and its own history. A
-	// wrong-but-plausible length still passes here and is caught where it
-	// always was, by signature verification.
+// Init makes pk the key b of the signature scheme `scheme` in the given slot,
+// registered to mainAddress. Its id is KeyID(scheme, b). The slot is the
+// caller's knowledge (a wallet knows which of its two keys this is); consensus
+// takes an enclosed key's slot from the parent's names (NamedKeyInSlots).
+func (pk *PubKey) Init(scheme string, primary bool, b []byte, mainAddress Address) error {
+	// A key shorter than an address cannot be one under any scheme.
 	if len(b) <= AddressLength {
 		return fmt.Errorf("public key is %v bytes, too short to be a key under any scheme", len(b))
 	}
-	if len(b) == PubKeyLength() {
-		pk.Primary = true
-	} else {
-		pk.Primary = false
-	}
-	//logger.GetLogger().Println("PubKey.Init: Primary=", pk.Primary)
-	pk.ByteValue = b[:]
-	addr, err := PubKeyToAddress(b[:], pk.Primary)
+	addr, err := KeyID(scheme, b)
 	if err != nil {
-		logger.GetLogger().Println("PubKey.Init: PubKeyToAddress error:", err)
 		return err
 	}
+	addr.Primary = primary
+	pk.ByteValue = b[:]
+	pk.Scheme = scheme
+	pk.Primary = primary
 	pk.Address = addr
 	pk.MainAddress = mainAddress
-	//logger.GetLogger().Println("PubKey.Init: Address=", pk.Address.GetHex(), "MainAddress=", pk.MainAddress.GetHex())
 	return nil
 }
 
 func (pk PubKey) GetBytes() []byte {
 	return pk.ByteValue[:]
+}
+
+// WireBytes is the key as a transaction encloses it: LB(scheme) ‖ key
+// (EncodeNamedKey), nothing when there is no key.
+func (pk PubKey) WireBytes() []byte {
+	if len(pk.ByteValue) == 0 {
+		return nil
+	}
+	return EncodeNamedKey(pk.Scheme, pk.ByteValue)
 }
 
 func (pk PubKey) GetHex() string {

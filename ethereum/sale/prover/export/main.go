@@ -109,24 +109,20 @@ func run(dbPath, genesisPath string, height int64, output string) error {
 		journal = append(journal, wireHash[:]...)
 	}
 	sig := hdr.Signature.GetBytes()
-	primary, ok := common.SignatureFlag(sig)
-	if !ok {
+	if _, ok := common.SignatureFlag(sig); !ok {
 		return errors.New("invalid producer signature flag")
 	}
 	// Both Falcon sizes have distinct key encodings and fixed signature lengths.
 	var scheme string
-	var keyLen int
 	switch len(sig) - 1 {
 	case 666:
 		scheme = "Falcon-padded-512"
-		keyLen = 897
 	case 1280:
 		scheme = "Falcon-padded-1024"
-		keyLen = 1793
 	default:
 		return errors.New("this signature guest supports padded Falcon only")
 	}
-	pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(hdr.OperatorAccount, primary, keyLen, height-1)
+	pk, err := pubkeys.LoadPubKeyOfSchemeAsOf(hdr.OperatorAccount, scheme, height-1)
 	if err != nil {
 		return err
 	}

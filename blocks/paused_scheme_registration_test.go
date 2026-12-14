@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -31,9 +32,10 @@ func secondaryKey(t *testing.T) stageBKey {
 	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	if k.addr, err = common.PubKeyToAddress(k.pub, false); err != nil {
+	if k.addr, err = testkeys.ID(k.pub, false); err != nil {
 		t.Fatal(err)
 	}
+	k.scheme = common.SigName2()
 	return k
 }
 
@@ -41,12 +43,16 @@ func secondaryKey(t *testing.T) stageBKey {
 func enclosed(t *testing.T, k stageBKey, identity common.Address, primary bool) common.PubKey {
 	t.Helper()
 	var pk common.PubKey
-	if err := pk.Init(k.pub, identity); err != nil {
+	// A key of a named scheme (schemeKey, retiredKey) keeps its name; any
+	// other is of the process's scheme of the slot it is enclosed for.
+	scheme := k.scheme
+	if scheme == "" {
+		scheme = testkeys.SchemeOf(primary)
+	}
+	if err := pk.Init(scheme, primary, k.pub, identity); err != nil {
 		t.Fatal(err)
 	}
-	pk.Primary = primary
 	pk.Address = k.addr
-	pk.MainAddress = identity
 	return pk
 }
 
@@ -208,7 +214,7 @@ func TestSpareAuthorisesReplacementPrimary(t *testing.T) {
 	if next.pub, err = next.s.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	if next.addr, err = common.PubKeyToAddress(next.pub, true); err != nil {
+	if next.addr, err = testkeys.ID(next.pub, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := oqs.PubKeyLength(common.SigName2()); err != nil {

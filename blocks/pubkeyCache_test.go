@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"path/filepath"
 	"testing"
 
@@ -50,12 +51,12 @@ func TestPubKeyCacheReflectsAReWrite(t *testing.T) {
 	for i := range keyBytes {
 		keyBytes[i] = byte(i % 251)
 	}
-	addr, err := common.PubKeyToAddress(keyBytes, true)
+	addr, err := testkeys.ID(keyBytes, true)
 	if err != nil {
 		t.Fatalf("cannot derive the key address: %v", err)
 	}
 
-	pk := common.PubKey{ByteValue: keyBytes, Address: addr, MainAddress: first, Primary: true}
+	pk := common.PubKey{ByteValue: keyBytes, Scheme: common.SigName(), Address: addr, MainAddress: first, Primary: true}
 	if err := StorePubKey(pk); err != nil {
 		t.Fatalf("first store failed: %v", err)
 	}
@@ -91,12 +92,12 @@ func TestPubKeyCacheIsolatesCallers(t *testing.T) {
 	for i := range keyBytes {
 		keyBytes[i] = byte(i % 241)
 	}
-	addr, err := common.PubKeyToAddress(keyBytes, true)
+	addr, err := testkeys.ID(keyBytes, true)
 	if err != nil {
 		t.Fatalf("cannot derive the key address: %v", err)
 	}
 	if err := StorePubKey(common.PubKey{
-		ByteValue: keyBytes, Address: addr, MainAddress: identity(t, 0x20), Primary: true,
+		ByteValue: keyBytes, Scheme: common.SigName(), Address: addr, MainAddress: identity(t, 0x20), Primary: true,
 	}); err != nil {
 		t.Fatalf("store failed: %v", err)
 	}

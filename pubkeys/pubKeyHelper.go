@@ -92,10 +92,11 @@ func AddPubKeyToAddress(pk common.PubKey, mainAddress common.Address) error {
 		}
 		as = []common.Address{}
 	}
-	address, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	address, err := common.KeyID(pk.Scheme, pk.GetBytes())
 	if err != nil {
 		return err
 	}
+	address.Primary = pk.Primary
 	as = append(as, address)
 	tree, err := BuildMerkleTree(mainAddress, as, GlobalMerkleTree.DB)
 	if err != nil {
@@ -139,6 +140,11 @@ func LoadPubKey(a []byte) (common.PubKey, error) {
 	if err != nil {
 		return common.PubKey{}, readError(fmt.Sprintf("key record %x", a), err)
 	}
+	// A key is identified by its scheme's name (protocol 3G-1): a record
+	// without one cannot be judged and is damage, never "a key of no scheme".
+	if pk.Scheme == "" {
+		return common.PubKey{}, readError(fmt.Sprintf("key record %x", a), errors.New("the record names no signature scheme"))
+	}
 
 	pubKeyCacheMu.Lock()
 	if pubKeyCacheGen != gen {
@@ -178,15 +184,9 @@ func LoadPubKey(a []byte) (common.PubKey, error) {
 	return pk, nil
 }
 
-// LoadPubKeyWithPrimaryOfLength returns the newest key registered for
-// mainAddress that has the requested primary flag AND the requested byte
-// length. After a signature-scheme change an account carries keys for both the
-// old and the new scheme under the same primary flag; selecting by the
-// verifying scheme's expected public-key length lets a signature made under a
-// superseded scheme (e.g. an oracle proof verified against the config at its
-// own signing height) still find the key it was made with.
-func LoadPubKeyWithPrimaryOfLength(mainAddress common.Address, primary bool, length int) (common.PubKey, error) {
-	return LoadPubKeyWithPrimaryOfLengthAsOf(mainAddress, primary, length, NoHeightLimit)
+// LoadPubKeyOfScheme is LoadPubKeyOfSchemeAsOf over every registered key.
+func LoadPubKeyOfScheme(mainAddress common.Address, scheme string) (common.PubKey, error) {
+	return LoadPubKeyOfSchemeAsOf(mainAddress, scheme, NoHeightLimit)
 }
 
 func LoadPubKeyWithPrimary(mainAddress common.Address, primary bool) (common.PubKey, error) {

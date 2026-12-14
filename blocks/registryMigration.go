@@ -59,7 +59,7 @@ func migrateLegacyKeys(h int64, interrupted bool, genesisOwner func(common.PubKe
 			if err = json.Unmarshal(raw, &pk); err != nil {
 				return err
 			}
-			id, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+			id, err := common.KeyID(pk.Scheme, pk.GetBytes())
 			if err != nil || id.ByteValue != derived.ByteValue || pk.Address.ByteValue != derived.ByteValue {
 				return fmt.Errorf("invalid PM address %x", key)
 			}

@@ -212,11 +212,11 @@ var saleRecipientKeys = func(identity, first, second common.Address) (wallet.Reg
 }
 
 func recipientControlsKeys(identity common.Address, p salerecipient.Proof) (bool, error) {
-	first, err := common.PubKeyToAddress(p.PublicKeys[0], true)
+	first, err := common.KeyID(p.Schemes[0], p.PublicKeys[0])
 	if err != nil {
 		return false, err
 	}
-	second, err := common.PubKeyToAddress(p.PublicKeys[1], false)
+	second, err := common.KeyID(p.Schemes[1], p.PublicKeys[1])
 	if err != nil {
 		return false, err
 	}

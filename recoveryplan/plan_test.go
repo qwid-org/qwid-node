@@ -172,7 +172,7 @@ func TestAddressOpeningPlanNamesThePartner(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		oldID, err := common.PubKeyToAddress(r.OldPub, true)
+		oldID, err := common.KeyID(r.OldScheme, r.OldPub)
 		if err != nil {
 			t.Fatal(err)
 		}
