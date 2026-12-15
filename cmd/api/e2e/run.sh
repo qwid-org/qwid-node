@@ -182,10 +182,14 @@ if until_true 180 state_is 1 $H2 confirmed; then
   [ "$CODE" = 404 ] && pass "the majority branch does not know the transfer" || fail "API 2 knows it: $CODE $BODY"
   docker unpause e2e-n1 >/dev/null
   docker network connect --ip $SUB.21 $NET e2e-n1
-  reverted() { feed 1 $R2 "$CUR2"; [ "$(field '.events | length')" = 1 ]; }
+  # The revert may arrive alone or, when the adopted branch includes the
+  # transfer again before the index's next pass, together with the new
+  # credit: the first event after the cursor is the revert either way.
+  reverted() { feed 1 $R2 "$CUR2"; [ "$(field '.events | length')" -ge 1 ]; }
   if until_true 300 reverted; then
     check "after healing the feed continues with a revert of that credit" ".events[0].type == \"revert\" and .events[0].txHash == \"$H2\" and .events[0].amount == \"777\" and .events[0].creditHeight == $FORKH and .events[0].confirmations == 0" "$BODY"
-    CUR2=$(field .cursor)
+    # The cursor right after the revert: <feed id>.<its seq>.
+    CUR2="$(field .cursor | cut -d. -f1).$(field '.events[0].seq')"
   else fail "no revert within 300 s: $BODY"; docker logs e2e-api1 2>&1 | grep -a "index:" | tail -5; fi
   # The revert is written when the index rolls back; the adopted branch is
   # indexed after it.
