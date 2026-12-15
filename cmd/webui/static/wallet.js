@@ -842,7 +842,22 @@
             }
 
             try {
-                const res = await apiSigned('/api/cancel', { txHash });
+                // The first request only asks what a cancellation would be
+                // (S6): nothing changes until the user confirmed it.
+                const q = await api('/api/cancel', 'POST', { txHash, gasPrice: gasPrice(), quote: true });
+                let res;
+                if (q.error) {
+                    res = q;
+                } else if (q.localOnly) {
+                    if (!confirm(q.warning)) return;
+                    res = await api('/api/cancel', 'POST', { txHash, confirmLocal: true });
+                } else if (q.quote) {
+                    if (!confirm('Fee: at most ' + q.fee + '. Sign and send the cancellation?')) return;
+                    res = await api('/api/cancel', 'POST', { txHash, gasPrice: gasPrice() });
+                    if (res.txHash) trackTransaction(res.txHash, '/api/cancel');
+                } else {
+                    res = q;
+                }
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
