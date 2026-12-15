@@ -96,7 +96,7 @@ func TestDirSyncFailureWithholdsTheOpening(t *testing.T) {
 	if err := Users.Create("alice", "password123", "wd-alice", wl.MainAddress.GetHex(), "alice@example.com"); err != nil {
 		t.Fatalf("registration refused on a visible save: %v", err)
 	}
-	body := `{"recipient":"` + strings.Repeat("ab", 20) + `","amount":"1"}`
+	body := `{"recipient":"0x` + strings.Repeat("ab", 20) + `","amount":"1"}`
 	if rec := postAs(wl, "/api/send", body, SendTransaction); rec.Code == http.StatusConflict {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}

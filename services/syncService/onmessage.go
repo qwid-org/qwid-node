@@ -857,7 +857,11 @@ func OnMessage(addr [4]byte, m []byte) {
 		if !ok {
 			advertiser = addr
 		}
-		if tcpip.GetPeersCount() < common.MaxPeersConnected {
+		// Audit 2026-12-15 B3: discovery goes on while we hold outbound
+		// links to fewer than MaxPeersConnected addresses the network told
+		// us about. Inbound connections do not count: whoever fills our
+		// inbound side must not stop us from finding honest peers.
+		if tcpip.DiscoveredOutboundPeers() < common.MaxPeersConnected {
 			peers := txn[[2]byte{'P', 'P'}]
 			// S2-04: honest peers share at most MaxPeersSharedInHi addresses;
 			// each one here starts three dial lifecycles, so a longer list
@@ -893,6 +897,9 @@ func OnMessage(addr [4]byte, m []byte) {
 				// Connection maps are keyed by peer handle, so "is this address
 				// already connected" must translate through the handle table.
 				connectingPeersMutex.Lock()
+				// Discovery chose it: its reconnect notifications may dial
+				// (tcpip.MayDial), within the outbound limit.
+				tcpip.MarkChosenPeer(ip4)
 				copy(topicip[:2], tcpip.NonceTopic[:])
 				if !tcpip.IsTransportConnected(tcpip.NonceTopic, ip4) && !tcpip.IsIPBanned(ip4) && !dialPending(topicip) && reserveDialSlot(advertiser) {
 					connectingPeers[topicip] = advertiser
@@ -1197,6 +1204,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				if forkTooDeep(index, h) {
 					logger.GetLogger().Printf("competing block %d from %s lies more than %d blocks below our tip %d - not adopting a fork that deep",
 						index, tcpip.PeerLabel(addr), common.MaxForkRewindDepth, h)
+					services.ClearForkWalkHold(addr, time.Now())
 					return
 				}
 				switch verifyCompetingBlock(block, index) {
@@ -1210,11 +1218,13 @@ func OnMessage(addr [4]byte, m []byte) {
 					if !stronger {
 						logger.GetLogger().Printf("competing branch from %s at %d reaches only %d, not stronger than ours at %d - not rewinding",
 							tcpip.PeerLabel(addr), index, peerTip, h)
+						services.ClearForkWalkHold(addr, time.Now())
 						return
 					}
 					if !services.RewindForFork(index-1, adopt) {
 						// Refused before anything was touched: the state is
 						// intact, the fork abandoned (AUD5-3A-4).
+						services.ClearForkWalkHold(addr, time.Now())
 						return
 					}
 					logger.GetLogger().Println("verified fork at index", index, "- rewound to the common ancestor", index-1)
@@ -1223,6 +1233,7 @@ func OnMessage(addr [4]byte, m []byte) {
 					if ev.tip < h {
 						logger.GetLogger().Printf("competing branch from %s reaches only %d, below our %d - not looking for its fork point",
 							tcpip.PeerLabel(addr), ev.tip, h)
+						services.ClearForkWalkHold(addr, time.Now())
 						return
 					}
 					// The fork point lies below index-1: past the cap once
@@ -1230,20 +1241,29 @@ func OnMessage(addr [4]byte, m []byte) {
 					if forkTooDeep(index-1, h) {
 						logger.GetLogger().Printf("the fork with %s lies more than %d blocks below our tip %d - not looking for it",
 							tcpip.PeerLabel(addr), common.MaxForkRewindDepth, h)
+						services.ClearForkWalkHold(addr, time.Now())
 						return
 					}
 					from := max(index-1-common.NumberOfHashesInBucket, h-common.MaxForkRewindDepth, 0)
 					logger.GetLogger().Printf("competing block %d from %s does not link to our block %d - asking for headers from %d",
 						index, tcpip.PeerLabel(addr), index-1, from)
+					// A branch longer than ours: stop growing ours while its
+					// fork point is located, or our new blocks overtake the
+					// evidence at every step of the walk (forkWalkHold.go).
+					if ev.tip > h {
+						services.HoldProductionForForkWalk(addr, ev.tip, time.Now())
+					}
 					sendForkHeaderRequest(addr, from, h, ev)
 				case forkRefused:
 					// Our state's verdict, not the block's (AUD-FINAL I1): no
 					// penalty, or a node that gave up on the network's branch
 					// would ban every honest peer serving it.
 					logger.GetLogger().Printf("competing block %d from %s refused on our own state - not rewinding", index, tcpip.PeerLabel(addr))
+					services.ClearForkWalkHold(addr, time.Now())
 					warnIfMajorityBranchRefused(blcks[i:], index)
 				default:
 					logger.GetLogger().Printf("competing block %d from %s fails verification - not rewinding", index, tcpip.PeerLabel(addr))
+					services.ClearForkWalkHold(addr, time.Now())
 					penalizeForkSource(addr)
 				}
 				return
@@ -1582,7 +1602,11 @@ func OnMessage(addr [4]byte, m []byte) {
 				if !parentFromPeer && !bytes.Equal(block.GetHeader().PreviousHash.GetBytes(), oldBlock.BlockHash.GetBytes()) {
 					from := max(h-common.NumberOfHashesInBucket, 0)
 					logger.GetLogger().Printf("block %d does not link to our tip %d - asking %s for headers from %d", index, index-1, tcpip.PeerLabel(addr), from)
-					sendForkHeaderRequest(addr, from, index, evidenceFrom(blcks, indices, i, carried))
+					ev := evidenceFrom(blcks, indices, i, carried)
+					if ev.tip > h {
+						services.HoldProductionForForkWalk(addr, ev.tip, time.Now())
+					}
+					sendForkHeaderRequest(addr, from, index, ev)
 				} else {
 					penalizePeer(addr)
 				}

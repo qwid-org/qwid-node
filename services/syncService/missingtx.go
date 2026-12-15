@@ -42,6 +42,16 @@ const (
 	// of silence - a fresh dial replaces the peer's stale stream, and a healthy
 	// fetch never goes a full minute without a single bx.
 	missingTxRecycleAfter = 2
+	// missingTxRecycleCooldown is how long a transaction-topic link the
+	// missing-tx watchdog re-dialled is left alone (SYNC-RC1). The re-dial
+	// already replaced any stale stream of the peer; what it cannot replace
+	// is a slow path. A 500-body answer is ~3 MB: on a ~100 KB/s uplink it
+	// takes half a minute, and a run of 2,500 missing bodies several
+	// minutes. Recycling again at the next retry (30 s) threw away the answer
+	// in flight and the paced requests still queued for the link, every
+	// time, so a node on such a link never got the bodies of the header
+	// above its tip (2026-12-14: stuck at height 65 for hours).
+	missingTxRecycleCooldown = 3 * time.Minute
 	// missingTxForget drops bookkeeping for hashes not asked about for this
 	// long, so the map cannot grow without bound across a long sync.
 	missingTxForget = 10 * time.Minute
@@ -66,7 +76,34 @@ var (
 	// dropFallbackRequestsFor). An entry throttles header requests to its
 	// own peer only (allowHeaderRequest), never the verified run's.
 	fallbackMissing = map[[4]byte]fallbackRequest{}
+
+	// ttRecycledAt is when the watchdog last re-dialled the
+	// transaction-topic link of a peer key (missingTxRecycleCooldown).
+	ttRecycledAt = map[[4]byte]time.Time{}
+	// recycleTransactionLink re-dials a peer's transaction-topic link; a
+	// variable so a test can count the re-dials.
+	recycleTransactionLink = func(peer tcpip.PeerRef) bool {
+		return tcpip.RecycleTopicConnection(tcpip.TransactionTopic, peer)
+	}
 )
+
+// mayRecycleTransactionLink reports whether the watchdog may re-dial addr's
+// transaction-topic link at now, and if so records the re-dial: not within
+// missingTxRecycleCooldown of the previous one.
+func mayRecycleTransactionLink(addr [4]byte, now time.Time) (bool, time.Duration) {
+	missingTxMutex.Lock()
+	defer missingTxMutex.Unlock()
+	for k, at := range ttRecycledAt {
+		if now.Sub(at) >= missingTxRecycleCooldown {
+			delete(ttRecycledAt, k)
+		}
+	}
+	if at, ok := ttRecycledAt[addr]; ok {
+		return false, now.Sub(at)
+	}
+	ttRecycledAt[addr] = now
+	return true, 0
+}
 
 // fallbackRequest throttles the body requests of one peer's fallback header.
 // owner is the node id the entry's key belonged to when the entry was made
@@ -501,12 +538,22 @@ func sendBodyRequests(peer tcpip.PeerRef, due, escalate [][]byte, recycle bool, 
 		// watchdog's silence threshold - recycling then destroys the very
 		// transfer being waited for, every time, and the fetch never completes.
 		// Bytes still flowing on the topic mean the answer is in flight: hold.
+		now := time.Now()
 		if d, ok := tcpip.SinceLastInbound(tcpip.TransactionTopic, addr); ok && d < missingTxRetryInterval {
 			logger.GetLogger().Printf("no complete bx from %s yet, but data is flowing (last bytes %s ago) - "+
 				"a large answer is in flight, not recycling", tcpip.PeerLabel(addr), d.Truncate(time.Second))
+		} else if ok, ago := mayRecycleTransactionLink(addr, now); !ok {
+			logger.GetLogger().Printf("no bx answers from %s yet, but its transaction-topic link was re-dialled %s ago - "+
+				"waiting up to %s for answers on it, not recycling", tcpip.PeerLabel(addr), ago.Truncate(time.Second), missingTxRecycleCooldown)
 		} else {
 			logger.GetLogger().Printf("no bx answers from %s for ~1 minute - recycling the transaction-topic connection", tcpip.PeerLabel(addr))
-			tcpip.RecycleTopicConnection(tcpip.TransactionTopic, peer)
+			if !recycleTransactionLink(peer) {
+				missingTxMutex.Lock()
+				if ttRecycledAt[addr] == now {
+					delete(ttRecycledAt, addr)
+				}
+				missingTxMutex.Unlock()
+			}
 		}
 	}
 	return len(due)

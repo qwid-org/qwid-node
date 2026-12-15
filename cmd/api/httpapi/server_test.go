@@ -205,17 +205,17 @@ func TestAPIKeyRaisesLimit(t *testing.T) {
 
 func TestLimiterTableFailsClosed(t *testing.T) {
 	l := newLimiter(3, 2) // 3 a window, 2 keys
-	if !l.allow([]string{"a"}) || !l.allow([]string{"b"}) {
+	if !l.allow([]string{"a"}, "") || !l.allow([]string{"b"}, "") {
 		t.Fatal("first keys refused")
 	}
-	if l.allow([]string{"c"}) {
+	if l.allow([]string{"c"}, "") {
 		t.Fatal("a third key entered a full table")
 	}
-	if !l.allow([]string{"a"}) {
+	if !l.allow([]string{"a"}, "") {
 		t.Fatal("a tracked key was refused by a full table")
 	}
 	l.now = func() int64 { return 1 << 40 } // a later window: old keys expire
-	if !l.allow([]string{"c"}) {
+	if !l.allow([]string{"c"}, "") {
 		t.Fatal("expired keys did not make room")
 	}
 }
@@ -226,7 +226,7 @@ func TestLimiterWideKeyAtFourTimes(t *testing.T) {
 	n := 0
 	for i := 0; i < 6; i++ {
 		for j := 0; j < 2; j++ {
-			if l.allow([]string{fmt.Sprintf("net64-%d", i), "net48"}) {
+			if l.allow([]string{fmt.Sprintf("net64-%d", i), "net48"}, "") {
 				n++
 			}
 		}
@@ -267,4 +267,55 @@ func TestConfirmationsFinalAt129(t *testing.T) {
 	if n, final := confirmations(100, -1); n != 0 || final {
 		t.Fatal("no credit height, no confirmations")
 	}
+}
+
+// txtAddr is addr(b) as a person reads it ("qwd2…").
+func txtAddr(b byte) string { return common.AddressText(addr(b).ByteValue) }
+
+// addressFieldNames: reply fields that hold an account address.
+var addressFieldNames = map[string]bool{"address": true, "sender": true, "recipient": true, "operator": true,
+	"pendingOperator": true, "counterparty": true, "producer": true}
+
+// keyIDFieldNames: reply fields that hold a key id.
+var keyIDFieldNames = map[string]bool{"keyId": true, "spareCommit": true, "sparePending": true}
+
+// requireAddressText walks a reply: every address field holds the text form
+// and has a "<name>Hex" sibling naming the same 20 bytes; an empty address
+// is empty in both.
+func requireAddressText(t *testing.T, where string, v any) (seen int) {
+	t.Helper()
+	switch x := v.(type) {
+	case []any:
+		for _, e := range x {
+			seen += requireAddressText(t, where, e)
+		}
+	case map[string]any:
+		for k, e := range x {
+			if !addressFieldNames[k] && !keyIDFieldNames[k] {
+				seen += requireAddressText(t, where, e)
+				continue
+			}
+			text, _ := e.(string)
+			hexSibling, has := x[k+"Hex"].(string)
+			if !has {
+				t.Errorf("%s: %q has no %sHex sibling", where, k, k)
+				continue
+			}
+			if text == "" && hexSibling == "" {
+				continue
+			}
+			seen++
+			var got [20]byte
+			var err error
+			if keyIDFieldNames[k] {
+				got, err = common.ParseKeyIDText(text)
+			} else {
+				got, err = common.ParseAddressText(text)
+			}
+			if err != nil || hex.EncodeToString(got[:]) != hexSibling {
+				t.Errorf("%s: %s = %q with %sHex = %q (%v)", where, k, text, k, hexSibling, err)
+			}
+		}
+	}
+	return seen
 }

@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"path/filepath"
 	"testing"
 
@@ -50,12 +51,12 @@ func testKey(t *testing.T, identity common.Address, keyByte byte, primary bool) 
 	for i := range kb {
 		kb[i] = keyByte
 	}
-	derived, err := common.PubKeyToAddress(kb, primary)
+	derived, err := testkeys.ID(kb, primary)
 	if err != nil {
 		t.Fatalf("derive: %v", err)
 	}
 	pk := common.PubKey{Primary: primary}
-	if err := pk.Init(kb, derived); err != nil {
+	if err := testkeys.Init(&pk, kb, derived); err != nil {
 		t.Skipf("cannot build pubkey for active scheme: %v", err)
 	}
 	pk.Primary = primary
@@ -84,10 +85,10 @@ func TestS306_RegistryAnswersAsOfHeight(t *testing.T) {
 	if _, err := pubkeys.LoadPubKeyAsOf(d, 5); err != nil {
 		t.Fatalf("key must exist as of its own height: %v", err)
 	}
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(id, false, len(pk.GetBytes()), 4); err == nil {
-		t.Fatal("length-matched lookup must honour the height too")
+	if _, err := pubkeys.LoadPubKeyOfSchemeAsOf(id, pk.Scheme, 4); err == nil {
+		t.Fatal("scheme-matched lookup must honour the height too")
 	}
-	if _, err := pubkeys.LoadPubKeyWithPrimaryOfLength(id, false, len(pk.GetBytes())); err != nil {
+	if _, err := pubkeys.LoadPubKeyOfScheme(id, pk.Scheme); err != nil {
 		t.Fatalf("the unlimited reader must see the key: %v", err)
 	}
 }
@@ -147,13 +148,13 @@ func TestS306_OperatorKeysAsOfParent(t *testing.T) {
 	if err := registerPubKeyAtHeight(testKey(t, id, 0x02, false), 6, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("register secondary: %v", err)
 	}
-	if mustRead(pubkeys.HasOperatorKeysAsOf(id, 5)) {
+	if mustRead(pubkeys.HasOperatorKeysAsOf(id, common.SigName(), common.SigName2(), 5)) {
 		t.Fatal("secondary key registered at 6 must not count as of 5")
 	}
-	if !mustRead(pubkeys.HasOperatorKeysAsOf(id, 6)) {
+	if !mustRead(pubkeys.HasOperatorKeysAsOf(id, common.SigName(), common.SigName2(), 6)) {
 		t.Fatal("both keys exist as of 6")
 	}
-	if !mustRead(pubkeys.HasOperatorKeysAsOf(id, pubkeys.NoHeightLimit)) {
+	if !mustRead(pubkeys.HasOperatorKeysAsOf(id, common.SigName(), common.SigName2(), pubkeys.NoHeightLimit)) {
 		t.Fatal("both keys exist now")
 	}
 }

@@ -89,13 +89,11 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	coinAddr := common.Address{}
-	ba, err := hex.DecodeString(tokenAddr)
+	coinAddr, err := addressFromInput(tokenAddr)
 	if err != nil {
-		JsonError(w, "Invalid token address", http.StatusBadRequest)
+		JsonError(w, "Token address: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	coinAddr.Init(ba)
 
 	m := []byte("ADEX")
 	m = append(m, coinAddr.GetBytes()...)
@@ -189,13 +187,11 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	coinAddr := common.Address{}
-	ba, err := hex.DecodeString(req.TokenAddress)
+	coinAddr, err := addressFromInput(req.TokenAddress)
 	if err != nil {
-		JsonError(w, "Invalid token address", http.StatusBadRequest)
+		JsonError(w, "Token address: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	coinAddr.Init(ba)
 
 	var operation int
 	if req.Action == "buy" {
@@ -248,7 +244,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	par := transactionsDefinition.TxParam{
-		ChainID:     int16(23),
+		ChainID:     common.GetChainID(),
 		Sender:      sender,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),
@@ -356,13 +352,11 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	coinAddr := common.Address{}
-	ba, err := hex.DecodeString(req.TokenAddress)
+	coinAddr, err := addressFromInput(req.TokenAddress)
 	if err != nil {
-		JsonError(w, "Invalid token address", http.StatusBadRequest)
+		JsonError(w, "Token address: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	coinAddr.Init(ba)
 
 	var operation int
 	switch req.Operation {
@@ -426,7 +420,7 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	par := transactionsDefinition.TxParam{
-		ChainID:     int16(23),
+		ChainID:     common.GetChainID(),
 		Sender:      sender,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),

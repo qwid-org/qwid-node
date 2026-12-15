@@ -53,6 +53,11 @@ func main() {
 	// never checked (ruling R12). Any known-answer failure stops the node.
 	oqs.RequireLibraryVersion()
 	oqs.StopProcessOnKnownAnswerFailure()
+	// Without a key-exchange suite no peer link can be made - nor the node's
+	// own self-nonce link, which carries its nonces and blocks back to it.
+	if err := tcpip.RequireKEMSuites(); err != nil {
+		logger.GetLogger().Fatalf("FATAL: %v", err)
+	}
 	// The net/http/pprof import registers its handlers on the default mux.
 	// Loopback-only, and opt-in with -pprof (S10-01): left always on, any
 	// local user - or a DNS-rebinding page in the operator's browser - could
@@ -214,7 +219,7 @@ func main() {
 	// Keep re-dialling them for as long as the node runs. Peer discovery travels
 	// inside 'hi' messages, which need a live connection to arrive, so once every
 	// connection drops nothing reconnects on its own.
-	go keepBootstrapPeersConnected(bootstrapPeers, bootstrapDialer)
+	go keepOperatorPeersLinked(bootstrapPeers, bootstrapDialer)
 
 	time.Sleep(time.Second)
 
@@ -234,6 +239,9 @@ QF:
 			copy(ip[:], topicip[2:])
 			var key [6]byte
 			copy(key[:], topicip[:6])
+			if !mayDialNotified(topic, ip) {
+				continue
+			}
 			if !reconnects.allow(key, time.Now()) {
 				logger.GetLogger().Printf("Reconnect cooldown for %c%c %v, skipping", topic[0], topic[1], ip)
 				continue
@@ -455,43 +463,130 @@ func (d *dialer) connectToPeer(ip [4]byte) {
 		logger.GetLogger().Printf("bootstrap peer %v is banned, skipping", ip)
 		return
 	}
-	d.run(fmt.Sprintf("N%v", ip), func() { nonceService.StartSubscribingNonceMsg(ip) })
-	d.run(fmt.Sprintf("B%v", ip), func() { syncServices.StartSubscribingSyncMsg(ip) })
-	d.run(fmt.Sprintf("T%v", ip), func() { transactionServices.StartSubscribingTransactionMsg(ip) })
+	for _, topic := range peerTopics {
+		d.connectTopic(topic, ip)
+	}
 }
 
-// needsBootstrap reports whether the node has lost its way into the network.
-// Peer discovery travels inside 'hi' messages, which need a live connection to
-// arrive — so once every connection drops, nothing reconnects on its own and the
-// command-line peers are the only route back.
-//
-// There is no self-connection on the sync topic any more (stage 3B: the
-// handshake refuses this node's own key there); CountPeersOnTopic skips our
-// own addresses all the same, so a stray one could never make a node that is
-// alone answer "we are connected".
-func needsBootstrap() bool {
-	return tcpip.GetPeersCount() == 0 || tcpip.CountPeersOnTopic(tcpip.SyncTopic) == 0
+// connectTopic opens one topic's subscription to a peer, unless one started
+// here is still running.
+func (d *dialer) connectTopic(topic [2]byte, ip [4]byte) {
+	switch topic {
+	case tcpip.NonceTopic:
+		d.run(fmt.Sprintf("N%v", ip), func() { nonceService.StartSubscribingNonceMsg(ip) })
+	case tcpip.SyncTopic:
+		d.run(fmt.Sprintf("B%v", ip), func() { syncServices.StartSubscribingSyncMsg(ip) })
+	case tcpip.TransactionTopic:
+		d.run(fmt.Sprintf("T%v", ip), func() { transactionServices.StartSubscribingTransactionMsg(ip) })
+	}
 }
 
-// keepBootstrapPeersConnected re-dials the command-line peers whenever the node
-// has no usable connection left. It never gives up: a node that is down for an
-// hour must rejoin by itself when the link comes back.
-func keepBootstrapPeersConnected(peers [][4]byte, d *dialer) {
+// The operator's peers - the command-line arguments and WHITELIST_IP - are
+// the node's own way into the network: peer discovery travels inside 'hi'
+// messages, which need a live connection to arrive. Their outbound links are
+// kept up one by one (audit 2026-12-15 B3). It used to be "re-dial them when
+// no peer is connected at all", and a connection made TO us counted as a
+// peer: whoever held a few inbound links kept the node from ever regaining
+// an operator's peer that had restarted, and a dial that failed three times
+// was not tried again.
+
+// peerTopics are the topics a peer link exists on.
+var peerTopics = [][2]byte{tcpip.NonceTopic, tcpip.SyncTopic, tcpip.TransactionTopic}
+
+const (
+	// operatorRedialMin and operatorRedialMax bound the pause between two
+	// attempts at an operator's peer whose links are missing: doubled after
+	// every attempt, reset once all its links are up.
+	operatorRedialMin = bootstrapRetryInterval
+	operatorRedialMax = 5 * time.Minute
+)
+
+// operatorLinkKeeper re-dials the missing outbound links of the operator's
+// peers. linked reports an outbound lifecycle - live or being attempted - to
+// an address on a topic; a connection that address made to us is none.
+type operatorLinkKeeper struct {
+	peers  [][4]byte
+	linked func(topic [2]byte, ip [4]byte) bool
+	banned func(ip [4]byte) bool
+	dial   func(topic [2]byte, ip [4]byte)
+	next   map[[4]byte]time.Time     // no attempt before
+	wait   map[[4]byte]time.Duration // the pause that led to next
+}
+
+// tick dials every missing link of every peer whose pause has passed.
+func (k *operatorLinkKeeper) tick(now time.Time) {
+	for _, ip := range k.peers {
+		if k.banned(ip) {
+			continue
+		}
+		var missing [][2]byte
+		for _, topic := range peerTopics {
+			if !k.linked(topic, ip) {
+				missing = append(missing, topic)
+			}
+		}
+		if len(missing) == 0 {
+			delete(k.next, ip)
+			delete(k.wait, ip)
+			continue
+		}
+		if now.Before(k.next[ip]) {
+			continue
+		}
+		for _, topic := range missing {
+			k.dial(topic, ip)
+		}
+		k.wait[ip] = min(max(2*k.wait[ip], operatorRedialMin), operatorRedialMax)
+		k.next[ip] = now.Add(k.wait[ip])
+	}
+}
+
+// keepOperatorPeersLinked runs the keeper for as long as the node runs, over
+// the command-line peers and the WHITELIST_IP addresses.
+func keepOperatorPeersLinked(cli [][4]byte, d *dialer) {
+	seen := map[[4]byte]bool{}
+	var peers [][4]byte
+	for _, ip := range append(append([][4]byte{}, cli...), tcpip.ConfiguredPeers()...) {
+		if !seen[ip] && !tcpip.IsSelfIP(ip) {
+			seen[ip] = true
+			peers = append(peers, ip)
+		}
+	}
 	if len(peers) == 0 {
-		logger.GetLogger().Println("no bootstrap peers given on the command line - " +
+		logger.GetLogger().Println("no peers given on the command line or in WHITELIST_IP - " +
 			"this node cannot rejoin the network on its own if every connection drops")
 		return
 	}
-	for {
-		time.Sleep(bootstrapRetryInterval)
-		if !needsBootstrap() {
-			continue
-		}
-		logger.GetLogger().Printf("no usable peer connection - re-dialling %d bootstrap peer(s) from the command line", len(peers))
-		for _, ip := range peers {
-			d.connectToPeer(ip)
-		}
+	k := &operatorLinkKeeper{
+		peers:  peers,
+		linked: tcpip.OutboundLifecycle,
+		banned: tcpip.IsIPBanned,
+		dial:   d.connectTopic,
+		next:   map[[4]byte]time.Time{},
+		wait:   map[[4]byte]time.Duration{},
 	}
+	for {
+		time.Sleep(time.Second)
+		k.tick(time.Now())
+	}
+}
+
+// mayDialNotified reports whether a ChanPeer notification for (topic, ip)
+// may start an outbound link (audit 2026-12-15 B4): the self-nonce link
+// always; otherwise only to an operator's peer or one discovery chose - a
+// peer that merely connected to us is not dialled back. ip may be a handle.
+func mayDialNotified(topic [2]byte, ip [4]byte) bool {
+	if topic == tcpip.SelfNonceTopic {
+		return true
+	}
+	if tcpip.IsPeerHandle(ip) {
+		real, ok := tcpip.RealIPForHandle(ip)
+		if !ok {
+			return false
+		}
+		ip = real
+	}
+	return tcpip.MayDial(ip)
 }
 
 // pprofRequested reports whether the operator asked for the profiling server.

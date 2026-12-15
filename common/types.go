@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"github.com/qwid-org/qwid-node/crypto/blake2b"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/logger"
 	"sync"
@@ -190,67 +189,6 @@ func SchemeOfSlot(primary bool, sigName, sigName2 string) string {
 	return sigName2
 }
 
-// IsValidPubKeyLength reports whether n is the public-key byte length of the
-// scheme in the given slot (primary or secondary) of the configuration whose
-// slots carry sigName and sigName2 - for consensus, the parent block's
-// (GOV-04): the names Verify is given, the parent header's at block
-// application, genesis's own at genesis. Never the process-wide
-// configuration, which is whatever this process applied or loaded last and
-// differs between a node that synced through a scheme replacement, one
-// started after it and one in the middle of a sync batch.
-//
-// No grace window: a key of a scheme the parent no longer runs in the slot is
-// refused (an address reveal's old key is not judged here: it names its
-// retired scheme and is checked against that). Slot, not "any known length":
-// both slots may run schemes of one key length (Falcon-512 and
-// Falcon-padded-512), and a length valid in one slot says nothing of the
-// other. False for a zero length or a scheme liboqs does not know - the
-// QWID-2026-16 gate against registering arbitrary-length junk keys.
-func IsValidPubKeyLength(n int, primary bool, sigName, sigName2 string) bool {
-	if n <= 0 {
-		return false
-	}
-	l, err := oqs.PubKeyLength(SchemeOfSlot(primary, sigName, sigName2))
-	return err == nil && l == n
-}
-
-// KeySlotOf is the slot a public key of n bytes belongs to in the
-// configuration whose slots carry sigName (primary) and sigName2: slot 1
-// when n is the primary scheme's key length, otherwise slot 2 when it is the
-// secondary's; ok=false when it is neither. The two slots never run schemes
-// of one key length (refused at genesis and in a scheme replacement), so the
-// length tells the slot.
-func KeySlotOf(n int, sigName, sigName2 string) (primary bool, ok bool) {
-	if IsValidPubKeyLength(n, true, sigName, sigName2) {
-		return true, true
-	}
-	if IsValidPubKeyLength(n, false, sigName, sigName2) {
-		return false, true
-	}
-	return false, false
-}
-
-// PubKeyInSlots is pk with its slot (Primary) and id (Address) as the
-// configuration with sigName/sigName2 assigns them (KeySlotOf), an error when
-// its length is no key of either slot's scheme. Every consensus path that
-// uses an enclosed key's slot takes it from here with the PARENT's names
-// (GOV-04): PubKey.Init picks the slot by this process's configuration,
-// which differs between nodes and from the parent's.
-func PubKeyInSlots(pk PubKey, sigName, sigName2 string) (PubKey, error) {
-	primary, ok := KeySlotOf(len(pk.ByteValue), sigName, sigName2)
-	if !ok {
-		return PubKey{}, fmt.Errorf("a %d-byte key is no key of %s or %s", len(pk.ByteValue), sigName, sigName2)
-	}
-	addr, err := PubKeyToAddress(pk.ByteValue, primary)
-	if err != nil {
-		return PubKey{}, err
-	}
-	out := pk
-	out.Primary = primary
-	out.Address = addr
-	return out, nil
-}
-
 func PrivateKeyLength() int {
 	encryptionConfigInstance.mu.RLock()
 	defer encryptionConfigInstance.mu.RUnlock()
@@ -331,19 +269,6 @@ func BytesToAddress(b []byte) (Address, error) {
 	return a, nil
 }
 
-func PubKeyToAddress(pb []byte, primary bool) (Address, error) {
-	hashBlake2b, err := blake2b.New160(nil)
-	if err != nil {
-		return Address{}, err
-	}
-	hashBlake2b.Write(pb[:])
-	fb := []byte{0}
-	if !primary {
-		fb = []byte{1}
-	}
-	return BytesToAddress(append(fb, hashBlake2b.Sum(nil)...))
-}
-
 func (a *Address) GetBytes() []byte {
 	return a.ByteValue[:]
 }
@@ -361,52 +286,48 @@ func (a *Address) GetHex() string {
 }
 
 type PubKey struct {
-	ByteValue   []byte  `json:"byte_value"`
+	ByteValue []byte `json:"byte_value"`
+	// Scheme is the name of the key's signature scheme (protocol 3G-1): a
+	// key is identified by it, never by its length.
+	Scheme      string  `json:"scheme,omitempty"`
 	Address     Address `json:"address"`
 	MainAddress Address `json:"mainAddress"`
 	Primary     bool    `json:"primary"`
 }
 
-func (pk *PubKey) Init(b []byte, mainAddress Address) error {
-	//logger.GetLogger().Println("PubKey.Init: len(b)=", len(b), "PubKeyLength=", PubKeyLength(), "PubKeyLength2=", PubKeyLength2())
-	// A lower bound, not an exact match. The previous condition was dead: it
-	// also required !IsPaused() && !IsPaused2(), and since IsPaused2 became
-	// derived from IsPaused exactly one scheme is always live, so that pair can
-	// never both be false. Init therefore accepted a key of ANY length,
-	// including an empty one — which it then hashed into a real-looking address
-	// (3345524abf6bbe1809449224b5972c41790b6cf2 for every keyless transaction).
-	//
-	// Checking against the exact scheme lengths instead was rejected on
-	// purpose: a node replaying history that crossed more than one scheme
-	// change would meet keys of a scheme it no longer lists, and turning that
-	// into a decode failure would break sync. A key shorter than an address
-	// cannot be one under any scheme, so this catches the empty and truncated
-	// cases without ever standing between the node and its own history. A
-	// wrong-but-plausible length still passes here and is caught where it
-	// always was, by signature verification.
+// Init makes pk the key b of the signature scheme `scheme` in the given slot,
+// registered to mainAddress. Its id is KeyID(scheme, b). The slot is the
+// caller's knowledge (a wallet knows which of its two keys this is); consensus
+// takes an enclosed key's slot from the parent's names (NamedKeyInSlots).
+func (pk *PubKey) Init(scheme string, primary bool, b []byte, mainAddress Address) error {
+	// A key shorter than an address cannot be one under any scheme.
 	if len(b) <= AddressLength {
 		return fmt.Errorf("public key is %v bytes, too short to be a key under any scheme", len(b))
 	}
-	if len(b) == PubKeyLength() {
-		pk.Primary = true
-	} else {
-		pk.Primary = false
-	}
-	//logger.GetLogger().Println("PubKey.Init: Primary=", pk.Primary)
-	pk.ByteValue = b[:]
-	addr, err := PubKeyToAddress(b[:], pk.Primary)
+	addr, err := KeyID(scheme, b)
 	if err != nil {
-		logger.GetLogger().Println("PubKey.Init: PubKeyToAddress error:", err)
 		return err
 	}
+	addr.Primary = primary
+	pk.ByteValue = b[:]
+	pk.Scheme = scheme
+	pk.Primary = primary
 	pk.Address = addr
 	pk.MainAddress = mainAddress
-	//logger.GetLogger().Println("PubKey.Init: Address=", pk.Address.GetHex(), "MainAddress=", pk.MainAddress.GetHex())
 	return nil
 }
 
 func (pk PubKey) GetBytes() []byte {
 	return pk.ByteValue[:]
+}
+
+// WireBytes is the key as a transaction encloses it: LB(scheme) ‖ key
+// (EncodeNamedKey), nothing when there is no key.
+func (pk PubKey) WireBytes() []byte {
+	if len(pk.ByteValue) == 0 {
+		return nil
+	}
+	return EncodeNamedKey(pk.Scheme, pk.ByteValue)
 }
 
 func (pk PubKey) GetHex() string {

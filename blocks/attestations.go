@@ -346,7 +346,9 @@ func noAttestations(reward int64) AttestationSettlement {
 
 // producerShare is Pp = R x AttestationProducerPerMille / 1000.
 func producerShare(reward int64) int64 {
-	return reward * common.AttestationProducerPerMille / 1000
+	// Split before multiplying: the configured share is at most 1000 per mille.
+	share := common.AttestationProducerPerMille
+	return (reward/1000)*share + (reward%1000)*share/1000
 }
 
 // settle decides, for the attestations atts of a block on parent minting

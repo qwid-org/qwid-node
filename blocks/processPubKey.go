@@ -77,8 +77,23 @@ func AddNewPubKeyToActiveWallet(sigName string, primary bool, height int64) erro
 //	return pk.MainAddress, nil
 //}
 
+// namedKeyRefusal: pk must be a key of the scheme it names, that scheme must
+// run in pk's slot of the configuration with sigName/sigName2 (the parent's;
+// genesis: its own), and pk's id must be KeyID of that name and its bytes -
+// common.NamedKeyInSlots, the rule Verify applies to an enclosed key.
+func namedKeyRefusal(pk common.PubKey, sigName, sigName2 string) error {
+	want, err := common.NamedKeyInSlots(pk.Scheme, pk.GetBytes(), sigName, sigName2)
+	if err != nil {
+		return err
+	}
+	if want.Primary != pk.Primary || want.Address.ByteValue != pk.Address.ByteValue {
+		return fmt.Errorf("key %s does not carry the slot and id of a %s key", pk.Address.GetHex(), pk.Scheme)
+	}
+	return nil
+}
+
 func StorePubKey(pk common.PubKey) error {
-	a, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	a, err := common.KeyID(pk.Scheme, pk.GetBytes())
 	if err != nil {
 		return err
 	}
@@ -122,9 +137,8 @@ func planKeyListAdd(pk common.PubKey, sigName, sigName2 string) (*pubkeys.Merkle
 	// a verification bug) would otherwise bloat the trie with unverifiable
 	// bytes. sigName/sigName2 are the schemes as of the parent (GOV-04;
 	// genesis: its own), never this process's configuration.
-	if !common.IsValidPubKeyLength(len(pk.GetBytes()), pk.Primary, sigName, sigName2) {
-		return nil, fmt.Errorf("refusing to register pubkey of length %d, no key of the %s scheme",
-			len(pk.GetBytes()), common.SchemeOfSlot(pk.Primary, sigName, sigName2))
+	if err := namedKeyRefusal(pk, sigName, sigName2); err != nil {
+		return nil, fmt.Errorf("refusing to register pubkey of length %d: %w", len(pk.GetBytes()), err)
 	}
 	// Only an identity without a list starts one; a failed read is an error.
 	addresses, err := pubkeys.LoadAddresses(pk.MainAddress)
@@ -145,10 +159,11 @@ func planKeyListAdd(pk common.PubKey, sigName, sigName2 string) (*pubkeys.Merkle
 		}
 	}
 
-	address, err := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+	address, err := common.KeyID(pk.Scheme, pk.GetBytes())
 	if err != nil {
 		return nil, err
 	}
+	address.Primary = pk.Primary
 	// QWID-2026-16: cap the number of keys one identity may register. Without
 	// this an attacker holding a single identity could sign an unbounded stream
 	// of distinct registrations, each growing this list (rebuilt in full on
@@ -219,7 +234,8 @@ func ProcessBlockPubKey(block, lastBlock Block) error {
 		if len(t.TxData.Pubkey.GetBytes()) == 0 {
 			continue
 		}
-		pk, err := common.PubKeyInSlots(t.TxData.Pubkey, sigName, sigName2)
+		pk, err := common.NamedKeyInSlots(t.TxData.Pubkey.Scheme, t.TxData.Pubkey.GetBytes(), sigName, sigName2)
+		pk.MainAddress = t.TxData.Pubkey.MainAddress
 		if err != nil {
 			// Verify refused it as of the same parent: not in a checked block.
 			return fmt.Errorf("tx %s: %w", txh.GetHex(), err)
@@ -389,8 +405,8 @@ func RegisterGenesisKey(pk common.PubKey, sigName, sigName2 string) error {
 // this height. The journal keeps the record it replaces, and a rewind puts
 // that back - the key is then voided again, as it was.
 func registerPubKey(pk common.PubKey, height int64, slots byte, sigName, sigName2 string) error {
-	if !common.IsValidPubKeyLength(len(pk.GetBytes()), pk.Primary, sigName, sigName2) {
-		return fmt.Errorf("key %s is %d bytes, no key of the %s scheme", pk.Address.GetHex(), len(pk.GetBytes()), common.SchemeOfSlot(pk.Primary, sigName, sigName2))
+	if err := namedKeyRefusal(pk, sigName, sigName2); err != nil {
+		return fmt.Errorf("key %s (%d bytes): %w", pk.Address.GetHex(), len(pk.GetBytes()), err)
 	}
 	// Every read comes before the first write (AUD5-3A-1): a failed read of
 	// the registry returns ErrRegistryRead and writes nothing.
@@ -585,7 +601,25 @@ func UnregisterPubKeysAboveHeight(target, top int64) error {
 	// above target is first given back its earlier record (by the later
 	// registration's undo) and only then unregistered (by the earlier one's).
 	// Bottom up, the later undo restored a record for a key already gone.
-	if top > target && top-target <= journalPerHeightScanLimit {
+	// The caller's top is the last STORED block. A block that failed after
+	// its registrations were written (application writes the registry before
+	// the block is stored) left entries one height above it, which only the
+	// journal's own top (PJ+TOP) names (audit 2026-12-15, low 2): scanned to
+	// the caller's top alone, such a key stayed registered until the next
+	// start. A database without the marker (written before stage 3B and not
+	// restarted since) has its journal swept whole, as at start-up.
+	journalTop, found, err := pubKeyJournalTop()
+	if err != nil {
+		return fmt.Errorf("%w: reading the key-registry journal top: %v", pubkeys.ErrRegistryRead, err)
+	}
+	if !found {
+		return sweepJournalAbove(target)
+	}
+	top = max(top, journalTop)
+	if top <= target {
+		return nil
+	}
+	if top-target <= journalPerHeightScanLimit {
 		for h := top; h > target; h-- {
 			if err := UnregisterPubKeysAtHeight(h); err != nil {
 				return err

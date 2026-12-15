@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"sort"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
@@ -211,5 +212,22 @@ func afterBlockPoolCleanup(height int64) {
 	transactionsPool.PoolsTx.PruneAged(func(h int64) bool {
 		return h < next && !TransactionHeightInWindow(h, next)
 	}, common.MaxProtectedReveals)
+	// A transaction its sender's balance no longer covers on its own - the
+	// rule the producer filter evicts by - leaves on every node (audit
+	// 2026-12-15 S7): a non-producer never runs that filter, so such entries
+	// kept their places until they aged out, about a day. One block's worth
+	// is judged per block, round the pool.
+	if err := GuardLocalFault(func() {
+		transactionsPool.PoolsTx.PruneUncovered(func(tx transactionsDefinition.Transaction) bool {
+			sender := tx.GetSenderAddress().ByteValue
+			if !account.SenderKnown(sender, tx.StakeReleaseID()) {
+				return false
+			}
+			spend, ok := transactionsPool.TxSpend(tx)
+			return !ok || spend > account.GetAccount(sender, height).Balance
+		}, int(common.MaxTransactionsPerBlock))
+	}); err != nil {
+		noteFilterFaultLine("LOCAL STORAGE FAULT in the post-block pool cleanup - pruning of uncovered transactions stopped, nothing more evicted: %v", err)
+	}
 	transactionsPool.SweepAfterBlock()
 }

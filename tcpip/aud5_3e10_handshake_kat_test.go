@@ -32,7 +32,7 @@ func TestHandshakeIgnoresKnownAnswerOfSchemeNotInForce(t *testing.T) {
 	t.Cleanup(oqs.FailKnownAnswerForTest(other))
 	var stops int
 	t.Cleanup(oqs.SetKnownAnswerFailureHookForTest(func(error) { stops++ }))
-	if !verifyPeer(tr, sig, id.PubKey) {
+	if !verifyPeer(tr, sig, id.Scheme, id.PubKey) {
 		t.Fatal("an honest signature of a scheme not in force failed (a BanIP) because of its known answer")
 	}
 	if stops != 0 || oqs.KnownAnswerRefusal() != nil {

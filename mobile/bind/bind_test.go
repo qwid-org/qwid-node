@@ -178,9 +178,33 @@ func TestErrorsCarryCodes(t *testing.T) {
 	if _, err := ParseAmount("99999999999999999999"); code(err) != "amount_range" {
 		t.Error(err)
 	}
-	if ValidRecipient(x.To, w.Address()) != "" || ValidRecipient(w.Address(), w.Address()) != "recipient_self" ||
-		ValidRecipient("xyz", w.Address()) != "recipient_format" {
-		t.Error("ValidRecipient")
+	toText, err := AddressText(x.To)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hexBack, err := ParseAddress(" " + toText + "\n"); err != nil || hexBack != x.To {
+		t.Errorf("ParseAddress(%q) = %q, %v", toText, hexBack, err)
+	}
+	kid, err := KeyIdText(x.To)
+	if err != nil || len(kid) != 45 {
+		t.Errorf("KeyIdText: %q, %v", kid, err)
+	}
+	for in, want := range map[string]string{
+		toText: "", "0x" + x.To: "", w.AddressText(): "recipient_self", "xyz": "recipient_format",
+		x.To: "address_bare_hex", kid: "address_key_id", toText[:41] + "q" + "": "",
+	} {
+		if in == toText[:41]+"q" {
+			if in == toText {
+				continue
+			}
+			want = "address_checksum"
+		}
+		if got := ValidRecipient(in, w.Address()); got != want {
+			t.Errorf("ValidRecipient(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if _, err := ParseAddress(x.To); code(err) != "address_bare_hex" {
+		t.Errorf("ParseAddress of bare hex: %v", err)
 	}
 	w.Close()
 	if _, err := w.BuildTransfer(x.To, 1, 10, 1, 1, 1); code(err) != "wallet_closed" {

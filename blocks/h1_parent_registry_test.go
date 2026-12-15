@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"strings"
 	"testing"
 
@@ -84,7 +85,7 @@ func otherPrimaryKey(t *testing.T) stageBKey {
 	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	if k.addr, err = common.PubKeyToAddress(k.pub, true); err != nil {
+	if k.addr, err = testkeys.ID(k.pub, true); err != nil {
 		t.Fatal(err)
 	}
 	return k

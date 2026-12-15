@@ -40,6 +40,17 @@ func Search(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// An address in a prefixed form (qwd2…, 0x…): looked up as its 20 bytes
+	// below; a mistake in it is told, not answered "not found".
+	if looksLikeAddress(q) {
+		a, err := common.ParseAddressAny(q)
+		if err != nil {
+			jsonError(w, "Invalid address: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		q = hex.EncodeToString(a[:])
+	}
+
 	// Try as hex
 	if hexPattern.MatchString(q) {
 		b, err := hex.DecodeString(q)
@@ -59,8 +70,9 @@ func Search(w http.ResponseWriter, r *http.Request) {
 						jsonResponse(w, map[string]interface{}{
 							"type": "account",
 							"result": map[string]interface{}{
-								"address": addr.GetHex(),
-								"balance": acc.GetBalanceConfirmedFloat(),
+								"address":    addr.Text(),
+								"addressHex": addr.GetHex(),
+								"balance":    acc.GetBalanceConfirmedFloat(),
 							},
 						})
 						return

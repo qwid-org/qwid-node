@@ -46,6 +46,7 @@ var productionHold struct {
 // startProductionHold holds own production after a fork rewind until our
 // height reaches required (see above); a later rewind replaces the hold.
 func startProductionHold(required int64, now time.Time) {
+	forkWalkTakenOver(now) // the walk found its fork point: this hold takes over
 	productionHold.Lock()
 	defer productionHold.Unlock()
 	productionHold.active = true
@@ -64,11 +65,15 @@ func clearProductionHold() {
 	productionHold.active = false
 }
 
-// ProductionHeld reports whether a fork rewind holds own production at now:
+// ProductionHeld reports whether a fork walk in progress (forkWalkHold.go) or
+// a fork rewind holds own production at now:
 // no block and no own nonce. It ends the hold when its time is up or the
 // required height is reached, and renews it when our height grew since the
 // last look (after the rewind every block applied is the adopted branch's).
 func ProductionHeld(now time.Time) bool {
+	if forkWalkHeld(now) {
+		return true
+	}
 	productionHold.Lock()
 	defer productionHold.Unlock()
 	if !productionHold.active {

@@ -89,8 +89,10 @@ class AccountInfo {
           ((p['multisigThreshold'] as int?) ?? 0) > 0;
     }
 
+    // The API shows an address as text ("address") beside its hex
+    // ("addressHex", docs/api-v1.md); the app keeps the hex.
     return AccountInfo(
-      address: j['address'] as String,
+      address: j['addressHex'] as String,
       balance: _amount(j['balance']),
       height: (j['height'] as int?) ?? 0,
       hasPolicy: active(j['policy']) || active(j['pendingPolicy']),
@@ -128,7 +130,7 @@ class KeyState {
     final keys = (j['keys'] as List<dynamic>).cast<Map<String, dynamic>>();
     List<String> slot(bool primary) => [
       for (final k in keys)
-        if ((k['primary'] as bool) == primary) k['keyId'] as String,
+        if ((k['primary'] as bool) == primary) k['keyIdHex'] as String,
     ];
     bool set(String k) => (j[k] as String).isNotEmpty;
     return KeyState(
@@ -140,9 +142,9 @@ class KeyState {
           set('spareCommit') |
           set('sparePending'),
       boundElsewhere: [
-        for (final b in j['boundElsewhere'] as List<dynamic>) b as String,
+        for (final b in j['boundElsewhereHex'] as List<dynamic>) b as String,
       ],
-      spareCommit: j['spareCommit'] as String,
+      spareCommit: j['spareCommitHex'] as String,
     );
   }
 }
@@ -153,6 +155,7 @@ class ValidatorInfo {
     required this.id,
     required this.address,
     required this.operator,
+    this.operatorText = '',
     required this.hasOperator,
     required this.totalStaked,
     required this.totalApproximate,
@@ -167,11 +170,16 @@ class ValidatorInfo {
     this.shareMin,
     this.shareMax,
     this.pendingOperator,
+    this.pendingOperatorText = '',
     this.pendingOperatorFrom,
   });
   final int id;
+
+  /// Addresses as 40 hex digits; the Text fields as the API writes them for
+  /// people ("qwd2…").
   final String address;
   final String operator;
+  final String operatorText;
   final bool hasOperator;
   final int totalStaked;
   final bool totalApproximate;
@@ -190,7 +198,9 @@ class ValidatorInfo {
   final int? shareLast;
   final int? shareMin;
   final int? shareMax;
+  /// Null when no change is pending; '' when the change is to no operator.
   final String? pendingOperator;
+  final String pendingOperatorText;
   final int? pendingOperatorFrom;
 
   factory ValidatorInfo.fromJson(Map<String, dynamic> j) {
@@ -198,8 +208,9 @@ class ValidatorInfo {
     final sh = st['rewardShare'] as Map<String, dynamic>?;
     return ValidatorInfo(
       id: j['id'] as int,
-      address: j['address'] as String,
-      operator: j['operator'] as String,
+      address: j['addressHex'] as String,
+      operator: j['operatorHex'] as String,
+      operatorText: j['operator'] as String,
       hasOperator: j['hasOperator'] as bool,
       totalStaked: int.parse(j['totalStaked'] as String),
       totalApproximate: j['totalStakedApproximate'] as bool,
@@ -213,7 +224,8 @@ class ValidatorInfo {
       shareLast: sh == null ? null : sh['last'] as int,
       shareMin: sh == null ? null : sh['min'] as int,
       shareMax: sh == null ? null : sh['max'] as int,
-      pendingOperator: j['pendingOperator'] as String?,
+      pendingOperator: j['pendingOperatorHex'] as String?,
+      pendingOperatorText: (j['pendingOperator'] as String?) ?? '',
       pendingOperatorFrom: j['pendingOperatorFrom'] as int?,
     );
   }
@@ -322,6 +334,8 @@ class TxInfo {
     required this.state,
     required this.sender,
     required this.recipient,
+    this.senderText = '',
+    this.recipientText = '',
     required this.amount,
     required this.fee,
     required this.height,
@@ -335,8 +349,12 @@ class TxInfo {
 
   /// pending, held, confirmed, cancelled, expired.
   final String state;
+  /// Sender and recipient as 40 hex digits, and as the API writes them for
+  /// people ("qwd2…"; '' in a record the app made itself).
   final String sender;
   final String recipient;
+  final String senderText;
+  final String recipientText;
   final int amount;
   final int fee;
 
@@ -352,8 +370,10 @@ class TxInfo {
     hash: j['hash'] as String,
     kind: (j['kind'] as String?) ?? '',
     state: j['state'] as String,
-    sender: (j['sender'] as String?) ?? '',
-    recipient: (j['recipient'] as String?) ?? '',
+    sender: (j['senderHex'] as String?) ?? '',
+    recipient: (j['recipientHex'] as String?) ?? '',
+    senderText: (j['sender'] as String?) ?? '',
+    recipientText: (j['recipient'] as String?) ?? '',
     amount: _amount(j['amount']),
     fee: _amount(j['fee']),
     height: (j['height'] as int?) ?? -1,

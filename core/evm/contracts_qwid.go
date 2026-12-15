@@ -10,28 +10,17 @@ import (
 // QWID oracle precompiles.
 //
 // The chain's consensus carries two oracle values in every block header —
-// PriceOracle (BTC/USD, median of staked-node submissions, verified by oracle
-// proofs; carried forward when it cannot be established) and RandOracle (the
-// RANDAO accumulator of the block, blocks/randao.go - never negative, and its
-// producer can only choose not to produce it) — but until these
-// precompiles existed no smart contract could read them: the only "randomness"
-// reachable from the EVM was PREVRANDAO (the parent block hash, producer-
-// influenceable), and the price was not reachable at all.
-//
-// The evaluator (blocks/evaluate.go) calls SetQwidOracles with the CURRENT
-// block's values before every EVM run, so a contract reads exactly what
-// consensus sealed into the block containing its transaction — deterministic
-// across all nodes. Values are held in package atomics because the
-// PrecompiledContract interface is stateless (Run(input)); block application is
-// serialized under common.BlockMutex, so the pair cannot tear between
-// transactions of different blocks.
+// PriceOracle (USD per QWD, eight decimals) and RandOracle (the block's
+// RANDAO accumulator). During block execution the evaluator supplies the
+// parent's price and the executing block's randomness. A view on a stored
+// block reads that block's price, as a transaction in its child would.
 //
 // ABI: input is ignored; the return is one 32-byte big-endian EVM word holding
 // the int64 value (negative values, which consensus never produces, clamp to
 // zero rather than wrapping into a huge uint256). From Solidity:
 //
 //	(bool ok, bytes memory out) = address(0x100).staticcall("");
-//	uint256 price = abi.decode(out, (uint256)); // BTC/USD * 10^8? — the raw consensus int64
+//	uint256 price = abi.decode(out, (uint256)); // USD per QWD, scaled by 10^8
 //
 // NOTE for lottery-style contracts: RandOracle is public the moment the block
 // exists, so it must be combined with commit-reveal or consumed from a block

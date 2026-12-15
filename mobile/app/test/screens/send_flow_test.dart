@@ -12,7 +12,7 @@ Future<void> review(WidgetTester t, Harness h, String amount) async {
   await pumpApp(t, h);
   await tapKey(t, 'unlock');
   await tapKey(t, 'send');
-  await t.enterText(find.byKey(const Key('recipient')), to);
+  await t.enterText(find.byKey(const Key('recipient')), fakeAddressText(to));
   await t.enterText(find.byKey(const Key('amount')), amount);
   await tapKey(t, 'review');
 }
@@ -41,8 +41,8 @@ void main() {
     final h = Harness(keys: unopened);
     await review(t, h, '1');
     expect(find.byKey(const Key('activation-row')), findsOneWidget);
-    expect(find.text('0.01237 QWD'), findsOneWidget);
-    expect(find.text('1.01537 QWD'), findsOneWidget);
+    expect(find.text('0.01258 QWD'), findsOneWidget);
+    expect(find.text('1.01558 QWD'), findsOneWidget);
     await t.tap(find.byKey(const Key('confirm-send')));
     await t.pump();
     await t.pump(const Duration(seconds: 6));
@@ -57,6 +57,26 @@ void main() {
     await t.pumpAndSettle();
     expect(h.core.calls, ['open', 'opening @100', 'transfer $to 100000000 @100', 'close']);
     expect(find.byKey(const Key('done')), findsOneWidget);
+    await endApp(t);
+  });
+
+  testWidgets('the recipient is shown as text on the confirmation; an old bare-hex address is told so', (t) async {
+    final h = Harness();
+    await review(t, h, '1');
+    expect(find.text(fakeAddressText(to)), findsOneWidget, reason: 'the confirmation names the recipient as people write it');
+    expect(find.text(to), findsNothing);
+    await endApp(t);
+
+    final h2 = Harness();
+    await pumpApp(t, h2);
+    await tapKey(t, 'unlock');
+    await tapKey(t, 'send');
+    await t.enterText(find.byKey(const Key('recipient')), to);
+    await t.enterText(find.byKey(const Key('amount')), '1');
+    await tapKey(t, 'review');
+    expect(find.textContaining('old form'), findsOneWidget);
+    expect(find.byKey(const Key('total-row')), findsNothing);
+    expect(h2.core.calls, isEmpty, reason: 'nothing is signed for a refused recipient');
     await endApp(t);
   });
 
@@ -87,7 +107,7 @@ void main() {
     await pumpApp(t, h);
     await tapKey(t, 'unlock');
     await tapKey(t, 'send');
-    await t.enterText(find.byKey(const Key('recipient')), to);
+    await t.enterText(find.byKey(const Key('recipient')), fakeAddressText(to));
     await t.enterText(find.byKey(const Key('amount')), '1,2,3');
     await tapKey(t, 'review');
     expect(find.byKey(const Key('confirm-send')), findsNothing);
@@ -173,7 +193,7 @@ void main() {
     await pumpApp(t, h);
     await tapKey(t, 'unlock');
     await tapKey(t, 'send');
-    await t.enterText(find.byKey(const Key('recipient')), to);
+    await t.enterText(find.byKey(const Key('recipient')), fakeAddressText(to));
     await t.enterText(find.byKey(const Key('amount')), '1');
     expect(find.byKey(const Key('gas-price')), findsNothing, reason: 'hidden until asked for');
     await tapKey(t, 'advanced');
@@ -222,7 +242,7 @@ void main() {
     await t.pageBack();
     await t.pumpAndSettle();
     await tapKey(t, 'send');
-    await t.enterText(find.byKey(const Key('recipient')), to);
+    await t.enterText(find.byKey(const Key('recipient')), fakeAddressText(to));
     await t.enterText(find.byKey(const Key('amount')), '1');
     await tapKey(t, 'review');
     expect(find.textContaining('still unresolved'), findsOneWidget);

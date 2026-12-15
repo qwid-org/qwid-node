@@ -168,7 +168,7 @@ func TestStatusFromIndex(t *testing.T) {
 	r := e.get("/v1/transactions/" + hexOf(tx.Hash[:]))
 	if r.Code != 200 || r.Body["state"] != "confirmed" || r.Body["height"] != 1.0 || r.Body["creditHeight"] != 1.0 ||
 		r.Body["confirmations"] != 2.0 || r.Body["final"] != false || r.Body["amount"] != "5" ||
-		r.Body["sender"] != hexAddr(1) || r.Body["recipient"] != hexAddr(2) || r.Body["kind"] != "transfer" {
+		r.Body["sender"] != txtAddr(1) || r.Body["recipient"] != txtAddr(2) || r.Body["kind"] != "transfer" {
 		t.Fatalf("%d %s", r.Code, r.Raw)
 	}
 	if _, ok := r.Body["direction"]; ok {

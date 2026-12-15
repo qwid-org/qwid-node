@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"flag"
 	"os"
-	"strings"
 	"testing"
 )
 
@@ -42,7 +41,7 @@ func katEligibleSchemes(t *testing.T) []string {
 	t.Helper()
 	var out []string
 	for _, name := range FixedLengthSignatureSchemes {
-		if len(name) > sigNameLength || strings.HasPrefix(name, "OV-") {
+		if !ProtocolSchemeAllowed(name) {
 			continue
 		}
 		var s Signature

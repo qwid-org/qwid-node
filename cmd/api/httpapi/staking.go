@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -17,14 +18,29 @@ const (
 	// decimal figure, which it makes from a float, flagged approximate.
 	stakerSumCap = 10000
 	stakerPage   = 200
+	// stakerCallBudget is the staker pages one build of the validators list
+	// may read in all (audit 2026-12-15 S9): 24,000 stakers summed exactly.
+	// The build runs one call at a time while every waiting request waits
+	// for it; without a bound, 255 accounts of up to 51 pages each outlasted
+	// a block, the tip moved under the build and the route answered 503 for
+	// good while still loading the node. Past the budget an account's total
+	// is the node's own figure, flagged approximate.
+	stakerCallBudget = 120
 )
+
+// errStakerBudget: the build's page budget ran out inside this account.
+var errStakerBudget = errors.New("staker page budget used up")
 
 // exactTotal sums the stakers of a delegated account. The node's VALS reply
 // carries the total only as a float.
-func (sv *server) exactTotal(id int) (int64, error) {
+func (sv *server) exactTotal(id int, budget *int) (int64, error) {
 	var sum int64
 	var after [20]byte
 	for page := 0; page <= stakerSumCap/stakerPage+1; page++ {
+		if *budget <= 0 {
+			return 0, errStakerBudget
+		}
+		*budget--
 		rows, more, err := sv.n.Stakers(id, after, stakerPage)
 		if err != nil {
 			return 0, err
@@ -63,17 +79,24 @@ func (sv *server) validatorsBody() (body map[string]any, retry bool, err error) 
 	list := make([]map[string]any, 0, len(vals))
 	totals := make([]int64, len(vals))
 	approx := make([]bool, len(vals))
+	budget := stakerCallBudget
 	for i, v := range vals {
-		if v.Stakers > stakerSumCap {
-			if totals[i], err = common.ParseUnits(v.TotalText, common.Decimals); err != nil {
-				return nil, false, node.ErrNoAnswer
+		// An account the remaining budget cannot cover is not started: its
+		// pages would be read for nothing.
+		pages := v.Stakers/stakerPage + 1
+		if v.Stakers <= stakerSumCap && pages <= budget {
+			totals[i], err = sv.exactTotal(v.ID, &budget)
+			if err == nil {
+				continue
 			}
-			approx[i] = true
-			continue
+			if !errors.Is(err, errStakerBudget) {
+				return nil, false, err
+			}
 		}
-		if totals[i], err = sv.exactTotal(v.ID); err != nil {
-			return nil, false, err
+		if totals[i], err = common.ParseUnits(v.TotalText, common.Decimals); err != nil {
+			return nil, false, node.ErrNoAnswer
 		}
+		approx[i] = true
 	}
 	after, err := sv.n.Tip()
 	if err != nil {
@@ -94,11 +117,14 @@ func (sv *server) validatorsBody() (body map[string]any, retry bool, err error) 
 		if st.ShareBlocks > 0 {
 			sj["rewardShare"] = map[string]any{"blocks": st.ShareBlocks, "last": st.ShareLast, "min": st.ShareMin, "max": st.ShareMax}
 		}
-		j := map[string]any{"id": v.ID, "address": hexOf(v.Address[:]), "operator": zeroIsEmpty(v.Operator),
+		j := map[string]any{"id": v.ID,
 			"hasOperator": v.Operator != ([20]byte{}), "totalStaked": amountText(totals[i]),
 			"totalStakedApproximate": approx[i], "stakerCount": v.Stakers, "stats": sj}
+		putAddress(j, "address", v.Address)
+		putAddressOrEmpty(j, "operator", v.Operator)
 		if v.HasPending {
-			j["pendingOperator"] = hexOf(v.PendingOperator[:])
+			// The zero address here means "to none": empty in both forms.
+			putAddressOrEmpty(j, "pendingOperator", v.PendingOperator)
 			j["pendingOperatorFrom"] = v.PendingFrom
 		}
 		list = append(list, j)
@@ -185,13 +211,16 @@ func (sv *server) staking(w http.ResponseWriter, r *http.Request) {
 			}
 			locks := make([]map[string]any, 0, len(e.Locks))
 			for _, l := range e.Locks {
-				locks = append(locks, map[string]any{"amount": amountText(l.Amount), "releasePerBlock": amountText(l.Release),
-					"height": l.InitBlock, "sender": hexOf(l.Sender[:])})
+				lock := map[string]any{"amount": amountText(l.Amount), "releasePerBlock": amountText(l.Release), "height": l.InitBlock}
+				putAddress(lock, "sender", l.Sender)
+				locks = append(locks, lock)
 			}
 			d := common.GetDelegatedAccountAddress(int16(p.ID))
-			list = append(list, map[string]any{"id": p.ID, "address": hexOf(d.ByteValue[:]), "staked": amountText(e.Stake),
+			pos := map[string]any{"id": p.ID, "staked": amountText(e.Stake),
 				"withdrawable": amountText(withdrawable), "locked": amountText(p.Locked),
-				"lastStakeHeight": e.LastStakeHeight, "nextChangeAt": next, "operational": e.Operational, "locks": locks})
+				"lastStakeHeight": e.LastStakeHeight, "nextChangeAt": next, "operational": e.Operational, "locks": locks}
+			putAddress(pos, "address", d.ByteValue)
+			list = append(list, pos)
 		}
 		body := map[string]any{"height": after.Height, "pacingBlocks": common.MinNumberOfBlocksInStake, "positions": list}
 		if g := sv.cfg.Genesis; g != nil && g.MinStake > 0 {

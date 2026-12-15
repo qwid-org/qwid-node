@@ -128,14 +128,14 @@ func TestBeginDialDeduplicatesTopicAndIP(t *testing.T) {
 	topic := SyncTopic
 	ip := [4]byte{10, 20, 30, 41}
 	endDial(topic, ip)
-	if !beginDial(topic, ip) {
+	if beginDial(topic, ip) != "" {
 		t.Fatal("first dial should be admitted")
 	}
-	if beginDial(topic, ip) {
+	if beginDial(topic, ip) == "" {
 		t.Fatal("parallel duplicate dial should be rejected")
 	}
 	endDial(topic, ip)
-	if !beginDial(topic, ip) {
+	if beginDial(topic, ip) != "" {
 		t.Fatal("dial should be admitted after previous lifecycle ends")
 	}
 	endDial(topic, ip)

@@ -39,6 +39,9 @@ func writeWalletFileWithIdentity(t *testing.T, dir string, number int, primaryKe
 	doc := map[string]any{
 		"wallet_number": number,
 		"main_address":  mainAddress,
+		// Every real wallet file names its two schemes; key ids commit to them.
+		"sig_name":   "SCHEME-ONE",
+		"sig_name_2": "SCHEME-TWO",
 		"account_1": map[string]any{
 			"public_key": map[string]any{"byte_value": primaryKey},
 		},
@@ -47,6 +50,8 @@ func writeWalletFileWithIdentity(t *testing.T, dir string, number int, primaryKe
 		},
 	}
 	if identityKeys != nil {
+		// Identity keys given as key ids of the current rule: a version 3 file.
+		doc["version"] = walletFileVersion
 		doc["identity_keys"] = identityKeys
 	}
 	b, err := json.Marshal(doc)
@@ -138,7 +143,7 @@ func TestLocalWalletKeysSurviveAnUnusableAddress(t *testing.T) {
 	// Stage 2B: the address of a file without identity keys is the identity
 	// of its two stored keys (what its first load gives it), not the string
 	// the file states.
-	ids, err := identityKeysOfPublicKeys([]byte{0, 0, 0}, []byte{4, 16, 65}, 5)
+	ids, err := identityKeysOfPublicKeys("SCHEME-ONE", []byte{0, 0, 0}, "SCHEME-TWO", []byte{4, 16, 65}, 5)
 	if err != nil {
 		t.Fatal(err)
 	}

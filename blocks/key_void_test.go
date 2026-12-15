@@ -41,7 +41,7 @@ func pausePrimaryAt(t *testing.T, height int64) {
 
 func secondaryAsOf(t *testing.T, id common.Address, asOf int64) []byte {
 	t.Helper()
-	pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(id, false, common.PubKeyLength2(), asOf)
+	pk, err := pubkeys.LoadPubKeyOfSchemeAsOf(id, common.SigName2(), asOf)
 	if err != nil {
 		return nil
 	}

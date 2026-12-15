@@ -36,19 +36,26 @@ func TestHashAndLB(t *testing.T) {
 	}
 }
 
-func TestKeyIDEqualsPubKeyToAddress(t *testing.T) {
+// The phone's key id is the node's common.KeyID: the scheme's name is part
+// of it (protocol 3G-1), so one key under two names has two ids.
+func TestKeyIDEqualsCommonKeyID(t *testing.T) {
 	for _, c := range []struct {
-		n       int
-		primary bool
-	}{{common.PubKeyLength(), true}, {common.PubKeyLength2(), false}} {
+		scheme string
+		n      int
+	}{{common.SigName(), common.PubKeyLength()}, {common.SigName2(), common.PubKeyLength2()},
+		{"SPHINCS+-SHA2-128s-simple", 32}, {"SPHINCS+-SHAKE-128s-simple", 32}} {
 		pub := rnd(t, c.n)
-		want, err := common.PubKeyToAddress(pub, c.primary)
+		want, err := common.KeyID(c.scheme, pub)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := core.KeyID(pub); got != addr20(want) {
-			t.Fatalf("key id differs (primary %v)", c.primary)
+		if got := core.KeyID(c.scheme, pub); got != addr20(want) {
+			t.Fatalf("key id of a %s key differs from the node's", c.scheme)
 		}
+	}
+	pub := rnd(t, 32)
+	if core.KeyID("SPHINCS+-SHA2-128s-simple", pub) == core.KeyID("SPHINCS+-SHAKE-128s-simple", pub) {
+		t.Fatal("one id for one key under two schemes")
 	}
 }
 
@@ -113,16 +120,16 @@ func TestRecipientRefusal(t *testing.T) {
 	}
 }
 
-func TestParseAddress(t *testing.T) {
+func TestParseHexAddress(t *testing.T) {
 	var a common.Address
 	a.Init(rnd(t, 20))
-	got, err := core.ParseAddress(a.GetHex())
+	got, err := core.ParseHexAddress(a.GetHex())
 	if err != nil || got != addr20(a) {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"", "0x" + a.GetHex(), a.GetHex()[:39], a.GetHex() + "0", "zz" + a.GetHex()[2:], " " + a.GetHex()} {
-		if _, err := core.ParseAddress(bad); err == nil {
-			t.Errorf("%q parsed", bad)
+	for _, bad := range []string{"", "0x" + a.GetHex(), a.GetHex()[:39], a.GetHex() + "0", "zz" + a.GetHex()[2:], " " + a.GetHex(), a.Text()} {
+		if _, err := core.ParseHexAddress(bad); err == nil {
+			t.Errorf("%q parsed as a stored hex address", bad)
 		}
 	}
 }

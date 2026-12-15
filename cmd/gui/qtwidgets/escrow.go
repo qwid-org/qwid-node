@@ -1,7 +1,6 @@
 package qtwidgets
 
 import (
-	"encoding/hex"
 	"fmt"
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
@@ -87,19 +86,12 @@ func ShowEscrowPage() *widgets.QTabWidget {
 		if addressesMulti1.Text() != "" {
 			for _, addr := range multiAddresses {
 				addr = strings.Trim(addr, " ")
-				addrb, err := hex.DecodeString(addr)
+				ab, err := common.ParseAddressInput(addr)
 				if err != nil {
-					v = fmt.Sprint(err.Error())
+					v = "Signer " + addr + ": " + err.Error()
 					info = &v
 					return
 				}
-				if len(addrb) != common.AddressLength {
-					v = fmt.Sprintf("adddresses in multisignature must be of length 20, currently %v", len(addrb))
-					info = &v
-					return
-				}
-				ab := [20]byte{}
-				copy(ab[:], addrb)
 				multiAddresses_mod = append(multiAddresses_mod, ab)
 			}
 		}

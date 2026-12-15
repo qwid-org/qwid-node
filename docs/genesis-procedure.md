@@ -458,9 +458,46 @@ an unsigned config of the 3E shape, and `TestShippedGenesisIs3E` checks the
 shipped file itself once it is a 3E config (it must decode, load and verify as
 signed).
 
+## Protocol 3G-1: keys identified by their scheme's name
+
+Protocol `3G-1` changes how a key id and an identity address are computed (the key's
+scheme NAME is part of its id: `common.KeyID`, `QWID-key-v2`, `QWID-identity-v2`), so
+**every identity address differs from the one the same keys had before**, and a
+`genesis.json` written for an earlier protocol names staking accounts this build
+refuses ("staking account ... is not the identity of its keys"). For a 3G-1 genesis:
+
+1. Every operator runs `go run ./cmd/genesisTool keys -out keys-<operator>.json` again
+   with a wallet loaded by THIS build. The first load moves the wallet file to version 3,
+   keeps a copy `wallet<n>.json.pre-v3-<UTC time>` and prints the old and the new address.
+   The public keys are unchanged; only `account` is new.
+2. The owner replaces each `staked_balances[].account` (and any genesis transaction's
+   recipient that is an identity address) by the new address, sets a new `date`, blanks
+   the `signature` fields and signs once (Step 3).
+3. `go run ./cmd/genesisTool tag` must print the protocol digest of this build:
+   `a69a65813ee71db8f0e58eb245e84184dcd64b2a04eb8ebaffcdf83cde3ba1d5` for
+   `"consensus_rules": "v2"` (`2a523d591c598b26dac07523f46295316d0ef93a7bae3682b8e1ad7e7f0fceac`
+   for a legacy config).
+
+### Protocol 3G-2 (audit 2026-12-15)
+
+Protocol `3G-2` adds three consensus rules and so changes both protocol digests (the
+values in step 3 above are those of `3G-2`; under `3G-1` they were `91e789d9...` for
+`"consensus_rules": "v2"` and `b19b0a72...` for a legacy config): a pause of the primary
+needs operators of two thirds of the eligible stake to hold a key of the scheme that
+becomes active which the pause does not void; an operator's two keys must be of the
+schemes the two slots run as of the judged block; a commitment change of an opened
+account is signed only by the account's current key of its scheme. A config signed under
+`3G-1` keeps its addresses - only its signatures are made again: blank the `signature`
+fields, sign once with this build (Step 3), compare `genesisTool tag`, and start every
+node from a fresh database.
+
+The default schemes may now be any two DIFFERENT schemes of the 23-scheme roster, also
+two of one public-key length (the two SPHINCS+ 128s variants); the primary must still fit
+the handshake (public key <= 15,095 bytes, key + signature <= 15,215).
+
 ## Stage 3F
 
-The network owner regenerates the genesis for protocol `3F-4` and signs it once. The protocol version changes the ChainTag. Protocol `3F-4` (multisig transactions settle once, RF-1; `3F-3` was the recovery bind epoch, KEYS-12) changes the protocol digest of every configuration, legacy ones included - they no longer keep the digest they were signed under - so every network, the live testnet included, needs a new signed genesis for this release; a node of this build stops at start on a database of the old genesis. The shipped `genesis/config/genesis.json` is signed under `3F-3` with the legacy rules and `attestation_slots` 255. The testnet restarts from that file with `"consensus_rules": "v2"`, `attestation_slots` 254 and a new `date` (the owner's decision): set `signature` and every transaction's `signature` to `""`, sign it once with this build (`go run ./cmd/genesisTool sign -genesis genesis/config/genesis.json`, the genesis operator's wallet 0), and compare `chain tag:` and `protocol digest:` from `go run ./cmd/genesisTool tag -genesis genesis/config/genesis.json` with the same release build on every operator's machine (`TestShippedGenesisIs3E` skips, naming the `3F-3` digest, until then). For a `consensus_rules` "v2" config `tag` must print `protocol digest: 0c492529c9ec94b1b5b31ed0a9311d22dbc3d65093ef9bde1d3896d0dfc9e746`; `5321aef0ec9e7cb074b675a4f1f4d69d7ec7e54abba619235b4abd7147ff4a3a` is this build's digest for a legacy config (no `consensus_rules`), so seeing it means the field is missing (`TestProtocolDigestsNamedInProcedure` pins both). Then the sale prover follows (`ethereum/sale/prover/README.md`). Its guest pins one protocol digest (`PROTOCOL` in `ethereum/sale/prover/header/src/genesis.rs`, still protocol `3F-2`'s legacy digest) and the ChainTags of the networks it executes, and its fixtures are legacy configs. A v2 network therefore needs the guest to take the digest by the config's `consensus_rules` (or every fixture regenerated as v2), the new ChainTag, and fixtures regenerated from the signed file and the new chain's first blocks - a change of the guest image. Distribute that exact signed file to every node. Startup requires a fresh-format database. Genesis uses the native setters, rejects duplicate staking allocations for the same address and delegated account before writing, and records stake as already mature. A zero lock creates no lock record. Genesis commits the combined root and the hash of block 0 at `SC`+0 and the historical view at `NW`+0. A database whose `SC` records hold the root alone (32 bytes) was written by an older node and is refused at startup: delete the blockchain database, not the wallets, and resync. Check that balances, stake and rewards account for the full genesis supply. After the first day, stop a node and run the offline state and supply checks.
+The network owner regenerates the genesis for protocol `3G-2` (above; `3G-1` and `3F-4` before it) and signs it once. The protocol version changes the ChainTag. Protocol `3F-4` (multisig transactions settle once, RF-1; `3F-3` was the recovery bind epoch, KEYS-12) changes the protocol digest of every configuration, legacy ones included - they no longer keep the digest they were signed under - so every network, the live testnet included, needs a new signed genesis for this release; a node of this build stops at start on a database of the old genesis. The shipped `genesis/config/genesis.json` is signed under `3F-3` with the legacy rules and `attestation_slots` 255. The testnet restarts from that file with `"consensus_rules": "v2"`, `attestation_slots` 254 and a new `date` (the owner's decision): set `signature` and every transaction's `signature` to `""`, sign it once with this build (`go run ./cmd/genesisTool sign -genesis genesis/config/genesis.json`, the genesis operator's wallet 0), and compare `chain tag:` and `protocol digest:` from `go run ./cmd/genesisTool tag -genesis genesis/config/genesis.json` with the same release build on every operator's machine (`TestShippedGenesisIs3E` skips, naming the `3F-3` digest, until then). For a `consensus_rules` "v2" config `tag` must print `protocol digest: a69a65813ee71db8f0e58eb245e84184dcd64b2a04eb8ebaffcdf83cde3ba1d5`; `2a523d591c598b26dac07523f46295316d0ef93a7bae3682b8e1ad7e7f0fceac` is this build's digest for a legacy config (no `consensus_rules`), so seeing it means the field is missing (`TestProtocolDigestsNamedInProcedure` pins both). Then the sale prover follows (`ethereum/sale/prover/README.md`). Its guest pins one protocol digest (`PROTOCOL` in `ethereum/sale/prover/header/src/genesis.rs`, still protocol `3F-2`'s legacy digest) and the ChainTags of the networks it executes, and its fixtures are legacy configs. A v2 network therefore needs the guest to take the digest by the config's `consensus_rules` (or every fixture regenerated as v2), the new ChainTag, and fixtures regenerated from the signed file and the new chain's first blocks - a change of the guest image. Distribute that exact signed file to every node. Startup requires a fresh-format database. Genesis uses the native setters, rejects duplicate staking allocations for the same address and delegated account before writing, and records stake as already mature. A zero lock creates no lock record. Genesis commits the combined root and the hash of block 0 at `SC`+0 and the historical view at `NW`+0. A database whose `SC` records hold the root alone (32 bytes) was written by an older node and is refused at startup: delete the blockchain database, not the wallets, and resync. Check that balances, stake and rewards account for the full genesis supply. After the first day, stop a node and run the offline state and supply checks.
 
 ### Reguły nowego genesis 3F-2
 

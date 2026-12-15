@@ -73,13 +73,13 @@ func TestProtocolConstantsValues(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(b) != 33 {
-			t.Fatalf("scheme config is %d bytes, want 33", len(b))
+		if len(b) != 45 {
+			t.Fatalf("scheme config is %d bytes, want 45", len(b))
 		}
 		return hex.EncodeToString(b)
 	}
 	want := map[string]string{
-		"ProtocolVersion":                "3F-4",
+		"ProtocolVersion":                "3G-2",
 		"EVMRules":                       "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails+bn256-geth-1.17.11",
 		"MaxBlockTimeInterval":           "2000",
 		"MaxBlockForwardInTime":          "15",
@@ -132,8 +132,8 @@ func TestProtocolConstantsValues(t *testing.T) {
 		"RecoveryBindExpiryBlocks":       "120960",
 		"RecoveryBindWindowBlocks":       "231",
 		"SchemeChangeSpacingBlocks":      "60480",
-		"MaxPrimaryPubKeyHandshakeBytes": "15131",
-		"MaxPrimarySchemeHandshakeBytes": "15251",
+		"MaxPrimaryPubKeyHandshakeBytes": "15095",
+		"MaxPrimarySchemeHandshakeBytes": "15215",
 		"DefaultScheme1":                 enc(oqs.NewConfigEnc1()),
 		"DefaultScheme2":                 enc(oqs.NewConfigEnc2()),
 		"FixedLengthSignatureSchemes":    strings.Join(oqs.ProtocolSchemes(), ","),
@@ -143,8 +143,8 @@ func TestProtocolConstantsValues(t *testing.T) {
 			t.Errorf("%s=%q, want %q", n, got[n], v)
 		}
 	}
-	if n := len(strings.Split(got["FixedLengthSignatureSchemes"], ",")); n != 21 {
-		t.Errorf("FixedLengthSignatureSchemes holds %d names, want 21", n)
+	if n := len(strings.Split(got["FixedLengthSignatureSchemes"], ",")); n != 23 {
+		t.Errorf("FixedLengthSignatureSchemes holds %d names, want 23", n)
 	}
 	domains := strings.Split(got["SigningDomains"], ",")
 	if !sort.StringsAreSorted(domains) {
@@ -152,7 +152,7 @@ func TestProtocolConstantsValues(t *testing.T) {
 	}
 	for _, d := range []string{
 		common.KindTx, common.KindNonce, common.KindHeader, common.KindRPC, common.KindP2P,
-		"QWID-opening-partner-v1", "QWID-NONCE-SIG2-v1", "QWID-key-pop-v1", "QWID-identity-v1", "qwid-address-open",
+		"QWID-opening-partner-v1", "QWID-NONCE-SIG2-v1", "QWID-key-pop-v1", "QWID-key-v2", "QWID-identity-v2", "qwid-address-open",
 		"QWID-RANDAO-seed-v1", "qwid-recovery-secret", "QWID-NONCE-v1", "QWID-chain-v1",
 	} {
 		if !containsString(domains, d) {

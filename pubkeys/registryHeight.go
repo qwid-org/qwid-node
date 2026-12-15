@@ -608,53 +608,65 @@ func LoadPubKeyAsOf(a []byte, asOf int64) (common.PubKey, error) {
 	return LoadPubKey(a)
 }
 
-// LoadPubKeyWithPrimaryAsOf is LoadPubKeyWithPrimary limited to keys
-// registered by block asOf or earlier.
-func LoadPubKeyWithPrimaryAsOf(mainAddress common.Address, primary bool, asOf int64) (common.PubKey, error) {
+// LoadPubKeyWithPrimaryAsOf is the newest key of mainAddress, registered by
+// block asOf or earlier, that sits in the slot `primary` AND is of the
+// scheme `scheme` - the scheme that slot runs for the operation being judged
+// (audit 2026-12-15): the slot alone also matches a key of a scheme the
+// chain has since replaced in that slot. A listed key whose record cannot be
+// read is an error, never skipped for an older one.
+func LoadPubKeyWithPrimaryAsOf(mainAddress common.Address, primary bool, scheme string, asOf int64) (common.PubKey, error) {
 	addresses, err := LoadAddressesAsOf(mainAddress, asOf)
 	if err != nil {
 		return common.PubKey{}, err
 	}
 	for i := len(addresses) - 1; i >= 0; i-- {
-		if addresses[i].Primary == primary {
-			return LoadPubKey(addresses[i].GetBytes())
-		}
-	}
-	return common.PubKey{}, fmt.Errorf("no pubkey found: %w", ErrKeyNotFound)
-}
-
-// LoadPubKeyWithPrimaryOfLengthAsOf is LoadPubKeyWithPrimaryOfLength limited
-// to keys registered by block asOf or earlier. A listed key whose record
-// cannot be read is an error, never skipped for an older one (AUD5-3A-1).
-func LoadPubKeyWithPrimaryOfLengthAsOf(mainAddress common.Address, primary bool, length int, asOf int64) (common.PubKey, error) {
-	addresses, err := LoadAddressesAsOf(mainAddress, asOf)
-	if err != nil {
-		return common.PubKey{}, err
-	}
-	for i := len(addresses) - 1; i >= 0; i-- {
-		addr := addresses[i]
-		if addr.Primary != primary {
+		if addresses[i].Primary != primary {
 			continue
 		}
-		pkm, err := LoadPubKey(addr.GetBytes())
+		pkm, err := LoadPubKey(addresses[i].GetBytes())
+		if errors.Is(err, ErrRegistryRead) {
+			return common.PubKey{}, err
+		}
+		if err == nil && pkm.Scheme == scheme {
+			return pkm, nil
+		}
+	}
+	return common.PubKey{}, fmt.Errorf("no %s key found in that slot: %w", scheme, ErrKeyNotFound)
+}
+
+// LoadPubKeyOfSchemeAsOf is the newest key of the signature scheme `scheme`
+// registered for mainAddress by block asOf or earlier. A key is of a scheme
+// by the NAME its record carries (protocol 3G-1), never by its length: two
+// schemes of one key length are two sets of keys. After a scheme change an
+// account holds keys of the old and the new scheme; a signature made under
+// the superseded one (an oracle proof verified against the config at its own
+// signing height) still finds the key it was made with. A listed key whose
+// record cannot be read is an error, never skipped for an older one
+// (AUD5-3A-1).
+func LoadPubKeyOfSchemeAsOf(mainAddress common.Address, scheme string, asOf int64) (common.PubKey, error) {
+	addresses, err := LoadAddressesAsOf(mainAddress, asOf)
+	if err != nil {
+		return common.PubKey{}, err
+	}
+	for i := len(addresses) - 1; i >= 0; i-- {
+		pkm, err := LoadPubKey(addresses[i].GetBytes())
 		if errors.Is(err, ErrRegistryRead) {
 			return common.PubKey{}, err
 		}
 		if err != nil {
 			continue
 		}
-		if len(pkm.GetBytes()) == length {
+		if pkm.Scheme == scheme {
 			return pkm, nil
 		}
 	}
-	return common.PubKey{}, fmt.Errorf("no pubkey of length %d found: %w", length, ErrKeyNotFound)
+	return common.PubKey{}, fmt.Errorf("no %s key found: %w", scheme, ErrKeyNotFound)
 }
 
 // HasKeySurvivingBreakAt reports whether mainAddress held, as of block asOf, a
-// key of the given slot and length that a break of the schemes of brokenSlots
-// at breakHeight would not void - a key it can still sign with after that
-// block.
-func HasKeySurvivingBreakAt(mainAddress common.Address, primary bool, length int, asOf, breakHeight int64, brokenSlots byte) (bool, error) {
+// key of the scheme `scheme` that a break of the schemes of brokenSlots at
+// breakHeight would not void - a key it can still sign with after that block.
+func HasKeySurvivingBreakAt(mainAddress common.Address, scheme string, asOf, breakHeight int64, brokenSlots byte) (bool, error) {
 	addresses, err := LoadAddressesAsOf(mainAddress, asOf)
 	if errors.Is(err, ErrKeyNotFound) {
 		return false, nil
@@ -663,9 +675,6 @@ func HasKeySurvivingBreakAt(mainAddress common.Address, primary bool, length int
 		return false, err
 	}
 	for _, addr := range addresses {
-		if addr.Primary != primary {
-			continue
-		}
 		survives, err := SurvivesBreakAt(addr.GetBytes(), breakHeight, brokenSlots)
 		if err != nil {
 			return false, err
@@ -677,17 +686,22 @@ func HasKeySurvivingBreakAt(mainAddress common.Address, primary bool, length int
 		if errors.Is(err, ErrRegistryRead) {
 			return false, err
 		}
-		if err == nil && len(pkm.GetBytes()) == length {
+		if err == nil && pkm.Scheme == scheme {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// HasOperatorKeysAsOf reports whether mainAddress had both a primary and a
-// secondary key registered by block asOf or earlier - the requirement for
-// operational staking.
-func HasOperatorKeysAsOf(mainAddress common.Address, asOf int64) (bool, error) {
+// HasOperatorKeysAsOf reports whether mainAddress had, registered by block
+// asOf or earlier, a key in the primary slot of the scheme sigName and a key
+// in the secondary slot of the scheme sigName2 - the schemes the two slots
+// run as of the judged block. It is the requirement for operational staking
+// and the "both keys" arm of the spare rule. A key of a scheme the chain
+// replaced in its slot does not count (audit 2026-12-15, consensus): after a
+// spare replacement B -> C the old B key stays listed as a secondary key,
+// and its holder cannot sign under C.
+func HasOperatorKeysAsOf(mainAddress common.Address, sigName, sigName2 string, asOf int64) (bool, error) {
 	addrs, err := LoadAddressesAsOf(mainAddress, asOf)
 	if errors.Is(err, ErrKeyNotFound) {
 		return false, nil
@@ -697,21 +711,34 @@ func HasOperatorKeysAsOf(mainAddress common.Address, asOf int64) (bool, error) {
 	}
 	hasPrimary, hasSecondary := false, false
 	for _, a := range addrs {
-		if a.Primary {
+		if (a.Primary && hasPrimary) || (!a.Primary && hasSecondary) {
+			continue
+		}
+		pk, err := LoadPubKey(a.GetBytes())
+		if errors.Is(err, ErrRegistryRead) {
+			return false, err
+		}
+		if err != nil {
+			continue
+		}
+		if a.Primary && pk.Scheme == sigName {
 			hasPrimary = true
-		} else {
+		} else if !a.Primary && pk.Scheme == sigName2 {
 			hasSecondary = true
 		}
+		if hasPrimary && hasSecondary {
+			return true, nil
+		}
 	}
-	return hasPrimary && hasSecondary, nil
+	return false, nil
 }
 
 // SecondFactorKeysAsOf returns the keys of mainAddress that may make its
-// second signature as of asOf (audit 2026-11-14): in the given slot and of the
-// given length, in force, and either not voidable - the key deriving the
-// identity, a committed spare, a recovered key - or registered at least
+// second signature as of asOf (audit 2026-11-14): of the scheme `scheme`, in
+// force, and either not voidable - the key deriving the identity, a committed
+// spare, a recovered key - or registered at least
 // common.SecondFactorKeyAgeBlocks before asOf. None is (nil, nil).
-func SecondFactorKeysAsOf(mainAddress common.Address, primary bool, length int, asOf int64) ([]common.PubKey, error) {
+func SecondFactorKeysAsOf(mainAddress common.Address, scheme string, asOf int64) ([]common.PubKey, error) {
 	addrs, err := LoadAddressesAsOf(mainAddress, asOf)
 	if errors.Is(err, ErrKeyNotFound) {
 		return nil, nil
@@ -721,7 +748,11 @@ func SecondFactorKeysAsOf(mainAddress common.Address, primary bool, length int, 
 	}
 	var out []common.PubKey
 	for _, a := range addrs {
-		if a.Primary != primary {
+		pk, err := LoadPubKey(a.GetBytes())
+		if errors.Is(err, ErrRegistryRead) {
+			return nil, err
+		}
+		if err != nil || pk.Scheme != scheme {
 			continue
 		}
 		h, slot, err := registration(a.GetBytes())
@@ -731,13 +762,7 @@ func SecondFactorKeysAsOf(mainAddress common.Address, primary bool, length int, 
 		if slot != NotVoidable && h > asOf-common.SecondFactorKeyAgeBlocks {
 			continue
 		}
-		pk, err := LoadPubKey(a.GetBytes())
-		if errors.Is(err, ErrRegistryRead) {
-			return nil, err
-		}
-		if err == nil && len(pk.GetBytes()) == length {
-			out = append(out, pk)
-		}
+		out = append(out, pk)
 	}
 	return out, nil
 }

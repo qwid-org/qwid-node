@@ -52,10 +52,10 @@ func TestValidatorsListsExactTotals(t *testing.T) {
 		t.Fatalf("%s", r.Raw)
 	}
 	a := vs[0]
-	if a["id"] != 1.0 || a["address"] != hexOf(func() []byte { d := delegated(1); return d[:] }()) ||
+	if a["id"] != 1.0 || a["address"] != common.AddressText(delegated(1)) || a["addressHex"] != hexOf(func() []byte { d := delegated(1); return d[:] }()) ||
 		a["totalStaked"] != "300000000007" || a["totalStakedApproximate"] != false || a["stakerCount"] != 3.0 ||
-		a["hasOperator"] != true || a["operator"] != "0a00000000000000000000000000000000000000" ||
-		a["pendingOperator"] != "0b00000000000000000000000000000000000000" || a["pendingOperatorFrom"] != 9000.0 {
+		a["hasOperator"] != true || a["operatorHex"] != "0a00000000000000000000000000000000000000" ||
+		a["pendingOperatorHex"] != "0b00000000000000000000000000000000000000" || a["pendingOperatorFrom"] != 9000.0 {
 		t.Fatalf("first %v", a)
 	}
 	st := a["stats"].(map[string]any)
@@ -139,7 +139,7 @@ func TestStakingPositions(t *testing.T) {
 			Locks: []account.Lock{{Amount: 60, Release: 2, InitBlock: 90, Sender: [20]byte{9}}}}},
 		{ID: 3, Accrued: 0, Entry: account.StakingEntry{Stake: 0, Rewards: 11}},
 	})
-	r := e.get("/v1/accounts/" + hexAddr(7) + "/staking")
+	r := e.get("/v1/accounts/" + txtAddr(7) + "/staking")
 	if r.Code != 200 || r.Body["height"] != 4.0 || r.Body["pacingBlocks"] != float64(common.MinNumberOfBlocksInStake) {
 		t.Fatalf("%d %s", r.Code, r.Raw)
 	}
@@ -156,7 +156,7 @@ func TestStakingPositions(t *testing.T) {
 		t.Fatalf("position %v", p)
 	}
 	l := p["locks"].([]any)[0].(map[string]any)
-	if l["amount"] != "60" || l["releasePerBlock"] != "2" || l["height"] != 90.0 || l["sender"] != "0900000000000000000000000000000000000000" {
+	if l["amount"] != "60" || l["releasePerBlock"] != "2" || l["height"] != 90.0 || l["senderHex"] != "0900000000000000000000000000000000000000" {
 		t.Fatalf("lock %v", l)
 	}
 	z := ps[1].(map[string]any)
@@ -164,7 +164,7 @@ func TestStakingPositions(t *testing.T) {
 		t.Fatalf("zero-stake position %v", z)
 	}
 	// No position: an empty list, not null.
-	r = e.get("/v1/accounts/" + hexAddr(8) + "/staking")
+	r = e.get("/v1/accounts/" + txtAddr(8) + "/staking")
 	if l, ok := r.Body["positions"].([]any); r.Code != 200 || !ok || len(l) != 0 {
 		t.Fatalf("%d %s", r.Code, r.Raw)
 	}
@@ -172,7 +172,7 @@ func TestStakingPositions(t *testing.T) {
 
 func TestStakingMinStakeOnlyWithGenesis(t *testing.T) {
 	e := stakingEnv(t, Config{Genesis: &GenesisInfo{BlockInterval: 10, MaxGasPrice: 100000, MinStake: 100000000000}})
-	if r := e.get("/v1/accounts/" + hexAddr(7) + "/staking"); r.Body["minStake"] != "100000000000" {
+	if r := e.get("/v1/accounts/" + txtAddr(7) + "/staking"); r.Body["minStake"] != "100000000000" {
 		t.Fatalf("%s", r.Raw)
 	}
 }
@@ -180,7 +180,7 @@ func TestStakingMinStakeOnlyWithGenesis(t *testing.T) {
 func TestStakingNodeDownIs503(t *testing.T) {
 	e := stakingEnv(t, Config{})
 	e.f.FailNext("Positions", node.ErrNoAnswer)
-	if r := e.get("/v1/accounts/" + hexAddr(7) + "/staking"); r.Code != 503 {
+	if r := e.get("/v1/accounts/" + txtAddr(7) + "/staking"); r.Code != 503 {
 		t.Fatalf("%d %s", r.Code, r.Raw)
 	}
 	if r := e.get("/v1/accounts/zz/staking"); r.Code != 400 {
@@ -192,5 +192,49 @@ func TestStakeRuleReason(t *testing.T) {
 	reason, _ := refusalOf("transaction rejected: the current chain state does not allow this stake change, lock, reward withdrawal, cancellation or deployment (minimum stake ...)")
 	if reason != "stake_rule" {
 		t.Fatalf("reason %q", reason)
+	}
+}
+
+// Audit 2026-12-15 S9: the staker pages one build of the list may read are
+// bounded; past the bound an account's total is the node's own figure,
+// flagged approximate, and the list is still complete.
+func TestValidatorsStakerPagesBounded(t *testing.T) {
+	e := stakingEnv(t, Config{})
+	const accounts = 40
+	perAccount := 3*stakerPage + 1 // four pages each: 160 in all, above the budget
+	var vals []node.Validator
+	for id := 1; id <= accounts; id++ {
+		vals = append(vals, node.Validator{ID: id, Address: delegated(id), TotalText: "600.00000001", Stakers: perAccount})
+		rows := make([]account.StakerRow, perAccount)
+		for i := range rows {
+			rows[i] = account.StakerRow{Staker: [20]byte{byte(id), byte(i >> 8), byte(i)}, Stake: 100000000}
+		}
+		e.f.SetStakers(id, rows)
+	}
+	e.f.SetValidators(vals)
+	e.f.StakersCalls = 0
+	vs := validatorsOf(t, e.get("/v1/validators"))
+	if len(vs) != accounts {
+		t.Fatalf("%d accounts listed, want all %d", len(vs), accounts)
+	}
+	if e.f.StakersCalls > stakerCallBudget {
+		t.Fatalf("%d staker pages read, budget %d", e.f.StakersCalls, stakerCallBudget)
+	}
+	exact, approx := 0, 0
+	for _, v := range vs {
+		if v["totalStakedApproximate"] == true {
+			approx++
+			if v["totalStaked"] != "60000000001" {
+				t.Fatalf("approximate total %v", v["totalStaked"])
+			}
+		} else {
+			exact++
+			if v["totalStaked"] != "60100000000" {
+				t.Fatalf("exact total %v", v["totalStaked"])
+			}
+		}
+	}
+	if exact == 0 || approx == 0 {
+		t.Fatalf("%d exact, %d approximate: want both (budget %d pages, %d needed)", exact, approx, stakerCallBudget, accounts*4)
 	}
 }

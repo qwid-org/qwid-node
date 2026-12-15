@@ -7,8 +7,8 @@ and builds no transaction for a client. Operation: `docs/api-runbook.md`.
 ## Conventions
 
 - Every path starts with `/v1`. Replies are JSON (`application/json`).
-- Addresses, hashes and key ids are lowercase hexadecimal without a prefix: an
-  address or key id is 40 characters, a hash 64.
+- Hashes are lowercase hexadecimal without a prefix, 64 characters. Addresses
+  and key ids have a checksummed text form: see "Addresses" below.
 - **Amounts are decimal strings of base units** (1 QWD = 100,000,000 base
   units), never floats. Heights and counts are numbers.
 - An error is `{"error":{"code":"...","message":"..."}}`. Act on `code`; the
@@ -135,10 +135,42 @@ the service with the network's genesis file. Cached for one second.
 `time` is the block's Unix second, `producer` its delegated account's address.
 `latest` is the highest indexed block. Above the index: 404.
 
+### Addresses
+
+An address is 20 bytes. People read and type it as text:
+
+    qwd2 + 32 characters + 6 checksum characters     (42 characters, lowercase)
+    e.g. qwd2qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4c8y4e  (the zero address)
+
+`qwd` is the prefix, `2` the version of the address rules, the rest is the 20
+bytes in 5-bit groups over bech32's alphabet `qpzry9x8gf2tvdw0s3jn54khce6mua7l`
+and a bech32m checksum computed with the prefix `qwd` (there is no `1`
+separator, so a standard bech32 decoder does not read it: insert `1` after
+`qwd` to check one with a bech32m library). A key id is written the same way
+under the prefix `qwdkey` (45 characters), so it cannot be used as an address.
+
+- **In requests** (paths, query values, JSON bodies) an address is the text
+  form - all-lowercase or all-uppercase - or `0x` followed by 40 hex digits. A
+  `keyId` is the `qwdkey2…` form or `0x` + 40 hex. Bare 40 hex digits are
+  refused (400 `bad_request`, the message says to put `0x` in front): they
+  carry no checksum. A mistyped text form is 400 naming the checksum.
+- **In replies** every field holding an address carries the text form, and a
+  sibling `<field>Hex` the 40 hex digits: `address`/`addressHex`,
+  `sender`/`senderHex`, `recipient`/`recipientHex`,
+  `counterparty`/`counterpartyHex`, `operator`/`operatorHex`,
+  `pendingOperator`/`pendingOperatorHex`, `producer`/`producerHex`, the list
+  `multisigSigners`/`multisigSignersHex`. Key ids likewise: `keyId`/`keyIdHex`,
+  `spareCommit`/`spareCommitHex`, `sparePending`/`sparePendingHex`, the list
+  `boundElsewhere`/`boundElsewhereHex`. An address that is absent is `""` in
+  both. `recoveryCommit` and `recoveryPending` are commitment hashes, not
+  addresses: 40 hex digits, as before. Hashes stay hex.
+
+Compare and store the `…Hex` value; show the text form.
+
 ### GET /v1/accounts/{address}
 
 ```json
-{"address":"<40 hex>","balance":"1500000000","sentCount":3,"receivedCount":7,"height":1200,
+{"address":"qwd2…","addressHex":"<40 hex>","balance":"1500000000","sentCount":3,"receivedCount":7,"height":1200,
  "policy":{"escrowDelay":0,"multisigThreshold":0,"multisigSigners":[]},
  "pendingPolicy":{"escrowDelay":8640,"multisigThreshold":0,"multisigSigners":[],"takesForceAt":61000}}
 ```
@@ -147,12 +179,13 @@ the service with the network's genesis file. Cached for one second.
 not in it). An address the chain never saw answers a balance of `"0"`.
 `pendingPolicy` is present only while a policy waits to take force.
 
-### GET /v1/accounts/{address}/keys?keyId=<hex>&keyId=...
+### GET /v1/accounts/{address}/keys?keyId=<key id>&keyId=...
 
 What a wallet needs before it builds an opening or a key registration:
 `hasPrimary`, `hasSecondary`, `anyPrimary`, `anySecondary`, `recoveryCommit`,
-`recoveryPending`, `spareCommit`, `sparePending` (addresses, `""` when none),
-`keys` (`[{"keyId","primary"}]`, the keys in force, in registration order) and
+`recoveryPending` (commitment hashes, hex, `""` when none), `spareCommit`, `sparePending` (key ids, `""` when none),
+`keys` (`[{"keyId","keyIdHex","primary","scheme"}]`, the keys in force, in registration order; `scheme` is the
+key's signature scheme, which is part of its id: `keyId` = H160(LB("QWID-key-v2") ‖ LB(scheme) ‖ key)) and
 `boundElsewhere` (those of the up to 32 `keyId` values that are bound to another
 identity). When the node cannot read its key registry the answer is 503, never
 "no keys": do not open an account on a 503.
@@ -179,7 +212,7 @@ by delegated account.
 
 ```json
 {"height": 5600, "pacingBlocks": 36, "minStake": "100000000000",
- "positions": [{"id": 1, "address": "0001000000000000000000000000000000000000",
+ "positions": [{"id": 1, "address": "qwd2…", "addressHex": "0001000000000000000000000000000000000000",
    "staked": "200000000000", "withdrawable": "4140000", "locked": "0",
    "lastStakeHeight": 5500, "nextChangeAt": 5536, "operational": false, "locks": []}]}
 ```
@@ -211,8 +244,8 @@ indexed blocks say about it. Built at most once a block interval.
 
 ```json
 {"height": 5600, "indexedHeight": 5600, "window": 1000,
- "validators": [{"id": 1, "address": "0001000000000000000000000000000000000000",
-   "operator": "9c0f...", "hasOperator": true,
+ "validators": [{"id": 1, "address": "qwd2…", "addressHex": "0001000000000000000000000000000000000000",
+   "operator": "qwd2…", "operatorHex": "9c0f...", "hasOperator": true,
    "totalStaked": "100000000000000", "totalStakedApproximate": false, "stakerCount": 3,
    "stats": {"blocksProduced": 998, "lastBlockHeight": 5600, "lastBlockTime": 1797000000,
      "attestations": 0, "lastAttestationHeight": 0,
@@ -231,8 +264,10 @@ indexed blocks say about it. Built at most once a block interval.
   to produced blocks only; attestation pay has no operator share. Absent when
   the account produced no block in the window.
 - `totalStaked` is the exact sum of the account's stakers. For an account of
-  more than 10,000 stakers it is the node's own decimal figure, which the node
-  makes from a float, and `totalStakedApproximate` is true.
+  more than 10,000 stakers, and for the accounts left once one build of the
+  list has read 120 pages of stakers (24,000 stakers summed, in ascending
+  account order), it is the node's own decimal figure, which the node makes
+  from a float, and `totalStakedApproximate` is true.
 - `operator` is "" and `hasOperator` false when the account has none;
   `pendingOperator` / `pendingOperatorFrom` appear while a change is recorded.
 - There is no "eligible" flag: the node exposes neither the rank nor the
@@ -274,18 +309,22 @@ already includes it). Unknown to both: 404.
 
 ### POST /v1/deposits/query
 
-Body `{"addresses":["<hex>",...],"cursor":"<from the last reply>","limit":500}`:
+Body `{"addresses":["qwd2…" or "0x…",...],"cursor":"<from the last reply>","limit":500}`:
 1..1,000 addresses, `limit` 1..1,000.
 
 ```json
-{"events":[{"seq":"41","type":"credit","address":"...","txHash":"...","amount":"500",
-            "creditHeight":1180,"confirmations":21,"final":false}],
+{"events":[{"seq":"41","type":"credit","address":"qwd2…","addressHex":"...","txHash":"...","amount":"500",
+            "creditHeight":1180,"confirmations":21,"final":false,"reverted":false}],
  "cursor":"9f3c2a17b6d04e55.41","indexedHeight":1200,"nodeHeight":1200}
 ```
 
 The feed is append-only and ordered by `seq`. Two event types:
 
 - `credit`: `amount` reached `address` at `creditHeight`.
+  A credit that a fork has undone since is listed with `"reverted": true`,
+  `"confirmations": 0` and `"final": false` - whenever you read it, also from
+  an empty cursor - and its `revert` event follows at a higher `seq`,
+  possibly on a later page. Never count a credit marked `reverted`.
 - `revert`: a credit you were given earlier (same `txHash`, `amount`,
   `creditHeight`) was undone by a fork. The transfer may be credited again
   later by a new `credit` event.

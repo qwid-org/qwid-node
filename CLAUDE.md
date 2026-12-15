@@ -103,7 +103,7 @@ go test ./genesis -run TestChainTagVectorsDocumentMatchesCode -update-chain-tag-
 ## Required System Dependencies
 
 - RocksDB v10.4.2 (build from source, install with `make static_lib && sudo make install-static`)
-- liboqs 0.13.0 for post-quantum cryptography (release tag, not a commit). CI checks that its clone of the tag is commit `21b3f8b0fadbb19e2c6a5df0f165c953ead164e1` (`LIBOQS_COMMIT` in `.github/workflows/ci.yml`, CRYPTOIMPL-04) and stops otherwise, so a moved tag fails the build. Every binary that verifies chain signatures but `cmd/sendingTransaction` checks it at start (`oqs.RequireLibraryVersion`: `cmd/mining`, `cmd/genesisTool`, `cmd/recoverKey`, `cmd/saleBot`, `cmd/webui`, `cmd/gui`, `cmd/website`, `cmd/generateNewWallet`, `cmd/resetWallet`, `cmd/signSaleRecipient`; `cmd/sendingTransaction` has no version gate and only consults `oqs.KnownAnswerRefusal`) (stage 3E, CRYPTOIMPL-04/-05, node-local; `crypto/oqs/pin.go`, `kat.go`): `oqs.PinnedRelease` = "0.13.0"; `CheckLiboqsVersion` refuses an older or unreadable version (`liboqs X is older than the pinned 0.13.0`, the process stops) and only warns for the pin with a suffix (`0.13.0-dev`) or a newer release (`WARNING: liboqs X is not the pinned release 0.13.0 - the known answers of the signature schemes decide`). The known answers (`crypto/oqs/testdata/kat.json`, embedded, 21 vectors: every scheme of the fixed-length list but the OV variants; a stored signature must verify at the scheme's exact lengths and the same signature with one bit flipped must not) are checked once per process and scheme (memoised, sticky) for the schemes the process RUNS: the node for the tip's two schemes at start-up (`installTipSchemes`, `errLiboqsKnownAnswer`), every scheme a block installs (`blocks.EnsureSchemesKnownAnswers`, before the install, in `ProcessBlockEncryption`) and a rewind's target schemes, the compiled defaults only without a chain (before genesis creation); a scheme it merely verifies (a handshake key, a peer's header) is never checked and never stops it (ruling R12). A failure reads `this liboqs does not implement <scheme> as the pinned release does - install liboqs 0.13.0 and restart`. `cmd/mining`, `cmd/genesisTool` (`keys`, `sign`), `cmd/recoverKey` and `cmd/saleBot` stop (`oqs.StopProcessOnKnownAnswerFailure`, one FATAL line); the wallet front ends never exit (ruling R11): webui and Qt (and `cmd/sendingTransaction`) stay up, install nothing and refuse every chain signature (`oqs.KnownAnswerRefusal`, HTTP 503 with that text, `wallet.Sign` refuses) while read-only views work; the website exits when its node does not answer ENCR (as before) and, on a refusal, runs without its paying wallet - the file is not opened, login, registration and identity completion are refused, `users.json` addresses are not recomputed, welcome payments are deferred (rulings R12, R13). A scheme without a vector (the OV variants) logs a `WARNING:` and producers never vote for it (`services.withoutUncheckedScheme` in `ownSchemeVotes`). Residual (R12): in a sync batch block k+1 is prechecked under block k's new scheme before k is applied and its known answer checked - a wrong library can misjudge k+1 (and charge its peer once) before the stop at k. kat.json in the tree was generated on a `0.13.0-dev` build whose `src/sig` is byte-identical to the 0.13.0 tag (its `source` field says so); CI on the release decides.
+- liboqs 0.13.0 for post-quantum cryptography (release tag, not a commit). CI checks that its clone of the tag is commit `21b3f8b0fadbb19e2c6a5df0f165c953ead164e1` (`LIBOQS_COMMIT` in `.github/workflows/ci.yml`, CRYPTOIMPL-04) and stops otherwise, so a moved tag fails the build. Every binary that verifies chain signatures but `cmd/sendingTransaction` checks it at start (`oqs.RequireLibraryVersion`: `cmd/mining`, `cmd/genesisTool`, `cmd/recoverKey`, `cmd/saleBot`, `cmd/webui`, `cmd/gui`, `cmd/website`, `cmd/generateNewWallet`, `cmd/resetWallet`, `cmd/signSaleRecipient`; `cmd/sendingTransaction` has no version gate and only consults `oqs.KnownAnswerRefusal`) (stage 3E, CRYPTOIMPL-04/-05, node-local; `crypto/oqs/pin.go`, `kat.go`): `oqs.PinnedRelease` = "0.13.0"; `CheckLiboqsVersion` refuses an older or unreadable version (`liboqs X is older than the pinned 0.13.0`, the process stops) and only warns for the pin with a suffix (`0.13.0-dev`) or a newer release (`WARNING: liboqs X is not the pinned release 0.13.0 - the known answers of the signature schemes decide`). The known answers (`crypto/oqs/testdata/kat.json`, embedded, 23 vectors since protocol 3G-1: every scheme of the fixed-length list but the OV variants; a stored signature must verify at the scheme's exact lengths and the same signature with one bit flipped must not) are checked once per process and scheme (memoised, sticky) for the schemes the process RUNS: the node for the tip's two schemes at start-up (`installTipSchemes`, `errLiboqsKnownAnswer`), every scheme a block installs (`blocks.EnsureSchemesKnownAnswers`, before the install, in `ProcessBlockEncryption`) and a rewind's target schemes, the compiled defaults only without a chain (before genesis creation); a scheme it merely verifies (a handshake key, a peer's header) is never checked and never stops it (ruling R12). A failure reads `this liboqs does not implement <scheme> as the pinned release does - install liboqs 0.13.0 and restart`. `cmd/mining`, `cmd/genesisTool` (`keys`, `sign`), `cmd/recoverKey` and `cmd/saleBot` stop (`oqs.StopProcessOnKnownAnswerFailure`, one FATAL line); the wallet front ends never exit (ruling R11): webui and Qt (and `cmd/sendingTransaction`) stay up, install nothing and refuse every chain signature (`oqs.KnownAnswerRefusal`, HTTP 503 with that text, `wallet.Sign` refuses) while read-only views work; the website exits when its node does not answer ENCR (as before) and, on a refusal, runs without its paying wallet - the file is not opened, login, registration and identity completion are refused, `users.json` addresses are not recomputed, welcome payments are deferred (rulings R12, R13). A scheme without a vector (the OV variants) logs a `WARNING:` and producers never vote for it (`services.withoutUncheckedScheme` in `ownSchemeVotes`). Residual (R12): in a sync batch block k+1 is prechecked under block k's new scheme before k is applied and its known answer checked - a wrong library can misjudge k+1 (and charge its peer once) before the stop at k. kat.json in the tree was generated on a `0.13.0-dev` build whose `src/sig` is byte-identical to the 0.13.0 tag (its `source` field says so); CI on the release decides.
 - Qt5 for GUI (qtbase5-dev) - optional, only for GUI wallet
 - ZMQ (libzmq3-dev)
 - Compression libs: libsnappy, liblz4, libzstd, libbz2
@@ -540,9 +540,9 @@ producer's `EncryptionChangeRefusal`; a pause or un-pause of the scheme in
 force is not a replacement), in this order: (1) the new scheme must be in
 `oqs.FixedLengthSignatureSchemes` (`errVariableLengthScheme`; below, "Dual
 Signature System"); (2) the primary slot only: `length_public_key <=
-common.MaxPrimaryPubKeyHandshakeBytes` (15,131: handshake msg1 is pub + 1,253
-bytes) and public key + signature `<= common.MaxPrimarySchemeHandshakeBytes`
-(15,251: msg2 is pub + sig + 1,133 bytes) within the 16,384-byte
+common.MaxPrimaryPubKeyHandshakeBytes` (15,095: handshake msg1 is pub + 1,289
+bytes since protocol 3G-1, which carries the key's scheme name) and public key + signature `<= common.MaxPrimarySchemeHandshakeBytes`
+(15,215: msg2 is pub + sig + 1,169 bytes) within the 16,384-byte
 `maxHandshakeFrame` (`blocks.PrimaryHandshakeBoundRefusal`,
 `errPrimaryHandshakeBound`; genesis applies it to its default primary,
 `genesisSchemesRefusal`); the consensus constants are tied to the handshake by
@@ -550,11 +550,12 @@ bytes) and public key + signature `<= common.MaxPrimarySchemeHandshakeBytes`
 (each bound fits, one byte more does not), so a handshake change that shrinks
 the room fails them. Refused as primary: cross-rsdp-128-fast, every
 cross-rsdp/rsdpg 192/256 variant and every OV variant (README's table gives the primary fit of each roster scheme); the
-spare is not bounded; (3) either slot: the new public-key length must differ
-from the REPLACED scheme's, the other slot's and every scheme's the chain
-retired as of the parent (`blocks.usedKeyLengthRefusal`, `errUsedKeyLength`,
+spare is not bounded; (3) either slot, BY NAME since protocol 3G-1 ("Protocol 3G-1" below; the
+length rule that follows in this paragraph is history): the new scheme's NAME must differ
+from the replaced scheme's, the other slot's and every scheme's the chain
+retired as of the parent (`blocks.usedSchemeNameRefusal`, `errUsedSchemeName`,
 the `PS` names through `pubkeys.RetiredSchemeNamesAsOf`; a `PS` read fault is a
-local fault) - the former operating rule "never vote a replacement by a scheme
+local fault); two schemes of one public-key length may follow each other and may sit in the two slots - the former operating rule "never vote a replacement by a scheme
 of the same key length" is consensus, also for A -> B -> A' chains (stage 2B
 known limit (5) closed); colliding families never replace one another
 (Dilithium2/ML-DSA-44, Dilithium3/ML-DSA-65, Dilithium5/ML-DSA-87, the CROSS
@@ -847,15 +848,16 @@ the primary or replace either scheme, and the scheme names a block uses are in i
 Canonical signatures (stage 3E section 5, CRYPTOIMPL-02, consensus from genesis). Only schemes whose
 every signature has exactly `length_signature` bytes may be in force: `oqs.FixedLengthSignatureSchemes`
 (`crypto/oqs/fixedLength.go`, compiled and sorted - liboqs exposes no such property), cut to the names a
-header's 20-byte scheme-name field can carry (`oqs.GenerateBytesFromParams` refuses a longer name, ruling
-R9): 33 schemes (`TestFixedLengthSchemesFitAHeader`;
-the signing sweep of `TestFixedLengthListMatchesLiboqs` runs with `QWID_HEAVY_TESTS=1`). Every SPHINCS+
-variant, the cross-*-balanced variants and cross-rsdpg-*-small (names over 20 bytes) and Falcon-512 /
-Falcon-1024 (variable length; their padded forms are listed) are out. Only the 21 of `oqs.ProtocolSchemes` - the list
-without the 12 OV variants (`oqs.ProtocolSchemeAllowed`), README's table (`TestFixedLengthListMatchesReadme`) - may be
+header's 32-byte scheme-name field (20 before protocol 3G-1) can carry (`oqs.GenerateBytesFromParams` refuses a longer name, ruling
+R9): all 54 fixed-length schemes of liboqs 0.13.0 (33 before 3G-1; `TestFixedLengthSchemesFitAHeader`;
+the signing sweep of `TestFixedLengthListMatchesLiboqs` runs with `QWID_HEAVY_TESTS=1`). Falcon-512 /
+Falcon-1024 (variable length; their padded forms are listed) are out. Only the 23 of `oqs.ProtocolSchemes` - the 21 of
+before 3G-1 and the two hash-based `SPHINCS+-SHA2-128s-simple` and `SPHINCS+-SHAKE-128s-simple` (public key 32 bytes,
+signature 7,856), without the 12 OV variants, the other SPHINCS+ variants, cross-*-balanced and cross-rsdpg-*-small
+(`oqs.ProtocolSchemeAllowed`), README's table (`TestFixedLengthListMatchesReadme`) - may be
 in force: genesis refuses another default (`genesisSchemesRefusal`), a replacement by one is `errExcludedScheme`, and a
 validator nonce whose scheme vote names one breaks the nonce shape (`oqs.CanonicalVote`, in `nonceShapeError`); the
-list still gives each of the 33 its exact signature length (`oqs.SignatureLengthOf`). Genesis refuses a default outside
+list still gives each of the 54 its exact signature length (`oqs.SignatureLengthOf`). Genesis refuses a default outside
 the list (`genesisSchemesRefusal`) and a vote refuses a replacement by one (`errVariableLengthScheme`,
 "Block header commitments"). The roster is a protocol constant: adding a scheme is a consensus change. A
 QWID signature is `flag ‖ body`: the flag exactly 0x00 (primary slot) or 0x01 (secondary), `len(body)`
@@ -881,7 +883,7 @@ Dependencies").
 
 ### Network Ports
 
-Open these TCP ports: 19023 (transactions), 18023 (nonce), 17023 (self-nonce), 16023 (sync)
+Open these TCP ports: 19023 (transactions), 18023 (nonce), 16023 (sync). 17023 (self-nonce) is bound to 127.0.0.1 and is not opened
 
 Internal ports (localhost only): 19009 (wallet-node RPC), 8000 (Qt requirements)
 
@@ -975,7 +977,7 @@ over every numeric gas cost, refund and limit of package params, and
 `EVMForks`, every field of the chain config execution uses
 (`blocks.EVMChainConfig()`) and the `params.Rules` booleans at height 1, by
 reflection. Covered ONLY by two hand-bumped strings: `common.ProtocolVersion`
-("3F-4") - wire and record layouts and rule literals written inline or as
+("3G-1") - wire and record layouts and rule literals written inline or as
 unexported constants (e.g. `blocks.baseHeaderFixedBytes`,
 `transactionsDefinition.nonceHeadLen`, `pubkeys.schemeChangeEntryLen`), any
 consensus rule no listed value captures - and `common.EVMRules` (the EVM rule
@@ -1247,20 +1249,12 @@ RPC_ALLOWED_IPS=<ips>        # Optional, comma-separated (LEDGER-07). The non-lo
                              # closed at accept, before it takes a connection slot, whatever RPC_BIND_ADDRESS says. Loopback is
                              # always served. With a non-loopback bind and no list the node logs a WARNING and serves only local
                              # connections: list the wallet/UI host here.
-NODE_IP_SELF_NONCE=<ip>      # IP the node uses to connect to ITSELF on the self-nonce topic (port 17023).
-                             # UNSET DOES NOT MEAN LOOPBACK: it falls back to NODE_IP, i.e. the node dials its
-                             # own EXTERNAL address (tcpip/recieverTcpService.go, init). That only works where the
-                             # router supports hairpin NAT. Behind CGNAT — mobile internet in particular — the
-                             # connection can never be made and the node never receives its own nonce - and, since
-                             # stage 3B, never applies its own blocks (they travel back to it on this link; it
-                             # learns them only through sync, a lone validator not at all). Set it to
-                             # 127.0.0.1 on any host that cannot reach its own public address.
-                             # Stage 3A (NETWORK-04): the self-nonce peer must prove this node's own id
-                             # in the handshake - nothing to set; another node answering that address
-                             # is refused (no ban). A 3B node there refuses our hello (ErrHandshakeNotSelf
-                             # in ITS log), so ours shows `outbound handshake failed with <ip>:17023 : EOF`
-                             # every 15 s; the WARNING naming NODE_IP_SELF_NONCE=127.0.0.1 appears only
-                             # when the answering node completes the handshake (stage 3B).
+NODE_IP_SELF_NONCE=<ip>      # Ignored: the self-nonce link always uses 127.0.0.1 ("Protocol 3G-1", self-nonce item).
+P2P_KEMS=<suites>            # Optional, comma separated, in order of preference: the KEM suites this node accepts on peer
+                             # links; the first is offered. Default: every catalogue suite its liboqs can run, the hybrid
+                             # X25519+ML-KEM-768+BIKE-L3 first. List only the suites you trust to drop a component
+                             # (e.g. P2P_KEMS=X25519+ML-KEM-768+sntrup761,X25519+ML-KEM-768). A setting that names no
+                             # runnable suite leaves none: the node makes no peer link.
 ```
 
 Service/web env vars (read by `cmd/website` / `cmd/explorer` handlers, not from `.env`):
@@ -1274,6 +1268,7 @@ SMTP_HOST=<ses-endpoint>             # Default email-smtp.us-east-1.amazonaws.co
 SMTP_PORT=587                        # Default 587 (STARTTLS).
 CONTACT_TO=support@qwid.org          # Where the contact form delivers.
 CONTACT_FROM=support@qwid.org        # Envelope + From: sender. MUST be an identity verified in SES, or SES rejects the message. Never SMTP_USER — the visitor's address goes in Reply-To.
+CHAIN_ID=23                          # cmd/website: the chain it signs for and words its page and mails for; unset = 23; 1 = mainnet wording, any other id testnet wording; not a whole number 1..32767 stops the start. Set the node's genesis chain_id.
 WELCOME_GAS_PRICE=10                 # cmd/website: gas price of every welcome payment (COORD-04, keyactions.GasPrice): empty = 10, else 1..100000; another value stops the start. The paying wallet's balance check counts the fee at it.
 WEBSITE_PUBLIC_URL=https://<host>    # cmd/website: base URL of the email-confirmation link. Required to send confirmation mails (never taken from the Host header). Without it no welcome QWD is paid.
 MAIL_FROM=support@qwid.org           # cmd/website: sender of confirmation mails; defaults to CONTACT_FROM. Same SES rules. cmd/website also uses SMTP_USER/SMTP_PASS/SMTP_HOST/SMTP_PORT.
@@ -1306,10 +1301,10 @@ Recovery phrases — exactly which flows produce one:
 
 **Known limits of the key rules (stage 2B).** (1) Spare-only era: while the primary is paused the spare is the only live scheme and cannot itself be paused; keys a forger of the spare vouches into victims then are indistinguishable from validators' own new primary keys, and the replacement guard makes both older than a week before the spare can be replaced - voiding cannot undo that era. (2) Mempool squat: between a key's publication (its opening or registration in the mempool) and its registration, a forger of a live scheme can bind that key to an address of its own (open its own address with a victim's just-published opening key, or bind a validator's just-published committed spare); the victim opens with its other key or commits to a new spare (a week), nobody is locked, and a binding older than a week at the pause stays. (3) A phrase restore after a scheme replacement derives the keys of the schemes now in force, hence another address than the wallet had before; the wallet file (`identity_keys`) is the backup of the old identity. (4) Closed by stage 2C: a policy a forger sets before a pause is still pending at the break (a policy matures in a week) and the break voids it (`account.VoidPendingPolicies`); a lock signed by the broken slot within a week before it is returned (`account.VoidLocks`) - see "Known limits of stage 2C" below for what remains. (5) Same-length scheme replacement: the spare-replacement guard (`checkPauseLeavesRegisteredKey`, `operatorHasKeySurvivingSpareBreak`) and the un-pause key quorum (`checkUnpauseKeyQuorum`) recognise "a key of the live scheme" by slot and key length (`pubkeys.HasKeySurvivingBreakAt`), not by scheme name; after a replacement by a scheme of the same key length (Falcon-512 / Falcon-padded-512, Dilithium2 / ML-DSA-44) an operator's old key of the replaced scheme satisfies them while its new, spare-vouched key may be voided; likewise the address reveal's in-force refusal (`addressRevealSchemeRefusal`) compares scheme NAMES, so a key of the in-force scheme presented under the retired name of a same-length scheme escapes it (the bound-elsewhere rule still holds). Closed by stage 3E (consensus from its genesis): a replacement by a scheme whose public-key length equals the replaced scheme's, the other slot's or that of any scheme the chain retired is refused (`blocks.usedKeyLengthRefusal`, see "Block header commitments"), so no key of a same-length scheme can stand in for a key of the live one. **Rollout:** valid from height 0 of a new genesis, no activation height - every address changes (`IdentityAddress`), every genesis config (the seven shipped `genesis/config/*.json` included) must be regenerated (docs/genesis-procedure.md), website accounts keep their wallets and get new addresses at start-up (so does the website's paying wallet, `cmd/website <wallet_num>`: fund it at its NEW address and open it - until then welcome payments are deferred, `handlers.payerMissing`, checked at start-up and before a payment, cached a minute - a node that does not answer leaves it unknown and uncached -, the balance counted with the payment's fee, and a `WARNING:` names the address and what it lacks), and wallets, `recoverKey` and the front ends must be of this version and run against an upgraded node (an older tool builds an opening or reveal the new node refuses). Every node starts from a FRESH chain database: the `PB` (9-byte entries) and `PR` (slot mask) records changed format without a version guard, and a database written before 2B is read as garbage.
 
-**Known limits of stage 2C (operators, policies, locks, sync bodies).** (1) A delegated account whose operator left (stake withdrawn) keeps it for up to `OperatorChangeDelayBlocks` (8640 blocks, ~1 day): an operator without stake produces for it, takes its reward share and signs its proofs until the change takes effect (owner's decision). (2) An operator handing the account over to its own second address chooses, once per handover (at most once a day), whether to reveal the account's outstanding RANDAO commitment in a block before the promotion or to let the promotion clear it unrevealed (`account.ClearRandCommit`): one bit, like withholding a block. (3) The fork gate reads a staking snapshot up to `MinNumberOfBlocksInStake` (36) blocks below the parent through `OperatorAt`; an operator change cancelled or restarted in between is invisible to it - a refusal that is not charged, or an acceptance the full check then rejects. (4) A forger of a scheme can still stake a victim's coins UNLOCKED (an own stake, not voided); the victim unstakes after the pacing period. (5) A genuine third-party lock (a vesting grant) made less than `RecoveryCommitMaturityBlocks` (60480 blocks, ~1 week) before a break of the slot that signed it returns its unreleased part to the grantor; the grantor locks again. (6) Voiding locks at a break walks every staking entry once (`account.VoidLocks`): a rare block does more work. (7) A new escrow or multisig account on a running chain works only a week after its policy transaction (`account.PromoteDuePolicies`); only a genesis policy is in force at once. A transfer pooled while the policy was pending owes the hold fee once it is in force and is dropped (resend it with the hold fee). (8) The main pool is not persisted: at start-up `transactionsPool.SweepOrphanBodies` deletes the bodies of the pending transactions the node held, and `DETS` no longer finds them; senders resend. (9) A node whose staking snapshot cannot judge the producers above its tip syncs through the h+1 fallback alone, at about one block per 15 s per serving peer: a pending fallback request throttles header requests to its peer to one per `headerRequestFetchingInterval` (15 s; `syncService.allowHeaderRequest`, `fallbackRequestPending`). (10) Fallback bodies under source-IP churn: up to 8,400,000 between two sweeps (the bound above); in bytes, charged to the producing delegated account of the header that listed them: at most one maximal block's bodies each (`FallbackPayerBytes`, 35.4 MB at the default schemes), at most 128 accounts' worth (about 4.5 GB of D0), released by the sweep - so a producer that signs many h+1 headers spends only its own budget; the verified run's bodies are charged likewise on a tally of their own (NETWORK-02): at most `RunPayerBytes` (743,505,000 bytes, one sync batch of maximal blocks) per account, about 95 GB over 128 accounts. Closed by stage 3A: handle eviction closes the evicted handle's connections (X-1), and an `sh` batch is checked against our request before a header is decoded (X-2; an unsolicited batch had been ignored since S2-01, but only after decoding).
+**Known limits of stage 2C (operators, policies, locks, sync bodies).** (1) Under v2, once the delegated account total reaches MinStakingForNode, an incumbent who loses operational status or whose own eligible stake falls below MinStakingForNode loses the role for the following block. Otherwise the delayed handover applies: a delegated account whose operator left (stake withdrawn) keeps it for up to `OperatorChangeDelayBlocks` (8640 blocks, ~1 day): an operator without stake produces for it, takes its reward share and signs its proofs until the change takes effect (owner's decision). (2) An operator handing the account over to its own second address chooses, once per handover (at most once a day), whether to reveal the account's outstanding RANDAO commitment in a block before the promotion or to let the promotion clear it unrevealed (`account.ClearRandCommit`): one bit, like withholding a block. (3) The fork gate reads a staking snapshot up to `MinNumberOfBlocksInStake` (36) blocks below the parent through `OperatorAt`; an operator change cancelled or restarted in between is invisible to it - a refusal that is not charged, or an acceptance the full check then rejects. (4) A forger of a scheme can still stake a victim's coins UNLOCKED (an own stake, not voided); the victim unstakes after the pacing period. (5) A genuine third-party lock (a vesting grant) made less than `RecoveryCommitMaturityBlocks` (60480 blocks, ~1 week) before a break of the slot that signed it returns its unreleased part to the grantor; the grantor locks again. (6) Voiding locks at a break walks every staking entry once (`account.VoidLocks`): a rare block does more work. (7) A new escrow or multisig account on a running chain works only a week after its policy transaction (`account.PromoteDuePolicies`); only a genesis policy is in force at once. A transfer pooled while the policy was pending owes the hold fee once it is in force and is dropped (resend it with the hold fee). (8) The main pool is not persisted: at start-up `transactionsPool.SweepOrphanBodies` deletes the bodies of the pending transactions the node held, and `DETS` no longer finds them; senders resend. (9) A node whose staking snapshot cannot judge the producers above its tip syncs through the h+1 fallback alone, at about one block per 15 s per serving peer: a pending fallback request throttles header requests to its peer to one per `headerRequestFetchingInterval` (15 s; `syncService.allowHeaderRequest`, `fallbackRequestPending`). (10) Fallback bodies under source-IP churn: up to 8,400,000 between two sweeps (the bound above); in bytes, charged to the producing delegated account of the header that listed them: at most one maximal block's bodies each (`FallbackPayerBytes`, 35.4 MB at the default schemes), at most 128 accounts' worth (about 4.5 GB of D0), released by the sweep - so a producer that signs many h+1 headers spends only its own budget; the verified run's bodies are charged likewise on a tally of their own (NETWORK-02): at most `RunPayerBytes` (743,505,000 bytes, one sync batch of maximal blocks) per account, about 95 GB over 128 accounts. Closed by stage 3A: handle eviction closes the evicted handle's connections (X-1), and an `sh` batch is checked against our request before a header is decoded (X-2; an unsolicited batch had been ignored since S2-01, but only after decoding).
 **Rollout (stage 2C):** valid from height 0 of a new genesis, like 2B. Owner actions are in docs/genesis-procedure.md ("Stage 2C: locks, policies and operators"): every genesis lock must release within `common.MaxLockBlocks` (the shipped configs that lock 1e16 at 1e8 per block are refused and are regenerated); genesis locks belong to the staker and are never voided; a policy is set through a genesis transaction's policy fields and applies to its RECIPIENT - never the genesis operator's own account, so the sale hot account is another address (docs/sale-runbook.md, "Hot account on a new chain"); on a single-validator devnet the old operator's wallet keeps producing until an operator change takes effect.
 
-**Known limits of stage 3A (node safety, no new genesis).** (1) Sending: a peer must read a frame at the rate its deadline needs (`frameMinRate`, about 63 KiB/s for a 12-16 MiB frame); 8 connections reading at that rate (two source IPs, about 0.5 MiB/s in all) still hold a topic's large-frame budget while they read, and every other large frame on that topic is dropped (frames of at most 16 KiB still pass); a reader that stops behind the kernel send buffer looks like a reader while the kernel takes its bytes and is cut at max(10 s, buffered / the frame's rate) - about 10 s for a large frame with stage 3B's 512 KiB cap (default `wmem_max`; about 20 s with a raised one); a link slower than a frame's rate loses that frame (closed after the 10 s grace; it reconnects and asks again; a mobile uplink below about 63 KiB/s loses 12-16 MiB answers); while a large frame to a peer is in flight a second large one to it is dropped (asked again), and a replaced connection drops what was queued for it. Worst case queued per topic: its byte budget plus 64 small frames per connection (70 MiB for 64 + 6 connections; each further whitelisted connection 1 MiB more), about 612 MiB over the four topics, plus the global send channels. (2) Self-nonce (ruling R20's price): a banned source still reaches the handshake on port 17023 (the connection rate limit applies; since stage 3B a foreign key is refused at its hello, before any KEM or signature work, and the topic's pending-handshake slots bound it). A self-nonce link refused because our address is answered by another node is retried by the supervisor every 15 s, so a persisting misroute keeps the production trigger down - and, since stage 3B, the node's own blocks unapplied but through sync (one log line per attempt - the WARNING, or `outbound handshake failed ... EOF` when a 3B node refuses our hello - and the "no self-nonce link" line once a minute) until `NODE_IP_SELF_NONCE=127.0.0.1` is set as the warning says; under a hairpin NAT that rewrites the source address R20's protected link carries nothing - set it there too. (3) Bans: the escalation exemption follows `IsOperatorChosenSource`, so every peer we hold an outbound connection to, gossip-discovered ones included, keeps the flat 60 s; `bannedIP` itself stays bounded by expiry only. Bans are per transport IP: nodes behind one CGNAT address share a ban and its escalation, and one misbehaving neighbour gets them all banned for up to an hour (NETWORK-06). (4) A node whose registry or staking snapshot cannot authenticate a branch's attesters links none of that branch's bonus-dependent headers: it follows through the h+1 fallback (about one block per 15 s per peer) and cannot adopt that branch as a fork until it can judge it - never wrong, sometimes slower. (5) Gossip dropped past the verification budget is not re-sent by relays; it reaches the pool from another source or with its block. Provisional sync bodies: a BadTransactionDB copy that verifies is not used for a provisional hash (the block waits for the re-request); RPC `DETS` can show the local wallet a provisional body; a `bx` body's proof of possession is judged under this node's schemes, so after a same-length scheme replacement it has not yet applied it can misjudge and charge an honest relay - impossible on a stage 3E chain, which refuses a replacement by a scheme of a used key length. (6) The production hold sees progress when it is asked (about once a second), not when a block applies (bounded by its 2-minute cap); a header-request record is accepted for 7.5 min, so a stale answer is taken within that time (since stage 3B it ends the catch-up grace only when it matches a request made since the grace opened, ruling R16). (7) A registry read fault at an entry point no guard covers would crash the node (fail-stop by design, never a verdict), and one that persists through the reset to the parent stops it (R12); start-up then undoes the registry above the height it continues from. (8) RPC `PUBA` on a registry read fault: the web UI's key-info view (`/api/pubkey-info`, `handlers.GetPubKeyInfo`) reports an unavailable key registry and clears the displayed key status (stage 3C); every path that builds a transaction goes through `wallet.ParsePUBA`. (9) Large frames: a frame that makes no progress for 10 s (`writeStallTimeout`; below 16 KiB/s after the 10 s grace) cuts the connection - e.g. a mobile outage during a 12 MB answer: one reconnect and a re-request, nobody charged. (10) Rolling upgrade: a node of an older version stored and serves bodies this version judges bad by themselves (a 1-byte signature, a bad proof of possession, and since NETWORK-02 declared gas outside [`MinGasUsage()`, `MaxGasUsage`]); an attacker can put such a body in its D0, and it is then charged once per `bx` frame that serves it (ruling R7) - this ends when every node runs this version. (11) A registered key that operates nothing is refused uncharged when it declares another state root (ruling R15: our state may have diverged); each such live block costs one header-signature check, the operator and staking reads and at most one root computation per source per second (`refusalCooldown`) - never `CheckBaseBlock` (R3-CONSENSUS-04, R4-CONSENSUS-04). (12) Inbound slots: 16 source IPs (4 inbound connections each) fill a topic's 64 inbound slots with idle links, which are never closed (an accepted link is a peer's send leg); outbound dials (6) and `WHITELIST_IP` still connect (NETWORK-05's slot half). **Rollout (stage 3A):** no new genesis, no consensus rule and no wire or handshake change - a block valid before is valid after on a node whose reads succeed, and the reverse; nodes upgrade one at a time, in any order (stage 3B, below, changes the handshake: a flag day). New operator-visible behaviour: the `StateResetFatal` stop (step (f) above), the start-up stop on a key registry it cannot clean (`errRegistryRollback`: check the disk and start again; if it repeats, delete the blockchain database, never the wallets, and resync), bans that grow with repetition (not the connection-rate ban), and the self-nonce supervisor's re-dials. Design and rulings: `docs/superpowers/specs/2026-12-07-stage3a-node-safety-design.md`.
+**Known limits of stage 3A (node safety, no new genesis).** (1) Sending: a peer must read a frame at the rate its deadline needs (`frameMinRate`, about 63 KiB/s for a 12-16 MiB frame); 8 connections reading at that rate (two source IPs, about 0.5 MiB/s in all) still hold a topic's large-frame budget while they read, and every other large frame on that topic is dropped (frames of at most 16 KiB still pass); a reader that stops behind the kernel send buffer looks like a reader while the kernel takes its bytes and is cut at max(10 s, buffered / the frame's rate) - about 10 s for a large frame with stage 3B's 512 KiB cap (default `wmem_max`; about 20 s with a raised one); a link slower than a frame's rate loses that frame (closed after the 10 s grace; it reconnects and asks again; a mobile uplink below about 63 KiB/s loses 12-16 MiB answers); while a large frame to a peer is in flight a second large one to it is dropped (asked again), and a replaced connection drops what was queued for it. Worst case queued per topic: its byte budget plus 64 small frames per connection (70 MiB for 64 + 6 connections; each further whitelisted connection 1 MiB more), about 612 MiB over the four topics, plus the global send channels. (2) Self-nonce (ruling R20's price): a banned source still reaches the handshake on port 17023 (the connection rate limit applies; since stage 3B a foreign key is refused at its hello, before any KEM or signature work, and the topic's pending-handshake slots bound it). A self-nonce link refused because our address is answered by another node is retried by the supervisor every 15 s, so a persisting misroute keeps the production trigger down - and, since stage 3B, the node's own blocks unapplied but through sync (one log line per attempt - the WARNING, or `outbound handshake failed ... EOF` when a 3B node refuses our hello - and the "no self-nonce link" line once a minute) until `NODE_IP_SELF_NONCE=127.0.0.1` is set as the warning says; under a hairpin NAT that rewrites the source address R20's protected link carries nothing - set it there too. (3) Bans: the escalation exemption follows `IsOperatorChosenSource`, so every peer we hold an outbound connection to, gossip-discovered ones included, keeps the flat 60 s; `bannedIP` itself stays bounded by expiry only. Bans are per transport IP: nodes behind one CGNAT address share a ban and its escalation, and one misbehaving neighbour gets them all banned for up to an hour (NETWORK-06). (4) A node whose registry or staking snapshot cannot authenticate a branch's attesters links none of that branch's bonus-dependent headers: it follows through the h+1 fallback (about one block per 15 s per peer) and cannot adopt that branch as a fork until it can judge it - never wrong, sometimes slower. (5) Gossip dropped past the verification budget is not re-sent by relays; it reaches the pool from another source or with its block. Provisional sync bodies: a BadTransactionDB copy that verifies is not used for a provisional hash (the block waits for the re-request); RPC `DETS` can show the local wallet a provisional body; a `bx` body's proof of possession is judged under this node's schemes, so after a same-length scheme replacement it has not yet applied it can misjudge and charge an honest relay - possible again since protocol 3G-1, which allows a replacement by a scheme of the same key length (once per `bx` frame, ruling R7). (6) The production hold sees progress when it is asked (about once a second), not when a block applies (bounded by its 2-minute cap); a header-request record is accepted for 7.5 min, so a stale answer is taken within that time (since stage 3B it ends the catch-up grace only when it matches a request made since the grace opened, ruling R16). (7) A registry read fault at an entry point no guard covers would crash the node (fail-stop by design, never a verdict), and one that persists through the reset to the parent stops it (R12); start-up then undoes the registry above the height it continues from. (8) RPC `PUBA` on a registry read fault: the web UI's key-info view (`/api/pubkey-info`, `handlers.GetPubKeyInfo`) reports an unavailable key registry and clears the displayed key status (stage 3C); every path that builds a transaction goes through `wallet.ParsePUBA`. (9) Large frames: a frame that makes no progress for 10 s (`writeStallTimeout`; below 16 KiB/s after the 10 s grace) cuts the connection - e.g. a mobile outage during a 12 MB answer: one reconnect and a re-request, nobody charged. (10) Rolling upgrade: a node of an older version stored and serves bodies this version judges bad by themselves (a 1-byte signature, a bad proof of possession, and since NETWORK-02 declared gas outside [`MinGasUsage()`, `MaxGasUsage`]); an attacker can put such a body in its D0, and it is then charged once per `bx` frame that serves it (ruling R7) - this ends when every node runs this version. (11) A registered key that operates nothing is refused uncharged when it declares another state root (ruling R15: our state may have diverged); each such live block costs one header-signature check, the operator and staking reads and at most one root computation per source per second (`refusalCooldown`) - never `CheckBaseBlock` (R3-CONSENSUS-04, R4-CONSENSUS-04). (12) Inbound slots: 16 source IPs (4 inbound connections each) fill a topic's 64 inbound slots with idle links, which are never closed (an accepted link is a peer's send leg); outbound dials (6) and `WHITELIST_IP` still connect (NETWORK-05's slot half). **Rollout (stage 3A):** no new genesis, no consensus rule and no wire or handshake change - a block valid before is valid after on a node whose reads succeed, and the reverse; nodes upgrade one at a time, in any order (stage 3B, below, changes the handshake: a flag day). New operator-visible behaviour: the `StateResetFatal` stop (step (f) above), the start-up stop on a key registry it cannot clean (`errRegistryRollback`: check the disk and start again; if it repeats, delete the blockchain database, never the wallets, and resync), bans that grow with repetition (not the connection-rate ban), and the self-nonce supervisor's re-dials. Design and rulings: `docs/superpowers/specs/2026-12-07-stage3a-node-safety-design.md`.
 
 **Known limits of stage 3B (P2P wire, no new genesis).** (1) Flag day: a 3B node and a node of an earlier version cannot connect in either direction (nobody is banned; each side logs the refusal, see "Handshake v2"); a network where only some nodes upgraded splits along versions. (2) A corrupt record ends the outbound lifecycle and the re-dial goes through `cmd/mining`'s 10 s reconnect cooldown, which drops a reconnect notification arriving inside it (as for any closed link): the link stays down until peer discovery adds the peer again or the peer dials us. (3) Send buffer: the capped socket loses send autotuning, so the rate to a peer is bounded by about the payload half of the buffer per round trip - a sync from a peer 150-200 ms away runs near 1-2 MB/s with the default `net.core.wmem_max` (212,992); raise it to at least 524,288 (`sysctl -w net.core.wmem_max=524288`, kept in `/etc/sysctl.d/`) for the full ~1 MiB buffer and about twice the rate (a larger value adds nothing). An honest peer that stops reading for more than 10 s in the middle of a large frame is cut (it reconnects and asks again; nobody is charged). (4) The owner of a handle is captured when `OnMessage` runs, not when the frame arrived: a message of node A still queued when A's handle is evicted and handed to B is handled (dropped, charged) as B's. (5) Rate tables (ruling R17): with more than 4,096 sources inside their windows at once, evicting the oldest live window forgets an under-limit count, so such a source can exceed its per-window limit once per eviction (a source over the connection limit is banned in `bannedIP`, one over the message limit charged in the violation ledger, both independent of the tables); a source already over the message limit whose entry is evicted starts a new count and can be charged a second time within one window (for its own messages); an evicted reconnect-cooldown key can re-dial early. (6) Pending handshakes: about 6 addresses (4 each) can hold a topic's 24 unreserved slots, 10 s at a time, each well-formed hello costing one KEM encapsulation and one signature; other topics and privileged sources are unaffected. Local processes dialling the loopback address share its 4 pending handshakes. (7) A signed RPC request made before a node restart and delivered after it is refused once (`request was signed before this node started - send it again`); a clock stepped back after the start refuses signed requests until it passes the start second again. (8) Repeated bad supplier: a `bx` frame under a handle already released has no known transport IP and counts as an unknown source (the zero address, `transactionServices.bxSourceIP`: never listed, never refused - so such a source is not remembered either); five or more sources can cycle the 4-entry list. (9) `PJ` pruning on a database from before 3B starts at height 0 (no `PJ`+`CUT`) and catches up 64 heights per persist point (about 15,600 persist points, ~43 h live, on a chain of 10^6 blocks); a rewind leaves `PJ`+`TOP` above the tip until the next start lowers it. (10) Still open from stage 3A: the ban-escalation exemption of gossip-discovered dials (3A limit (3)), a banned source reaching the handshake on 17023 (R20, 3A limit (2)), exported test hooks in production files, the web UI PUBA display issue (closed in 3C). (11) Handshake frame size: msg2 carries the node's PRIMARY public key and its signature (Account1, slot byte first) beside the 32-byte nonce, the KEM ciphertext (1,088 bytes for ML-KEM-768 / Kyber768) and three 4-byte length prefixes inside one `maxHandshakeFrame` (16,384 bytes), and a frame declaring more is charged (`ErrHandshakeFrameTooLarge`, one `BanIP`): public key + signature must stay within 16,384 - 1,133 = 15,251 bytes, and msg1 a key within 15,131. A primary beyond that would make every honest pair refuse and ban each other; it was an operating rule and is consensus since stage 3E (`common.MaxPrimaryPubKeyHandshakeBytes`, `MaxPrimarySchemeHandshakeBytes`, refused at a vote and at genesis, `blocks.PrimaryHandshakeBoundRefusal`; see "Block header commitments"). (12) An on-path attacker corrupting records forces re-dials (`<-BAD->`, one per topic per 10 s cooldown); each goes through `AllowConnectionFromIP`, which shares the `connRate` window (20 a minute per IP) with that peer's own inbound dials, so it can push the honest peer into the flat 60 s connection-rate ban (no escalation; an on-path attacker is a non-goal). **Rollout (stage 3B):** no new genesis, no consensus rule and no database format change - a database written before 3B starts, and its first start sweeps the whole key-registry journal once and writes `PJ`+`TOP`. Every node of a network upgrades together (flag day). Only the node binary (`cmd/mining`) speaks P2P: wallets, the web UI, the website, the explorer and the saleBot talk to their node over RPC and are unaffected. Before a network is upgraded, run two upgraded binaries against each other - ports and HOME are fixed, so on two hosts, in two network namespaces or in the Docker 3-node harness with `ALLOW_PRIVATE_PEERS=true`, each with its own HOME. Design and rulings: `docs/superpowers/specs/2026-12-07-stage3b-p2p-wire-design.md` (its "As built" notes carry rulings R15-R18).
 
@@ -1330,10 +1325,10 @@ Genesis config: `~/.qwid/genesis/config/genesis.json`. The repository ships one 
 - Max transaction pool: 50,000 (compiled `common.MaxTransactionInPool`, likewise)
 - Max gas per transaction / EVM call: 13,700,000 (`common.MaxGasUsage`); per block: `common.MaxGasUsagePerBlock` = 150,000,000 (its own compiled constant since stage 3E)
 - Max initcode of a deployment / CREATE / CREATE2: 49,152 bytes (`params.MaxInitCodeSize`), 2 gas per 32-byte word (`params.InitCodeWordGas`)
-- Consensus rules (testnet genesis): `consensus_rules` "v2" (protocol digest `0c492529...`; a legacy config's is `5321aef0...`)
+- Consensus rules (testnet genesis): `consensus_rules` "v2" (protocol digest `a69a6581...`; a legacy config's is `2a523d59...`; protocol 3G-2, "Audit 2026-12-15 fixes" below)
 - Attestations (testnet genesis): `attestation_slots` 254, `attestation_producer_per_mille` 900, `min_staking_for_attester` 100,000,000,000 (1,000 QWD); bonus resolution 1000 (`AttestationBonusResolution`)
 - Spare-replacement spacing: 60,480 blocks (~1 week) after any scheme change (`SchemeChangeSpacingBlocks`)
-- Primary scheme handshake bounds: public key <= 15,131 bytes, public key + signature <= 15,251 bytes
+- Primary scheme handshake bounds: public key <= 15,095 bytes, public key + signature <= 15,215 bytes (protocol 3G-1)
 - Max peers: 6
 - Decimals: 8
 - Minimum staking for node: 100,000,000,000,000 (1,000,000 QWD with 8 decimals)
@@ -1472,6 +1467,255 @@ The epoch narrows the copier's race; it does not close it. Not covered:
    reorg (or a re-pooled reveal) places before the reveal is stored the same way and holds its payload
    for X (a copier can extend it); a bind for another new key still works.
 
+## Protocol 3G-1 (crypto-agility, part A)
+
+Design `docs/superpowers/specs/2026-12-14-crypto-agility-design.md`, plan
+`docs/superpowers/plans/2026-12-14-crypto-agility-a-consensus.md`. Consensus from the NEXT genesis, no
+activation height. **Where an earlier section of this file identifies a key by its LENGTH, names
+`PubKeyToAddress`, `KeySlotOf`, `IsValidPubKeyLength`, `PubKeyInSlots`, `usedKeyLengthRefusal`, a 20-byte
+scheme name, a 33-byte scheme record, handshake v2, `QWID-identity-v1` or wallet file version 2 as current,
+this section replaces it.**
+
+- **Scheme name field: 32 bytes** (`oqs.SchemeNameFieldBytes()`); a scheme record in a header, a vote and
+  the `ENCR` reply is 45 bytes (name 32, three uint32 lengths, pause byte). Roster: 23 schemes (above).
+- **A key is identified by its scheme's NAME, never by its length.** `common.KeyID(scheme, key)` =
+  H160(LB("QWID-key-v2") ‖ LB(scheme) ‖ key) (`common/keyid.go`, `KeyIDDomain`); the identity is
+  H160(LB("QWID-identity-v2") ‖ id1 ‖ id2). So every address and key id differs from those of 3F-4. An
+  enclosed key travels as LB(scheme name) ‖ key (`common.EncodeNamedKey`/`DecodeNamedKey`,
+  `PubKey.Scheme`, `PubKey.WireBytes()`), and the name's bytes are priced like the key's. A key's slot is
+  the slot whose scheme, AS OF THE PARENT, has that name (`common.SlotOfScheme`, `NamedKeyInSlots`: the
+  name must be the slot's and the key exactly that scheme's public-key length). The registry selects by
+  name (`pubkeys.LoadPubKeyOfScheme`, `LoadPubKeyOfSchemeAsOf`, `HasKeySurvivingBreakAt(identity, scheme,
+  ...)`, `SecondFactorKeysAsOf(identity, scheme, asOf)`); a stored key without a scheme is a registry read
+  fault. RPC `PUBA` lists `scheme` per key; `cmd/api` `/v1/accounts/{a}/keys` returns it.
+- **Replacement rule by name:** a replacement by the name of the replaced scheme, of the other slot or of
+  any scheme the chain retired is refused (`blocks.usedSchemeNameRefusal`, `errUsedSchemeName`): a retired
+  scheme never returns. Two schemes of one public-key length may follow each other
+  (Dilithium2 -> ML-DSA-44) and may hold the two slots at once (the SPHINCS+ pair, 32-byte keys both;
+  `TestChainRunsOnSphincsPair`). Genesis refuses only one scheme in both slots. This closes stage 2B's
+  limit (5) by construction and replaces stage 3E limit (8).
+- **Handshake v4** (`tcpip/handshake.go`; v3 was 3G-1 before the KEM suites below and never ran on a network): version byte 4, msg1 and msg2 carry LB(scheme name) before the
+  presented key, the peer id is `KeyID(scheme, key)` (a name outside the roster or a key of another length
+  is `ErrHandshakeMalformed`), the signature is verified under the named scheme only (no fallback by key
+  length), kind `QWID-p2p-v3`, transcript tag `QWID-P2P-HS-v4`, key-derivation label `QWID-P2P-ENC-v4`. Bounds for a primary scheme: public key
+  <= 15,095 bytes, key + signature <= 15,215. A v4 node and any older node refuse each other as "another handshake version", nobody charged (flag day).
+  The KEM and the self-nonce link: next two items.
+- **KEM suites** (`tcpip/kemsuite.go`, node-local, no consensus rule): the session keys of a peer link come from a
+  SUITE of key exchanges joined by "+", each with its own ephemeral key; the session secret is all component secrets
+  together (HKDF, salt = H(transcript), which binds the suite name, every public key and ciphertext), so a link stays
+  confidential while one component stands. Compiled catalogue, in order of preference: `X25519+ML-KEM-768+BIKE-L3`
+  (classical + module lattice + code-based; the default), `X25519+ML-KEM-768+sntrup761` (where liboqs builds no BIKE:
+  32-bit ARM, Windows), `X25519+ML-KEM-768`, `ML-KEM-768`. HQC is not used: liboqs 0.13.0 disables it for a security
+  flaw. A node ACCEPTS the catalogue suites its liboqs can run - or those of `P2P_KEMS` (.env, comma separated, in its
+  order; a name outside the catalogue or not runnable is left out with a `WARNING:`, and a setting that leaves nothing
+  leaves NO suite: `cmd/mining` stops at start, `FATAL: P2P_KEMS="..." names no key-exchange suite this node can run`,
+  `tcpip.RequireKEMSuites`) - and OFFERS the first. Peers whose lists differ agree without a new connection:
+  a responder answers a hello naming a suite it does not accept with `"QWKR"` ‖ LB(its list), once, and the initiator
+  sends a second hello with its first suite of that list (no common suite: `ErrHandshakeKEM`, nobody charged). msg2 is
+  LB(schemeR) ‖ LB(pubR) ‖ nonceR ‖ LB(kemCt) ‖ LB(kemList) ‖ LB(sigR), and the transcript carries LB(kemList) after
+  LB(kem): the responder SIGNS what it accepts, and the initiator refuses a suite that is not its first of that list
+  (`TestForgedSuiteHintIsRefused`: a forged list on the path cannot talk an initiator below its own first common suite;
+  the INITIATOR's order decides, so a node that lists plain `ML-KEM-768` first gets it from any responder). A hello may
+  be as long as the heaviest accepted suite needs (`helloFrameCap`, 19,514 bytes with the default list) and msg2 as its
+  suite needs (`responseFrameCap`); more is `ErrHandshakeFrameTooLarge`, charged, as over 16,384 bytes was. A KEM key or
+  ciphertext must have exactly its suite's length (else malformed), and the suite's KEM part is not counted against the
+  16,384 bytes the node's key and signature have (`helloWithinFrame`, `responseWithinFrame`), so the primary-scheme
+  bounds hold for every suite (`TestIdentityRoomIsTheSameForEverySuite`, `TestOversizedHandshakeFramesAreStillCharged`). The KEM gives confidentiality only - peer
+  identity rests on the signatures - so a broken KEM lets an eavesdropper read links, never forge a peer, a block or
+  a transaction. Cost: the default suite adds about 3.1 KB each way and one BIKE and one X25519 operation per
+  handshake. A node that must drop a component lists the suites it still trusts in `P2P_KEMS`; a new suite needs a
+  new build, which still connects to builds of handshake v4 through the common suites.
+- **Self-nonce link on loopback only** (`tcpip.selfNonceAddress`, `listenIPOf`): the node dials itself at 127.0.0.1
+  and its self-nonce listener binds 127.0.0.1, whatever `NODE_IP_SELF_NONCE` says (accepted and ignored, one log line
+  when it names another address). Port 17023 is not reachable from outside and need not be opened; no hairpin NAT is
+  needed and CGNAT does not matter. Everything this file says elsewhere about dialling the public address on that
+  topic, hairpin NAT and `NODE_IP_SELF_NONCE=127.0.0.1` is history; the self rule of the handshake stays.
+- **Wallet file version 3** (`wallet/fileFormat.go`): the associated data of every ciphertext is
+  LB("QWID-wallet-field-v3") ‖ LB(field) ‖ LB(scheme) ‖ BLAKE2b-160(key bytes) ‖ `main_address`. A version 2
+  (or earlier) file moves at its first load with the password: its keys are re-identified by scheme name,
+  `identity_keys` and `main_address` become the new ids and identity, a copy
+  `wallet<n>.json.pre-v3-<UTC time>` is kept, and `AddressMigration()` reports old -> new once
+  (`KeyRule`). A file whose identity keys are not the old ids of its own keys is refused; a failed copy or
+  write leaves the file untouched. Older binaries cannot open a version 3 file.
+- **Header key by name** (`blocks.headerKeyAsOf`): a header is verified with the operator's key of the signing
+  slot's scheme, by name, and no other - there is no fallback to the operator's newest key of the slot, which
+  after a same-length replacement could be a key of the retired scheme (`TestHeaderKeyIsOfTheSlotsSchemeByName`).
+  An operator without a key of the new scheme produces nothing until it registers one.
+- **Gossip charges:** an enclosed key naming no roster scheme, or of another length than its named scheme's, is
+  an intrinsic failure of `tx` gossip and of a `bx` body (`transactionsDefinition.NamedKeyShapeRefusal`); a roster
+  scheme merely not in force is state. A right-length signature failing the sender's keys is intrinsic only when
+  the transaction is stamped at or after the chain's last scheme change (`pubkeys.LastSchemeChangeAsOf`): a
+  signature's length no longer identifies its scheme.
+- **Source guard:** `common.TestNoLengthBasedKeyIdentification` fails on any non-test use of the removed
+  helpers or of `QWID-identity-v1`. Tests build keys through `internal/testkeys`.
+- **Sizes at a SPHINCS+ 128s pair** (signature 7,856 bytes): a transfer is about 7.9 KB;
+  `transactionsPool.FallbackPayerBytes()` 71,355,000 and `RunPayerBytes()` 1,498,455,000 (35,405,000 and
+  743,505,000 at the defaults), so every byte bound derived from them about doubles. The larger SPHINCS+
+  variants are not in the roster: two of their signatures do not fit a validator nonce's budget.
+- **Phone core** (`mobile/core`): same formulas, parity-tested; the phone's liboqs builds the 23 roster
+  schemes (`mobile/build/liboqs-android.sh`). A wallet record the app stored under 3F-4 names the old
+  address: remove the wallet and restore it from its phrase.
+- **Sale prover** (`ethereum/sale/prover`): the Rust and the exporter follow 3G-1; the four genesis fixture
+  tests are `#[ignore]` and `TestGenesisContextMatchesRiscZeroFixture` skips until the fixtures are
+  regenerated from the owner's re-signed genesis - the Rust genesis path is unverified until then.
+- **Rollout (superseded by 3G-2, "Audit 2026-12-15 fixes"):** `ProtocolVersion` "3G-1"; protocol digests legacy
+  `b19b0a7292566db31140e23e88226c63bb167011993c5915e916235092ae4a95`, `consensus_rules: "v2"`
+  `91e789d9057f37a2d240cf0f46d4dd9edf61e14964031185e531836ec4a42ae3`. Every identity address changes, so a
+  genesis config must name the NEW addresses of its staking keys (`go run ./cmd/genesisTool keys`) before
+  it is signed again; the shipped `genesis/config/genesis.json` is of 3F-3 and `TestShippedGenesisIs3E`
+  skips, naming that. Every node starts from a fresh database, all nodes together; wallets move to
+  version 3; the website's `users.json` addresses are recomputed at start; the saleBot needs a new store;
+  the phone app is rebuilt. The address TEXT format `qwd2…` is part B: "Address text" below.
+
+## Audit 2026-12-15 fixes (protocol 3G-2)
+
+Report `audit/2026-12-15/AUDYT_GOTOWOSCI_MAINNET.md`, decisions `audit/2026-12-15/fixes.md` (what was fixed, what
+was left: B2, B6, S1, S10 and the closed items are NOT changed). **Where an earlier section of this file says
+otherwise, this one stands.**
+
+**Consensus (from the NEXT genesis; `ProtocolVersion` "3G-2", protocol digests legacy
+`2a523d591c598b26dac07523f46295316d0ef93a7bae3682b8e1ad7e7f0fceac`, `consensus_rules: "v2"`
+`a69a65813ee71db8f0e58eb245e84184dcd64b2a04eb8ebaffcdf83cde3ba1d5`; the shipped genesis is signed under 3G-1 and
+`TestShippedGenesisIs3E` skips, naming that, until the owner signs it again - addresses unchanged):**
+
+- **Pause key quorum (B5, `blocks.checkPauseKeyQuorum`, in `checkSchemeChangeKeyQuorums`, so producer and
+  validator):** a block that pauses a live scheme needs operators of two thirds of the ELIGIBLE stake (the view
+  every scheme quorum uses) to hold, as of the parent, a key of the scheme that becomes active which the pause
+  does not void (`pubkeys.HasKeySurvivingBreakAt` with the slots the pause breaks - the producer's own test).
+  Exactly two thirds passes. The vote threshold stays a third; the producer check and the week of voidability are
+  unchanged. Until the quorum holds the pause is refused. It closes: a third of the stake pausing right after a
+  spare replacement, keeping the only spare keys that outlive the pause.
+- **Operator keys by scheme name:** `pubkeys.HasOperatorKeysAsOf(identity, sigName, sigName2, asOf)` wants a key
+  in the primary slot of scheme `sigName` and one in the secondary slot of `sigName2` - the names of the judged
+  block's parent (`Verify`'s arguments; the block check's `lastBlock.GetSigNames()`, `checkStakingTransactionUnder`;
+  pool admission and the producer filter judge on the tip with the installed names). It is the operational-staking
+  requirement and the "both keys" arm of the spare rule (`hasSpareCover`). `LoadPubKeyWithPrimaryAsOf(identity,
+  primary, scheme, asOf)` takes the scheme too. After a spare replacement B -> C an old B key, still listed as a
+  secondary key, counts for neither; an identity whose only cover was "both keys" sends key registrations only
+  until its C key is registered (a vouched registration is one).
+- **Commitment change by the current key:** a commitment change of an opened account verifies only when the key it
+  encloses is the account's newest key in force of that key's scheme as of the parent
+  (`pubkeys.LoadPubKeyOfSchemeAsOf`) - the key a keyless transaction verifies under. A change signed by a replaced
+  key, also one pooled before the rotation, is refused and leaves the pool (`KeyRegistrationDead`); a block before
+  the rotation is judged by the key current then. Openings are not affected.
+
+**Node-local (no genesis needed):**
+
+- **Fork-walk hold (B1, `services/forkWalkHold.go`):** the hold belongs to the source (transport IP) whose fork
+  request started it; only that source's answer or a rewind ends it; at most 3 min from its FIRST step (steps do
+  not extend it); every end without a rewind starts a 10-min cooldown for that source, and all sources together
+  hold production at most 10 min per 30 min. A source whose first request was never answered loses one trust point.
+- **Outbound links (B3, B4, `tcpip/outboundScope.go`, `cmd/mining`):** an outbound connection's frames have the
+  accepted side's deadline (from the frame's first byte) and are counted in the same per-topic partial-frame
+  budget. Discovery dials are reserved before they start, at most `3 x MaxPeersConnected` for peers that are not
+  configured; the thresholds that stop discovery and re-dialling count ESTABLISHED OUTBOUND links to distinct
+  non-configured peers, never accepted connections. An accepted connection triggers no dial-back: the node dials a
+  peer only when it is configured (CLI peer, `WHITELIST_IP`) or was chosen by discovery within 30 min
+  (`tcpip.MayDial`). CLI and whitelisted peers are re-dialled per topic with a back-off of 15 s to 5 min
+  (`keepOperatorPeersLinked`).
+- **Bans (S2):** a ban closes the dialled and the accepted-only connections of the address on the three peer
+  topics, and no link to a banned address is registered or re-dialled in place.
+- **`bz` (S3):** a compressed body answer is inflated only when this node asked that peer for bodies within 10 min;
+  otherwise it is dropped unread, uncharged.
+- **API (S4, S8, S9, docs/api-v1.md, docs/api-runbook.md):** a reverted credit in the deposit feed has
+  `confirmations` 0, `final` false and `"reverted": true`; one source range (IPv6 /32, IPv4 /16) holds at most 1/64
+  of a rate table; public routes use at most 2 node calls at once (`node.Throttled`), the indexer is outside that
+  bound; one build of `/v1/validators` reads at most 120 staker pages, the remaining totals are the node's figure
+  flagged approximate.
+- **Web UI cancel (S6):** `/api/cancel` reads the transaction's place first (DETS). A quote changes nothing; a
+  removal from this node's pool needs `confirmLocal` after the page showed that another node may still include the
+  transaction; escrow cancellations are as before.
+- **Pool (S7, `PoolsTx.PruneUncovered`):** after every applied block, on every node, pooled transactions whose
+  sender's balance no longer covers their own fee and amount (the producer filter's rule) are dropped, at most
+  `MaxTransactionsPerBlock` judged per block, round the pool.
+- **BLOCKHASH (`blocks.evmBlockHash`, all four EVM contexts):** zero only outside the instruction's range (decided
+  by the instruction); inside it an unreadable or missing block hash is a local storage fault (no verdict, nothing
+  persisted, nobody charged; a view answers an error). `genesis.TestEVMSourcesPinned` was re-pinned without an
+  `EVMRules` bump: behaviour on a readable database is unchanged.
+- **Registry rewind (`blocks.UnregisterPubKeysAboveHeight`):** scans up to `PJ`+`TOP` as well as the caller's top,
+  so the registrations of a block that failed before it was stored are undone by the rewind itself; without the
+  marker the journal is swept whole.
+- **RPC `TRAN` budget (`rpc/server/tranBudget.go`):** one budget for all RPC connections, apart from gossip's:
+  `2 x MaxTransactionsPerBlock` (10,000) transactions per 10 s, a batch charged whole before any costly check
+  (a transaction that then fails has spent its unit), a batch that does not fit refused whole with
+  `transaction rejected: the node is checking too many submitted transactions - nothing was taken; send it again
+  later (in about N s)` - a definite refusal (wallets may resend), which `cmd/api` answers as reason `busy`. The
+  value is the gossip budget's scale; it was not measured under website load.
+- **Website wording (`CHAIN_ID`, `cmd/website/handlers/network_text.go`, docs/website-runbook.md):** `CHAIN_ID`
+  (unset = 23) is the chain the website signs for (its transactions no longer hard-code 23) and words its page,
+  welcome messages and confirmation mail for: 1 is mainnet (real funds), any other id a test network ("testnet",
+  "test QWD", no value). `index.html` carries markers (`{{net:coin}}`, `{{net:notice}}`, `{{net:register}}`,
+  `{{net:move}}`) the server fills (`handlers.RenderPage`); a test fails on network wording written into the page.
+  The web UI, Qt, the explorer and the phone app are not covered.
+
+## Address text (crypto-agility, part B)
+
+Design `docs/superpowers/specs/2026-12-14-crypto-agility-design.md` (Part B), plan
+`docs/superpowers/plans/2026-12-14-crypto-agility-b-address-text.md`. **No consensus rule, no wire, RPC or
+file change, no new genesis:** an address is the same 20 bytes everywhere a program stores, signs or sends it.
+Only what a PERSON reads and types changed. `go test ./genesis` passes with no pin changed.
+
+- **The form** (`common/addrtext.go`, vectors `common/testdata/addrtext_vectors.json`, regenerate only with
+  `go test ./common -run TestAddressTextVectors -update-addrtext-vectors`): `qwd` ‖ version `2` ‖ 32 characters
+  (the 20 bytes in 5-bit groups) ‖ 6 checksum characters = 42 characters, lowercase, over bech32's alphabet
+  `qpzry9x8gf2tvdw0s3jn54khce6mua7l`; the checksum is bech32m (constant `0x2bc830a3`) computed with the
+  human-readable part `qwd` over version and data. There is NO `1` separator, so it is not a standard bech32
+  string (a bech32m library checks it after `1` is inserted behind `qwd`). The version names the address rules
+  (`QWID-identity-v2`, `QWID-key-v2`), not the protocol version; another version character is refused
+  (`ErrAddressVersion`). A key id is written the same way under `qwdkey` (45 characters, `KeyIDText`), so a key
+  id is never taken for an address (`ErrAddressIsKeyID` / `ErrKeyIDIsAddress`). The constants
+  `AddressTextLen`, `KeyIDTextLen`, `AddressTextVersion` are display values, excluded from the protocol
+  constants with that reason.
+- **Reading** (one rule per kind of input): `common.ParseAddressInput` - what a person types, pastes or scans
+  into a wallet or the public API: the text form, all lowercase or all uppercase (a QR may hold capitals;
+  mixed case is refused), or `0x` and 40 hex digits; surrounding white space is cut; BARE 40 hex digits are
+  refused (`ErrAddressBareHex`, "an address is written qwd2… (42 characters); to give 40 hex digits put 0x in
+  front") - they carry no checksum. `common.ParseAddressAny` also takes bare hex: only for look-ups and
+  developer flags (the explorer's account and search routes, the website's and web UI's search box, staker
+  cursors, the Qt details lookup, `qwidcore -to`), where an old link must keep working and nothing is paid.
+  `ParseKeyIDInput` is the same for key ids.
+- **Writing:** a reply or a screen shows the text form; where a script needs the bytes a sibling field
+  `<name>Hex` carries the 40 hex digits (`address`/`addressHex`, `sender`/`senderHex`, `recipient`,
+  `counterparty`, `operator`, `pendingOperator`, `producer`, `delegatedAddress`, lists likewise; key ids
+  `keyId`/`keyIdHex`, `spareCommit`, `sparePending`, `boundElsewhere`). An absent address is `""` in both.
+  A command-line tool prints `common.AddressForCopy` - `qwd2… (0x<hex>)` - for an address a person will copy
+  (`generateNewWallet`, `recoverKey`, `resetWallet`, `genesisTool keys`, saleBot's hot-account messages,
+  `AddressMigration.Notice()`); `keyactions` and `recoveryplan` sentences name addresses as text and key ids
+  as `qwdkey2…`.
+- **What stays hex:** `genesis.json` (`genesisTool keys` writes the hex `account`; its summary line shows both
+  forms), `users.json`, wallet files, the saleBot store, the API index, the phone app's wallet record and
+  pending store, RPC replies of the node (`PEND`, `PUBA`, `VALS` JSON - front ends convert), logs,
+  transaction dumps (`tx.GetString`), diagnostics that say a wallet file is damaged, `cmd/registerPubKey`,
+  commitment hashes (`recoveryCommit`, `recoveryPending`), every hash. Operators still edit hex in
+  `users.json` and the store.
+- **Where:** `cmd/api` (docs/api-v1.md "Addresses": requests take text or `0x…`, bare hex is 400; `keyId`
+  query values take `qwdkey2…` or `0x…`); `cmd/website`, `cmd/webui`, `cmd/explorer`, `cmd/gui` (built, its
+  views not exercised), the command-line tools; the phone core (`mobile/core/addrtext.go`, a hand-written
+  mirror with parity tests against the node's codec and the same vectors in its self-test; codes
+  `address_bare_hex`, `address_checksum`, `address_key_id`, `address_version`) and the app, which keeps hex
+  inside, sends `0x…` in API paths and never computes a checksum in Dart - every conversion is a core call
+  (`addressText`, `keyIdText`, `parseAddress`), the QR on Receive holds the lowercase text form.
+- **Typed node views** (web UI PEND, PUBA): text and `…Hex` are both written from the checked bytes, so a
+  node-supplied `…Hex` field cannot pass through (the markup tests cover it).
+- **Buy QWD:** the buyer types `qwd2…`; `sale.js` decodes it (`qwidAddressHex`, its own small decoder, run
+  against the node's vectors by `TestSaleJSAddressDecoderMatchesVectors` where `node` is installed, skipped
+  otherwise) into the `bytes20` the contract takes - the same 20 bytes as before (`TestSaleRecipientBytesUnchanged`);
+  the page sends `0x` and the hex it decoded; what guards a wrong decode is the recipient proof (the buyer's own
+  wallet signs for the address the challenge names and the website checks both keys make it), so it
+  refuses a purchase, never misdirects one. The token pickers of the website and the web UI hand on `0x` and
+  the hex key of the node's token list (final review C1: bare hex there broke the DEX tab).
+- **Known limits.** (1) EVM call data: a contract-call PARAMETER that is an address is still written `0x…`
+  (web UI encoder; a `qwd…` parameter is refused with that advice), and a contract shows both forms.
+  (2) `cmd/sendingTransaction -to` refuses bare hex. (3) The web UI's and the website's page scripts and the
+  Qt views are not exercised by tests beyond the Go handlers behind them. (4) An app or API of before part B
+  does not work with the other of after it (`address` was hex): they ship together; programs talking RPC to a
+  node are unaffected. (5) A 6-character bech32m checksum detects up to 4 wrong characters for certain;
+  beyond that about one in 10^9 random changes passes.
+
 ## Rollout of stage 3F
 
-Deploy 3E and 3F together from a fresh genesis. **This release needs a new signed genesis on every network, the live testnet included.** `ProtocolVersion` 3F-4 (RF-1, the multisig rules above: settle once, the group leaves together, no archive fallback, staking, lock and reward transactions name no multisig transaction) changes the protocol digests (legacy `5321aef0...`, was `a7a961a6...` under 3F-3; `consensus_rules: "v2"` `0c492529...`) and so every ChainTag, again. The shipped `genesis/config/genesis.json` is signed under 3F-3 (legacy rules, `attestation_slots` 255); the owner's steps: set `"consensus_rules": "v2"`, `attestation_slots` 254 and a new `date` (the owner's decision for the restart; `genesis/testdata/genesis-3e.json` is that shape, unsigned), set its `signature` fields to `""`, sign it once with this build (`go run ./cmd/genesisTool sign -genesis genesis/config/genesis.json`, the genesis operator's wallet 0), check that `go run ./cmd/genesisTool tag -genesis genesis/config/genesis.json` prints `protocol digest: 0c492529c9ec94b1b5b31ed0a9311d22dbc3d65093ef9bde1d3896d0dfc9e746` (the v2 digest; `5321aef0ec9e7cb074b675a4f1f4d69d7ec7e54abba619235b4abd7147ff4a3a` is a legacy config's, so the field is missing; `TestProtocolDigestsNamedInProcedure` pins both and requires docs/genesis-procedure.md to name them) and the same `chain tag:` on every operator's machine with the same release build, distribute that exact file, and start every node from a fresh database. Until then `TestShippedGenesisIs3E` skips, naming the 3F-3 digest; a file that verifies under neither digest fails it. The bind epoch (KEYS-12, `ProtocolVersion` 3F-3) applies under both rule sets, and its constant line `RecoveryBindWindowBlocks` and the recovery commitment's new domain `qwid-recovery-commit-v2` enter the base protocol constant list that the legacy and the `consensus_rules: "v2"` digests both build on. So every configuration's protocol digest and ChainTag change: the promise of `Genesis.ProtocolDigest` that legacy configurations retain their original compiled digest no longer holds from this release. A running network cannot upgrade in place - its nodes stop at `startChainTag` on their database ("genesis.json does not match the stored chain"), and nodes of the two builds refuse each other at the handshake ("peer is on another network"). The owner re-signs the genesis config with this build, the prover fixtures are regenerated from it (until then `TestShippedGenesisIs3E`, `TestProverGenesisExecution` and `TestGenesisContextMatchesRiscZeroFixture` skip, naming that action), and every node starts from a fresh database. Older database formats are refused at startup by the EM length check. The network owner regenerates and signs the production genesis as described in `docs/genesis-procedure.md`. Upgrade all nodes, wallets, explorer and offline tools together. After the first day stop a node and run `go run ./cmd/checkState` with journal replay.
+Deploy 3E and 3F together from a fresh genesis. **This release needs a new signed genesis on every network, the live testnet included** (protocol 3G-2 now: "Audit 2026-12-15 fixes" above gives the current digests; the 3G-1 values in this paragraph are history). `ProtocolVersion` 3G-1 ("Protocol 3G-1" above; 3F-4 before it, RF-1, the multisig rules above: settle once, the group leaves together, no archive fallback, staking, lock and reward transactions name no multisig transaction) changes the protocol digests (legacy `b19b0a72...`, was `5321aef0...` under 3F-4; `consensus_rules: "v2"` `91e789d9...`, was `0c492529...`) and so every ChainTag, again; under 3G-1 the owner also replaces each staking `account` by the identity its two keys make now (`go run ./cmd/genesisTool keys`). The shipped `genesis/config/genesis.json` is signed under 3F-3 (legacy rules, `attestation_slots` 255); the owner's steps: set `"consensus_rules": "v2"`, `attestation_slots` 254 and a new `date` (the owner's decision for the restart; `genesis/testdata/genesis-3e.json` is that shape, unsigned), set its `signature` fields to `""`, sign it once with this build (`go run ./cmd/genesisTool sign -genesis genesis/config/genesis.json`, the genesis operator's wallet 0), check that `go run ./cmd/genesisTool tag -genesis genesis/config/genesis.json` prints `protocol digest: 91e789d9057f37a2d240cf0f46d4dd9edf61e14964031185e531836ec4a42ae3` (the v2 digest; `b19b0a7292566db31140e23e88226c63bb167011993c5915e916235092ae4a95` is a legacy config's, so the field is missing; `TestProtocolDigestsNamedInProcedure` pins both and requires docs/genesis-procedure.md to name them) and the same `chain tag:` on every operator's machine with the same release build, distribute that exact file, and start every node from a fresh database. Until then `TestShippedGenesisIs3E` skips, naming the 3F-3 digest; a file that verifies under neither digest fails it. The bind epoch (KEYS-12, `ProtocolVersion` 3F-3) applies under both rule sets, and its constant line `RecoveryBindWindowBlocks` and the recovery commitment's new domain `qwid-recovery-commit-v2` enter the base protocol constant list that the legacy and the `consensus_rules: "v2"` digests both build on. So every configuration's protocol digest and ChainTag change: the promise of `Genesis.ProtocolDigest` that legacy configurations retain their original compiled digest no longer holds from this release. A running network cannot upgrade in place - its nodes stop at `startChainTag` on their database ("genesis.json does not match the stored chain"), and nodes of the two builds refuse each other at the handshake ("peer is on another network"). The owner re-signs the genesis config with this build, the prover fixtures are regenerated from it (until then `TestShippedGenesisIs3E`, `TestProverGenesisExecution` and `TestGenesisContextMatchesRiscZeroFixture` skip, naming that action), and every node starts from a fresh database. Older database formats are refused at startup by the EM length check. The network owner regenerates and signs the production genesis as described in `docs/genesis-procedure.md`. Upgrade all nodes, wallets, explorer and offline tools together. After the first day stop a node and run `go run ./cmd/checkState` with journal replay.
+
+## Before mainnet launch
+
+Search the entire repository for `testnet` (case-insensitive) and review every occurrence, including the website, faucet and email templates.

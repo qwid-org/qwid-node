@@ -17,17 +17,22 @@ import (
 )
 
 type ValidatorInfo struct {
-	ID               int     `json:"id"`
-	DelegatedAddress string  `json:"delegatedAddress"`
-	OperatorAddress  string  `json:"operatorAddress"`
-	TotalStaked      float64 `json:"totalStaked"`
-	StakerCount      int     `json:"stakerCount"`
-	IsOperational    bool    `json:"isOperational"`
+	ID int `json:"id"`
+	// The node (RPC VALS) sends these addresses as hex; the reply shows them
+	// as text and keeps the hex under "…Hex" (GetValidators).
+	DelegatedAddress    string  `json:"delegatedAddress"`
+	DelegatedAddressHex string  `json:"delegatedAddressHex"`
+	OperatorAddress     string  `json:"operatorAddress"`
+	OperatorAddressHex  string  `json:"operatorAddressHex"`
+	TotalStaked         float64 `json:"totalStaked"`
+	StakerCount         int     `json:"stakerCount"`
+	IsOperational       bool    `json:"isOperational"`
 	// Stage 2C: a recorded operator change (RPC VALS) - the operator to be
 	// (all zeros: none) and the first height it operates; absent when
 	// nothing is pending.
-	PendingOperatorAddress string `json:"pendingOperatorAddress,omitempty"`
-	PendingOperatorFrom    int64  `json:"pendingOperatorFrom,omitempty"`
+	PendingOperatorAddress    string `json:"pendingOperatorAddress,omitempty"`
+	PendingOperatorAddressHex string `json:"pendingOperatorAddressHex,omitempty"`
+	PendingOperatorFrom       int64  `json:"pendingOperatorFrom,omitempty"`
 }
 
 type ValidatorsResponse struct {
@@ -47,15 +52,22 @@ func GetValidators(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Failed to parse validators data", http.StatusInternalServerError)
 		return
 	}
+	for i := range resp.Validators {
+		v := &resp.Validators[i]
+		v.DelegatedAddressHex, v.DelegatedAddress = v.DelegatedAddress, textOfHex(v.DelegatedAddress)
+		v.OperatorAddressHex, v.OperatorAddress = v.OperatorAddress, textOfHex(v.OperatorAddress)
+		v.PendingOperatorAddressHex, v.PendingOperatorAddress = v.PendingOperatorAddress, textOfHex(v.PendingOperatorAddress)
+	}
 
 	jsonResponse(w, resp)
 }
 
 type BlockProducerStats struct {
-	OperatorAddress string `json:"operatorAddress"`
-	BlocksProduced  int    `json:"blocksProduced"`
-	LastBlockHeight int64  `json:"lastBlockHeight"`
-	LastBlockTime   int64  `json:"lastBlockTime"`
+	OperatorAddress    string `json:"operatorAddress"` // text, qwd2…
+	OperatorAddressHex string `json:"operatorAddressHex"`
+	BlocksProduced     int    `json:"blocksProduced"`
+	LastBlockHeight    int64  `json:"lastBlockHeight"`
+	LastBlockTime      int64  `json:"lastBlockTime"`
 }
 
 // maxValidatorBlocks bounds the full-block reads one request can order
@@ -116,7 +128,8 @@ func GetValidatorBlocks(w http.ResponseWriter, r *http.Request) {
 
 		if _, ok := producerMap[opHex]; !ok {
 			producerMap[opHex] = &BlockProducerStats{
-				OperatorAddress: opHex,
+				OperatorAddress:    operator.Text(),
+				OperatorAddressHex: opHex,
 			}
 		}
 		ps := producerMap[opHex]
@@ -148,12 +161,11 @@ func GetValidatorStakers(w http.ResponseWriter, r *http.Request) {
 	}
 	var cursor [20]byte
 	if after := r.URL.Query().Get("after"); after != "" {
-		b, err := hex.DecodeString(after)
-		if err != nil || len(b) != len(cursor) {
+		var err error
+		if cursor, err = common.ParseAddressAny(after); err != nil {
 			jsonError(w, "Invalid staker cursor", http.StatusBadRequest)
 			return
 		}
-		copy(cursor[:], b)
 	}
 	req := append([]byte("STKR"), byte(id))
 	req = append(req, cursor[:]...)
@@ -164,13 +176,14 @@ func GetValidatorStakers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type row struct {
-		Address string  `json:"address"`
-		Stake   float64 `json:"stake"`
-		Rewards string  `json:"rewardsLine"`
+		Address    string  `json:"address"` // text, qwd2…
+		AddressHex string  `json:"addressHex"`
+		Stake      float64 `json:"stake"`
+		Rewards    string  `json:"rewardsLine"`
 	}
 	stakers := make([]row, 0, len(rows))
 	for _, entry := range rows {
-		stakers = append(stakers, row{hex.EncodeToString(entry.Staker[:]), account.Int64toFloat64(entry.Stake), keyactions.RewardsLine(entry.Rewards, entry.Accrued)})
+		stakers = append(stakers, row{common.AddressText(entry.Staker), hex.EncodeToString(entry.Staker[:]), account.Int64toFloat64(entry.Stake), keyactions.RewardsLine(entry.Rewards, entry.Accrued)})
 	}
 	var next string
 	if more {

@@ -3,7 +3,8 @@ package core
 import "math"
 
 // Gas the node's floor gives the two shapes (Transaction.MinGasUsage): 30,000
-// plus 100 per byte of OptData and of an enclosed key. Neither shape runs the
+// plus 100 per byte of OptData and of an enclosed key as it travels - its
+// scheme's name, length-prefixed, then its bytes. Neither shape runs the
 // EVM, so a wallet declares exactly the floor (GasUsageEstimate).
 const (
 	baseGas    = 30000
@@ -15,7 +16,8 @@ const TransferGas = baseGas
 
 // OpeningGas is the gas this wallet's opening declares.
 func (w *Wallet) OpeningGas() int64 {
-	return int64(baseGas + gasPerByte*(40+len(w.identity[w.liveSlot()].pub)))
+	k := w.identity[w.liveSlot()]
+	return int64(baseGas + gasPerByte*(40+len(namedKey(k.scheme.Name, k.pub))))
 }
 
 // Tx is a signed transaction ready for POST /v1/transactions.
@@ -32,7 +34,7 @@ type fields struct {
 	recipient           [20]byte
 	amount              int64
 	optData             []byte
-	key                 []byte   // the enclosed public key, nil for none
+	key                 *key     // the enclosed public key, nil for none
 	delegatedForLocking [20]byte // zero, or delegated account 1 as keyactions.Build sets it
 	signer              *key     // nil: the current key of the live slot
 	signerSlot          int      // the slot of signer
@@ -49,12 +51,14 @@ func (w *Wallet) txData(f fields) []byte {
 	b := flagged(0, f.recipient)
 	b = append(b, le64(f.amount)...)
 	keyOwner := flagged(1, [20]byte{}) // common.PubKey{}: no key, zero address, flag "not primary"
+	var wire []byte
 	if f.key != nil {
 		keyOwner = flagged(0, w.address)
+		wire = namedKey(f.key.scheme.Name, f.key.pub)
 	}
 	tail := LB(f.optData)
 	tail = append(tail, LB(keyOwner)...)
-	tail = append(tail, LB(f.key)...)
+	tail = append(tail, LB(wire)...)
 	tail = append(tail, LB(le64(0))...)                  // LockedAmount
 	tail = append(tail, LB(le64(0))...)                  // ReleasePerBlock
 	tail = append(tail, LB(f.delegatedForLocking[:])...) // DelegatedAccountForLocking
@@ -99,7 +103,11 @@ func (w *Wallet) build(f fields, gasPrice, height, sendingTime, nonce int64) (*T
 	case sendingTime <= 0:
 		return nil, errf(CodeTxField, "no sending time")
 	}
-	gas := int64(baseGas + gasPerByte*(len(f.optData)+len(f.key)))
+	keyBytes := 0
+	if f.key != nil {
+		keyBytes = len(namedKey(f.key.scheme.Name, f.key.pub))
+	}
+	gas := int64(baseGas + gasPerByte*(len(f.optData)+keyBytes))
 	if gas > math.MaxInt64/gasPrice {
 		return nil, errf(CodeGasPriceRange, "the fee does not fit")
 	}
@@ -165,7 +173,7 @@ func (w *Wallet) Opening(gasPrice, height, sendingTime, nonce int64) (*Tx, error
 		// The node takes a key only of its slot's scheme as of the parent.
 		return nil, errf(CodeSchemeReplaced, "the network replaced the scheme of this account's opening key")
 	}
-	key, partner := w.identity[live].pub, w.identity[1-live].id
+	key, partner := w.identity[live], w.identity[1-live].id
 	var one [20]byte
 	one[1] = 1 // common.GetDelegatedAccountAddress(1), as keyactions.Build sets it
 	return w.build(fields{recipient: recoveryCommitAddress, optData: append(partner[:], c[:]...), key: key, delegatedForLocking: one},
@@ -200,10 +208,11 @@ func (w *Wallet) RegistrationGas(vouched, slotPrimary bool) int64 {
 }
 
 func registrationGas(s Scheme, vouched bool) int64 {
+	named := 4 + len(s.Name) + s.PubKeyLen // LB(scheme name) ‖ key
 	if !vouched {
-		return int64(baseGas + gasPerByte*s.PubKeyLen)
+		return int64(baseGas + gasPerByte*named)
 	}
-	return int64(baseGas + gasPerByte*(1+s.SigLen+s.PubKeyLen))
+	return int64(baseGas + gasPerByte*(1+s.SigLen+named))
 }
 
 // RegistrationGasFor is RegistrationGas without a wallet: for the quote of
@@ -234,7 +243,7 @@ func (w *Wallet) RegisterSpare(slotPrimary bool, gasPrice, height, sendingTime, 
 		return nil, errf(CodeSchemeReplaced, "the network replaced the scheme of this account's spare key")
 	}
 	k := w.identity[slot]
-	return w.build(fields{recipient: w.address, key: k.pub, delegatedForLocking: delegatedOne(), signer: k, signerSlot: slot},
+	return w.build(fields{recipient: w.address, key: k, delegatedForLocking: delegatedOne(), signer: k, signerSlot: slot},
 		gasPrice, height, sendingTime, nonce)
 }
 
@@ -254,7 +263,7 @@ func (w *Wallet) RegisterVouched(slotPrimary bool, gasPrice, height, sendingTime
 	if err != nil {
 		return nil, err
 	}
-	return w.build(fields{recipient: keyRegisterAddress, optData: append([]byte{byte(slot)}, proof...), key: k.pub,
+	return w.build(fields{recipient: keyRegisterAddress, optData: append([]byte{byte(slot)}, proof...), key: k,
 		delegatedForLocking: delegatedOne(), signer: voucher, signerSlot: 1 - slot}, gasPrice, height, sendingTime, nonce)
 }
 

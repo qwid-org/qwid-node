@@ -12,7 +12,7 @@ func TestSendAmountIsTheTypedText(t *testing.T) {
 	wl := newOpeningTestWallet(t)
 	useNodeWallet(t, wl)
 	node := startKeyNode(t, pubaJSON(map[string]bool{wl.Account1.Address.GetHex(): true, wl.Account2.Address.GetHex(): false}, ""))
-	to := `"recipient":"` + strings.Repeat("ab", 20) + `"`
+	to := `"recipient":"0x` + strings.Repeat("ab", 20) + `"`
 	// A JSON number is kept as its text: 67108864.00000002 used to arrive
 	// as 6710886400000001 through the float64 field (R2-WEB-04).
 	for i, amount := range []string{`67108864.00000002`, `"0.1"`, `0.1`} {

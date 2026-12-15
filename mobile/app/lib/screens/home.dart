@@ -90,7 +90,7 @@ class HomeScreen extends StatelessWidget {
                     children: [
                       Expanded(
                         child: Text(
-                          shortAddress(s.wallet!.address),
+                          shortAddress(s.addressText),
                           key: const Key('address'),
                           style: mono,
                         ),
@@ -126,7 +126,7 @@ class HomeScreen extends StatelessWidget {
                   child: OutlinedButton(
                     key: const Key('receive'),
                     onPressed: () =>
-                        _go(context, ReceiveScreen(s.wallet!.address)),
+                        _go(context, ReceiveScreen(s.addressText)),
                     child: Text(l.receive),
                   ),
                 ),

@@ -95,6 +95,42 @@ func (tp *TransactionPool) PruneAged(aged func(txHeight int64) bool, limit int) 
 	return len(drop)
 }
 
+// PruneUncovered drops the entries uncovered names, judging at most limit
+// of them a call, and returns how many it dropped (audit 2026-12-15 S7).
+// It goes round the pool: the hashes pooled when a round starts are queued
+// once and judged in turn, so each is judged within ceil(n/limit) calls -
+// a map walk cut at limit could keep meeting the same entries. uncovered
+// runs outside the pool's lock (it reads account state).
+func (tp *TransactionPool) PruneUncovered(uncovered func(tx transactionsDefinition.Transaction) bool, limit int) int {
+	tp.rwmutex.Lock()
+	if len(tp.coverQueue) == 0 {
+		tp.coverQueue = make([][common.HashLength]byte, 0, len(tp.transactions))
+		for h := range tp.transactions {
+			tp.coverQueue = append(tp.coverQueue, h)
+		}
+	}
+	var batch []transactionsDefinition.Transaction
+	for len(tp.coverQueue) > 0 && len(batch) < limit {
+		h := tp.coverQueue[len(tp.coverQueue)-1]
+		tp.coverQueue = tp.coverQueue[:len(tp.coverQueue)-1]
+		if tx, ok := tp.transactions[h]; ok {
+			batch = append(batch, tx)
+		}
+	}
+	if len(tp.coverQueue) == 0 {
+		tp.coverQueue = nil // the round's backing array is released
+	}
+	tp.rwmutex.Unlock()
+	dropped := 0
+	for _, tx := range batch {
+		if uncovered(tx) {
+			tp.DropTransactionByHash(tx.Hash.GetBytes())
+			dropped++
+		}
+	}
+	return dropped
+}
+
 // SweepReleasedBodies deletes the D0 records of the released entries and
 // returns how many it deleted. A body is kept when a block references it (the
 // inclusion mark IX, or the confirmed copy TT), or when the transaction is

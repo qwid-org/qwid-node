@@ -41,6 +41,18 @@ cast send "$SALE" 'cancelPurchase(uint256)' "$ID" --rpc-url "$ETH_RPC" --account
 cast send "$SALE" 'refund(uint256)' "$ID" --rpc-url "$ETH_RPC" --account buyer
 ```
 
+## How addresses are written
+
+On the Buy QWD page the buyer types the delivery address as people write it, `qwd2…`
+(42 characters, with a checksum; `0x` and 40 hex digits is also read, bare hex is
+refused). The page and the website turn it into the same 20 bytes the contract's
+`bytes20 qwid` has always taken, so nothing changes on Ethereum, in the signed challenge
+or in the bot. **The bot's store, the manifest, the contract's events and every log keep
+40 hex digits**, and so do the values you edit by hand. The bot's messages about the hot
+account show both forms, `qwd2… (0x<hex>)`. To turn one form into the other: the explorer
+shows both for any address, and `GET /v1/accounts/0x<hex>` of the public API answers
+`address` and `addressHex`.
+
 ## How a purchase flows
 
 1. The buyer pays on Ethereum; the purchase is `Pending`. The buyer can take

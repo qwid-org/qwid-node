@@ -98,11 +98,12 @@ func TestPrimaryReplacementHandshakeBounds(t *testing.T) {
 	requireRefusedEverywhere(t, "OV-Ip-pkc as spare", livePrimary, schemeCfg(t, "OV-Ip-pkc", true), false, errExcludedScheme)
 }
 
-// TestReplacementWithRetiredKeyLengthRefused (section 8b, E3): a
-// replacement whose public-key length equals the replaced scheme's, the
-// other slot's or that of any scheme the chain retired by the parent is
-// refused in either slot - A -> B -> A' included.
-func TestReplacementWithRetiredKeyLengthRefused(t *testing.T) {
+// TestRetiredSchemeNameNeverReturns (protocol 3G-1, replacing the key-length
+// rule of stage 3E section 8b): a replacement is refused when its scheme is
+// the other slot's or one the chain retired by the parent - in either slot,
+// A -> B -> A included. A scheme of the same key length under ANOTHER name is
+// a different scheme: its keys have other ids, so it may follow.
+func TestRetiredSchemeNameNeverReturns(t *testing.T) {
 	logger.InitLogger()
 	withTempRegistry(t)
 	// A -> B: ML-DSA-44 was the primary and was replaced at 50.
@@ -111,35 +112,53 @@ func TestReplacementWithRetiredKeyLengthRefused(t *testing.T) {
 	}
 	pausedPrimary := blockWithEnc(99, schemeCfg(t, "Falcon-padded-1024", true), schemeCfg(t, "MAYO-2", false))
 	livePrimary := blockWithEnc(99, schemeCfg(t, "Falcon-padded-1024", false), schemeCfg(t, "MAYO-2", true))
-	// B -> A': Dilithium2 has ML-DSA-44's key length (1,312).
-	requireRefusedEverywhere(t, "Dilithium2 as primary after ML-DSA-44 retired", pausedPrimary, schemeCfg(t, "Dilithium2", true), true, errUsedKeyLength)
-	requireRefusedEverywhere(t, "Dilithium2 as spare after ML-DSA-44 retired", livePrimary, schemeCfg(t, "Dilithium2", true), false, errUsedKeyLength)
-	// The retired scheme itself comes back no more than its twin.
-	requireRefusedEverywhere(t, "ML-DSA-44 back as primary", pausedPrimary, schemeCfg(t, "ML-DSA-44", true), true, errUsedKeyLength)
+	// B -> A: the retired scheme itself never comes back, in either slot.
+	requireRefusedEverywhere(t, "ML-DSA-44 back as primary", pausedPrimary, schemeCfg(t, "ML-DSA-44", true), true, errUsedSchemeName)
+	requireRefusedEverywhere(t, "ML-DSA-44 back as spare", livePrimary, schemeCfg(t, "ML-DSA-44", true), false, errUsedSchemeName)
+	// Dilithium2 has ML-DSA-44's key length (1,312) and another name.
+	requireShapeAccepted(t, "Dilithium2 as primary after ML-DSA-44 retired", pausedPrimary, schemeCfg(t, "Dilithium2", true), true)
+	requireShapeAccepted(t, "Dilithium2 as spare after ML-DSA-44 retired", livePrimary, schemeCfg(t, "Dilithium2", true), false)
 
 	// As of the parent: a scheme retired by the block itself or later does
 	// not count yet (here a PS entry at 100 for a block at 100).
 	if err := pubkeys.RecordRetiredScheme(100, "ML-DSA-65"); err != nil {
 		t.Fatal(err)
 	}
-	requireShapeAccepted(t, "Dilithium3 before ML-DSA-65's retirement is in the parent", pausedPrimary, schemeCfg(t, "Dilithium3", true), true)
+	requireShapeAccepted(t, "ML-DSA-65 before its retirement is in the parent", pausedPrimary, schemeCfg(t, "ML-DSA-65", true), true)
 	after := blockWithEnc(100, schemeCfg(t, "Falcon-padded-1024", true), schemeCfg(t, "MAYO-2", false))
-	requireRefusedEverywhere(t, "Dilithium3 once ML-DSA-65 is retired", after, schemeCfg(t, "Dilithium3", true), true, errUsedKeyLength)
+	requireRefusedEverywhere(t, "ML-DSA-65 once it is retired", after, schemeCfg(t, "ML-DSA-65", true), true, errUsedSchemeName)
 
-	// The REPLACED scheme's own length: ML-DSA-87 paused, replaced by
-	// Dilithium5 (2,592 both).
-	replaced := blockWithEnc(99, schemeCfg(t, "ML-DSA-87", true), schemeCfg(t, "MAYO-2", false))
-	requireRefusedEverywhere(t, "Dilithium5 replacing ML-DSA-87", replaced, schemeCfg(t, "Dilithium5", true), true, errUsedKeyLength)
-	replacedSpare := blockWithEnc(99, schemeCfg(t, "Falcon-padded-1024", false), schemeCfg(t, "OV-Ip-pkc", true))
-	requireRefusedEverywhere(t, "OV-Ip-pkc-skc replacing the spare OV-Ip-pkc", replacedSpare, schemeCfg(t, "OV-Ip-pkc-skc", true), false, errUsedKeyLength)
+	// The other slot's scheme: one name never runs in both slots.
+	otherSlot := blockWithEnc(99, schemeCfg(t, "Falcon-padded-1024", true), schemeCfg(t, "ML-DSA-87", false))
+	requireRefusedEverywhere(t, "ML-DSA-87 as primary beside an ML-DSA-87 spare", otherSlot, schemeCfg(t, "ML-DSA-87", true), true, errUsedSchemeName)
+	otherSlot2 := blockWithEnc(99, schemeCfg(t, "ML-DSA-87", false), schemeCfg(t, "MAYO-2", true))
+	requireRefusedEverywhere(t, "ML-DSA-87 as spare beside an ML-DSA-87 primary", otherSlot2, schemeCfg(t, "ML-DSA-87", true), false, errUsedSchemeName)
+	// Its twin of the same key length (2,592) beside it is fine.
+	requireShapeAccepted(t, "Dilithium5 as primary beside an ML-DSA-87 spare", otherSlot, schemeCfg(t, "Dilithium5", true), true)
 
-	// The other slot's length (today's rule, now this error).
-	otherSlot := blockWithEnc(99, schemeCfg(t, "Falcon-padded-1024", true), schemeCfg(t, "Dilithium5", false))
-	requireRefusedEverywhere(t, "ML-DSA-87 as primary beside a Dilithium5 spare", otherSlot, schemeCfg(t, "ML-DSA-87", true), true, errUsedKeyLength)
-
-	// Another family passes.
+	// Another family passes, as before.
 	requireShapeAccepted(t, "MAYO-3 as primary", pausedPrimary, schemeCfg(t, "MAYO-3", true), true)
 	requireShapeAccepted(t, "MAYO-5 as spare", livePrimary, schemeCfg(t, "MAYO-5", true), false)
+}
+
+// TestPauseAndUnpauseNotNameChecked: a pause or un-pause of the scheme in
+// force is no replacement, so the name rule does not judge it - also when the
+// scheme's own name stands in the retired list (it cannot on a real chain; the
+// rule must still not read it for a non-replacement).
+func TestPauseAndUnpauseNotNameChecked(t *testing.T) {
+	logger.InitLogger()
+	withTempRegistry(t)
+	if err := pubkeys.RecordRetiredScheme(50, "Falcon-padded-1024"); err != nil {
+		t.Fatal(err)
+	}
+	live := blockWithEnc(99, schemeCfg(t, "Falcon-padded-1024", false), schemeCfg(t, "MAYO-2", true))
+	if changed, err := checkEncryptionChangeShape(schemeCfg(t, "Falcon-padded-1024", true), live, true, 100); err != nil || !changed {
+		t.Fatalf("a pause of the live primary was judged by the name rule: changed=%v %v", changed, err)
+	}
+	paused := blockWithEnc(99, schemeCfg(t, "Falcon-padded-1024", true), schemeCfg(t, "MAYO-2", false))
+	if changed, err := checkEncryptionChangeShape(schemeCfg(t, "Falcon-padded-1024", false), paused, true, 100); err != nil || !changed {
+		t.Fatalf("an un-pause was judged by the name rule: changed=%v %v", changed, err)
+	}
 }
 
 // TestRetiredReadFaultIsLocal: a replacement whose retired-scheme record
@@ -154,24 +173,22 @@ func TestRetiredReadFaultIsLocal(t *testing.T) {
 	requireShapeAccepted(t, "the same replacement readable", pausedPrimary, schemeCfg(t, "MAYO-3", true), true)
 }
 
-// Every pair of fixed-length schemes sharing a public-key length (the
-// table of the design's section 8b): each is refused as the other's
-// replacement.
-func TestCollidingFamiliesRefuseEachOther(t *testing.T) {
+// Every pair of roster schemes sharing a public-key length (Dilithium and
+// ML-DSA of one level, the CROSS variants of one family and level, the two
+// SPHINCS+ 128s variants): since protocol 3G-1 a key names its scheme, so each
+// may replace the other.
+func TestCollidingFamiliesMayFollowEachOther(t *testing.T) {
 	logger.InitLogger()
 	withTempRegistry(t)
 	byLen := map[int][]string{}
-	for _, n := range oqs.FixedLengthSignatureSchemes {
-		if _, err := oqs.GenerateBytesFromParams(n, 1, 1, 1, true); err != nil {
-			continue // a name no header config can carry (over 20 bytes)
-		}
+	for _, n := range oqs.ProtocolSchemes() {
 		l, err := oqs.PubKeyLength(n)
 		if err != nil {
 			t.Skipf("liboqs has no %s: %v", n, err)
 		}
 		byLen[l] = append(byLen[l], n)
 	}
-	pairs := 0
+	pairs, sphincs := 0, false
 	for _, names := range byLen {
 		for _, a := range names {
 			for _, b := range names {
@@ -179,14 +196,15 @@ func TestCollidingFamiliesRefuseEachOther(t *testing.T) {
 					continue
 				}
 				parent := blockWithEnc(99, schemeCfg(t, "Falcon-padded-1024", false), schemeCfg(t, a, true))
-				if _, err := checkEncryptionChangeShape(schemeCfg(t, b, true), parent, false, 100); !errors.Is(err, errUsedKeyLength) {
-					t.Errorf("spare %s replaced by %s: %v, want errUsedKeyLength", a, b, err)
+				if changed, err := checkEncryptionChangeShape(schemeCfg(t, b, true), parent, false, 100); err != nil || !changed {
+					t.Errorf("spare %s replaced by %s: changed=%v %v, want accepted", a, b, changed, err)
 				}
 				pairs++
+				sphincs = sphincs || (a == "SPHINCS+-SHA2-128s-simple" && b == "SPHINCS+-SHAKE-128s-simple")
 			}
 		}
 	}
-	if pairs == 0 {
-		t.Fatal("no colliding pair found")
+	if pairs == 0 || !sphincs {
+		t.Fatalf("%d colliding pairs, the SPHINCS+ 128s pair among them: %v", pairs, sphincs)
 	}
 }

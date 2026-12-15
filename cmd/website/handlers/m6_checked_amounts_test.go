@@ -17,7 +17,7 @@ func TestTradeDexRefusesBadAmounts(t *testing.T) {
 	savedDec := tokenDisplayFunc
 	tokenDisplayFunc = func(common.Address) (uint8, string, error) { return 8, "TEST", nil }
 	t.Cleanup(func() { tokenDisplayFunc = savedDec })
-	tok := "00000000000000000000000000000000000000aa"
+	tok := "0x00000000000000000000000000000000000000aa"
 	cases := map[string]string{
 		"limit rounds to 0": `"amount":1,"limit":0.000000004`,
 		"limit huge":        `"amount":1,"limit":1e12`,
@@ -34,6 +34,9 @@ func TestTradeDexRefusesBadAmounts(t *testing.T) {
 		TradeDex(rec, req.WithContext(ctx))
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: status %d, want 400 (%s)", name, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "Token address") {
+			t.Fatalf("%s: refused for the token address, not the amount: %s", name, rec.Body.String())
 		}
 		if strings.Contains(rec.Body.String(), "not yet registered") {
 			t.Fatalf("%s: reached the account-opening step: %s", name, rec.Body.String())

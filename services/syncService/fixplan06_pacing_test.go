@@ -54,7 +54,11 @@ func TestBodyRequestPacingOffSyncMutex(t *testing.T) {
 	recordHeaderRequest(src, 60, 70)
 	start := time.Now()
 	OnMessage(src, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], hdr}))
-	if elapsed := time.Since(start); elapsed >= bodyPaceInterval {
+	// Pacing inside the handler would hold it for every interval between the
+	// requests (1.8 s for a full header). One interval was the bound before: a
+	// loaded machine under the race detector took 246 ms without pacing anything.
+	chunks := (n + common.MaxNumberTransactionInChunk - 1) / common.MaxNumberTransactionInChunk
+	if elapsed, paced := time.Since(start), time.Duration(chunks-1)*bodyPaceInterval; elapsed >= paced {
 		t.Fatalf("the sh handler took %s for a %d-hash h+1 header: it paces bt requests under syncProcessMutex", elapsed.Truncate(time.Millisecond), n)
 	}
 	pendingMissing(t, n, "the full h+1 header")

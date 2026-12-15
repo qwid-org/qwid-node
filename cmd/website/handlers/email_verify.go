@@ -314,13 +314,7 @@ func sendVerificationMail(username, email string, registration bool) error {
 		return err
 	}
 	link := base + "/api/verify-email?token=" + token
-	body := fmt.Sprintf("Hello %s,\n\n"+
-		"please confirm your email address for your QWID wallet by opening this link:\n\n%s\n\n"+
-		"Once it is confirmed, %d test QWD are sent to your wallet. The link is valid for 24 hours.\n\n"+
-		"This is a custodial testnet demo wallet: test QWD have no monetary value and do not carry over to mainnet. This service holds the demo wallet keys. Use Send to transfer your welcome funds to your own QWID testnet wallet. Leave enough for the network fee.\n\n"+
-		"NOTE: this wallet has NO 24-word recovery phrase - recovery phrases are never sent over the network. Your password and this site's encrypted wallet file are the only way to reach its funds.\n\n"+
-		"If you did not create a QWID wallet, ignore this message.\n\n-- QWID\n",
-		username, link, welcomeAmountQWD)
+	body := confirmationMailBody(username, link)
 	runAsync(func() {
 		if err := sendMailFunc(email, "Confirm your email for QWID", body); err != nil {
 			logger.GetLogger().Println("verification mail to", username, "failed:", err)
@@ -495,7 +489,7 @@ func tryPayWelcome(username string) string {
 		return "Confirm your email address first."
 	}
 	payWelcomeFunc(username, tx)
-	return fmt.Sprintf("%d QWD are on their way to your wallet. This service holds the demo wallet keys. Use Send to transfer your welcome funds to your own QWID testnet wallet. Leave enough for the network fee.", welcomeAmountQWD)
+	return welcomeSentMessage()
 }
 
 // linkToken reads a mailed link's token (the query on a GET, the form on a

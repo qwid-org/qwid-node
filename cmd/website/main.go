@@ -46,6 +46,19 @@ func main() {
 		os.Exit(1)
 	}
 	// COORD-04: every welcome payment is signed at this price (default 10).
+	// The chain this service signs for and words its pages and mails for
+	// (audit 2026-12-15): CHAIN_ID, 1 = mainnet, any other id a test network.
+	chainID, err := handlers.ChainIDFromEnv(os.Getenv("CHAIN_ID"))
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	common.SetChainID(chainID)
+	if handlers.NetworkTexts().Mainnet {
+		fmt.Println("Chain ID 1: this website serves QWID MAINNET - its texts describe real funds")
+	} else {
+		fmt.Printf("Chain ID %d: this website serves a TEST network - its texts describe test funds\n", chainID)
+	}
 	if err := handlers.SetWelcomeGasPrice(os.Getenv("WELCOME_GAS_PRICE")); err != nil {
 		fmt.Println(err)
 		os.Exit(1)
@@ -228,7 +241,7 @@ func main() {
 
 	// Serve static files behind a security-headers middleware (QWID-2026-27).
 	staticFS, _ := fs.Sub(staticFiles, "static")
-	mux.Handle("/", staticSecurityHeaders(http.FileServer(http.FS(staticFS))))
+	mux.Handle("/", staticSecurityHeaders(pageWithNetworkTexts(http.FileServer(http.FS(staticFS)))))
 
 	fmt.Printf("\n===========================================\n")
 	fmt.Printf("  QWID Public Wallet Website\n")
@@ -292,6 +305,31 @@ func main() {
 // object-src 'none' blocks plugin vectors, and frame-ancestors 'none' blocks
 // clickjacking. 'unsafe-inline' is present ONLY for script-src/style-src, which
 // the inline SPA requires.
+// pageWithNetworkTexts serves the page with its network wording filled in
+// for this service's chain id (handlers.RenderPage); every other file as is.
+func pageWithNetworkTexts(files http.Handler) http.Handler {
+	raw, err := staticFiles.ReadFile("static/index.html")
+	if err != nil {
+		panic(err) // embedded at build time
+	}
+	page := handlers.RenderPage(raw)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" && r.URL.Path != "/index.html" {
+			files.ServeHTTP(w, r)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		if r.Method == http.MethodGet {
+			w.Write(page)
+		}
+	})
+}
+
 func staticSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()

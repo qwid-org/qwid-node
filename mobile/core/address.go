@@ -1,11 +1,22 @@
 package core
 
-import "encoding/hex"
+const (
+	identityDomain = "QWID-identity-v2"
+	keyIDDomain    = "QWID-key-v2"
+)
 
-const identityDomain = "QWID-identity-v1"
+// KeyID is the 20-byte id of the key pub of the named signature scheme
+// (common.KeyID, protocol 3G-1): the name is part of it, so one key's bytes
+// under two schemes are two keys.
+func KeyID(scheme string, pub []byte) [20]byte {
+	return hash160(LB([]byte(keyIDDomain)), LB([]byte(scheme)), pub)
+}
 
-// KeyID is a public key's 20-byte id (the bytes of common.PubKeyToAddress).
-func KeyID(pub []byte) [20]byte { return hash160(pub) }
+// namedKey is an enclosed key as a transaction carries it: LB(scheme name)
+// before the key's bytes (common.EncodeNamedKey).
+func namedKey(scheme string, pub []byte) []byte {
+	return append(LB([]byte(scheme)), pub...)
+}
 
 // IdentityAddress is the address of the identity whose slot-1 and slot-2 key
 // ids are first and second (common.IdentityAddress).
@@ -60,12 +71,19 @@ func RecipientRefusal(to, sender [20]byte) Code {
 	return ""
 }
 
-// ParseAddress reads an address as exactly 40 hex digits.
+// ParseAddress reads an address a person typed, pasted or scanned: "qwd2…"
+// (42 characters, checksummed) or 0x and 40 hex digits; surrounding white
+// space is dropped. Bare hex is refused (address_bare_hex).
 func ParseAddress(text string) (a [20]byte, err error) {
-	b, herr := hex.DecodeString(text)
-	if herr != nil || len(text) != 40 {
-		return a, errf(CodeRecipientFormat, "an address is 40 hex digits")
+	return parseAddressInput(text)
+}
+
+// ParseHexAddress reads exactly 40 hex digits: the form the app stores and
+// the API's ...Hex fields carry, never a person's input.
+func ParseHexAddress(text string) (a [20]byte, err error) {
+	b, ok := hex40(text)
+	if !ok {
+		return a, errf(CodeRecipientFormat, "a stored address is 40 hex digits")
 	}
-	copy(a[:], b)
-	return a, nil
+	return b, nil
 }

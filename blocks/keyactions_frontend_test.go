@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -55,7 +56,7 @@ func registerWalletKey(t *testing.T, w *wallet.Wallet, primary bool, height int6
 		acc = w.Account1
 	}
 	var pk common.PubKey
-	if err := pk.Init(acc.PublicKey.GetBytes(), w.MainAddress); err != nil {
+	if err := testkeys.Init(&pk, acc.PublicKey.GetBytes(), w.MainAddress); err != nil {
 		t.Fatal(err)
 	}
 	pk.Primary, pk.Address, pk.MainAddress = primary, acc.Address, w.MainAddress

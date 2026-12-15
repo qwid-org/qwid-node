@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/blocks"
@@ -60,12 +61,12 @@ func TestSigningSlotNeedsThisNodesOwnKeyRegistered(t *testing.T) {
 	n := common.PubKeyLength()
 	oldKey := bytes.Repeat([]byte{1}, n) // registered: the superseded scheme's key
 	newKey := bytes.Repeat([]byte{2}, n) // this node's key of the current scheme
-	addr, err := common.PubKeyToAddress(oldKey, true)
+	addr, err := testkeys.ID(oldKey, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var pk common.PubKey
-	if err := pk.Init(oldKey, addr); err != nil {
+	if err := testkeys.Init(&pk, oldKey, addr); err != nil {
 		t.Skipf("cannot build key: %v", err)
 	}
 	pk.MainAddress = addr

@@ -30,12 +30,12 @@
                     <label for="auth-password">Password</label>
                     <input type="password" id="auth-password" placeholder="Enter password" autocomplete="current-password">
                 </div>
-                <p style="opacity:.75;font-size:.9em">New here? Register with your email &mdash; confirm it to receive 15 test QWD in a demo wallet whose keys this service holds. Transfer your bonus to your own QWID testnet wallet using Send. Leave enough for the network fee.</p>
+                <p style="opacity:.75;font-size:.9em">{{net:register}}</p>
                 <div class="login-btns">
                     <button class="btn-primary" onclick="login()">Login</button>
                     <button class="btn-secondary" onclick="register()">Register</button>
                 </div>
-                <p style="opacity:.75;font-size:.85em;border-top:1px solid var(--line);padding-top:10px"><strong>Testnet demo wallet.</strong> Test QWD have no monetary value and do not carry over to mainnet. This wallet is <strong>custodial</strong>: your keys are generated and stored on this server, encrypted with your password, and the server uses them while you are logged in. Do not use it for anything of value. To hold your own keys, generate a wallet locally with the open-source CLI or desktop app (<a href="https://github.com/qwid-org/qwid-node" target="_blank" rel="noopener">github.com/qwid-org/qwid-node</a>).</p>
+                <p style="opacity:.75;font-size:.85em;border-top:1px solid var(--line);padding-top:10px">{{net:notice}}</p>
             </div>
         </div>
     </div>
@@ -90,7 +90,7 @@
                     <div class="balance-display">
                         <div class="balance-amount" id="dash-balance">0.00</div>
                         <div class="balance-label">QWD Balance</div>
-                        <p><strong>Move your welcome QWD to your own wallet.</strong> This service holds the keys to this demo wallet. Use Send to transfer your welcome funds to a QWID testnet address whose keys you control. Leave enough for the network fee.</p>
+                        <p>{{net:move}}</p>
                     </div>
                 </div>
                 <div class="stats-grid">
@@ -146,7 +146,7 @@
                     <div id="send-alert"></div>
                     <div class="form-group">
                         <label>Recipient Address (hex or delegated account number)</label>
-                        <input type="text" id="send-recipient" placeholder="Address or account number">
+                        <input type="text" id="send-recipient" placeholder="Address (qwd2…) or account number">
                     </div>
                     <div class="form-group">
                         <label>Amount (QWD)</label>
@@ -247,7 +247,7 @@
                     <h3>Pool Info</h3>
                     <div class="form-group">
                         <label>Token Address</label>
-                        <input type="text" id="dex-token-addr" placeholder="Token contract address (hex)">
+                        <input type="text" id="dex-token-addr" placeholder="Token contract address (qwd2… or 0x…)">
                     </div>
                     <button class="btn-secondary" onclick="loadDexInfo()" style="margin-bottom:15px">Load Pool</button>
                     <div id="dex-pool-info"></div>
@@ -257,7 +257,7 @@
                     <div id="dex-alert"></div>
                     <div class="form-group">
                         <label>Token Address</label>
-                        <input type="text" id="dex-trade-addr" placeholder="Token contract address (hex)">
+                        <input type="text" id="dex-trade-addr" placeholder="Token contract address (qwd2… or 0x…)">
                     </div>
                     <div class="form-group">
                         <label>Action</label>
@@ -285,7 +285,7 @@
                     <div id="dex-liq-alert"></div>
                     <div class="form-group">
                         <label>Token Address</label>
-                        <input type="text" id="dex-liq-addr" placeholder="Token contract address (hex)">
+                        <input type="text" id="dex-liq-addr" placeholder="Token contract address (qwd2… or 0x…)">
                     </div>
                     <div class="form-group">
                         <label>Operation</label>
@@ -348,7 +348,7 @@
                     <p style="color:var(--quiet); margin-bottom:15px">Search by transaction hash, block height, or account address</p>
                     <div class="inline-form">
                         <div class="form-group">
-                            <input type="text" id="explorer-query" placeholder="Tx hash, block height, or address">
+                            <input type="text" id="explorer-query" placeholder="Tx hash, block height, or address (qwd2…)">
                         </div>
                         <button class="btn-primary" onclick="searchExplorer()">Search</button>
                     </div>
@@ -384,7 +384,7 @@
                     </div>
                     <div class="form-group">
                         <label for="sale-qwid">Your external QWID delivery address</label>
-                        <input id="sale-qwid" type="text" placeholder="40 hexadecimal characters" autocomplete="off">
+                        <input id="sale-qwid" type="text" placeholder="qwd2… (42 characters)" autocomplete="off">
                         <button class="btn-secondary" data-sale="sign">Sign delivery address in local QWID wallet</button>
                         <span id="sale-sign-status" role="status"></span>
                         <details><summary>Or sign using a file</summary>
@@ -552,7 +552,7 @@ async function register() {
     const email = document.getElementById('auth-username').value.trim();
     const password = takeSecret('auth-password');
     if (!email || !password) { setAlert('auth-alert', 'Enter your email and password', true); return; }
-    if (!email.includes('@')) { setAlert('auth-alert', 'Enter a valid email address - you receive 15 test QWD once it is confirmed', true); return; }
+    if (!email.includes('@')) { setAlert('auth-alert', 'Enter a valid email address - you receive 15 {{net:coin}} once it is confirmed', true); return; }
     if (password.length < 8) { setAlert('auth-alert', 'Password must be at least 8 characters', true); return; }
     try {
         const data = await api('/api/register', {
@@ -640,10 +640,10 @@ function updateEmailBanner() {
         return;
     }
     if (!currentUser.emailVerified) {
-        text.textContent = 'Confirm your email (' + currentUser.email + ') with the link we sent to receive 15 test QWD.';
+        text.textContent = 'Confirm your email (' + currentUser.email + ') with the link we sent to receive 15 {{net:coin}}.';
         btn.textContent = 'Resend confirmation';
     } else {
-        text.textContent = 'Your email is confirmed. Your 15 test QWD welcome payment has not gone out yet.';
+        text.textContent = 'Your email is confirmed. Your 15 {{net:coin}} welcome payment has not gone out yet.';
         btn.textContent = 'Claim welcome QWD';
     }
     banner.classList.remove('hidden');
@@ -856,7 +856,7 @@ async function loadTokens(after = '') {
             // same reason: inline onclick built by string pasting is an
             // injection surface even for "hex-looking" values.
             const name = typeof info === 'object' ? (info.name || info.symbol || addr) : info;
-            html += `<tr><td>${escapeHtml(name)}</td><td style="font-family:monospace;font-size:12px;cursor:pointer" class="dex-token-pick" data-addr="${escapeHtml(addr)}" title="Click to select">${escapeHtml(truncAddr(addr))}</td></tr>`;
+            html += `<tr><td>${escapeHtml(name)}</td><td style="font-family:monospace;font-size:12px;cursor:pointer" class="dex-token-pick" data-addr="0x${escapeHtml(addr)}" title="Click to select">${escapeHtml(truncAddr(addr))}</td></tr>`;
         }
         html += '</tbody></table>';
         el.innerHTML = html;

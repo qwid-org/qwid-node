@@ -44,7 +44,7 @@ import (
 // import tcpip (it would pull the network stack into genesisTool and the
 // offline tools). A mismatch there fails closed - the handshake signatures do
 // not verify and the session keys differ, so two such builds never connect;
-// the handshake's signature kind QWID-p2p-v2 is listed in SigningDomains.
+// the handshake's signature kind QWID-p2p-v3 is listed in SigningDomains.
 
 // protocolConstant is one line of the list: its name, its value, and the
 // package-level values it is read from ("pkg.Name", for the coverage test).
@@ -200,7 +200,7 @@ func protocolConstantTable() []protocolConstant {
 		{"TxMerkleTags", byteList(transactionsPool.MerkleTags()), nil},
 		{"SchemeNameFieldBytes", itoa(oqs.SchemeNameFieldBytes()), nil},
 		{"SigningDomains", sortedJoin(signingDomains()), []string{"common.KindTx", "common.KindNonce",
-			"common.KindHeader", "common.KindRPC", "common.KindP2P", "common.ProtocolConstantsKind"}},
+			"common.KindHeader", "common.KindRPC", "common.KindP2P", "common.KeyIDDomain", "common.ProtocolConstantsKind"}},
 	}
 	names := account.NativeTypeNames()
 	for _, record := range []struct {

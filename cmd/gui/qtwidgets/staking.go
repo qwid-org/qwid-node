@@ -1,7 +1,6 @@
 package qtwidgets
 
 import (
-	"encoding/hex"
 	"fmt"
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
@@ -91,17 +90,16 @@ func ShowStakingPage() *widgets.QTabWidget {
 			info = &v
 			return
 		}
-		var bar []byte
 		ar := common.Address{}
 		di, err := strconv.ParseInt(delegatedEdit.Text(), 10, 16)
 		if err != nil {
-			bar, err = hex.DecodeString(delegatedEdit.Text())
+			bar, err := common.ParseAddressInput(delegatedEdit.Text())
 			if err != nil {
-				v = fmt.Sprint(err)
+				v = "Delegated account: a number, or " + err.Error()
 				info = &v
 				return
 			}
-			err = ar.Init(bar)
+			err = ar.Init(bar[:])
 			if err != nil {
 				v = fmt.Sprint(err)
 				info = &v
@@ -116,7 +114,7 @@ func ShowStakingPage() *widgets.QTabWidget {
 		}
 
 		if _, err := account.IntDelegatedAccountFromAddress(ar); err != nil {
-			v = fmt.Sprint("This is not a valid delegated account:", ar.GetHex())
+			v = fmt.Sprint("This is not a valid delegated account: ", ar.Text())
 			info = &v
 			return
 		}

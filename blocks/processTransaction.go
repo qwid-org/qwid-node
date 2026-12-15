@@ -1136,7 +1136,13 @@ var afterWithdrawalDrawHookForTest func(tx transactionsDefinition.Transaction)
 // of what it releases, as application does in one step. It is StakingRefusal
 // at the block's height, the refusal logged.
 func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64, balance int64, block Block) bool {
-	if err := StakingRefusal(tx, staked, balance, block.GetHeader().Height); err != nil {
+	return checkStakingTransactionUnder(tx, staked, balance, block, common.SigName(), common.SigName2())
+}
+
+// checkStakingTransactionUnder is CheckStakingTransaction under the scheme
+// names of the block's parent (stakingRefusalUnder).
+func checkStakingTransactionUnder(tx transactionsDefinition.Transaction, staked int64, balance int64, block Block, sigName, sigName2 string) bool {
+	if err := stakingRefusalUnder(tx, staked, balance, block.GetHeader().Height, sigName, sigName2); err != nil {
 		logger.GetLogger().Println(err, ": CheckStakingTransaction")
 		return false
 	}
@@ -1155,6 +1161,15 @@ func CheckStakingTransaction(tx transactionsDefinition.Transaction, staked int64
 // same reads in the same order, each refusal returning its former log text
 // (TestStakingRefusalMatchesFrozenCheck compares it with a frozen copy).
 func StakingRefusal(tx transactionsDefinition.Transaction, staked int64, balance int64, height int64) error {
+	return stakingRefusalUnder(tx, staked, balance, height, common.SigName(), common.SigName2())
+}
+
+// stakingRefusalUnder is StakingRefusal with the scheme names the two slots
+// run as of the parent of the block at height (audit 2026-12-15): the block
+// check passes its parent header's, StakingRefusal - pool admission and the
+// producer filter, which judge on the tip - the tip's, which the process has
+// installed. An operator's two keys must be of those schemes.
+func stakingRefusalUnder(tx transactionsDefinition.Transaction, staked int64, balance int64, height int64, sigName, sigName2 string) error {
 	fee, err := tx.CalcFee()
 	if err != nil {
 		return fmt.Errorf("invalid fee: %w", err)
@@ -1208,7 +1223,7 @@ func StakingRefusal(tx transactionsDefinition.Transaction, staked int64, balance
 		// between), and the check used to be skipped altogether while syncing.
 		// A failed read is a local fault, never a refusal (AUD5-3A-2).
 		if operational && amount > 0 {
-			has, kerr := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), height-1)
+			has, kerr := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), sigName, sigName2, height-1)
 			transactionsDefinition.RaiseRegistryFault(kerr)
 			if kerr != nil || !has {
 				return fmt.Errorf("operator must have both primary and secondary pubkeys registered")

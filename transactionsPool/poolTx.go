@@ -126,6 +126,9 @@ type TransactionPool struct {
 	// without being included (evicted, dropped, flushed). Their D0 bodies are
 	// deleted by SweepReleasedBodies (audit 2026-12-04, D0 leak).
 	released map[[common.HashLength]byte]struct{}
+	// coverQueue: the hashes still to judge in the current round of the
+	// post-block cover sweep (PruneUncovered); empty between rounds.
+	coverQueue [][common.HashLength]byte
 	// solicited holds, per body stored for a block being applied (an st
 	// answer), the time until which the sweep keeps it (KeepSolicitedBody).
 	solicited map[[common.HashLength]byte]solicitedBody

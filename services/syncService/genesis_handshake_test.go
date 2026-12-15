@@ -235,7 +235,13 @@ func TestHiWithOurGenesisRecordsHeightClaim(t *testing.T) {
 		connectingPeersMutex.Lock()
 		dialed := dialPending(dialKey)
 		connectingPeersMutex.Unlock()
-		if !dialed {
+		// The dial's slot is freed as soon as its attempt ends, which may be
+		// at once (the outbound limit, audit 2026-12-15 B4, when earlier
+		// tests' dials are still pending): discovery having CHOSEN the
+		// address - marked just before the dial starts - is the same proof.
+		var chosen [4]byte
+		copy(chosen[:], ppAddr)
+		if !dialed && !tcpip.MayDial(chosen) {
 			t.Fatal("a peer on our own genesis did not have its PP-advertised address dialled")
 		}
 	})

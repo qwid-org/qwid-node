@@ -76,17 +76,30 @@ func TestAChangeWritesIndependentOfStoreSize(t *testing.T) {
 	}
 	for _, n := range []int{1_000, 100_000} {
 		s := openStore(t, n)
-		r, _ := s.Get(1)
-		r.State = StateAcceptSent
-		// The store starts folded, so this first change starts a new journal
+		// The store starts folded, so these first changes start a new journal
 		// and cannot reach its fold size.
-		b, folded := writtenBy(t, s, func() {
-			if err := s.Put(r); err != nil {
-				t.Fatal(err)
+		//
+		// The counter is the whole process's (/proc/self/io wchar): a write
+		// by anything else in the test binary during the window - a log
+		// line, the test runner's own output - is counted too (seen once as
+		// exactly one 4,096-byte buffer on top of the change's 541 bytes).
+		// So the same change is made to three purchases and the smallest
+		// count judged: a cost that grows with the store shows in every one.
+		b := int64(-1)
+		for id := uint64(1); id <= 3; id++ {
+			r, _ := s.Get(id)
+			r.State = StateAcceptSent
+			w, folded := writtenBy(t, s, func() {
+				if err := s.Put(r); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if folded {
+				t.Fatalf("the measured change at %d purchases folded the journal", n)
 			}
-		})
-		if folded {
-			t.Fatalf("the measured change at %d purchases folded the journal", n)
+			if b < 0 || w < b {
+				b = w
+			}
 		}
 		t.Logf("one change at %d purchases wrote %d bytes", n, b)
 		if b > 4096 {

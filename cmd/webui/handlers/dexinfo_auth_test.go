@@ -49,7 +49,7 @@ func TestDexInfoWithoutSessionDoesNotQueryTokenBalance(t *testing.T) {
 	}()
 	t.Cleanup(func() { close(stop) })
 
-	req := httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil)
+	req := httptest.NewRequest("GET", "/api/dex/info?token=0x00000000000000000000000000000000000000aa", nil)
 	GetDexInfo(httptest.NewRecorder(), req)
 
 	time.Sleep(50 * time.Millisecond)

@@ -6,6 +6,7 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"github.com/qwid-org/qwid-node/internal/wiredchain"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"testing"
@@ -34,12 +35,12 @@ func TestSenderRuleAgreesAcrossCheckAdmissionFilter(t *testing.T) {
 						t.Fatal(err)
 					}
 					var pk common.PubKey
-					if err := pk.Init(pub, c.X.Addr); err != nil {
+					if err := testkeys.Init(&pk, pub, c.X.Addr); err != nil {
 						t.Fatal(err)
 					}
 					pk.Primary = false
 					pk.MainAddress = c.X.Addr
-					pk.Address, err = common.PubKeyToAddress(pub, false)
+					pk.Address, err = testkeys.ID(pub, false)
 					if err != nil {
 						t.Fatal(err)
 					}

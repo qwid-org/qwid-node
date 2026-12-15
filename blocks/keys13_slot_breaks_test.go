@@ -45,7 +45,7 @@ func replaceSpareAt(t *testing.T, height int64) {
 
 func primaryAsOf(t *testing.T, id common.Address, asOf int64) []byte {
 	t.Helper()
-	pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(id, true, common.PubKeyLength(), asOf)
+	pk, err := pubkeys.LoadPubKeyOfSchemeAsOf(id, common.SigName(), asOf)
 	if err != nil {
 		return nil
 	}

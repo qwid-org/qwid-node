@@ -620,7 +620,7 @@
                 if (pk.error) throw new Error(pk.error);
                 if (typeof pk.hasPrimary !== 'boolean' || typeof pk.hasSecondary !== 'boolean' ||
                     (pk.addresses != null && (!Array.isArray(pk.addresses) ||
-                        pk.addresses.some(a => !a || !/^[0-9a-f]{40}$/i.test(a.address))))) {
+                        pk.addresses.some(a => !a || !/^qwdkey2[a-z0-9]{38}$/.test(a.address) || !/^[0-9a-f]{40}$/.test(a.addressHex))))) {
                     throw new Error('Invalid public key information from node');
                 }
                 const primaryEl = document.getElementById('primaryPubKeyStatus');
@@ -842,7 +842,22 @@
             }
 
             try {
-                const res = await apiSigned('/api/cancel', { txHash });
+                // The first request only asks what a cancellation would be
+                // (S6): nothing changes until the user confirmed it.
+                const q = await api('/api/cancel', 'POST', { txHash, gasPrice: gasPrice(), quote: true });
+                let res;
+                if (q.error) {
+                    res = q;
+                } else if (q.localOnly) {
+                    if (!confirm(q.warning)) return;
+                    res = await api('/api/cancel', 'POST', { txHash, confirmLocal: true });
+                } else if (q.quote) {
+                    if (!confirm('Fee: at most ' + q.fee + '. Sign and send the cancellation?')) return;
+                    res = await api('/api/cancel', 'POST', { txHash, gasPrice: gasPrice() });
+                    if (res.txHash) trackTransaction(res.txHash, '/api/cancel');
+                } else {
+                    res = q;
+                }
                 if (res.error) {
                     showMessage(res.error, 'error');
                 } else {
@@ -1281,6 +1296,12 @@
                         let p = params[i];
                         // Strip 0x prefix for address check
                         const stripped = p.startsWith('0x') ? p.slice(2) : p;
+                        if (/^qwd/i.test(p)) {
+                            // An address parameter goes into the call data as bytes; this
+                            // page does not decode the qwd2… text form.
+                            showMessage('Write an address parameter as 0x and its 40 hex digits, not as qwd2…', 'error');
+                            return;
+                        }
                         if (stripped.length === 40 && /^[0-9a-fA-F]+$/.test(stripped)) {
                             // address (20 bytes) - left-pad to 32 bytes
                             encoded += stripped.toLowerCase().padStart(64, '0');
@@ -1324,7 +1345,7 @@
         }
 
         async function callSmartContract() {
-            const address = document.getElementById('scAddress').value.trim().replace(/^0x/i, '');
+            const address = document.getElementById('scAddress').value.trim(); // qwd2… or 0x…: the server reads it
             const inputData = document.getElementById('scInputData').value.trim().replace(/^0x/i, '');
 
             if (!address) {
@@ -1347,7 +1368,7 @@
         }
 
         function prepareContractTx() {
-            const address = document.getElementById('scAddress').value.trim().replace(/^0x/i, '');
+            const address = document.getElementById('scAddress').value.trim(); // qwd2… or 0x…: the server reads it
             const inputData = document.getElementById('scInputData').value.trim().replace(/^0x/i, '');
             if (!address || !inputData) {
                 showMessage('Please enter address and encode input data first', 'error');
@@ -1428,9 +1449,11 @@
                 if (res.tokens) {
                     for (const [addr, info] of Object.entries(res.tokens)) {
                         const opt = document.createElement('option');
-                        opt.value = addr;
+                        // The node lists tokens under 40 bare hex digits; a DEX
+                        // route reads an address as typed, so: 0x and the digits.
+                        opt.value = '0x' + addr;
                         const tokenName = info.name || info.symbols || 'Unknown';
-                        opt.textContent = tokenName + ' (' + addr + ')';
+                        opt.textContent = tokenName + ' (0x' + addr + ')';
                         select.appendChild(opt);
                     }
                 }

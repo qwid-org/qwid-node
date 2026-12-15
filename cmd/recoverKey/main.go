@@ -226,7 +226,7 @@ func prepare(w *wallet.Wallet, gasPrice, maxGasPrice int64) error {
 		return err
 	}
 	v := st.Verdict(p.Commit, next)
-	fmt.Println("identity:", w.MainAddress.GetHex())
+	fmt.Println("identity:", common.AddressForCopy(w.MainAddress.ByteValue))
 	fmt.Println("bind:", st.Describe(v, p.Commit, next))
 	switch v {
 	case recoveryplan.BindNotInForce, recoveryplan.BindBurned:

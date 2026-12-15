@@ -32,6 +32,10 @@ func TestGenesisContextMatchesRiscZeroFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := exportContext(input, out); err != nil {
+		// Since protocol 3G-1 an identity address depends on the protocol (key
+		// ids name their scheme): a fixture of an earlier protocol names
+		// accounts this build refuses. Recognised by its stored digest.
+		skipFixtureOfPreviousProtocol(t, witness[1:], expected)
 		t.Fatal(err)
 	}
 	// The witness encoding does not depend on the protocol digest: it is

@@ -2,6 +2,7 @@ package blocks_test
 
 import (
 	"errors"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -100,12 +101,12 @@ func withEligibleSpare(t *testing.T, k *wiredchain.Key) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr, err := common.PubKeyToAddress(pub, false)
+	addr, err := testkeys.ID(pub, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var pk common.PubKey
-	if err := pk.Init(pub, addr); err != nil {
+	if err := pk.Init(common.SigName2(), false, pub, addr); err != nil {
 		t.Fatal(err)
 	}
 	pk.MainAddress = k.Addr

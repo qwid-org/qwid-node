@@ -73,7 +73,7 @@ type Wallet struct {
 	// seed is the 64-byte BIP39 seed derived from the recovery phrase. Present
 	// only while the wallet is unlocked; Wipe() zeroes it.
 	seed []byte
-	// Version is the format of the wallet file: walletFileVersion (2) when
+	// Version is the format of the wallet file: walletFileVersion (3) when
 	// each ciphertext is sealed to its place (fileFormat.go), absent (0) or 1
 	// for the earlier format. In memory the ciphertexts are always of the
 	// earlier form; storeJSON seals them as it writes.
@@ -422,7 +422,7 @@ func GenerateNewAccountFromSeed(w Wallet, sigName string, primary bool) (Account
 	logger.GetLogger().Printf("derived %s key from the recovery phrase (%d RNG bytes consumed)", sigName, drawn)
 
 	acc := EmptyAccount()
-	if err := acc.PublicKey.Init(pubKey, w.MainAddress); err != nil {
+	if err := acc.PublicKey.Init(sigName, primary, pubKey, w.MainAddress); err != nil {
 		return Account{}, err
 	}
 	acc.Address = acc.PublicKey.GetAddress()
@@ -461,7 +461,9 @@ func GenerateNewAccount(w Wallet, sigName string) (Account, error) {
 	}
 
 	acc := EmptyAccount()
-	err = acc.PublicKey.Init(pubKey, w.MainAddress)
+	// A random key has no role of its own: it is the wallet's secondary when
+	// its scheme is the wallet's secondary scheme, otherwise a primary.
+	err = acc.PublicKey.Init(sigName, sigName != w.SigName2, pubKey, w.MainAddress)
 	if err != nil {
 		return Account{}, err
 	}
@@ -567,7 +569,7 @@ func (w *Wallet) AddNewEncryptionToActiveWallet(sigName string, primary bool) er
 	// never match, so peers had no way to associate the new key with this node.
 	mainAddress := w.MainAddress
 	if primary {
-		err = w.Account1.PublicKey.Init(pubKey, mainAddress)
+		err = w.Account1.PublicKey.Init(sigName, true, pubKey, mainAddress)
 		if err != nil {
 			return err
 		}
@@ -591,7 +593,7 @@ func (w *Wallet) AddNewEncryptionToActiveWallet(sigName string, primary bool) er
 		(*w).SigName = sigName
 		w.setArchivedAccount(sigName, w.Account1)
 	} else {
-		err = w.Account2.PublicKey.Init(pubKey, mainAddress)
+		err = w.Account2.PublicKey.Init(sigName, false, pubKey, mainAddress)
 		if err != nil {
 			return err
 		}
@@ -1303,7 +1305,10 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, 
 	if w.Version > walletFileVersion {
 		return nil, fmt.Errorf("wallet %d: its file is of version %d, which a newer wallet program wrote - upgrade this one", w.WalletNumber, w.Version)
 	}
-	v1 := w.Version < walletFileVersion
+	v1 := w.Version < fileVersionWithPlaces
+	// A file from before protocol 3G-1 (version 2 or earlier) moves to version
+	// 3 on this load: its key ids and address are made anew (reidentify).
+	old := w.Version < walletFileVersion
 	// A file without a kdf_salt predates the Argon2id migration and may hold
 	// legacy AES-CTR ciphertexts (S5-04); check before SetPassword creates one.
 	w.legacyKeys = len(w.KdfSalt) == 0
@@ -1319,6 +1324,11 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, 
 
 	if !v1 {
 		if err := w.openFile(); err != nil {
+			return nil, err
+		}
+	}
+	if old {
+		if err := w.reidentify(); err != nil {
 			return nil, err
 		}
 	}
@@ -1568,7 +1578,7 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, 
 	// A legacy file is copied before it is rewritten under its identity: if
 	// the copy cannot be made, nothing is written and the load fails.
 	var migrationBackup string
-	if w.migration != nil {
+	if w.migration != nil && !w.migration.KeyRule {
 		b, err := backupWalletFile(srcFile, "pre-identity")
 		if err != nil {
 			return nil, err
@@ -1591,7 +1601,9 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, 
 	var v2Backup string
 	if v1 {
 		w.carryV1()
-		v2Backup, err = w.StoreJSONReplacing("pre-v2")
+	}
+	if old {
+		v2Backup, err = w.StoreJSONReplacing("pre-v3")
 	} else {
 		err = w.StoreJSON()
 	}
@@ -1602,6 +1614,9 @@ func loadWalletFromStruct(w *Wallet, srcFile, homePath string, password []byte, 
 	w.legacyKeys = false // re-stored in GCM under the Argon2id key
 	if w.migration != nil {
 		w.migration.Backup = migrationBackup
+		if w.migration.KeyRule {
+			w.migration.Backup = v2Backup
+		}
 	}
 	for _, line := range w.leftOutLog {
 		logger.GetLogger().Println(line)

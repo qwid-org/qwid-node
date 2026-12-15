@@ -54,11 +54,12 @@ func newKey(t testing.TB, seed []byte) *Key {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k.Addr, err = common.PubKeyToAddress(pub, true); err != nil {
+	if k.Addr, err = common.KeyID(common.SigName(), pub); err != nil {
 		t.Fatal(err)
 	}
+	k.Addr.Primary = true
 	var pk common.PubKey
-	if err := pk.Init(pub, k.Addr); err != nil {
+	if err := pk.Init(common.SigName(), true, pub, k.Addr); err != nil {
 		t.Fatal(err)
 	}
 	pk.MainAddress = k.Addr

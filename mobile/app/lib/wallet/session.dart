@@ -71,6 +71,7 @@ class AppError implements Exception {
 class Quote {
   const Quote({
     required this.to,
+    this.toText = '',
     required this.amount,
     required this.gasPrice,
     required this.fee,
@@ -81,8 +82,12 @@ class Quote {
     this.registration,
   });
 
-  /// The recipient; for a staking operation the delegated account's address.
+  /// The recipient as 40 hex digits; for a staking operation the delegated
+  /// account's address.
   final String to;
+
+  /// The recipient as people write it ("qwd2…"), for a transfer.
+  final String toText;
 
   /// Null for a transfer; else the staking operation and its account.
   final StakeKind? kind;
@@ -146,6 +151,52 @@ class Session extends ChangeNotifier {
   String refreshError = '';
   String apiAddress = '';
 
+  // Address text. The app keeps addresses as 40 hex digits (the wallet
+  // record, pending sends, comparisons) and shows them as text ("qwd2…"),
+  // which only the Go core computes.
+  final _addressTexts = <String, String>{};
+  final _resolvingTexts = <String>{};
+  static final _hex40 = RegExp(r'^[0-9a-f]{40}$');
+
+  /// The text form of an address held as hex. Until the core has answered
+  /// (the first frame) it is "0x" and the hex - also a form every address
+  /// field takes - and listeners are told when the text is there.
+  String textOf(String hex) {
+    final known = _addressTexts[hex];
+    if (known != null) return known;
+    if (!_hex40.hasMatch(hex)) return hex;
+    if (_resolvingTexts.add(hex)) {
+      resolveText(hex).whenComplete(() => _resolvingTexts.remove(hex));
+    }
+    return '0x$hex';
+  }
+
+  /// [textOf], waited for.
+  Future<String> resolveText(String hex) async {
+    final known = _addressTexts[hex];
+    if (known != null) return known;
+    if (!_hex40.hasMatch(hex)) return hex;
+    try {
+      final t = await s.core.addressText(hex);
+      final fresh = _addressTexts[hex] != t;
+      _addressTexts[hex] = t;
+      if (fresh && !_gone) notifyListeners();
+      return t;
+    } catch (_) {
+      return '0x$hex';
+    }
+  }
+
+  /// This wallet's address as people write it; '' without a wallet.
+  String get addressText => wallet == null ? '' : textOf(wallet!.address);
+
+  bool _gone = false;
+  @override
+  void dispose() {
+    _gone = true;
+    super.dispose();
+  }
+
   void _set(Stage st, [String code = '']) {
     stage = st;
     blockCode = code;
@@ -179,6 +230,7 @@ class Session extends ChangeNotifier {
     try {
       apiAddress = (await s.store.get(keyApiBase)) ?? s.defaultApi;
       wallet = await loadWalletInfo(s.store);
+      if (wallet != null) await resolveText(wallet!.address);
     } catch (_) {
       return _set(Stage.blocked, 'store_unreadable');
     }
@@ -226,21 +278,39 @@ class Session extends ChangeNotifier {
   }
 
   /// Stores a server address after checking it may be used, then starts again.
-  Future<void> setApiAddress(String text) async {
+  ///
+  /// With [newNetwork] (the network was started anew, and the user said so
+  /// on the address screen) a server of another network than the wallet is
+  /// bound to is taken after the device's lock check, as [acceptNewNetwork]
+  /// takes it: without it a phone with a bound wallet and no stored address
+  /// had no way past the address screen.
+  Future<void> setApiAddress(String text, {String? newNetwork}) async {
     final u = Uri.tryParse(text.trim());
     if (u == null) throw const AppError('insecure_address');
     // Stored only when it answers, and with the network the wallet is bound
     // to: a typo or another network's server must not lock the app out.
+    var other = false;
     try {
       final n = await s.apiFor(u).network();
       final bound = await s.store.get(keyChainTag);
-      if (bound != null && bound != n.chainTag) {
+      other = bound != null && bound != n.chainTag;
+      if (other && newNetwork == null) {
         throw const AppError('other_network');
       }
     } on AppError {
       rethrow;
     } catch (e) {
       throw AppError(_code(e));
+    }
+    if (other) {
+      try {
+        await s.secrets.authenticate(newNetwork!);
+      } catch (e) {
+        throw AppError(_code(e));
+      }
+      await s.store.set(keyChainTag, null);
+      final w = wallet ?? await loadWalletInfo(s.store);
+      if (w != null) await s.store.set('$keyPending.${w.address}', null);
     }
     await s.store.set(keyApiBase, u.toString());
     await boot();
@@ -404,6 +474,7 @@ class Session extends ChangeNotifier {
     phraseLost = false;
     await saveWalletInfo(s.store, w);
     wallet = w;
+    await resolveText(w.address);
     await _bindTracker();
   }
 
@@ -513,14 +584,15 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The activation's fee, from the live scheme's key size (as the core
-  /// computes it: 30,000 gas and 100 per byte of the key and its 40 bytes of
-  /// data). [send] refuses to post an opening whose real fee differs.
+  /// The activation's fee, from the live scheme (as the core computes it:
+  /// 30,000 gas and 100 per byte of the key as it travels - 4 bytes of
+  /// length, the scheme's name, the key (protocol 3G-1) - and of its 40
+  /// bytes of data). [send] refuses to post an opening whose real fee
+  /// differs.
   static int openingFeeFor(NetworkInfo n, int gasPrice) {
-    final key = n.primary.paused
-        ? n.secondary.publicKeyBytes
-        : n.primary.publicKeyBytes;
-    return (30000 + 100 * (key + 40)) * gasPrice;
+    final live = n.primary.paused ? n.secondary : n.primary;
+    final named = 4 + utf8.encode(live.name).length + live.publicKeyBytes;
+    return (30000 + 100 * (named + 40)) * gasPrice;
   }
 
   Future<SendPlan> _plan(
@@ -688,10 +760,13 @@ class Session extends ChangeNotifier {
     String gasPriceText = '',
   }) async {
     final w = wallet!;
-    to = to.trim().toLowerCase();
     try {
+      // What the person typed, pasted or scanned: the core reads it
+      // ("qwd2…", in capitals too, or 0x and hex) and says why not.
       final refusal = await s.core.validRecipient(to, w.address);
       if (refusal.isNotEmpty) throw AppError(refusal);
+      to = await s.core.parseAddress(to);
+      final toText = await resolveText(to);
       final amount = await s.core.parseAmount(amountText.trim());
       if (amount <= 0) throw const AppError('amount_range');
       final n = await _network();
@@ -701,6 +776,7 @@ class Session extends ChangeNotifier {
       final plan = await _plan(n, to, amount, fee, opening);
       return Quote(
         to: to,
+        toText: toText,
         amount: amount,
         gasPrice: gp,
         fee: fee,

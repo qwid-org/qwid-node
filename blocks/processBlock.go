@@ -510,7 +510,7 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 	if isUnpause(cur, next) {
 		// The un-paused scheme signs this producer's next blocks.
 		// A failed read of the registry is a local fault (AUD5-3A-2).
-		_, kerr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(op, primary, next.PubKeyLength, parentHeight)
+		_, kerr := pubkeys.LoadPubKeyOfSchemeAsOf(op, next.SigName, parentHeight)
 		transactionsDefinition.RaiseRegistryFault(kerr)
 		if kerr != nil {
 			return fmt.Errorf("refusing to un-pause %q: operator %s has no registered key of it - register it first, then un-pause",
@@ -523,7 +523,7 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 		if err != nil {
 			return err
 		}
-		has, kerr := pubkeys.HasKeySurvivingBreakAt(op, true, live.PubKeyLength, parentHeight, height, pubkeys.Slot2)
+		has, kerr := pubkeys.HasKeySurvivingBreakAt(op, live.SigName, parentHeight, height, pubkeys.Slot2)
 		transactionsDefinition.RaiseRegistryFault(kerr)
 		if kerr != nil || !has {
 			return fmt.Errorf("refusing to replace the spare %q: operator %s has no key of the live primary %q that outlives the replacement - "+
@@ -543,7 +543,7 @@ func checkPauseLeavesRegisteredKey(newBlock, lastBlock Block, slot []byte, prima
 	// a key this very pause does not void (P-01, KEYS-13): a spare vouched for
 	// by the scheme being paused less than a maturity period ago is gone after
 	// this block.
-	has, kerr := pubkeys.HasKeySurvivingBreakAt(op, !primary, becomesActive.PubKeyLength, parentHeight, height, slotChangeBreaks(cur, next, primary))
+	has, kerr := pubkeys.HasKeySurvivingBreakAt(op, becomesActive.SigName, parentHeight, height, slotChangeBreaks(cur, next, primary))
 	transactionsDefinition.RaiseRegistryFault(kerr)
 	if kerr != nil || !has {
 		return fmt.Errorf("refusing to pause %q: operator %s has no key of %q, the scheme that becomes active, that outlives the pause - "+
@@ -844,6 +844,14 @@ func (f txSignatureFailure) Unwrap() error { return f.sig }
 // bodies whose signature failed, appended to dropProvisional.
 func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool, s AttestationSettlement, bad, dropProvisional *[][]byte) (int64, int64, error) {
 	txs := block.TransactionsHashes
+	// The schemes the two slots run as of the parent: an operator's keys
+	// must be of them (audit 2026-12-15). A parent whose header configs do
+	// not decode is no block of a chain (CheckBaseBlock refuses its child);
+	// only a test's bare parent gets the process's names.
+	stakeSigName, stakeSigName2 := common.SigName(), common.SigName2()
+	if n1, n2, _, _, err := lastBlock.GetSigNames(); err == nil {
+		stakeSigName, stakeSigName2 = n1, n2
+	}
 	lastSupply := lastBlock.GetBlockSupply()
 	accounts := map[[common.AddressLength]byte]account.Account{}
 	// The staked balance of each staking entry the block's transactions
@@ -1016,7 +1024,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		}
 		if pk := poolTx.TxData.Pubkey; len(pk.GetBytes()) > 0 {
 			sender := poolTx.GetSenderAddress()
-			pkAddr, aerr := common.PubKeyToAddress(pk.GetBytes(), pk.Primary)
+			pkAddr, aerr := common.KeyID(pk.Scheme, pk.GetBytes())
 			var listed bool
 			if aerr == nil {
 				// A failed read is a local fault: the block is not judged, its
@@ -1128,7 +1136,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 					staked = account.GetStakingEntry(n, entry.sender).Stake
 				}
 			}
-			if !CheckStakingTransaction(poolTx, staked, running, block) {
+			if !checkStakingTransactionUnder(poolTx, staked, running, block, stakeSigName, stakeSigName2) {
 				// Drop+ban and keep scanning, like the unpayable case below
 				// (S4-04): returning here purged one invalid staking transaction
 				// per production attempt, so a flood of them stalled production.

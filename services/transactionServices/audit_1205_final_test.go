@@ -2,6 +2,7 @@ package transactionServices
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 	"time"
 
@@ -19,7 +20,7 @@ func unverifiableTx(t *testing.T, marker byte) transactionsDefinition.Transactio
 	t.Helper()
 	tx := keylessTx(t, marker)
 	var pk common.PubKey
-	if err := pk.Init(bytes.Repeat([]byte{marker}, common.PubKeyLength()), tx.TxParam.Sender); err != nil {
+	if err := testkeys.Init(&pk, bytes.Repeat([]byte{marker}, common.PubKeyLength()), tx.TxParam.Sender); err != nil {
 		t.Fatal(err)
 	}
 	tx.TxData.Pubkey = pk

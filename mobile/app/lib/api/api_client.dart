@@ -98,7 +98,7 @@ class ApiClient {
   }
 
   Future<AccountInfo> account(String address) async {
-    final (j, _) = await _get(_u('/accounts/$address'));
+    final (j, _) = await _get(_u('/accounts/0x$address'));
     try {
       return AccountInfo.fromJson(j);
     } catch (_) {
@@ -118,7 +118,7 @@ class ApiClient {
 
   /// The staking positions of an address.
   Future<StakingInfo> staking(String address) async {
-    final (j, _) = await _get(_u('/accounts/$address/staking'));
+    final (j, _) = await _get(_u('/accounts/0x$address/staking'));
     try {
       return StakingInfo.fromJson(j);
     } catch (_) {
@@ -132,7 +132,9 @@ class ApiClient {
   Future<KeyState?> keys(String address, List<String> keyIds) async {
     try {
       final (j, _) = await _get(
-        _u('/accounts/$address/keys', {'keyId': keyIds}),
+        _u('/accounts/0x$address/keys', {
+          'keyId': [for (final k in keyIds) '0x$k'],
+        }),
       );
       return KeyState.fromJson(j);
     } catch (_) {
@@ -146,7 +148,7 @@ class ApiClient {
     int limit = 50,
   }) async {
     final (j, _) = await _get(
-      _u('/accounts/$address/transactions', {
+      _u('/accounts/0x$address/transactions', {
         'limit': '$limit',
         if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
       }),

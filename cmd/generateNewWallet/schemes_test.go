@@ -80,7 +80,7 @@ func TestNewWalletPrintsItsIdentityWithoutANode(t *testing.T) {
 	if w.MainAddress.ByteValue != want.ByteValue || w.IdentityKeys[0].ByteValue != w.Account1.Address.ByteValue {
 		t.Fatal("a new wallet is not on the identity of its two keys")
 	}
-	if !strings.Contains(out.String(), "Wallet address (identity): "+want.GetHex()) {
+	if !strings.Contains(out.String(), "Wallet address (identity): "+want.Text()+" (0x"+want.GetHex()+")") {
 		t.Fatalf("the address was not printed: %q", out.String())
 	}
 }

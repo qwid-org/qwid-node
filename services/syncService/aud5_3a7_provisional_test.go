@@ -2,6 +2,7 @@ package syncServices
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"slices"
 	"testing"
 	"time"
@@ -243,7 +244,7 @@ func newKeyPair(t *testing.T) *keyPair {
 	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	if k.addr, err = common.PubKeyToAddress(k.pub, true); err != nil {
+	if k.addr, err = testkeys.ID(k.pub, true); err != nil {
 		t.Fatal(err)
 	}
 	return k
@@ -325,7 +326,7 @@ func TestBatchKeyRegistrationBodyStaysAndApplies(t *testing.T) {
 	c.Next(t, fund)
 
 	var pk common.PubKey
-	if err := pk.Init(k.pub, id); err != nil {
+	if err := testkeys.Init(&pk, k.pub, id); err != nil {
 		t.Fatal(err)
 	}
 	pk.Primary, pk.Address, pk.MainAddress = true, k.addr, id

@@ -201,6 +201,17 @@ func (b *BaseHeader) GetBytes() []byte {
 	return rb
 }
 
+// headerKeyAsOf is the key a header of operator a, signed in the slot whose
+// scheme is schemeName, is verified with: the operator's key of that scheme,
+// by name, in force as of asOf - and no other. There is no fallback to "the
+// operator's newest key of the slot" (final review I1): since protocol 3G-1
+// two schemes of one key length may follow each other, so that key may be of
+// the scheme the chain just retired, and a header under the new scheme would
+// verify with it.
+func headerKeyAsOf(a common.Address, schemeName string, primary bool, asOf int64) (common.PubKey, error) {
+	return pubkeys.LoadPubKeyOfSchemeAsOf(a, schemeName, asOf)
+}
+
 func (bh *BaseHeader) Verify(sigName, sigName2 string, isPaused, isPaused2 bool) bool {
 	signatureBlockHeaderMessage := bh.GetBytesWithoutSignature()
 	// SignatureMessage is the block nonce from height 1 on, checked against the
@@ -238,19 +249,10 @@ func (bh *BaseHeader) Verify(sigName, sigName2 string, isPaused, isPaused2 bool)
 	if asOf < 0 {
 		asOf = 0
 	}
-	var pk common.PubKey
-	if expLen, lerr := oqs.PubKeyLength(schemeName); lerr == nil {
-		pk, err = pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(a, primary, expLen, asOf)
-		// A failed read of the registry is a local fault, never a verdict on
-		// the header (AUD5-3A-2): no fallback past it.
-		transactionsDefinition.RaiseRegistryFault(err)
-	} else {
-		err = lerr
-	}
-	if err != nil {
-		pk, err = pubkeys.LoadPubKeyWithPrimaryAsOf(a, primary, asOf)
-		transactionsDefinition.RaiseRegistryFault(err)
-	}
+	pk, err := headerKeyAsOf(a, schemeName, primary, asOf)
+	// A failed read of the registry is a local fault, never a verdict on
+	// the header (AUD5-3A-2): no fallback past it.
+	transactionsDefinition.RaiseRegistryFault(err)
 	if err != nil {
 		logger.GetLogger().Println(err)
 		return false

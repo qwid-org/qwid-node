@@ -84,9 +84,9 @@ func (sv *server) deposits(w http.ResponseWriter, r *http.Request) {
 	seen := make(map[[20]byte]bool, len(q.Addresses))
 	addrs := make([][20]byte, 0, len(q.Addresses))
 	for _, s := range q.Addresses {
-		a, ok := parseAddress(s)
-		if !ok {
-			bad("an address is 40 hexadecimal characters")
+		a, err := parseAddress(s)
+		if err != nil {
+			bad(err.Error())
 			return
 		}
 		if !seen[a] {
@@ -118,12 +118,17 @@ func (sv *server) deposits(w http.ResponseWriter, r *http.Request) {
 	for i, e := range evs {
 		var n int64
 		var final bool
-		if e.Type == index.EventCredit {
+		// A credit a fork undid is no longer on the chain (S4): it has no
+		// confirmations and is never final, whatever its height - a reader
+		// that sees it before its revert event (another page, a restart
+		// from an empty cursor) must not count it.
+		if e.Type == index.EventCredit && !e.Reverted {
 			n, final = confirmations(indexed, e.Height)
 		}
-		out[i] = map[string]any{"seq": strconv.FormatInt(e.Seq, 10), "type": e.Type, "address": hexOf(e.Address[:]),
+		out[i] = map[string]any{"seq": strconv.FormatInt(e.Seq, 10), "type": e.Type,
 			"txHash": hexOf(e.TxHash[:]), "amount": amountText(e.Amount), "creditHeight": e.Height,
-			"confirmations": n, "final": final}
+			"confirmations": n, "final": final, "reverted": e.Reverted}
+		putAddress(out[i], "address", e.Address)
 		after = e.Seq
 	}
 	_, nodeHeight := sv.ix.Lag()

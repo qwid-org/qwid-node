@@ -39,7 +39,7 @@ func nodeKey(t *testing.T, phrase, scheme string, primary bool) (pub []byte, id 
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := common.PubKeyToAddress(pub, primary)
+	a, err := common.KeyID(scheme, pub)
 	if err != nil {
 		t.Fatal(err)
 	}

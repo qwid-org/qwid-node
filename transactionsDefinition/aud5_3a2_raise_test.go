@@ -151,7 +151,7 @@ func TestRegistryHelpersRaiseOnReadFault(t *testing.T) {
 	}
 	bk, pr := common.PubKeyBytesMerkleTrieDBPrefix, common.PubKeyRegistrationHeightDBPrefix
 	requireStorageErrorPanic(t, bk, "IdentityUnopened", func() { IdentityUnopened(w.MainAddress, pubkeys.NoHeightLimit) })
-	requireStorageErrorPanic(t, bk, "hasSpareCover", func() { hasSpareCover(w.MainAddress, pubkeys.NoHeightLimit) })
+	requireStorageErrorPanic(t, bk, "hasSpareCover", func() { hasSpareCover(w.MainAddress, common.SigName(), common.SigName2(), pubkeys.NoHeightLimit) })
 	requireStorageErrorPanic(t, pr, "keyInForceFor", func() { keyInForceFor(keyID, w.MainAddress, pubkeys.NoHeightLimit) })
 	requireStorageErrorPanic(t, pr, "KeyRegistrationDead", func() {
 		tx := plainTx(w)

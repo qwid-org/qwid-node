@@ -39,7 +39,7 @@ func TestReleasedAccountOpeningIsRecorded(t *testing.T) {
 	t.Cleanup(restart)
 	send := func() {
 		t.Helper()
-		body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":"1"}`
+		body := `{"recipient":"0x` + strings.Repeat("ab", common.AddressLength) + `","amount":"1"}`
 		req := httptest.NewRequest("POST", "/api/send", strings.NewReader(body))
 		req = req.WithContext(contextWithSession(req.Context(), &Session{Username: id, Wallet: wl}))
 		rec := httptest.NewRecorder()
@@ -85,7 +85,7 @@ func TestOpeningNeedsTheAccountHoldingTheWallet(t *testing.T) {
 		openingInFlight = map[[common.AddressLength]byte]openingRecord{}
 		openingMu.Unlock()
 	})
-	body := `{"recipient":"` + strings.Repeat("ab", common.AddressLength) + `","amount":"1"}`
+	body := `{"recipient":"0x` + strings.Repeat("ab", common.AddressLength) + `","amount":"1"}`
 	if rec := postAs(wl, "/api/send", body, SendTransaction); rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}

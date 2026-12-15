@@ -2,6 +2,7 @@ package syncServices
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"slices"
 	"sync"
 	"testing"
@@ -38,11 +39,11 @@ func newH2Key(t *testing.T) *h2Key {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k.op, err = common.PubKeyToAddress(pub, true); err != nil {
+	if k.op, err = testkeys.ID(pub, true); err != nil {
 		t.Fatal(err)
 	}
 	var pk common.PubKey
-	if err := pk.Init(pub, k.op); err != nil {
+	if err := testkeys.Init(&pk, pub, k.op); err != nil {
 		t.Fatal(err)
 	}
 	pk.MainAddress = k.op

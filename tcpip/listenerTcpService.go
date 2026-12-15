@@ -27,10 +27,10 @@ const peerSendBufferBytes = 512 * 1024
 
 // tuneTCPConn sets the TCP options of a raw peer socket before its handshake:
 // keepalive with a 30 s period on every topic, and the send buffer cap on
-// every topic but SelfNonceTopic. The self-nonce link carries the node's own
+// every topic but SelfNonceTopic, with the user timeout (peerUserTimeout)
+// beside it. The self-nonce link carries the node's own
 // nonces back to itself (the production trigger) and is recognised by its
-// topic, never by address: with NODE_IP_SELF_NONCE unset it dials the public
-// NODE_IP. A failure is logged and the connection goes on.
+// topic, never by address (it always dials 127.0.0.1). A failure is logged and the connection goes on.
 func tuneTCPConn(c *net.TCPConn, topic [2]byte) {
 	if err := c.SetKeepAlive(true); err != nil {
 		logger.GetLogger().Printf("tcp keepalive on topic %c%c: %v", topic[0], topic[1], err)
@@ -44,13 +44,29 @@ func tuneTCPConn(c *net.TCPConn, topic [2]byte) {
 	if err := c.SetWriteBuffer(peerSendBufferBytes); err != nil {
 		logger.GetLogger().Printf("tcp send buffer on topic %c%c: %v", topic[0], topic[1], err)
 	}
+	if err := setUserTimeout(c); err != nil {
+		logger.GetLogger().Printf("tcp user timeout on topic %c%c: %v", topic[0], topic[1], err)
+	}
 }
+
+// peerUserTimeout bounds how long data sent to a peer may stay
+// unacknowledged before the kernel closes the connection (TCP_USER_TIMEOUT,
+// Linux). Without it a peer that stopped acknowledging - a broken uplink, a
+// NAT that dropped the mapping - kept the socket open for the kernel's
+// ~15 min of retransmissions: small frames such as header requests still fit
+// the send buffer, so neither the sender's write deadlines nor keepalive
+// (idle links only) noticed, and everything sent on that topic was lost
+// (testnet 2026-12-14: an inbound sync link at RTO 41.8 s swallowed every
+// header request). A closed link is re-dialled as any other. A peer that
+// reads slowly still acknowledges and is judged by the minimum-rate rule
+// (sender.go), not by this bound.
+const peerUserTimeout = 30 * time.Second
 
 var ChanPeer = make(chan []byte, 50)
 
 var (
 	dialingMutex sync.Mutex
-	dialing      = make(map[[6]byte]struct{})
+	dialing      = make(map[[6]byte]dialState)
 )
 
 // dialKey is the dialing table's key of one (topic, address) lifecycle.
@@ -59,24 +75,6 @@ func dialKey(topic [2]byte, ip [4]byte) [6]byte {
 	copy(key[:2], topic[:])
 	copy(key[2:], ip[:])
 	return key
-}
-
-func beginDial(topic [2]byte, ip [4]byte) bool {
-	key := dialKey(topic, ip)
-	dialingMutex.Lock()
-	defer dialingMutex.Unlock()
-	if _, exists := dialing[key]; exists {
-		return false
-	}
-	dialing[key] = struct{}{}
-	return true
-}
-
-func endDial(topic [2]byte, ip [4]byte) {
-	key := dialKey(topic, ip)
-	dialingMutex.Lock()
-	delete(dialing, key)
-	dialingMutex.Unlock()
 }
 
 // quietConnTimeout is how long an outbound connection may deliver nothing
@@ -102,20 +100,22 @@ const quietConnTimeout = 3 * time.Minute
 // another node since is left alone - nothing closed, no re-dial asked, one log
 // line - checked and closed under one PeersMutex hold. A transport-IP key is
 // recycled as before.
-func RecycleTopicConnection(topic [2]byte, ref PeerRef) {
+func RecycleTopicConnection(topic [2]byte, ref PeerRef) bool {
 	ip := ref.Key
 	PeersMutex.Lock()
 	if handleNotOwnedBy(ref.Key, ref.Owner) {
 		PeersMutex.Unlock()
 		logStaleHandle("recycle", topic, ref)
-		return
+		return false
 	}
 	deletedIP := closeAndRemovePeerTopicLocked(topic, ip)
 	PeersMutex.Unlock()
 	logger.GetLogger().Printf("recycling connection to %s on topic %c%c", PeerLabel(ip), topic[0], topic[1])
+	queued := false
 	for _, d := range deletedIP {
 		select {
 		case ChanPeer <- d:
+			queued = true
 		default:
 			logger.GetLogger().Println("NP-M2: ChanPeer full, dropping peer notification")
 		}
@@ -123,10 +123,12 @@ func RecycleTopicConnection(topic [2]byte, ref PeerRef) {
 	if len(deletedIP) == 0 {
 		select {
 		case ChanPeer <- append(topic[:], ip[:]...):
+			queued = true
 		default:
 			logger.GetLogger().Println("NP-M2: ChanPeer full, dropping peer notification")
 		}
 	}
+	return queued
 }
 
 // DropTopicConnection closes and unregisters every connection to ref's key on
@@ -206,7 +208,7 @@ var listenerFatal = func(msg string) { logger.GetLogger().Fatal(msg) }
 func StartNewListener(topic [2]byte) {
 
 	port := portOf(topic)
-	conn, err := Listen([4]byte{0, 0, 0, 0}, port)
+	conn, err := Listen(listenIPOf(topic), port)
 	if err != nil {
 		listenerFatal(fmt.Sprintf("FATAL: cannot listen on TCP port %d (topic %c%c): %v - is another node running, or is the port taken?", port, topic[0], topic[1], err))
 		return
@@ -353,8 +355,8 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 		}
 		ip = real
 	}
-	if !beginDial(topic, ip) {
-		logger.GetLogger().Printf("connection already active or pending for topic %c%c peer %v", topic[0], topic[1], ip)
+	if why := beginDial(topic, ip); why != "" {
+		logger.GetLogger().Printf("%s for topic %c%c peer %v", why, topic[0], topic[1], ip)
 		select {
 		case receiveChan <- []byte("EXIT"):
 		default:
@@ -433,7 +435,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	if hsErr != nil {
 		tcpConn.Close()
 		if errors.Is(hsErr, ErrHandshakeNotSelf) {
-			logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node - link refused (set NODE_IP_SELF_NONCE=127.0.0.1 if this host cannot reach its own public address): %v", ipport, hsErr)
+			logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node - link refused (another process on this host answers 127.0.0.1:17023): %v", ipport, hsErr)
 			return
 		}
 		logger.GetLogger().Println("outbound handshake failed with", ipport, ":", hsErr)
@@ -450,7 +452,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	// the authenticated node id. Another node answering our self-nonce
 	// address (a NAT forwarding it elsewhere) is refused, without a ban.
 	if topic == SelfNonceTopic && !bytes.Equal(peerID.GetBytes(), self.Address.GetBytes()) {
-		logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node %x - link refused (set NODE_IP_SELF_NONCE=127.0.0.1 if this host cannot reach its own public address)", ipport, peerID.GetBytes())
+		logger.GetLogger().Printf("WARNING: self-nonce address %s is answered by another node %x - link refused (another process on this host answers 127.0.0.1:17023)", ipport, peerID.GetBytes())
 		tcpConn.Close()
 		return
 	}
@@ -557,6 +559,26 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	}
 
 	fa := frameAssembler{topic: topic}
+	// Audit 2026-12-15 B4: a link we dialled bounds a partial frame as an
+	// accepted one does - the same deadline from the frame's first byte
+	// (frameDeadline) and the same per-topic budget, which counts both
+	// directions. The budget only marks this holder: the loop wakes at
+	// least once a partialWindow while it buffers a large frame and ends
+	// its own lifecycle then (conn is this goroutine's to close).
+	partial := &partialHolder{key: key, close: func() {}}
+	defer releasePartial(topic, partial)
+	// partialVerdict says why the link must go after a read or a timeout:
+	// its frame is overdue, or the topic's budget picked it. "" - neither.
+	partialVerdict := func() string {
+		if fa.overdue(frameNow()) {
+			size, known := fa.declaredSize()
+			return fmt.Sprintf("left a frame incomplete past its deadline (declared %d bytes, header complete %v)", size, known)
+		}
+		if notePartial(topic, partial, &fa) || enforcePartialBudget(topic, partial, frameNow()) {
+			return "holds the partial frame the topic's budget closes"
+		}
+		return ""
+	}
 
 	// lastData tracks the last moment ANY bytes arrived on this connection, so a
 	// silently dead peer (NAT drop, hard reboot - no EOF, no error, only read
@@ -564,6 +586,8 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	// dedup blocks every reconnection. Self/loopback connections are exempt: they
 	// cannot die to a NAT and may be legitimately quiet.
 	lastData := time.Now()
+	// dropPartial is set after a read whose frame state ends the link.
+	dropPartial := ""
 
 	for {
 		select {
@@ -573,11 +597,33 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 			PeersMutex.Unlock()
 			return
 		default:
-			r := Receive(topic, conn)
-			if r == nil {
-				if !IsSelfIP(ip) && time.Since(lastData) > quietConnTimeout {
-					logger.GetLogger().Printf("no data from %v on topic %c%c for %s - dropping dead connection and reconnecting",
-						ip, topic[0], topic[1], time.Since(lastData).Truncate(time.Second))
+			// Wake up for the partial frame's deadline, and at least once a
+			// window while it counts against the budget (B4).
+			wait := acceptedIdleReadWait
+			if fa.inFrame() && cap(fa.buf) > smallFrameBytes {
+				wait = min(wait, partialWindow)
+			}
+			if due, ok := fa.dueBy(); ok {
+				if rem := due.Sub(frameNow()) + 10*time.Millisecond; rem < wait {
+					wait = max(rem, 50*time.Millisecond)
+				}
+			}
+			r := receiveWithin(conn, wait)
+			if r == nil || dropPartial != "" {
+				why := dropPartial
+				if why == "" {
+					why = partialVerdict()
+				}
+				quiet := !IsSelfIP(ip) && time.Since(lastData) > quietConnTimeout
+				if why != "" || quiet {
+					if why != "" {
+						// No penalty: a slow link is no offence (NETWORK-05).
+						logger.GetLogger().Printf("%v on topic %c%c %s - connection closed, re-dial through discovery",
+							ip, topic[0], topic[1], why)
+					} else {
+						logger.GetLogger().Printf("no data from %v on topic %c%c for %s - dropping dead connection and reconnecting",
+							ip, topic[0], topic[1], time.Since(lastData).Truncate(time.Second))
+					}
 					deletedIP := closeQuietOutbound(topic, key, peerID, conn)
 					receiveChan <- []byte("EXIT")
 					for _, d := range deletedIP {
@@ -631,6 +677,18 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 					logger.GetLogger().Println("error in read. Closing connection", ip, string(r))
 					conn.Close()
 					stopSender(conn)
+					if bannedForTopic(topic, ip) {
+						// S2: no link to a banned address comes back while
+						// its ban runs - no in-place re-dial, no notification.
+						// The operator's peers are re-dialled by their keeper
+						// once the ban is over, others by discovery.
+						logger.GetLogger().Printf("%v is banned - its link on topic %c%c ends without a re-dial", ip, topic[0], topic[1])
+						PeersMutex.Lock()
+						CloseAndRemoveConnection(conn)
+						PeersMutex.Unlock()
+						receiveChan <- []byte("EXIT")
+						return
+					}
 					tcpConn, err = dialPeer(tcpAddr)
 					if err != nil {
 						logger.GetLogger().Printf("Connection attempt to %s failed: %v", ipport, err.Error())
@@ -773,6 +831,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 			// Framing via the shared assembler: delimiters are found INSIDE the
 			// buffer, so back-to-back messages on a busy stream all survive
 			// (the old chunk-end-only check glued and lost most of them).
+			fa.noteBytes(len(r), frameNow())
 			payloads, viol := fa.push(r)
 			if viol {
 				PeersMutex.Lock()
@@ -809,6 +868,10 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 				}
 				receiveChan <- append(key[:], m...)
 			}
+			// The clock of a frame that began in this read starts after our
+			// own handling of it, as on the accepted side.
+			fa.noteClock(frameNow())
+			dropPartial = partialVerdict()
 		}
 	}
 }
@@ -868,7 +931,10 @@ func dropStaleOutboundStream(topic [2]byte, key [4]byte, conn net.Conn) {
 func registerDialedOutbound(topic [2]byte, key, ip [4]byte, peerID common.Address, conn net.Conn) (stored, registered bool) {
 	PeersMutex.Lock()
 	defer PeersMutex.Unlock()
-	if handleNotOwnedBy(key, peerID) {
+	if handleNotOwnedBy(key, peerID) || bannedForTopic(topic, ip) {
+		// Banned since the dial began (S2): nothing of a banned source is
+		// registered. Judged under PeersMutex, which the ban takes to close
+		// what is registered, so no stream slips between the two.
 		return false, false
 	}
 	if _, ok := tcpConnections[topic]; !ok {
@@ -890,6 +956,12 @@ func registerDialedOutbound(topic [2]byte, key, ip [4]byte, peerID common.Addres
 	return stored, true
 }
 
+// bannedForTopic reports whether transport address ip is banned for a link
+// on topic. The self-nonce link is never judged by a ban (ruling R20).
+func bannedForTopic(topic [2]byte, ip [4]byte) bool {
+	return topic != SelfNonceTopic && IsIPBanned(ip)
+}
+
 // registerRedialedOutbound moves the registration of an outbound stream that
 // was re-dialed (oldConn under oldKey) to the fresh stream newConn under
 // newKey - the key of whichever node answered the re-dial - and returns
@@ -905,7 +977,7 @@ func registerDialedOutbound(topic [2]byte, key, ip [4]byte, peerID common.Addres
 func registerRedialedOutbound(topic [2]byte, oldKey, newKey [4]byte, newPeer common.Address, oldConn, newConn net.Conn, storedInMap bool) (stored, registered bool) {
 	PeersMutex.Lock()
 	defer PeersMutex.Unlock()
-	if handleNotOwnedBy(newKey, newPeer) {
+	if handleNotOwnedBy(newKey, newPeer) || bannedForTopic(topic, canonicalIP(newKey)) {
 		return storedInMap, false
 	}
 	stopSender(oldConn)

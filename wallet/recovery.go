@@ -253,7 +253,7 @@ func NewTestRecoveryWallet(seed, primaryPub []byte) *Wallet {
 	w := &Wallet{seed: seed}
 	w.MainAddress.ByteValue[0] = 0xAA
 	w.MainAddress.Primary = true
-	_ = w.Account1.PublicKey.Init(primaryPub, w.MainAddress)
+	_ = w.Account1.PublicKey.Init(common.SigName(), true, primaryPub, w.MainAddress)
 	return w
 }
 

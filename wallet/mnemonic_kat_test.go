@@ -1,6 +1,9 @@
 package wallet
 
-import "testing"
+import (
+	"encoding/hex"
+	"testing"
+)
 
 // katPhrase is the standard BIP39 all-"abandon" test vector, 24-word variant.
 const katPhrase = "abandon abandon abandon abandon abandon abandon abandon abandon " +
@@ -67,11 +70,15 @@ func TestKnownAnswerDerivation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := primary.Address.GetHex(); got != katPrimaryAddress {
+	// The pins are the BLAKE2b-160 of the derived public keys (the key ids of
+	// before protocol 3G-1, today the file format's key tag): they guard the
+	// derivation of the KEYS, whatever rule names a key id.
+	tag := func(a Account) string { id := fileKeyTag(a.PublicKey.GetBytes()); return hex.EncodeToString(id[:]) }
+	if got := tag(primary); got != katPrimaryAddress {
 		t.Fatalf("primary address = %s, pinned %s — derivation has changed, "+
 			"existing phrases will restore a different wallet", got, katPrimaryAddress)
 	}
-	if got := secondary.Address.GetHex(); got != katSecondaryAddress {
+	if got := tag(secondary); got != katSecondaryAddress {
 		t.Fatalf("secondary address = %s, pinned %s — derivation has changed, "+
 			"existing phrases will restore a different wallet", got, katSecondaryAddress)
 	}

@@ -431,7 +431,8 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		JsonResponse(w, map[string]interface{}{
 			"success":          true,
 			"username":         req.Username,
-			"address":          entry.Address,
+			"address":          storedAddressText(entry.Address),
+			"addressHex":       entry.Address,
 			"email":            entry.Email,
 			"emailVerified":    entry.EmailVerified,
 			"welcomePaid":      entry.WelcomePaid,
@@ -498,7 +499,8 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]interface{}{
 		"success":       true,
 		"username":      req.Username,
-		"address":       address,
+		"address":       storedAddressText(address),
+		"addressHex":    address,
 		"email":         entry.Email,
 		"emailVerified": entry.EmailVerified,
 		"welcomePaid":   entry.WelcomePaid,
@@ -544,7 +546,8 @@ func GetSessionInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]interface{}{
 		"username":       sess.Username,
-		"address":        address,
+		"address":        storedAddressText(address),
+		"addressHex":     address,
 		"email":          email,
 		"emailVerified":  verified,
 		"welcomePaid":    paid,
@@ -616,7 +619,7 @@ func buildWelcomeTransaction(recipient common.Address) (transactionsDefinition.T
 	}
 
 	par := transactionsDefinition.TxParam{
-		ChainID:     int16(23),
+		ChainID:     common.GetChainID(),
 		Sender:      NodeWallet.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),

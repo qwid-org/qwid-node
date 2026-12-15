@@ -81,8 +81,15 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		b = common.GetByteInt64(int64(height))
+	} else if a, aerr := common.ParseAddressAny(hash); aerr == nil {
+		// A search box: the text form, 0x and - for links saved before the
+		// text form - bare hex all find the account.
+		b = a[:]
+	} else if t := strings.TrimSpace(hash); strings.HasPrefix(strings.ToLower(t), "qwd") {
+		JsonError(w, "Address: "+aerr.Error(), http.StatusBadRequest)
+		return
 	} else {
-		b, err = hex.DecodeString(hash)
+		b, err = hex.DecodeString(t)
 		if err != nil {
 			JsonError(w, "Invalid hash format", http.StatusBadRequest)
 			return
@@ -139,11 +146,12 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 					tx, _, err := tx.GetFromBytes(txReply[3+locLen:])
 					if err == nil {
 						transactions = append(transactions, map[string]interface{}{
-							"type":      "sent",
-							"hash":      tx.Hash.GetHex(),
-							"recipient": tx.TxData.Recipient.GetHex(),
-							"amount":    account.Int64toFloat64(tx.TxData.Amount),
-							"height":    tx.Height,
+							"type":         "sent",
+							"hash":         tx.Hash.GetHex(),
+							"recipient":    tx.TxData.Recipient.Text(),
+							"recipientHex": tx.TxData.Recipient.GetHex(),
+							"amount":       account.Int64toFloat64(tx.TxData.Amount),
+							"height":       tx.Height,
 						})
 					}
 				}
@@ -163,11 +171,12 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 					tx, _, err := tx.GetFromBytes(txReply[3+locLen:])
 					if err == nil {
 						transactions = append(transactions, map[string]interface{}{
-							"type":   "received",
-							"hash":   tx.Hash.GetHex(),
-							"sender": tx.TxParam.Sender.GetHex(),
-							"amount": account.Int64toFloat64(tx.TxData.Amount),
-							"height": tx.Height,
+							"type":      "received",
+							"hash":      tx.Hash.GetHex(),
+							"sender":    tx.TxParam.Sender.Text(),
+							"senderHex": tx.TxParam.Sender.GetHex(),
+							"amount":    account.Int64toFloat64(tx.TxData.Amount),
+							"height":    tx.Height,
 						})
 					}
 				}
@@ -177,7 +186,8 @@ func GetDetails(w http.ResponseWriter, r *http.Request) {
 		addr.Init(acc.Address[:])
 		JsonResponse(w, map[string]interface{}{
 			"type":             "account",
-			"address":          addr.GetHex(),
+			"address":          addr.Text(),
+			"addressHex":       addr.GetHex(),
 			"balance":          acc.GetBalanceConfirmedFloat(),
 			"transactionDelay": acc.TransactionDelay,
 			"multiSignNumber":  acc.MultiSignNumber,
@@ -250,19 +260,15 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	ar := common.Address{}
 	if len(req.Recipient) < 20 {
 		i, err := strconv.Atoi(req.Recipient)
-		if err != nil || i > 255 {
+		if err != nil || i < 1 || i > 255 {
 			JsonError(w, "Invalid delegated account number", http.StatusBadRequest)
 			return
 		}
 		ar = common.GetDelegatedAccountAddress(int16(i))
 	} else {
-		bar, err := hex.DecodeString(req.Recipient)
-		if err != nil {
-			JsonError(w, "Invalid recipient address hex", http.StatusBadRequest)
-			return
-		}
-		if err := ar.Init(bar); err != nil {
-			JsonError(w, "Invalid recipient address", http.StatusBadRequest)
+		var err error
+		if ar, err = addressFromInput(req.Recipient); err != nil {
+			JsonError(w, "Recipient: "+err.Error(), http.StatusBadRequest)
 			return
 		}
 	}
@@ -287,7 +293,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	par := transactionsDefinition.TxParam{
-		ChainID:     int16(23),
+		ChainID:     common.GetChainID(),
 		Sender:      wl.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),
@@ -395,12 +401,13 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 				tx, _, err := tx.GetFromBytes(reply[3+locLen:])
 				if err == nil {
 					transactions = append(transactions, map[string]interface{}{
-						"type":      "sent",
-						"hash":      tx.Hash.GetHex(),
-						"recipient": tx.TxData.Recipient.GetHex(),
-						"amount":    account.Int64toFloat64(tx.TxData.Amount),
-						"height":    tx.Height,
-						"time":      tx.TxParam.SendingTime,
+						"type":         "sent",
+						"hash":         tx.Hash.GetHex(),
+						"recipient":    tx.TxData.Recipient.Text(),
+						"recipientHex": tx.TxData.Recipient.GetHex(),
+						"amount":       account.Int64toFloat64(tx.TxData.Amount),
+						"height":       tx.Height,
+						"time":         tx.TxParam.SendingTime,
 					})
 				}
 			}
@@ -421,12 +428,13 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 				tx, _, err := tx.GetFromBytes(reply[3+locLen:])
 				if err == nil {
 					transactions = append(transactions, map[string]interface{}{
-						"type":   "received",
-						"hash":   tx.Hash.GetHex(),
-						"sender": tx.TxParam.Sender.GetHex(),
-						"amount": account.Int64toFloat64(tx.TxData.Amount),
-						"height": tx.Height,
-						"time":   tx.TxParam.SendingTime,
+						"type":      "received",
+						"hash":      tx.Hash.GetHex(),
+						"sender":    tx.TxParam.Sender.Text(),
+						"senderHex": tx.TxParam.Sender.GetHex(),
+						"amount":    account.Int64toFloat64(tx.TxData.Amount),
+						"height":    tx.Height,
+						"time":      tx.TxParam.SendingTime,
 					})
 				}
 			}
@@ -450,7 +458,8 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 	JsonResponse(w, map[string]interface{}{
 		"transactions": transactions,
 		"history":      history, "next": strconv.FormatInt(next, 10),
-		"address": me.GetHex(),
+		"address":    me.Text(),
+		"addressHex": me.GetHex(),
 	})
 }
 
@@ -507,7 +516,7 @@ func GetPending(w http.ResponseWriter, r *http.Request) {
 				sender, _ := tx["sender"].(string)
 				recipient, _ := tx["recipient"].(string)
 				if strings.EqualFold(sender, me) || strings.EqualFold(recipient, me) {
-					transactions = append(transactions, tx)
+					transactions = append(transactions, pendingWithAddressText(tx))
 				}
 			}
 		} else {
@@ -523,4 +532,21 @@ func GetPending(w http.ResponseWriter, r *http.Request) {
 		"transactions": transactions,
 		"count":        len(transactions),
 	})
+}
+
+// pendingWithAddressText is a copy of a pending-list entry whose sender and
+// recipient (hex, as the node lists them) are shown as text, the hex kept
+// under senderHex / recipientHex. The cached list is not changed.
+func pendingWithAddressText(tx map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(tx)+2)
+	for k, v := range tx {
+		out[k] = v
+	}
+	for _, name := range []string{"sender", "recipient"} {
+		h, _ := tx[name].(string)
+		if b, err := common.ParseAddressAny(h); err == nil {
+			out[name], out[name+"Hex"] = common.AddressText(b), h
+		}
+	}
+	return out
 }

@@ -134,7 +134,7 @@ func planAddressOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPau
 	var zero common.Address
 	if w.IdentityKeys[0].ByteValue == zero.ByteValue || w.IdentityKeys[1].ByteValue == zero.ByteValue {
 		return r, fmt.Errorf("this wallet has no identity keys, so its address %s cannot be opened by an address reveal; "+
-			"reload it with this version so its address is derived from its two keys", w.MainAddress.GetHex())
+			"reload it with this version so its address is derived from its two keys", w.MainAddress.Text())
 	}
 	if err := refuseInForceAddressKey(w, keys); err != nil {
 		return r, err
@@ -170,15 +170,15 @@ func planAddressOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPau
 	// retired (final review C1); the wallet's own schemes are the ones in force.
 	if r.OldScheme == w.SigName || r.OldScheme == w.SigName2 {
 		return r, fmt.Errorf("the key that would open %s is of the %s scheme, which is in force: %s",
-			w.MainAddress.GetHex(), r.OldScheme, openWithRegistration)
+			w.MainAddress.Text(), r.OldScheme, openWithRegistration)
 	}
-	oldID, err := common.PubKeyToAddress(r.OldPub, true)
+	oldID, err := common.KeyID(r.OldScheme, r.OldPub)
 	if err != nil {
 		return r, err
 	}
 	if keys.KeyBoundElsewhere(oldID.ByteValue) {
 		return r, fmt.Errorf("the old key %s behind your address is bound to another identity on chain: "+
-			"consensus refuses an address reveal with it, and nothing was planned", oldID.GetHex())
+			"consensus refuses an address reveal with it, and nothing was planned", common.KeyIDText(oldID.ByteValue))
 	}
 	switch oldID.ByteValue {
 	case w.IdentityKeys[0].ByteValue:
@@ -189,7 +189,7 @@ func planAddressOpening(w *wallet.Wallet, keys wallet.RegisteredKeys, primaryPau
 		return r, fmt.Errorf("the key that signed the opening is neither of the wallet's identity keys")
 	}
 	if !common.ProvesIdentity(w.MainAddress, oldID, r.Partner) {
-		return r, fmt.Errorf("the wallet's identity keys do not make its address %s", w.MainAddress.GetHex())
+		return r, fmt.Errorf("the wallet's identity keys do not make its address %s", w.MainAddress.Text())
 	}
 	tag, err := common.RecoveryTag(r.OldPub)
 	if err != nil {
@@ -238,13 +238,13 @@ func refuseInForceAddressKey(w *wallet.Wallet, keys wallet.RegisteredKeys) error
 	switch {
 	case len(free) == 0:
 		return fmt.Errorf("the key(s) of a scheme in force behind %s are bound to another identity on chain, so it can be "+
-			"opened neither by an opening registration with them nor by an address reveal; nothing was planned", w.MainAddress.GetHex())
+			"opened neither by an opening registration with them nor by an address reveal; nothing was planned", w.MainAddress.Text())
 	case len(bound) > 0:
 		return fmt.Errorf("your key %s is bound to another identity on chain: open %s with an opening registration "+
 			"by your other key %s (\"Register key\" in the web UI or the Qt wallet) - an address reveal would be refused; "+
-			"nothing was planned", bound[0].GetHex(), w.MainAddress.GetHex(), free[0].GetHex())
+			"nothing was planned", common.KeyIDText(bound[0].ByteValue), w.MainAddress.Text(), common.KeyIDText(free[0].ByteValue))
 	}
-	return fmt.Errorf("%s commits to your key %s of a scheme in force: %s", w.MainAddress.GetHex(), free[0].GetHex(), openWithRegistration)
+	return fmt.Errorf("%s commits to your key %s of a scheme in force: %s", w.MainAddress.Text(), common.KeyIDText(free[0].ByteValue), openWithRegistration)
 }
 
 // refuseKeyBoundElsewhere stops a plan whose new key the node says is bound
@@ -256,7 +256,7 @@ func refuseKeyBoundElsewhere(keys wallet.RegisteredKeys, newKey, identity common
 	if keys.KeyBoundElsewhere(newKey.ByteValue) {
 		return fmt.Errorf("the wallet's key %s for the slot to recover is bound to another identity on chain: "+
 			"no reveal can register it for %s, and one would publish your recovery secret for nothing; nothing was planned",
-			newKey.GetHex(), identity.GetHex())
+			common.KeyIDText(newKey.ByteValue), identity.Text())
 	}
 	return nil
 }

@@ -51,8 +51,8 @@ func pinnedGenesis() Genesis {
 }
 
 const (
-	pinnedDigestHex   = "23593d3e1953bc7e037a10186b6aa9e6891674f32796f63076515133c21eb15c"
-	pinnedChainTagHex = "13d194e093c08c9de97d71460a707945fac26c8bae6fa9f08bc727340ec02e4c"
+	pinnedDigestHex   = "e6295df9a2951279431023d72b662504e4f2b8d6e3f32660cf6f6e16d09a2140"
+	pinnedChainTagHex = "c88c34b40f39c5ec2619f3cd6bc0665e150582ebb8aa69f2fe014913761d4744"
 )
 
 func TestChainTagOfPinnedConfig(t *testing.T) {

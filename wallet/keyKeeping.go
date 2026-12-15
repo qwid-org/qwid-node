@@ -102,7 +102,7 @@ var heldKeyMessage = []byte("QWID wallet file key check")
 // key signs what its public key verifies (raw liboqs, no pause or slot
 // rules: a paused scheme's key is still the wallet's).
 func keyMakesItsOwnFile(acc Account, sigName string, primary bool) error {
-	if id, err := common.PubKeyToAddress(acc.PublicKey.GetBytes(), primary); err != nil || id.ByteValue != acc.Address.ByteValue {
+	if id, err := common.KeyID(sigName, acc.PublicKey.GetBytes()); err != nil || id.ByteValue != acc.Address.ByteValue {
 		return fmt.Errorf("its %s key's address %s is not the id of its public key", sigName, acc.Address.GetHex())
 	}
 	sig, err := acc.signer.Sign(heldKeyMessage)

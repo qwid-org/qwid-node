@@ -426,7 +426,7 @@ func GetAllPoolsInfo() string {
 }
 
 func GetAllTokensAccountInfo(a common.Address, symbolAddr common.Address) string {
-	txt := "My Address:\n" + a.GetHex() + "\n\nMy Holding:\n"
+	txt := "My Address:\n" + a.Text() + "\n\nMy Holding:\n"
 	myacc, _ := GetAccount(a)
 	myBal := myacc.GetBalanceConfirmedFloat()
 	txt += fmt.Sprintln(myBal, " QWD\n\nTokens:")

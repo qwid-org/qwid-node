@@ -126,7 +126,7 @@ func (mt *Transaction) initCodeWordGas() int64 {
 // execution makes for it (ImplicitViewReserve, stage 2D EVM-02).
 func (mt *Transaction) MinGasUsage() int64 {
 	gas := int64(len(mt.TxData.OptData)) * 100
-	gas += int64(len(mt.TxData.Pubkey.GetBytes())) * 100
+	gas += int64(len(mt.TxData.Pubkey.WireBytes())) * 100
 	gas += 30000
 	if isDexOperation(mt.TxData.Recipient) {
 		gas += common.DexTokenCallGas
@@ -550,7 +550,8 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	// PubKeyToAddress hashes any input, so junk of any length would otherwise
 	// derive a valid-looking id and bloat the pubkey trie and decode cache).
 	if len(tx.TxData.Pubkey.GetBytes()) > 0 {
-		pk, err := common.PubKeyInSlots(tx.TxData.Pubkey, sigName, sigName2)
+		pk, err := common.NamedKeyInSlots(tx.TxData.Pubkey.Scheme, tx.TxData.Pubkey.GetBytes(), sigName, sigName2)
+		pk.MainAddress = tx.TxData.Pubkey.MainAddress
 		if err != nil {
 			sender := tx.GetSenderAddress()
 			logger.Limited().Printf("Verify: sender %s enclosed a key: %v", sender.GetHex(), err)
@@ -647,7 +648,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	}
 	// If operator staking transaction, verify both pubkeys are registered
 	if n > 0 && n < 256 && len(tx.TxData.OptData) > 0 && tx.GetData().Amount > 0 {
-		has, err := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), asOf)
+		has, err := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), sigName, sigName2, asOf)
 		RaiseRegistryFault(err)
 		if err != nil || !has {
 			logger.Limited().Println("operator must have both primary and secondary pubkeys registered: Verify")
@@ -663,7 +664,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	// until it is needed (registering both keys at once widened the attack
 	// surface for nothing).
 	if sender := tx.GetSenderAddress(); kind == txKindRegular && !tx.IsKeyRegistration() && !tx.IsRecoveryReveal() &&
-		!hasSpareCover(sender, asOf) {
+		!hasSpareCover(sender, sigName, sigName2, asOf) {
 		logger.Limited().Printf("Verify: sender %s has no spare: it must commit to its spare key's address "+
 			"(the Recipient of a key registration) before sending anything else",
 			sender.GetHex())
@@ -794,23 +795,9 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			schemeName = sigName2
 		}
 		var pkp common.PubKey
-		expLen, lenErr := oqs.PubKeyLength(schemeName)
-		if lenErr != nil {
-			// The scheme is not one liboqs knows, so its key length is unknown
-			// and no length-matched lookup is possible. Best effort: take the
-			// newest key registered in this slot.
+		{
 			var err error
-			pkp, err = pubkeys.LoadPubKeyWithPrimaryAsOf(senderAddr, primary, asOf)
-			RaiseRegistryFault(err)
-			if err != nil {
-				logger.Limited().Println("Verify: cannot load sender pubkey from DB:", err)
-				logger.Limited().Println("  Sender address:", senderAddr.GetHex())
-				logger.Limited().Println("  Primary flag:", primary)
-				return false
-			}
-		} else {
-			var err error
-			pkp, err = pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(senderAddr, primary, expLen, asOf)
+			pkp, err = pubkeys.LoadPubKeyOfSchemeAsOf(senderAddr, schemeName, asOf)
 			RaiseRegistryFault(err)
 			if err != nil {
 				// Deliberately NOT falling back to "any key in this slot". Key
@@ -825,9 +812,9 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 				// only when the operator sends a transaction carrying the
 				// pubkey, and until then nothing this account signs can be
 				// verified by anyone.
-				logger.Limited().Printf("Verify: sender %s has no registered %s key (%d bytes) in the %s slot; "+
+				logger.Limited().Printf("Verify: sender %s has no registered %s key in the %s slot; "+
 					"the key for the current scheme must be registered by sending a transaction that carries the pubkey: %v",
-					senderAddr.GetHex(), schemeName, expLen, map[bool]string{true: "primary", false: "secondary"}[primary], err)
+					senderAddr.GetHex(), schemeName, map[bool]string{true: "primary", false: "secondary"}[primary], err)
 				return false
 			}
 		}
@@ -844,7 +831,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// The key's slot, settled against the parent's schemes at the top
 		// (common.PubKeyInSlots, GOV-04), as is its length.
 		pkPrimary := pk.Primary
-		pkAddr, err := common.PubKeyToAddress(pkb, pkPrimary)
+		pkAddr, err := common.KeyID(pk.Scheme, pkb)
 		if err != nil {
 			logger.Limited().Printf("Verify: sender %s enclosed a key whose address cannot be derived: %v",
 				senderAddr.GetHex(), err)
@@ -926,6 +913,24 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			logger.Limited().Printf("Verify: commitment change of %s encloses key %s, which is not registered to it",
 				senderAddr.GetHex(), pkAddr.GetHex())
 			return false
+		}
+		// A commitment change is signed by the account's CURRENT key of the
+		// enclosed key's scheme, as of the parent (audit 2026-12-15,
+		// consensus): the newest key of that scheme in force, the one a
+		// transaction without a key verifies under. Any registered key used
+		// to do - also one the owner replaced because it may be known to
+		// somebody else, who could then still set the account's recovery
+		// commitment. A change made before the rotation and judged after it
+		// is refused alike; a block before it is judged by the key current
+		// then.
+		if !opening && tx.IsCommitmentRegistration() {
+			current, cerr := pubkeys.LoadPubKeyOfSchemeAsOf(senderAddr, pk.Scheme, asOf)
+			RaiseRegistryFault(cerr)
+			if cerr != nil || !bytes.Equal(current.Address.GetBytes(), pkAddr.GetBytes()) {
+				logger.Limited().Printf("Verify: commitment change of %s is signed by key %s, which is not its current %s key",
+					senderAddr.GetHex(), pkAddr.GetHex(), pk.Scheme)
+				return false
+			}
 		}
 		// Committed spare: a pure registration of exactly the key whose
 		// address the identity committed to, signed by that key itself. The
@@ -1043,13 +1048,13 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 		// whatever was enclosed. Using the enclosed key produced the misleading
 		// "LengthPublicKey: 66576 len(pubkey): 1793" — a signature made with the
 		// spare checked against the primary's key.
-		if expLen, lerr := oqs.PubKeyLength(signingSchemeName(primary, sigName, sigName2)); lerr == nil && len(pkb) != expLen {
-			signer, serr := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(senderAddr, primary, expLen, asOf)
+		if pk.Scheme != signingSchemeName(primary, sigName, sigName2) {
+			signer, serr := pubkeys.LoadPubKeyOfSchemeAsOf(senderAddr, signingSchemeName(primary, sigName, sigName2), asOf)
 			RaiseRegistryFault(serr)
 			if serr != nil {
-				logger.Limited().Printf("  cannot verify: the transaction is signed with %s but sender %s has no registered %s key (%d bytes): %v",
+				logger.Limited().Printf("  cannot verify: the transaction is signed with %s but sender %s has no registered %s key: %v",
 					signingSchemeName(primary, sigName, sigName2), senderAddr.GetHex(),
-					signingSchemeName(primary, sigName, sigName2), expLen, serr)
+					signingSchemeName(primary, sigName, sigName2), serr)
 				return false
 			}
 			logger.Limited().Printf("  enclosed key is the one being registered; verifying the signature against the sender's registered %s key",
@@ -1223,13 +1228,9 @@ func voucherKeyAsOf(sender common.Address, primary bool, sigName, sigName2 strin
 	if !primary {
 		scheme = sigName2
 	}
-	expLen, err := oqs.PubKeyLength(scheme)
-	if err != nil {
-		return common.PubKey{}, err
-	}
 	// A failed read is raised (RaiseRegistryFault): Verify must not refuse,
 	// and block application must not record a guessed mask, on it.
-	pk, err := pubkeys.LoadPubKeyWithPrimaryOfLengthAsOf(sender, primary, expLen, asOf)
+	pk, err := pubkeys.LoadPubKeyOfSchemeAsOf(sender, scheme, asOf)
 	RaiseRegistryFault(err)
 	return pk, err
 }

@@ -1,6 +1,7 @@
 package transactionServices
 
 import (
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"strings"
 	"testing"
 
@@ -154,12 +155,12 @@ func registerSecondary(t *testing.T, identity common.Address) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr, err := common.PubKeyToAddress(pub, false)
+	addr, err := testkeys.ID(pub, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var pk common.PubKey
-	if err := pk.Init(pub, identity); err != nil {
+	if err := testkeys.Init(&pk, pub, identity); err != nil {
 		t.Fatal(err)
 	}
 	pk.Primary, pk.Address, pk.MainAddress = false, addr, identity

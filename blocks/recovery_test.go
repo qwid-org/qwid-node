@@ -2,6 +2,7 @@ package blocks
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -65,9 +66,10 @@ func freshPrimaryKey(t *testing.T) stageBKey {
 	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	if k.addr, err = common.PubKeyToAddress(k.pub, true); err != nil {
+	if k.addr, err = testkeys.ID(k.pub, true); err != nil {
 		t.Fatal(err)
 	}
+	k.scheme = common.SigName() // the scheme it was made under, whatever the process runs later
 	return k
 }
 
@@ -651,9 +653,10 @@ func retiredKey(t *testing.T) stageBKey {
 	if k.pub, err = k.s.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	if k.addr, err = common.PubKeyToAddress(k.pub, true); err != nil {
+	if k.addr, err = common.KeyID(retiredTestScheme, k.pub); err != nil {
 		t.Fatal(err)
 	}
+	k.addr.Primary, k.scheme = true, retiredTestScheme
 	return k
 }
 
@@ -1042,9 +1045,10 @@ func openingWithScheme(t *testing.T, scheme string) transactionsDefinition.Trans
 	if old.pub, err = old.s.GenerateKeyPair(); err != nil {
 		t.Fatal(err)
 	}
-	if old.addr, err = common.PubKeyToAddress(old.pub, true); err != nil {
+	if old.addr, err = common.KeyID(scheme, old.pub); err != nil {
 		t.Fatal(err)
 	}
+	old.addr.Primary, old.scheme = true, scheme
 	o.old, o.id = old, common.IdentityAddress(old.addr, o.partner.addr)
 	fund(o.id)
 	o.bind(t, old.pub, o.newKey.addr, common.RecoveryBindDelayBlocks)

@@ -1311,6 +1311,15 @@ func handleTRAN(byt []byte, reply *[]byte) {
 		return
 	}
 	txs := decoded.Transactions
+	// The whole batch is charged to the RPC verification budget before any
+	// costly check and before anything is pooled (audit 2026-12-15): all or
+	// nothing, a refusal the wallet may simply repeat.
+	if ok, retry := tranVerify.reserve(len(txs), tranNow()); !ok {
+		*reply = []byte(fmt.Sprintf("transaction rejected: the node is checking too many submitted transactions - nothing was taken; send it again later (in about %d s)",
+			int(retry/time.Second)+1))
+		logger.Limited().Printf("RPC TRAN: verification budget of %d per %s used up - a submission of %d refused", tranVerifyBudget, tranVerifyWindow, len(txs))
+		return
+	}
 	if err := rejectUnacceptableTransactions(txs); err != nil {
 		logger.GetLogger().Println("refusing local submission:", err)
 		*reply = []byte("transaction rejected: " + err.Error())
@@ -1635,6 +1644,9 @@ func handlePUBA(line []byte, reply *[]byte) {
 	type PubKeyAddrInfo struct {
 		Address string `json:"address"`
 		Primary bool   `json:"primary"`
+		// Scheme: the signature scheme the key is of - part of its id
+		// (protocol 3G-1). A wallet finds its own key by id and scheme.
+		Scheme string `json:"scheme,omitempty"`
 	}
 	type PubKeyResponse struct {
 		HasPrimary      bool             `json:"hasPrimary"`
@@ -1681,9 +1693,15 @@ func handlePUBA(line []byte, reply *[]byte) {
 	}
 	if err == nil {
 		for _, a := range addresses {
+			pk, kerr := pubkeys.LoadPubKey(a.GetBytes())
+			if errors.Is(kerr, pubkeys.ErrRegistryRead) {
+				registryFault()
+				return
+			}
 			resp.Addresses = append(resp.Addresses, PubKeyAddrInfo{
 				Address: a.GetHex(),
 				Primary: a.Primary,
+				Scheme:  pk.Scheme,
 			})
 		}
 	}
@@ -1694,8 +1712,8 @@ func handlePUBA(line []byte, reply *[]byte) {
 	// looks occupied while nothing can actually verify a signature made under
 	// the new scheme — the UI reported "Registered" for a key the node could not
 	// use. Same mistake as the retired CHCK once made.
-	_, perr := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, true, common.PubKeyLength())
-	_, serr := pubkeys.LoadPubKeyWithPrimaryOfLength(addr, false, common.PubKeyLength2())
+	_, perr := pubkeys.LoadPubKeyOfScheme(addr, common.SigName())
+	_, serr := pubkeys.LoadPubKeyOfScheme(addr, common.SigName2())
 	if errors.Is(perr, pubkeys.ErrRegistryRead) || errors.Is(serr, pubkeys.ErrRegistryRead) {
 		registryFault()
 		return

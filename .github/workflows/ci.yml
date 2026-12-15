@@ -140,6 +140,10 @@ jobs:
             grep -aE -A 8 '^[[:blank:]]*--- FAIL:|^panic:|^fatal error:|^FAIL[[:blank:]]' "$test_log" || true
             exit 1
           fi
+          # The race detector slows the password hashing of the website's tests
+          # (Argon2, bcrypt) several times: cmd/website/handlers alone runs about
+          # 11.5 min on four fast cores, past go test's default 10 min a package.
+          go test -race -count=1 -timeout 45m $(cat ci-pkgs.txt)
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck $(cat ci-pkgs.txt)
 

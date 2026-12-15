@@ -209,7 +209,7 @@ func TestVoucherRoutesNeedEstablishedAccount(t *testing.T) {
 	Users.users[env.user].EmailVerified = false
 	refused := func(path string) {
 		t.Helper()
-		rec := saleRequest(t, path, "POST", map[string]string{"buyer": saleTestBuyer, "qwid": saleTestQwid, "maxUsd": saleTestBudget}, env.cookie)
+		rec := saleRequest(t, path, "POST", map[string]string{"buyer": saleTestBuyer, "qwid": "0x" + saleTestQwid, "maxUsd": saleTestBudget}, env.cookie)
 		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Confirm your email address before buying QWD") {
 			t.Fatalf("%s for an unconfirmed sign-up: %d %s", path, rec.Code, rec.Body.String())
 		}

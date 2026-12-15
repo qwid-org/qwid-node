@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"bytes"
-	"encoding/hex"
 	"net/http"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -13,13 +12,14 @@ import (
 )
 
 type StakingDetail struct {
-	Settled          float64 `json:"settled"`
-	Accrued          float64 `json:"accrued"`
-	Withdrawable     float64 `json:"withdrawable"`
-	RewardsLine      string  `json:"rewardsLine"`
-	DelegatedAddress string  `json:"delegatedAddress"`
-	Staked           float64 `json:"staked"`
-	Rewards          float64 `json:"rewards"`
+	Settled             float64 `json:"settled"`
+	Accrued             float64 `json:"accrued"`
+	Withdrawable        float64 `json:"withdrawable"`
+	RewardsLine         string  `json:"rewardsLine"`
+	DelegatedAddress    string  `json:"delegatedAddress"` // text, qwd2…
+	DelegatedAddressHex string  `json:"delegatedAddressHex"`
+	Staked              float64 `json:"staked"`
+	Rewards             float64 `json:"rewards"`
 }
 
 func GetAccount(w http.ResponseWriter, r *http.Request) {
@@ -29,11 +29,12 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	addrBytes, err := hex.DecodeString(addrStr)
-	if err != nil || len(addrBytes) != common.AddressLength {
-		jsonError(w, "Invalid address format (expected 40 hex characters)", http.StatusBadRequest)
+	parsed, err := common.ParseAddressAny(addrStr)
+	if err != nil {
+		jsonError(w, "Invalid address: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	addrBytes := parsed[:]
 
 	// Fetch account via DETS
 	reply := clientrpc.Call(SignMessage(append([]byte("DETS"), addrBytes...)))
@@ -81,12 +82,13 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 				tx, _, err := tx.GetFromBytes(txReply[3+locLen:])
 				if err == nil {
 					transactions = append(transactions, map[string]interface{}{
-						"type":      "sent",
-						"hash":      tx.Hash.GetHex(),
-						"recipient": tx.TxData.Recipient.GetHex(),
-						"amount":    account.Int64toFloat64(tx.TxData.Amount),
-						"height":    tx.Height,
-						"timestamp": tx.TxParam.SendingTime,
+						"type":         "sent",
+						"hash":         tx.Hash.GetHex(),
+						"recipient":    tx.TxData.Recipient.Text(),
+						"recipientHex": tx.TxData.Recipient.GetHex(),
+						"amount":       account.Int64toFloat64(tx.TxData.Amount),
+						"height":       tx.Height,
+						"timestamp":    tx.TxParam.SendingTime,
 					})
 				}
 			}
@@ -109,7 +111,8 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 					transactions = append(transactions, map[string]interface{}{
 						"type":      "received",
 						"hash":      tx.Hash.GetHex(),
-						"sender":    tx.TxParam.Sender.GetHex(),
+						"sender":    tx.TxParam.Sender.Text(),
+						"senderHex": tx.TxParam.Sender.GetHex(),
 						"amount":    account.Int64toFloat64(tx.TxData.Amount),
 						"height":    tx.Height,
 						"timestamp": tx.TxParam.SendingTime,
@@ -123,7 +126,8 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	addr.Init(acc.Address[:])
 
 	jsonResponse(w, map[string]interface{}{
-		"address":         addr.GetHex(),
+		"address":         addr.Text(),
+		"addressHex":      addr.GetHex(),
 		"balance":         acc.GetBalanceConfirmedFloat(),
 		"stakedAmount":    stake,
 		"lockedAmount":    locks,
@@ -152,7 +156,7 @@ func stakingFromACCS(re []byte) (stake, rewards, locks float64, details []Stakin
 		rewards += rew
 		locks += account.Int64toFloat64(p.Locked)
 		da := common.GetDelegatedAccountAddress(int16(p.ID))
-		details = append(details, StakingDetail{DelegatedAddress: da.GetHex(), Staked: staked, Rewards: rew,
+		details = append(details, StakingDetail{DelegatedAddress: da.Text(), DelegatedAddressHex: da.GetHex(), Staked: staked, Rewards: rew,
 			Withdrawable: rew,
 			Settled:      account.Int64toFloat64(p.Entry.Rewards),
 			Accrued:      account.Int64toFloat64(p.Accrued),

@@ -10,6 +10,7 @@ package blocks
 import (
 	"bytes"
 	"errors"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"strings"
 	"testing"
 
@@ -81,7 +82,7 @@ func fundedPayer(t *testing.T) stageBKey {
 	t.Helper()
 	p := freshPrimaryKey(t)
 	var pk common.PubKey
-	if err := pk.Init(p.pub, p.addr); err != nil {
+	if err := testkeys.Init(&pk, p.pub, p.addr); err != nil {
 		t.Fatal(err)
 	}
 	pk.MainAddress = p.addr

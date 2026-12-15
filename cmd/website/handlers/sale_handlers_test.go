@@ -346,7 +346,7 @@ func signedCheckout(t *testing.T, env *saleTestEnv, body map[string]string) map[
 		env.external = &w
 		t.Cleanup(w.Wipe)
 	}
-	qwid := env.external.MainAddress.GetHex()
+	qwid := env.external.MainAddress.Text()
 	rec := saleRequest(t, "/api/sale/challenge", "POST", map[string]string{"buyer": body["buyer"], "qwid": qwid}, env.cookie)
 	var c salerecipient.Challenge
 	if rec.Code != 200 {
@@ -446,7 +446,7 @@ func TestVoucherSignatureRecoversToSigner(t *testing.T) {
 func TestSaleExternalRecipient(t *testing.T) {
 	env := newSaleTestEnv(t)
 	env.approve()
-	for _, addr := range []string{saleTestQwid, "0x0", "0000000000000000000000000000000000000000"} {
+	for _, addr := range []string{"0x" + saleTestQwid, saleTestQwid, "0x0", "0x0000000000000000000000000000000000000000"} {
 		rec := saleRequest(t, "/api/sale/challenge", "POST", map[string]string{"buyer": saleTestBuyer, "qwid": addr}, env.cookie)
 		if rec.Code != 400 {
 			t.Fatal(rec.Code)
@@ -461,7 +461,7 @@ func TestSaleExternalRecipient(t *testing.T) {
 		}
 	}
 	addr := body["qwid"]
-	body["qwid"] = saleTestQwid
+	body["qwid"] = "0x" + saleTestQwid
 	run(403)
 	body["qwid"] = addr
 	body["buyer"] = saleTestUSDC

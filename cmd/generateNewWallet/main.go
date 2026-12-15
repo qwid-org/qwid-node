@@ -246,7 +246,7 @@ func main() {
 		logger.GetLogger().Fatalf("%v", err)
 	}
 
-	fmt.Printf("\nWallet address: %s\n", w.MainAddress.GetHex())
+	fmt.Printf("\nWallet address: %s\n", common.AddressForCopy(w.MainAddress.ByteValue))
 }
 
 // saveNewWallet writes the new wallet to walletFile. Without a confirmed
@@ -292,7 +292,7 @@ func buildWallet(out io.Writer, w *wallet.Wallet, mnemonic []byte, restore bool,
 	if restore {
 		restoreIdentity(out, w, sch, known)
 	}
-	fmt.Fprintln(out, "Wallet address (identity):", w.MainAddress.GetHex())
+	fmt.Fprintln(out, "Wallet address (identity):", common.AddressForCopy(w.MainAddress.ByteValue))
 	return nil
 }
 

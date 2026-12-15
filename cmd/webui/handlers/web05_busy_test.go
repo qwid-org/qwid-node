@@ -53,7 +53,7 @@ func TestDexInfoReportsBusyNode(t *testing.T) {
 	}()
 	t.Cleanup(func() { close(stop) })
 
-	req := httptest.NewRequest("GET", "/api/dex/info?token=00000000000000000000000000000000000000aa", nil)
+	req := httptest.NewRequest("GET", "/api/dex/info?token=0x00000000000000000000000000000000000000aa", nil)
 	sessionMu.RLock()
 	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: sessionToken})
 	sessionMu.RUnlock()

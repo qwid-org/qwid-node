@@ -3,6 +3,7 @@ package blocks
 import (
 	"encoding/binary"
 	"fmt"
+	"github.com/qwid-org/qwid-node/internal/testkeys"
 	"math/rand"
 	"sort"
 	"testing"
@@ -116,7 +117,7 @@ func rf12Scenario(t *testing.T, seed int64) []common.Hash {
 				tx.TxData.OptData = append(tx.TxData.OptData, recovery.ByteValue[:]...)
 			}
 			var pk common.PubKey
-			require.NoError(t, pk.Init(make([]byte, 64), sender))
+			require.NoError(t, testkeys.Init(&pk, make([]byte, 64), sender))
 			tx.TxData.Pubkey = pk
 		}
 		if !commitment && rng.Intn(6) == 0 {

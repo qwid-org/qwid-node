@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/common"
-	"github.com/qwid-org/qwid-node/crypto/oqs"
 )
 
 // Stage 3B task 1: handshake v2 (KEYS-05, GENESIS-05).
@@ -56,21 +55,25 @@ func otherNetTag() [8]byte {
 	return n
 }
 
+// kemPubForTest is a fresh public part of the suite this node offers.
 func kemPubForTest(t *testing.T) []byte {
 	t.Helper()
-	if kemAlg == "" {
-		t.Skip("no KEM in this liboqs build")
+	suites := acceptedKEMSuites()
+	if len(suites) == 0 {
+		t.Skip("no KEM suite in this liboqs build")
 	}
-	var k oqs.KeyEncapsulation
-	if err := k.Init(kemAlg, nil); err != nil {
-		t.Skipf("kem init: %v", err)
-	}
-	defer k.Clean()
-	p, err := k.GenerateKeyPair()
+	k, err := suites[0].generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p
+	defer k.clean()
+	return k.pub
+}
+
+// handshakeTranscript is the transcript with an empty suite list: the
+// binding tests vary the other fields.
+func handshakeTranscript(role byte, topic [2]byte, kem string, nonceI, nonceR, kemPubI, kemCt []byte, idI, idR common.Address) []byte {
+	return transcriptWithList(role, topic, kem, "", nonceI, nonceR, kemPubI, kemCt, idI, idR)
 }
 
 // v1Hello is a stage-3A (v1) msg1 body: LB(pub) || nonceI(32) || LB(kemPubI).
@@ -148,10 +151,11 @@ func TestHandshakeTranscriptV2Layout(t *testing.T) {
 
 	var want []byte
 	want = append(want, 0, 0, 0, 14)
-	want = append(want, "QWID-P2P-HS-v2"...)
+	want = append(want, "QWID-P2P-HS-v4"...)
 	want = append(want, 'I', 'N', 'N')
 	want = append(want, 0, 0, 0, 10)
 	want = append(want, "ML-KEM-768"...)
+	want = append(want, 0, 0, 0, 0) // the responder's suite list (empty here)
 	want = append(want, nI...)
 	want = append(want, nR...)
 	want = append(want, 0, 0, 0, 7)
@@ -184,12 +188,12 @@ func TestHelloRefusedBeforeKEMWork(t *testing.T) {
 	nI := bytes.Repeat([]byte{0x22}, handshakeNonceLen)
 	net0 := ourNetTag(t)
 	good := func(topic [2]byte, netTag [8]byte, kem string, pub []byte) []byte {
-		return encodeHello(topic, netTag, kem, pub, nI, kp)
+		return encodeHello(topic, netTag, kem, foreign.Scheme, pub, nI, kp)
 	}
 	magic1 := good(NonceTopic, net0, kemAlg, foreign.PubKey)
 	copy(magic1, "QWP1")
 	ver3 := good(NonceTopic, net0, kemAlg, foreign.PubKey)
-	ver3[4] = 3
+	ver3[4] = handshakeVersion + 1 // a version this build does not speak
 	cut := good(NonceTopic, net0, kemAlg, foreign.PubKey)[:4+1+2+8]
 
 	cases := []struct {
@@ -200,7 +204,7 @@ func TestHelloRefusedBeforeKEMWork(t *testing.T) {
 	}{
 		{"v1 hello", NonceTopic, v1Hello(foreign.PubKey, kp), ErrHandshakeVersion},
 		{"magic QWP1", NonceTopic, magic1, ErrHandshakeVersion},
-		{"version 3", NonceTopic, ver3, ErrHandshakeVersion},
+		{"version 4", NonceTopic, ver3, ErrHandshakeVersion},
 		{"short", NonceTopic, []byte("QWP2"), ErrHandshakeVersion},
 		{"topic T on N", NonceTopic, good(TransactionTopic, net0, kemAlg, foreign.PubKey), ErrHandshakeTopic},
 		{"other network", NonceTopic, good(NonceTopic, otherNetTag(), kemAlg, foreign.PubKey), ErrHandshakeNetwork},
@@ -291,7 +295,7 @@ func TestV1AndV2NeverBanEachOther(t *testing.T) {
 	// (MAYO-5 size) fits the frame cap, and the v1 parser reads its magic as
 	// an impossible length: "malformed", never a ban string.
 	big := bytes.Repeat([]byte{9}, 5554)
-	body := encodeHello(NonceTopic, ourNetTag(t), kemAlg, big, bytes.Repeat([]byte{1}, 32), kp)
+	body := encodeHello(NonceTopic, ourNetTag(t), kemAlg, "MAYO-5", big, bytes.Repeat([]byte{1}, 32), kp)
 	if len(body) > maxHandshakeFrame {
 		t.Fatalf("v2 msg1 of %d bytes exceeds the frame cap", len(body))
 	}
@@ -321,7 +325,7 @@ func TestWrongNetworkRefusedUncharged(t *testing.T) {
 	kp := kemPubForTest(t)
 	peer := newTestIdentity(t)
 	c, res := acceptOne(t, NonceTopic, ip198)
-	if err := writeFrame(c, encodeHello(NonceTopic, otherNetTag(), kemAlg, peer.PubKey, bytes.Repeat([]byte{3}, 32), kp)); err != nil {
+	if err := writeFrame(c, encodeHello(NonceTopic, otherNetTag(), kemAlg, peer.Scheme, peer.PubKey, bytes.Repeat([]byte{3}, 32), kp)); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -346,7 +350,7 @@ func TestReflectionRefused(t *testing.T) {
 
 	// (a) the victim's own key presented on N: refused before KEM work.
 	before := kemEncapsulations.Load()
-	err := respondTo(t, victim, NonceTopic, encodeHello(NonceTopic, ourNetTag(t), kemAlg, victim.PubKey, bytes.Repeat([]byte{4}, 32), kp))
+	err := respondTo(t, victim, NonceTopic, encodeHello(NonceTopic, ourNetTag(t), kemAlg, victim.Scheme, victim.PubKey, bytes.Repeat([]byte{4}, 32), kp))
 	if !errors.Is(err, ErrHandshakeSelf) || kemEncapsulations.Load() != before || signs.Load() != 0 {
 		t.Fatalf("reflection on N: err=%v encaps=%d signs=%d", err, kemEncapsulations.Load()-before, signs.Load())
 	}
@@ -358,14 +362,15 @@ func TestReflectionRefused(t *testing.T) {
 	defer cb.Close()
 	res := make(chan error, 1)
 	go func() { _, _, err := HandshakeResponder(cb, victim, SelfNonceTopic); res <- err }()
-	if err := writeFrame(ca, encodeHello(SelfNonceTopic, ourNetTag(t), kemAlg, victim.PubKey, bytes.Repeat([]byte{5}, 32), kp)); err != nil {
+	if err := writeFrame(ca, encodeHello(SelfNonceTopic, ourNetTag(t), kemAlg, victim.Scheme, victim.PubKey, bytes.Repeat([]byte{5}, 32), kp)); err != nil {
 		t.Fatal(err)
 	}
 	m2, err := readFrame(ca, maxHandshakeFrame)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, rest, _ := common.BytesWithLenToBytes(m2)
+	_, afterName, _ := common.BytesWithLenToBytes(m2) // msg2: LB(scheme) first (version 3)
+	_, rest, _ := common.BytesWithLenToBytes(afterName)
 	_, rest2, _ := common.BytesWithLenToBytes(rest[handshakeNonceLen:])
 	sigR, _, err := common.BytesWithLenToBytes(rest2)
 	if err != nil {
@@ -392,7 +397,7 @@ func TestSignatureBindsChainTagRoleTopicIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !verifyPeer(tr, sig, id.PubKey) {
+	if !verifyPeer(tr, sig, id.Scheme, id.PubKey) {
 		t.Fatal("a valid transcript signature does not verify")
 	}
 	var idR2 common.Address
@@ -403,12 +408,12 @@ func TestSignatureBindsChainTagRoleTopicIDs(t *testing.T) {
 		"idR":   handshakeTranscript('R', NonceTopic, "ML-KEM-768", nI, nR, kp, kc, other, idR2),
 		"kem":   handshakeTranscript('R', NonceTopic, "Kyber768", nI, nR, kp, kc, other, id.Address),
 	} {
-		if verifyPeer(tr2, sig, id.PubKey) {
+		if verifyPeer(tr2, sig, id.Scheme, id.PubKey) {
 			t.Fatalf("the signature verifies with another %s", name)
 		}
 	}
 	common.SetChainTagForTest(t, [32]byte{0x0F, 0xFE})
-	if verifyPeer(tr, sig, id.PubKey) {
+	if verifyPeer(tr, sig, id.Scheme, id.PubKey) {
 		t.Fatal("the signature verifies under another ChainTag")
 	}
 }
@@ -484,7 +489,7 @@ func TestHandshakeChargesOnlySignatureAndOversize(t *testing.T) {
 	ipBig := [4]byte{198, 51, 100, 52}
 	c, res = acceptOne(t, NonceTopic, ipBig)
 	hdr := make([]byte, 4)
-	binary.BigEndian.PutUint32(hdr, maxHandshakeFrame+1)
+	binary.BigEndian.PutUint32(hdr, maxHandshakeWire+1)
 	c.Write(hdr)
 	if err := wait(res); !errors.Is(err, ErrHandshakeFrameTooLarge) {
 		t.Fatalf("oversized frame: err = %v", err)
@@ -499,8 +504,8 @@ func TestHandshakeChargesOnlySignatureAndOversize(t *testing.T) {
 		msg1 []byte
 	}{
 		{"v1 hello", v1Hello(peer.PubKey, kp)},
-		{"wrong topic", encodeHello(SyncTopic, ourNetTag(t), kemAlg, peer.PubKey, bytes.Repeat([]byte{6}, 32), kp)},
-		{"closes after msg1", encodeHello(NonceTopic, ourNetTag(t), kemAlg, peer.PubKey, bytes.Repeat([]byte{6}, 32), kp)},
+		{"wrong topic", encodeHello(SyncTopic, ourNetTag(t), kemAlg, peer.Scheme, peer.PubKey, bytes.Repeat([]byte{6}, 32), kp)},
+		{"closes after msg1", encodeHello(NonceTopic, ourNetTag(t), kemAlg, peer.Scheme, peer.PubKey, bytes.Repeat([]byte{6}, 32), kp)},
 	} {
 		ip := [4]byte{198, 51, 100, byte(60 + i)}
 		c, res := acceptOne(t, NonceTopic, ip)

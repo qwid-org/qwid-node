@@ -93,6 +93,14 @@ goes on, except for the three acts it records before doing them, which it withho
 
 Check the disk. On a filesystem whose directory sync always fails these three never happen.
 
+## Addresses in the files
+
+Users see and type addresses as `qwd2…` (42 characters with a checksum; the pages also
+take `0x` and 40 hex digits and refuse bare hex). **`users.json` keeps the `address` of
+every account as 40 hex digits**, as before, and so do the wallet files and the logs: when
+you edit or compare an account's address by hand you work with hex. The site's replies
+carry both (`address` and `addressHex`), and the explorer shows both forms of any address.
+
 ## Trusted-device cookies (`device_key`)
 
 A browser that logged in to an account successfully gets the `qwid_device` cookie (180 days, HttpOnly,
@@ -153,3 +161,14 @@ was copied to `~/.qwid/wallet/7/wallet7.json` of another HOME and loaded with `w
 - what the web UI's "Load wallet" and `recoverKey -wallet 7` call: a wrong password was refused, the
 right one gave the same address and the same recovery commitment, the copy signed, and the website's
 file was unchanged.
+
+## Network wording (CHAIN_ID)
+
+`CHAIN_ID` is the chain the website signs for and words its page, welcome
+messages and mails for: `1` is QWID mainnet, any other id a test network.
+Unset, it is the compiled default (23, the public test network). On a test
+network the texts say "testnet" and "test QWD" and that the funds have no
+value; on mainnet they say the funds are real. A value that is not a whole
+number 1..32767 stops the start. The website has no way to ask its node for
+the chain id: set the one of the node's genesis config (`chain_id`), or every
+transaction the site signs is refused.

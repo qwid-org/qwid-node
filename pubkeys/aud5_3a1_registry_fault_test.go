@@ -54,6 +54,8 @@ const (
 	fxOldName        = "OLD-SCHEME"
 	fxPrimLen        = 40
 	fxSecLen         = 60
+	fxPrimName       = "SCH-PRIMARY"
+	fxSecName        = "SCH-SECONDARY"
 	fxIdentity       = 0x11
 )
 
@@ -75,11 +77,16 @@ func fxAddress(b byte) common.Address {
 func fxKey(t *testing.T, id common.Address, fill byte, primary bool, n int) common.PubKey {
 	t.Helper()
 	kb := bytes.Repeat([]byte{fill}, n)
-	derived, err := common.PubKeyToAddress(kb, primary)
+	scheme := fxSecName
+	if primary {
+		scheme = fxPrimName
+	}
+	derived, err := common.KeyID(scheme, kb)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return common.PubKey{ByteValue: kb, Address: derived, MainAddress: id, Primary: primary}
+	derived.Primary = primary
+	return common.PubKey{ByteValue: kb, Scheme: scheme, Address: derived, MainAddress: id, Primary: primary}
 }
 
 func fxStoreKey(t *testing.T, pk common.PubKey) {
@@ -277,11 +284,11 @@ func readersOf(prefix [2]byte) []readerCall {
 			return pkZero(pk), err
 		}},
 		{"LoadPubKeyWithPrimaryAsOf", func(fx registryFixture) (bool, error) {
-			pk, err := LoadPubKeyWithPrimaryAsOf(fx.id, false, fxRegA+1)
+			pk, err := LoadPubKeyWithPrimaryAsOf(fx.id, false, fxSecName, fxRegA+1)
 			return pkZero(pk), err
 		}},
-		{"LoadPubKeyWithPrimaryOfLengthAsOf", func(fx registryFixture) (bool, error) {
-			pk, err := LoadPubKeyWithPrimaryOfLengthAsOf(fx.id, true, fxPrimLen, fxRegA+1)
+		{"LoadPubKeyOfSchemeAsOf", func(fx registryFixture) (bool, error) {
+			pk, err := LoadPubKeyOfSchemeAsOf(fx.id, fxPrimName, fxRegA+1)
 			return pkZero(pk), err
 		}},
 		{"LoadPubKeyWithPrimary", func(fx registryFixture) (bool, error) {
@@ -289,15 +296,15 @@ func readersOf(prefix [2]byte) []readerCall {
 			return pkZero(pk), err
 		}},
 		{"HasKeySurvivingBreakAt", func(fx registryFixture) (bool, error) {
-			ok, err := HasKeySurvivingBreakAt(fx.id, true, fxPrimLen, fxRegA+1, fxRegA+2, Slot2)
+			ok, err := HasKeySurvivingBreakAt(fx.id, fxPrimName, fxRegA+1, fxRegA+2, Slot2)
 			return !ok, err
 		}},
 		{"HasOperatorKeysAsOf", func(fx registryFixture) (bool, error) {
-			ok, err := HasOperatorKeysAsOf(fx.id, fxRegA+1)
+			ok, err := HasOperatorKeysAsOf(fx.id, fxPrimName, fxSecName, fxRegA+1)
 			return !ok, err
 		}},
 		{"SecondFactorKeysAsOf", func(fx registryFixture) (bool, error) {
-			ks, err := SecondFactorKeysAsOf(fx.id, false, fxSecLen, fxRegA+1)
+			ks, err := SecondFactorKeysAsOf(fx.id, fxSecName, fxRegA+1)
 			return ks == nil, err
 		}},
 	}
@@ -318,7 +325,7 @@ func readersOf(prefix [2]byte) []readerCall {
 		{"LoadPubKey", func(fx registryFixture) (bool, error) { pk, err := LoadPubKey(a(fx)); return pkZero(pk), err }},
 		{"LoadPubKeyAsOf", both[3].call},
 		{"LoadPubKeyWithPrimaryAsOf", both[4].call},
-		{"LoadPubKeyWithPrimaryOfLengthAsOf", both[5].call},
+		{"LoadPubKeyOfSchemeAsOf", both[5].call},
 		{"LoadPubKeyWithPrimary", both[6].call},
 		{"HasKeySurvivingBreakAt", both[7].call},
 		{"SecondFactorKeysAsOf", both[9].call},
@@ -415,25 +422,25 @@ func TestAbsentIsNotAnError(t *testing.T) {
 	if _, err := LoadPubKeyAsOf(fx.unknownKey.GetBytes(), NoHeightLimit); !errors.Is(err, ErrKeyNotFound) || errors.Is(err, ErrRegistryRead) {
 		t.Fatalf("LoadPubKeyAsOf(unknown) err = %v", err)
 	}
-	if _, err := LoadPubKeyWithPrimaryAsOf(fx.fresh, true, NoHeightLimit); !errors.Is(err, ErrKeyNotFound) || errors.Is(err, ErrRegistryRead) {
+	if _, err := LoadPubKeyWithPrimaryAsOf(fx.fresh, true, fxPrimName, NoHeightLimit); !errors.Is(err, ErrKeyNotFound) || errors.Is(err, ErrRegistryRead) {
 		t.Fatalf("LoadPubKeyWithPrimaryAsOf(fresh) err = %v", err)
 	}
-	if _, err := LoadPubKeyWithPrimaryOfLengthAsOf(fx.id, true, fxPrimLen+1, NoHeightLimit); !errors.Is(err, ErrKeyNotFound) || errors.Is(err, ErrRegistryRead) {
-		t.Fatalf("LoadPubKeyWithPrimaryOfLengthAsOf(no such length) err = %v", err)
+	if _, err := LoadPubKeyOfSchemeAsOf(fx.id, "SCH-OTHER", NoHeightLimit); !errors.Is(err, ErrKeyNotFound) || errors.Is(err, ErrRegistryRead) {
+		t.Fatalf("LoadPubKeyOfSchemeAsOf(no such scheme) err = %v", err)
 	}
 	if ok, err := IsRegisteredUnder(fx.fresh, fx.unknownKey); ok || err != nil {
 		t.Fatalf("IsRegisteredUnder(fresh) = (%v, %v)", ok, err)
 	}
-	if ok, err := HasOperatorKeysAsOf(fx.fresh, NoHeightLimit); ok || err != nil {
+	if ok, err := HasOperatorKeysAsOf(fx.fresh, fxPrimName, fxSecName, NoHeightLimit); ok || err != nil {
 		t.Fatalf("HasOperatorKeysAsOf(fresh) = (%v, %v)", ok, err)
 	}
-	if ok, err := HasKeySurvivingBreakAt(fx.fresh, true, fxPrimLen, NoHeightLimit, 1, Slot1); ok || err != nil {
+	if ok, err := HasKeySurvivingBreakAt(fx.fresh, fxPrimName, NoHeightLimit, 1, Slot1); ok || err != nil {
 		t.Fatalf("HasKeySurvivingBreakAt(fresh) = (%v, %v)", ok, err)
 	}
 	if b, err := BoundElsewhereAsOf(fx.unknownKey, fx.id, NoHeightLimit); b || err != nil {
 		t.Fatalf("BoundElsewhereAsOf(unknown key) = (%v, %v)", b, err)
 	}
-	if ks, err := SecondFactorKeysAsOf(fx.fresh, false, fxSecLen, NoHeightLimit); ks != nil || err != nil {
+	if ks, err := SecondFactorKeysAsOf(fx.fresh, fxSecName, NoHeightLimit); ks != nil || err != nil {
 		t.Fatalf("SecondFactorKeysAsOf(fresh) = (%v, %v)", ks, err)
 	}
 	if h, err := RegistrationHeight(fx.unknownKey.GetBytes()); h != 0 || err != nil {
@@ -552,20 +559,20 @@ func TestAnswersUnchangedOnSuccessfulReads(t *testing.T) {
 	must("IsRegisteredUnder(id, A)", ok, true, err)
 	ok, err = IsRegisteredUnder(fx.other, fx.keyA.Address)
 	must("IsRegisteredUnder(other, A)", ok, false, err)
-	ok, err = HasOperatorKeysAsOf(fx.id, fxRegA)
+	ok, err = HasOperatorKeysAsOf(fx.id, fxPrimName, fxSecName, fxRegA)
 	must("HasOperatorKeysAsOf(reg A)", ok, true, err)
-	ok, err = HasOperatorKeysAsOf(fx.id, fxBreak)
+	ok, err = HasOperatorKeysAsOf(fx.id, fxPrimName, fxSecName, fxBreak)
 	must("HasOperatorKeysAsOf(break)", ok, false, err)
-	ok, err = HasKeySurvivingBreakAt(fx.id, true, fxPrimLen, fxRegA, fxRegA+1, Slot2)
+	ok, err = HasKeySurvivingBreakAt(fx.id, fxPrimName, fxRegA, fxRegA+1, Slot2)
 	must("HasKeySurvivingBreakAt(slot 2)", ok, true, err)
-	ok, err = HasKeySurvivingBreakAt(fx.id, true, fxPrimLen, fxRegA, fxRegA+1, Slot1)
+	ok, err = HasKeySurvivingBreakAt(fx.id, fxPrimName, fxRegA, fxRegA+1, Slot1)
 	must("HasKeySurvivingBreakAt(slot 1)", ok, false, err)
-	ok, err = HasKeySurvivingBreakAt(fx.id, true, fxPrimLen+1, fxRegA, fxRegA+1, Slot2)
-	must("HasKeySurvivingBreakAt(other length)", ok, false, err)
-	if ks, err := SecondFactorKeysAsOf(fx.id, false, fxSecLen, fxRegA); err != nil || len(ks) != 1 || !bytes.Equal(ks[0].GetBytes(), fx.keyB.GetBytes()) {
+	ok, err = HasKeySurvivingBreakAt(fx.id, "SCH-OTHER", fxRegA, fxRegA+1, Slot2)
+	must("HasKeySurvivingBreakAt(other scheme)", ok, false, err)
+	if ks, err := SecondFactorKeysAsOf(fx.id, fxSecName, fxRegA); err != nil || len(ks) != 1 || !bytes.Equal(ks[0].GetBytes(), fx.keyB.GetBytes()) {
 		t.Fatalf("SecondFactorKeysAsOf(B) = (%v, %v)", ks, err)
 	}
-	if ks, err := SecondFactorKeysAsOf(fx.id, true, fxPrimLen, fxRegA+1); err != nil || ks != nil {
+	if ks, err := SecondFactorKeysAsOf(fx.id, fxPrimName, fxRegA+1); err != nil || ks != nil {
 		t.Fatalf("SecondFactorKeysAsOf(young voidable A) = (%v, %v)", ks, err)
 	}
 	ok, err = BoundElsewhereAsOf(fx.keyA.Address, fx.id, NoHeightLimit)
@@ -589,13 +596,13 @@ func TestAnswersUnchangedOnSuccessfulReads(t *testing.T) {
 	if _, err := LoadPubKeyAsOf(a, fxBreak); !errors.Is(err, ErrKeyNotFound) {
 		t.Fatalf("LoadPubKeyAsOf(voided A) err = %v", err)
 	}
-	if pk, err := LoadPubKeyWithPrimaryAsOf(fx.id, false, NoHeightLimit); err != nil || !bytes.Equal(pk.GetBytes(), fx.keyB.GetBytes()) {
+	if pk, err := LoadPubKeyWithPrimaryAsOf(fx.id, false, fxSecName, NoHeightLimit); err != nil || !bytes.Equal(pk.GetBytes(), fx.keyB.GetBytes()) {
 		t.Fatalf("LoadPubKeyWithPrimaryAsOf(B) = (%v, %v)", pk, err)
 	}
-	if pk, err := LoadPubKeyWithPrimaryOfLengthAsOf(fx.id, true, fxPrimLen, fxRegA); err != nil || !bytes.Equal(pk.GetBytes(), fx.keyA.GetBytes()) {
-		t.Fatalf("LoadPubKeyWithPrimaryOfLengthAsOf(A) = (%v, %v)", pk, err)
+	if pk, err := LoadPubKeyOfSchemeAsOf(fx.id, fxPrimName, fxRegA); err != nil || !bytes.Equal(pk.GetBytes(), fx.keyA.GetBytes()) {
+		t.Fatalf("LoadPubKeyOfSchemeAsOf(A) = (%v, %v)", pk, err)
 	}
-	if _, err := LoadPubKeyWithPrimaryAsOf(fx.id, true, fxBreak); !errors.Is(err, ErrKeyNotFound) {
+	if _, err := LoadPubKeyWithPrimaryAsOf(fx.id, true, fxPrimName, fxBreak); !errors.Is(err, ErrKeyNotFound) {
 		t.Fatalf("LoadPubKeyWithPrimaryAsOf(voided A) err = %v", err)
 	}
 	if err := KeyListsNameTheirOwner(); err != nil {

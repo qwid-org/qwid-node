@@ -14,6 +14,9 @@ import 'fakes.dart';
 
 final to = 'cd' * 20;
 
+/// [to] as a person types it.
+final typed = fakeAddressText(to);
+
 class _BrokenStore implements AppStore {
   @override
   Future<String?> get(String key) async => throw const StoreUnreadable();
@@ -141,9 +144,9 @@ void main() {
   test('quote: a gas price the user sets is the price signed; empty is the default', () async {
     final h = Harness();
     final s = await h.ready();
-    expect((await s.quote(to, '1')).gasPrice, 10);
-    expect((await s.quote(to, '1', gasPriceText: ' ')).fee, 300000);
-    final q = await s.quote(to, '1', gasPriceText: '50');
+    expect((await s.quote(typed, '1')).gasPrice, 10);
+    expect((await s.quote(typed, '1', gasPriceText: ' ')).fee, 300000);
+    final q = await s.quote(typed, '1', gasPriceText: '50');
     expect(q.gasPrice, 50);
     expect(q.fee, 1500000);
     expect(q.total, 100000000 + 1500000);
@@ -152,7 +155,7 @@ void main() {
       throwsA(isA<AppError>().having((e) => e.code, 'code', 'gas_price_range')),
     );
     Future<void> bad(String text) => expectLater(
-      s.quote(to, '1', gasPriceText: text),
+      s.quote(typed, '1', gasPriceText: text),
       throwsA(isA<AppError>().having((e) => e.code, 'code', 'gas_price_range')),
     );
     for (final t in ['0', '-5', '1.5', '1e3', 'abc', '100001', '0x10', '+5']) {
@@ -174,29 +177,37 @@ void main() {
       blockInterval: 10,
     );
 
-    test('a record from before scheme names learns them at the first send', () async {
-      final h = Harness();
-      final s = await h.ready();
-      expect(s.wallet!.primaryScheme, isNull);
-      await s.send(await s.quote(to, '1'), 'r');
-      expect(s.wallet!.primaryScheme, 'Falcon-padded-512');
-      expect(s.wallet!.secondaryScheme, 'MAYO-2');
-      expect(record(h), contains('"primaryScheme":"Falcon-padded-512"'));
-      expect(h.core.identities.last, 'Falcon-padded-512/MAYO-2');
-    });
+    test(
+      'a record from before scheme names learns them at the first send',
+      () async {
+        final h = Harness();
+        final s = await h.ready();
+        expect(s.wallet!.primaryScheme, isNull);
+        await s.send(await s.quote(typed, '1'), 'r');
+        expect(s.wallet!.primaryScheme, 'Falcon-padded-512');
+        expect(s.wallet!.secondaryScheme, 'MAYO-2');
+        expect(record(h), contains('"primaryScheme":"Falcon-padded-512"'));
+        expect(h.core.identities.last, 'Falcon-padded-512/MAYO-2');
+      },
+    );
 
     test('after a scheme replacement the address stays, the schemes are found, nothing is signed yet', () async {
       final h = Harness()..api.net = replaced;
       final s = await h.ready();
-      final q = await s.quote(to, '1');
+      final q = await s.quote(typed, '1');
       await expectLater(
         s.send(q, 'r'),
-        throwsA(isA<AppError>().having((e) => e.code, 'code', 'scheme_changed')),
+        throwsA(
+          isA<AppError>().having((e) => e.code, 'code', 'scheme_changed'),
+        ),
       );
       expect(h.core.calls.where((c) => c.startsWith('transfer')), isEmpty);
       expect(s.wallet!.address, h.core.info.address);
       expect(s.wallet!.primaryScheme, 'Falcon-padded-512');
-      expect(s.wallet!.currentIds('ML-DSA-44', 'MAYO-2'), ['kid-ML-DSA-44-p', 's1']);
+      expect(s.wallet!.currentIds('ML-DSA-44', 'MAYO-2'), [
+        'kid-ML-DSA-44-p',
+        's1',
+      ]);
       expect(record(h), contains('ML-DSA-44/MAYO-2'));
       expect(s.needsKeyRefresh, false);
     });
@@ -207,8 +218,10 @@ void main() {
       final s = await h.ready();
       final before = record(h);
       await expectLater(
-        s.send(await s.quote(to, '1'), 'r'),
-        throwsA(isA<AppError>().having((e) => e.code, 'code', 'wallet_mismatch')),
+        s.send(await s.quote(typed, '1'), 'r'),
+        throwsA(
+          isA<AppError>().having((e) => e.code, 'code', 'wallet_mismatch'),
+        ),
       );
       expect(record(h), before);
     });
@@ -224,11 +237,14 @@ void main() {
       await s.ensureKeys('r');
       expect(h.secrets.prompts, prompts + 1);
       expect(s.needsKeyRefresh, false);
-      expect(s.wallet!.currentIds('ML-DSA-44', 'MAYO-2'), ['kid-ML-DSA-44-p', 's1']);
+      expect(s.wallet!.currentIds('ML-DSA-44', 'MAYO-2'), [
+        'kid-ML-DSA-44-p',
+        's1',
+      ]);
       expect(h.core.open, false, reason: 'the keys are closed again');
       // The keys asked of the API are the identity's and the current ones.
       try {
-        await s.quote(to, '1');
+        await s.quote(typed, '1');
       } catch (_) {}
       expect(h.api.keyIdsAsked.last, ['p1', 's1', 'kid-ML-DSA-44-p']);
     });
@@ -241,13 +257,13 @@ void main() {
       expect(s.phraseLost, true);
       expect(s.wallet!.address, h.core.info.address);
       await expectLater(
-        s.quote(to, '1').then((q) => s.send(q, 'r')),
+        s.quote(typed, '1').then((q) => s.send(q, 'r')),
         throwsA(isA<AppError>().having((e) => e.code, 'code', 'phrase_lost')),
       );
       await s.reenterPhrase(FakeCore.phrase, reason: 'protect');
       expect(s.phraseLost, false);
       expect(h.secrets.saveReasons, ['protect']);
-      await s.send(await s.quote(to, '1'), 'r');
+      await s.send(await s.quote(typed, '1'), 'r');
       expect(h.core.calls.where((c) => c.startsWith('transfer')), hasLength(1));
     });
 
@@ -257,31 +273,44 @@ void main() {
       h.core.foreign = true;
       await expectLater(
         s.reenterPhrase(FakeCore.phrase, reason: 'protect'),
-        throwsA(isA<AppError>().having((e) => e.code, 'code', 'wallet_mismatch')),
+        throwsA(
+          isA<AppError>().having((e) => e.code, 'code', 'wallet_mismatch'),
+        ),
       );
       expect(s.phraseLost, true);
       expect(h.secrets.saveReasons, isEmpty);
       await expectLater(
         s.reenterPhrase('one two', reason: 'protect'),
-        throwsA(isA<AppError>().having((e) => e.code, 'code', 'phrase_word_count')),
+        throwsA(
+          isA<AppError>().having((e) => e.code, 'code', 'phrase_word_count'),
+        ),
       );
     });
 
-    test('a wallet record with no stored phrase at all asks for the phrase again', () async {
-      final h = Harness()..secrets.stored = null;
-      final s = await h.ready();
-      expect(s.phraseLost, true);
-    });
+    test(
+      'a wallet record with no stored phrase at all asks for the phrase again',
+      () async {
+        final h = Harness()..secrets.stored = null;
+        final s = await h.ready();
+        expect(s.phraseLost, true);
+      },
+    );
 
-    test('found only when a send reads the phrase: the flag is raised then', () async {
-      final h = Harness();
-      final s = await h.ready();
-      expect(s.phraseLost, false);
-      final q = await s.quote(to, '1');
-      h.secrets.lost = true;
-      await expectLater(s.send(q, 'r'), throwsA(isA<AppError>().having((e) => e.code, 'code', 'phrase_lost')));
-      expect(s.phraseLost, true);
-    });
+    test(
+      'found only when a send reads the phrase: the flag is raised then',
+      () async {
+        final h = Harness();
+        final s = await h.ready();
+        expect(s.phraseLost, false);
+        final q = await s.quote(typed, '1');
+        h.secrets.lost = true;
+        await expectLater(
+          s.send(q, 'r'),
+          throwsA(isA<AppError>().having((e) => e.code, 'code', 'phrase_lost')),
+        );
+        expect(s.phraseLost, true);
+      },
+    );
   });
 
   group('key registration', () {
@@ -292,15 +321,18 @@ void main() {
       boundElsewhere: [],
       spareCommit: 's1',
     );
-    Harness paused() => Harness(keys: pausedOpened)..api.net = netInfo(primaryPaused: true);
+    Harness paused() =>
+        Harness(keys: pausedOpened)..api.net = netInfo(primaryPaused: true);
 
     test('after a pause the spare is on offer; its registration is quoted, signed once and tracked', () async {
       final h = paused();
       final s = await h.ready();
       expect(s.keyOffer, isA<OfferSpare>());
       await expectLater(
-        s.quote(to, '1').then((q) => s.send(q, 'r')),
-        throwsA(isA<AppError>().having((e) => e.code, 'code', 'key_not_registered')),
+        s.quote(typed, '1').then((q) => s.send(q, 'r')),
+        throwsA(
+          isA<AppError>().having((e) => e.code, 'code', 'key_not_registered'),
+        ),
       );
       final q = await s.quoteRegistration();
       expect(q.fee, 5000000);
@@ -310,10 +342,16 @@ void main() {
       expect(rec.kind, 'register_spare');
       expect(h.core.calls, contains('register_spare secondary @100'));
       expect(h.core.calls.where((c) => c.startsWith('transfer')), isEmpty);
-      expect(s.keyOffer, isA<NoOffer>(), reason: 'none while one is unresolved');
+      expect(
+        s.keyOffer,
+        isA<NoOffer>(),
+        reason: 'none while one is unresolved',
+      );
       await expectLater(
         s.quoteRegistration(),
-        throwsA(isA<AppError>().having((e) => e.code, 'code', 'registration_pending')),
+        throwsA(
+          isA<AppError>().having((e) => e.code, 'code', 'registration_pending'),
+        ),
       );
       // Once the chain shows the key, the wallet sends with the secondary.
       h.api.keyState = const KeyState(
@@ -323,15 +361,20 @@ void main() {
         boundElsewhere: [],
         spareCommit: 's1',
       );
-      h.api.statuses['regspare1'] = tx('regspare1', 'confirmed', confirmations: 1);
+      h.api.statuses['regspare1'] = tx(
+        'regspare1',
+        'confirmed',
+        confirmations: 1,
+      );
       await s.refresh();
       expect(s.keyOffer, isA<NoOffer>());
-      await s.send(await s.quote(to, '1'), 'r');
+      await s.send(await s.quote(typed, '1'), 'r');
       expect(h.core.calls.where((c) => c.startsWith('transfer')), hasLength(1));
     });
 
     test('a registration the wallet cannot pay for is refused before the keys are touched', () async {
-      final h = Harness(keys: pausedOpened, balance: 4999999)..api.net = netInfo(primaryPaused: true);
+      final h = Harness(keys: pausedOpened, balance: 4999999)
+        ..api.net = netInfo(primaryPaused: true);
       final s = await h.ready();
       await expectLater(
         s.quoteRegistration(),
@@ -340,30 +383,37 @@ void main() {
       expect(h.secrets.prompts, 1, reason: 'only the unlock');
     });
 
-    test('the key state changed between quote and send: nothing is signed', () async {
-      final h = paused();
-      final s = await h.ready();
-      final q = await s.quoteRegistration();
-      h.api.keyState = const KeyState(
-        primaryKeys: ['p1'],
-        secondaryKeys: ['s1'],
-        hasCommitments: true,
-        boundElsewhere: [],
-        spareCommit: 's1',
-      );
-      await expectLater(
-        s.send(q, 'r'),
-        throwsA(isA<AppError>().having((e) => e.code, 'code', 'key_state_changed')),
-      );
-      expect(h.core.calls.where((c) => c.startsWith('register')), isEmpty);
-    });
+    test(
+      'the key state changed between quote and send: nothing is signed',
+      () async {
+        final h = paused();
+        final s = await h.ready();
+        final q = await s.quoteRegistration();
+        h.api.keyState = const KeyState(
+          primaryKeys: ['p1'],
+          secondaryKeys: ['s1'],
+          hasCommitments: true,
+          boundElsewhere: [],
+          spareCommit: 's1',
+        );
+        await expectLater(
+          s.send(q, 'r'),
+          throwsA(
+            isA<AppError>().having((e) => e.code, 'code', 'key_state_changed'),
+          ),
+        );
+        expect(h.core.calls.where((c) => c.startsWith('register')), isEmpty);
+      },
+    );
 
     test('nothing on offer: quoteRegistration refuses', () async {
       final s = await Harness().ready();
       expect(s.keyOffer, isA<NoOffer>());
       await expectLater(
         s.quoteRegistration(),
-        throwsA(isA<AppError>().having((e) => e.code, 'code', 'no_registration')),
+        throwsA(
+          isA<AppError>().having((e) => e.code, 'code', 'no_registration'),
+        ),
       );
     });
   });
@@ -375,9 +425,9 @@ void main() {
       throwsA(isA<AppError>().having((e) => e.code, 'code', code)),
     );
     await bad('xyz', '1', 'recipient_format');
-    await bad('ab' * 20, '1', 'recipient_self');
-    await bad(to, 'abc', 'amount_format');
-    await bad(to, '0', 'amount_range');
+    await bad('0x${'ab' * 20}', '1', 'recipient_self');
+    await bad(typed, 'abc', 'amount_format');
+    await bad(typed, '0', 'amount_range');
   });
 
   test(
@@ -386,7 +436,7 @@ void main() {
       final h = Harness();
       final s = await h.ready();
       final prompts = h.secrets.prompts;
-      final q = await s.quote(to, '1.5');
+      final q = await s.quote(typed, '1.5');
       expect(q.plan, isA<Send>());
       expect(q.fee, 300000);
       expect(q.openingFee, 0);
@@ -404,7 +454,7 @@ void main() {
   test('a failed lock check signs nothing', () async {
     final h = Harness();
     final s = await h.ready();
-    final q = await s.quote(to, '1');
+    final q = await s.quote(typed, '1');
     h.secrets.allow = false;
     await expectLater(
       s.send(q, 'r'),
@@ -419,7 +469,7 @@ void main() {
   test('keys of another address sign nothing', () async {
     final h = Harness();
     final s = await h.ready();
-    final q = await s.quote(to, '1');
+    final q = await s.quote(typed, '1');
     h.core.info = WalletInfo(
       address: 'ee' * 20,
       primaryKeyId: 'x',
@@ -437,20 +487,20 @@ void main() {
     final h = Harness();
     final s = await h.ready();
     h.api.submits = [const Unknown()];
-    final q = await s.quote(to, '1');
+    final q = await s.quote(typed, '1');
     await s.send(q, 'r');
-    final again = await s.quote(to, '1');
+    final again = await s.quote(typed, '1');
     expect((again.plan as CannotSend).reason, 'unresolved_same');
     expect(again.canSend, false);
     await expectLater(s.send(again, 'r'), throwsA(isA<AppError>()));
     expect(h.api.posted.length, 1);
-    expect((await s.quote(to, '2')).canSend, true);
+    expect((await s.quote(typed, '2')).canSend, true);
   });
 
   test('two sends at once sign one transfer', () async {
     final h = Harness();
     final s = await h.ready();
-    final q = await s.quote(to, '1');
+    final q = await s.quote(typed, '1');
     final results = await Future.wait([
       s.send(q, 'r').then<Object>((v) => v, onError: (Object e) => e),
       s.send(q, 'r').then<Object>((v) => v, onError: (Object e) => e),
@@ -467,7 +517,7 @@ void main() {
       h.ready().then((v) => s = v);
       a.flushMicrotasks();
       late Quote q;
-      s.quote(to, '1').then((v) => q = v);
+      s.quote(typed, '1').then((v) => q = v);
       a.flushMicrotasks();
       PendingSend? first;
       s.send(q, 'r').then((v) => first = v);
@@ -476,7 +526,7 @@ void main() {
       h.api.keyState = opened;
       Object? err;
       late Quote q2;
-      s.quote(to, '1').then((v) => q2 = v);
+      s.quote(typed, '1').then((v) => q2 = v);
       a.flushMicrotasks();
       s.send(q2, 'r').catchError((Object e) {
         err = e;
@@ -524,6 +574,28 @@ void main() {
     },
   );
 
+  test(
+    'the address screen can take a restarted network behind the lock check',
+    () async {
+      final h = Harness();
+      final s = await h.ready();
+      h.api.net = netInfo(tag: 'bb');
+      h.secrets.allow = false;
+      await expectLater(
+        s.setApiAddress('https://new.example', newNetwork: 'r'),
+        throwsA(isA<AppError>()),
+      );
+      expect(h.store.values[keyChainTag], 'aa' * 32);
+      expect(h.store.values.containsKey(keyApiBase), false);
+      h.secrets.allow = true;
+      await s.setApiAddress('https://new.example', newNetwork: 'r');
+      expect(h.store.values[keyChainTag], 'bb' * 32);
+      expect(h.store.values[keyApiBase], 'https://new.example');
+      expect(s.stage, Stage.locked);
+      expect(h.secrets.stored, isNotNull);
+    },
+  );
+
   test('after a network restart the wallet can be moved to the new network behind the lock check', () async {
     final h = Harness();
     final s = await h.ready();
@@ -563,7 +635,7 @@ void main() {
     final h = Harness();
     final s = await h.ready();
     h.api.submits = [const Refused('pool_full')];
-    final q = await s.quote(to, '1');
+    final q = await s.quote(typed, '1');
     await expectLater(
       s.send(q, 'r'),
       throwsA(
@@ -582,11 +654,11 @@ void main() {
       h.ready().then((v) => s = v);
       a.flushMicrotasks();
       late Quote q;
-      s.quote(to, '1').then((v) => q = v);
+      s.quote(typed, '1').then((v) => q = v);
       a.flushMicrotasks();
       expect(q.plan, isA<OpenThenSend>());
-      expect(q.openingFee, 1237000);
-      expect(q.total, 100000000 + 300000 + 1237000);
+      expect(q.openingFee, 1258000);
+      expect(q.total, 100000000 + 300000 + 1258000);
 
       final steps = <SendStep>[];
       PendingSend? rec;
@@ -608,7 +680,7 @@ void main() {
       h.api.net = netInfo(height: 103);
       h.api.acct = AccountInfo(
         address: h.core.info.address,
-        balance: 500000000 - 1237000,
+        balance: 500000000 - 1258000,
         height: 103,
         hasPolicy: false,
       );
@@ -641,7 +713,7 @@ void main() {
       h.ready().then((v) => s = v);
       a.flushMicrotasks();
       late Quote q;
-      s.quote(to, '1').then((v) => q = v);
+      s.quote(typed, '1').then((v) => q = v);
       a.flushMicrotasks();
       Object? err;
       s.send(q, 'r').catchError((Object e) {
@@ -666,7 +738,7 @@ void main() {
       expect(h.core.open, false);
       // No second opening is planned while the first is on its way.
       late Quote again;
-      s.quote(to, '1').then((v) => again = v);
+      s.quote(typed, '1').then((v) => again = v);
       a.flushMicrotasks();
       expect((again.plan as TryAgain).reason, 'opening_pending');
     });
@@ -676,7 +748,7 @@ void main() {
     final h = Harness(keys: unopened);
     final s = await h.ready();
     h.api.submits = [const Refused('insufficient_funds')];
-    final q = await s.quote(to, '1');
+    final q = await s.quote(typed, '1');
     await expectLater(
       s.send(q, 'r'),
       throwsA(
@@ -691,7 +763,7 @@ void main() {
     () async {
       final h = Harness(keys: unopened);
       final s = await h.ready();
-      final q = await s.quote(to, '1');
+      final q = await s.quote(typed, '1');
       h.core.openingFee_ += 1;
       await expectLater(
         s.send(q, 'r'),
@@ -704,7 +776,7 @@ void main() {
   test('the server moving to another network mid-run blocks the app', () async {
     final h = Harness();
     final s = await h.ready();
-    final q = await s.quote(to, '1');
+    final q = await s.quote(typed, '1');
     h.api.net = netInfo(tag: 'bb');
     await expectLater(
       s.send(q, 'r'),
@@ -719,7 +791,7 @@ void main() {
     final h = Harness();
     final s = await h.ready();
     h.api.submits = [const Unknown()];
-    await s.send(await s.quote(to, '1'), 'r');
+    await s.send(await s.quote(typed, '1'), 'r');
     await s.deleteWallet();
     expect(h.secrets.stored, isNull);
     expect(h.store.values.containsKey(keyWallet), false);
@@ -727,7 +799,7 @@ void main() {
     expect(s.tracker, isNull);
     await s.adoptPhrase(FakeCore.phrase);
     expect(
-      ((await s.quote(to, '1')).plan as CannotSend).reason,
+      ((await s.quote(typed, '1')).plan as CannotSend).reason,
       'unresolved_same',
     );
   });

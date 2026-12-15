@@ -2,6 +2,8 @@ package wallet
 
 import (
 	"encoding/json"
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/blake2b"
 	"maps"
 	"os"
 	"strings"
@@ -149,6 +151,7 @@ func writeV1File(t *testing.T, w *Wallet, edit func(f *Wallet)) []byte {
 	f := *w
 	f.Version = 0
 	f.Accounts = maps.Clone(w.Accounts)
+	asBefore3G1(&f)
 	if edit != nil {
 		edit(&f)
 	}
@@ -194,4 +197,70 @@ func readBack(w *Wallet) string {
 		acc.signer.Clean()
 	}
 	return s
+}
+
+// asBefore3G1 gives f the key ids and address a wallet file had before
+// protocol 3G-1: a key id is the BLAKE2b-160 of the key's bytes (today the
+// file's key tag), no key names its scheme, and the address is the
+// "QWID-identity-v1" identity of the two identity keys' old ids.
+func asBefore3G1(f *Wallet) {
+	old := map[[common.AddressLength]byte][common.AddressLength]byte{}
+	strip := func(a *Account) {
+		pub := a.PublicKey.GetBytes()
+		if len(pub) == 0 {
+			return
+		}
+		tag := fileKeyTag(pub)
+		old[a.Address.ByteValue] = tag
+		a.Address.ByteValue, a.PublicKey.Address.ByteValue, a.PublicKey.Scheme = tag, tag, ""
+	}
+	strip(&f.Account1)
+	strip(&f.Account2)
+	for name, a := range f.Accounts {
+		strip(&a)
+		f.Accounts[name] = a
+	}
+	if zeroIdentityKeys(f.IdentityKeys) {
+		return
+	}
+	for i := range f.IdentityKeys {
+		if tag, ok := old[f.IdentityKeys[i].ByteValue]; ok {
+			f.IdentityKeys[i].ByteValue = tag
+		}
+	}
+	h, _ := blake2b.New160(nil)
+	h.Write(common.BytesToLenAndBytes([]byte("QWID-identity-v1")))
+	h.Write(f.IdentityKeys[0].ByteValue[:])
+	h.Write(f.IdentityKeys[1].ByteValue[:])
+	copy(f.MainAddress.ByteValue[:], h.Sum(nil))
+	f.Account1.PublicKey.MainAddress, f.Account2.PublicKey.MainAddress = f.MainAddress, f.MainAddress
+}
+
+// writeV2File writes w as a version 2 file of before protocol 3G-1: old key
+// ids and address, every ciphertext sealed to its place under version 2's
+// domain.
+func writeV2File(t *testing.T, w *Wallet) []byte {
+	t.Helper()
+	f := *w
+	f.Accounts = maps.Clone(w.Accounts)
+	asBefore3G1(&f)
+	f.Version = fileVersionWithPlaces
+	if err := f.eachCiphertext(func(p place, ct []byte) ([]byte, error) {
+		plain, err := w.decrypt(ct)
+		if err != nil {
+			return nil, err
+		}
+		defer ZeroBytes(plain)
+		return sealGCM(w.passwordBytes, plain, f.fieldAD(p))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.MarshalIndent(&f, "", "    ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(walletFileOf(w), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
