@@ -598,6 +598,30 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 // randaoFromParent supplies the EVM's PREVRANDAO value from the committed
 // parent-block hash. See the comment at its use sites; the nil-guard in
 // opRandom remains as defence in depth.
+// evmBlockHash is BLOCKHASH's source in every EVM context (block execution,
+// the DEX token call, RPC views, implicit views). The instruction calls it
+// only for the 256 heights below the executing block, and answers zero for
+// any other by itself. Inside that range every block is stored, so a hash
+// that cannot be read - a failed read, no entry, an entry that is no hash -
+// is a local storage fault (audit 2026-12-15, low 1): it used to read as
+// zero, and the node then executed the contract on another input than its
+// peers. The panic is the state store's own (stateDB.StorageError), which
+// every caller already turns into "no verdict": the block is not applied,
+// nothing is persisted and nobody is charged; a view answers an error.
+func evmBlockHash(height uint64) common.Hash {
+	key := append(common.BlockByHeightDBPrefix[:], common.GetByteInt64(int64(height))...)
+	hb, found, err := database.MainDB.GetOptional(key)
+	switch {
+	case err != nil:
+		panic(stateDB.StorageError{Err: fmt.Errorf("reading the hash of block %d for BLOCKHASH: %w", height, err)})
+	case !found:
+		panic(stateDB.StorageError{Err: fmt.Errorf("no block indexed at height %d, which BLOCKHASH reads", height)})
+	case len(hb) != common.HashLength:
+		panic(stateDB.StorageError{Err: fmt.Errorf("the index entry of block %d has %d bytes, want %d", height, len(hb), common.HashLength)})
+	}
+	return common.BytesToHash(hb)
+}
+
 func randaoFromParent(bl Block) *common.Hash {
 	h := common.BytesToHash(bl.GetHeader().PreviousHash.GetBytes())
 	return &h
@@ -661,10 +685,7 @@ func EvaluateSC(tx transactionsDefinition.Transaction, bl Block) (logs string, r
 	blockCtx := vm.BlockContext{
 		CanTransfer: evmCanTransfer,
 		Transfer:    evmTransfer,
-		GetHash: func(height uint64) common.Hash {
-			hashBytes, _ := LoadHashOfBlock(int64(height))
-			return common.BytesToHash(hashBytes)
-		},
+		GetHash:     evmBlockHash,
 		Coinbase:    common.EmptyAddress(),
 		GasLimit:    uint64(common.MaxGasUsage),
 		BlockNumber: new(big.Int).SetInt64(bl.GetHeader().Height),
@@ -771,10 +792,7 @@ func EvaluateSCDex(tokenAddress common.Address, sender common.Address, optData [
 	blockCtx := vm.BlockContext{
 		CanTransfer: evmCanTransfer,
 		Transfer:    evmTransfer,
-		GetHash: func(height uint64) common.Hash {
-			hashBytes, _ := LoadHashOfBlock(int64(height))
-			return common.BytesToHash(hashBytes)
-		},
+		GetHash:     evmBlockHash,
 		Coinbase:    common.EmptyAddress(),
 		GasLimit:    uint64(common.MaxGasUsage),
 		BlockNumber: new(big.Int).SetInt64(bl.GetHeader().Height),
@@ -905,10 +923,7 @@ func viewForRPC(contractAddr common.Address, OptData []byte, bl Block) (outputs 
 	blockCtx := vm.BlockContext{
 		CanTransfer: evmCanTransfer,
 		Transfer:    evmTransfer,
-		GetHash: func(height uint64) common.Hash {
-			hashBytes, _ := LoadHashOfBlock(int64(height))
-			return common.BytesToHash(hashBytes)
-		},
+		GetHash:     evmBlockHash,
 		Coinbase:    common.EmptyAddress(),
 		GasLimit:    uint64(common.MaxGasUsage),
 		BlockNumber: new(big.Int).SetInt64(bl.GetHeader().Height),
