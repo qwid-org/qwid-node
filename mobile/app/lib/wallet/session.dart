@@ -278,21 +278,39 @@ class Session extends ChangeNotifier {
   }
 
   /// Stores a server address after checking it may be used, then starts again.
-  Future<void> setApiAddress(String text) async {
+  ///
+  /// With [newNetwork] (the network was started anew, and the user said so
+  /// on the address screen) a server of another network than the wallet is
+  /// bound to is taken after the device's lock check, as [acceptNewNetwork]
+  /// takes it: without it a phone with a bound wallet and no stored address
+  /// had no way past the address screen.
+  Future<void> setApiAddress(String text, {String? newNetwork}) async {
     final u = Uri.tryParse(text.trim());
     if (u == null) throw const AppError('insecure_address');
     // Stored only when it answers, and with the network the wallet is bound
     // to: a typo or another network's server must not lock the app out.
+    var other = false;
     try {
       final n = await s.apiFor(u).network();
       final bound = await s.store.get(keyChainTag);
-      if (bound != null && bound != n.chainTag) {
+      other = bound != null && bound != n.chainTag;
+      if (other && newNetwork == null) {
         throw const AppError('other_network');
       }
     } on AppError {
       rethrow;
     } catch (e) {
       throw AppError(_code(e));
+    }
+    if (other) {
+      try {
+        await s.secrets.authenticate(newNetwork!);
+      } catch (e) {
+        throw AppError(_code(e));
+      }
+      await s.store.set(keyChainTag, null);
+      final w = wallet ?? await loadWalletInfo(s.store);
+      if (w != null) await s.store.set('$keyPending.${w.address}', null);
     }
     await s.store.set(keyApiBase, u.toString());
     await boot();

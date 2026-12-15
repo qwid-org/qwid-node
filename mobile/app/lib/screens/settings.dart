@@ -165,12 +165,24 @@ class _ApiAddressScreenState extends State<ApiAddressScreen> {
     super.dispose();
   }
 
-  Future<void> _save() async {
+  // The address just refused as another network's: the user may take it as
+  // the network started anew.
+  String _otherNetwork = '';
+
+  Future<void> _save({bool newNetwork = false}) async {
     final l = tr(context);
+    final text = _c.text;
     try {
-      await widget.session.setApiAddress(_c.text);
+      await widget.session.setApiAddress(
+        text,
+        newNetwork: newNetwork ? l.unlockReason : null,
+      );
     } catch (e) {
-      if (mounted) setState(() => _error = errorText(l, e));
+      if (!mounted) return;
+      setState(() {
+        _error = errorText(l, e);
+        _otherNetwork = e is AppError && e.code == 'other_network' ? text : '';
+      });
     }
   }
 
@@ -203,6 +215,18 @@ class _ApiAddressScreenState extends State<ApiAddressScreen> {
             onPressed: _save,
             child: Text(l.save),
           ),
+          if (_otherNetwork.isNotEmpty && _otherNetwork == _c.text) ...[
+            gap,
+            Text(
+              l.switchNetworkNote,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            TextButton(
+              key: const Key('api-switch-network'),
+              onPressed: () => _save(newNetwork: true),
+              child: Text(l.switchNetwork),
+            ),
+          ],
         ],
       ),
     );
