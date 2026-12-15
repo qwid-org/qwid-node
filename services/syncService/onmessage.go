@@ -1197,7 +1197,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				if forkTooDeep(index, h) {
 					logger.GetLogger().Printf("competing block %d from %s lies more than %d blocks below our tip %d - not adopting a fork that deep",
 						index, tcpip.PeerLabel(addr), common.MaxForkRewindDepth, h)
-					services.ClearForkWalkHold()
+					services.ClearForkWalkHold(addr, time.Now())
 					return
 				}
 				switch verifyCompetingBlock(block, index) {
@@ -1211,13 +1211,13 @@ func OnMessage(addr [4]byte, m []byte) {
 					if !stronger {
 						logger.GetLogger().Printf("competing branch from %s at %d reaches only %d, not stronger than ours at %d - not rewinding",
 							tcpip.PeerLabel(addr), index, peerTip, h)
-						services.ClearForkWalkHold()
+						services.ClearForkWalkHold(addr, time.Now())
 						return
 					}
 					if !services.RewindForFork(index-1, adopt) {
 						// Refused before anything was touched: the state is
 						// intact, the fork abandoned (AUD5-3A-4).
-						services.ClearForkWalkHold()
+						services.ClearForkWalkHold(addr, time.Now())
 						return
 					}
 					logger.GetLogger().Println("verified fork at index", index, "- rewound to the common ancestor", index-1)
@@ -1226,7 +1226,7 @@ func OnMessage(addr [4]byte, m []byte) {
 					if ev.tip < h {
 						logger.GetLogger().Printf("competing branch from %s reaches only %d, below our %d - not looking for its fork point",
 							tcpip.PeerLabel(addr), ev.tip, h)
-						services.ClearForkWalkHold()
+						services.ClearForkWalkHold(addr, time.Now())
 						return
 					}
 					// The fork point lies below index-1: past the cap once
@@ -1234,7 +1234,7 @@ func OnMessage(addr [4]byte, m []byte) {
 					if forkTooDeep(index-1, h) {
 						logger.GetLogger().Printf("the fork with %s lies more than %d blocks below our tip %d - not looking for it",
 							tcpip.PeerLabel(addr), common.MaxForkRewindDepth, h)
-						services.ClearForkWalkHold()
+						services.ClearForkWalkHold(addr, time.Now())
 						return
 					}
 					from := max(index-1-common.NumberOfHashesInBucket, h-common.MaxForkRewindDepth, 0)
@@ -1244,7 +1244,7 @@ func OnMessage(addr [4]byte, m []byte) {
 					// fork point is located, or our new blocks overtake the
 					// evidence at every step of the walk (forkWalkHold.go).
 					if ev.tip > h {
-						services.HoldProductionForForkWalk(ev.tip, time.Now())
+						services.HoldProductionForForkWalk(addr, ev.tip, time.Now())
 					}
 					sendForkHeaderRequest(addr, from, h, ev)
 				case forkRefused:
@@ -1252,11 +1252,11 @@ func OnMessage(addr [4]byte, m []byte) {
 					// penalty, or a node that gave up on the network's branch
 					// would ban every honest peer serving it.
 					logger.GetLogger().Printf("competing block %d from %s refused on our own state - not rewinding", index, tcpip.PeerLabel(addr))
-					services.ClearForkWalkHold()
+					services.ClearForkWalkHold(addr, time.Now())
 					warnIfMajorityBranchRefused(blcks[i:], index)
 				default:
 					logger.GetLogger().Printf("competing block %d from %s fails verification - not rewinding", index, tcpip.PeerLabel(addr))
-					services.ClearForkWalkHold()
+					services.ClearForkWalkHold(addr, time.Now())
 					penalizeForkSource(addr)
 				}
 				return
@@ -1597,7 +1597,7 @@ func OnMessage(addr [4]byte, m []byte) {
 					logger.GetLogger().Printf("block %d does not link to our tip %d - asking %s for headers from %d", index, index-1, tcpip.PeerLabel(addr), from)
 					ev := evidenceFrom(blcks, indices, i, carried)
 					if ev.tip > h {
-						services.HoldProductionForForkWalk(ev.tip, time.Now())
+						services.HoldProductionForForkWalk(addr, ev.tip, time.Now())
 					}
 					sendForkHeaderRequest(addr, from, index, ev)
 				} else {
