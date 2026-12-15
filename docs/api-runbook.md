@@ -124,3 +124,16 @@ server that already has TLS (the testnet's `wallet.qwid.org`, which serves the
 website): the API stays on `127.0.0.1:8091`, runs with `TRUST_PROXY=true`, and
 needs no certificate or open port of its own.
 
+
+## Node calls and the rate table (audit 2026-12-15, S8 and S9)
+
+- The public routes read the node through at most two calls at once; a request
+  that finds no slot within 5 s is answered 503 (`node_unavailable`), a
+  submission 504 (`outcome_unknown`: the client sends the same bytes again).
+  The indexer does not share those slots, so a flood of reads delays reads,
+  not the deposit feed.
+- One source range - an IPv6 /32 or an IPv4 /16 - holds at most 1/64 of a
+  rate table's 50,000 entries per minute. Past that the range's NEW addresses
+  get 429 until the minute ends; addresses already seen keep their own limit,
+  and other ranges are not affected. A consumer with an API key is outside
+  this table.

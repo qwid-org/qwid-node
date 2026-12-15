@@ -264,8 +264,10 @@ indexed blocks say about it. Built at most once a block interval.
   to produced blocks only; attestation pay has no operator share. Absent when
   the account produced no block in the window.
 - `totalStaked` is the exact sum of the account's stakers. For an account of
-  more than 10,000 stakers it is the node's own decimal figure, which the node
-  makes from a float, and `totalStakedApproximate` is true.
+  more than 10,000 stakers, and for the accounts left once one build of the
+  list has read 120 pages of stakers (24,000 stakers summed, in ascending
+  account order), it is the node's own decimal figure, which the node makes
+  from a float, and `totalStakedApproximate` is true.
 - `operator` is "" and `hasOperator` false when the account has none;
   `pendingOperator` / `pendingOperatorFrom` appear while a change is recorded.
 - There is no "eligible" flag: the node exposes neither the rank nor the
