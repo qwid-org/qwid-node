@@ -245,7 +245,7 @@ func (s *sqliteStore) Events(addrs [][20]byte, afterSeq int64, limit int) ([]Eve
 		args = append(args, addrs[i][:])
 	}
 	args = append(args, afterSeq, limit)
-	q := `SELECT seq, type, address, tx, amount, height FROM events WHERE address IN (?` +
+	q := `SELECT seq, type, address, tx, amount, height, reverted FROM events WHERE address IN (?` +
 		strings.Repeat(",?", len(addrs)-1) + `) AND seq > ? ORDER BY seq LIMIT ?`
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
@@ -256,9 +256,11 @@ func (s *sqliteStore) Events(addrs [][20]byte, afterSeq int64, limit int) ([]Eve
 	for rows.Next() {
 		var e Event
 		var a, tx []byte
-		if err := rows.Scan(&e.Seq, &e.Type, &a, &tx, &e.Amount, &e.Height); err != nil {
+		var reverted int
+		if err := rows.Scan(&e.Seq, &e.Type, &a, &tx, &e.Amount, &e.Height, &reverted); err != nil {
 			return nil, err
 		}
+		e.Reverted = reverted != 0 && e.Type == EventCredit
 		copy(e.Address[:], a)
 		copy(e.TxHash[:], tx)
 		out = append(out, e)

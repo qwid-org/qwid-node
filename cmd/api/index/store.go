@@ -63,6 +63,10 @@ type Event struct {
 	TxHash  [32]byte
 	Amount  int64
 	Height  int64 // the credit's height, also on its revert
+	// Reverted: this credit was undone by a fork since (its revert event
+	// follows at a higher Seq). Read with the event, from the index state
+	// the reply is made of.
+	Reverted bool
 }
 
 // Waiting is a transfer whose credit is not decided yet.

@@ -199,3 +199,45 @@ func TestCursorRoundTrip(t *testing.T) {
 		t.Fatal(seq, err)
 	}
 }
+
+// Audit 2026-12-15 S4: a credit a fork undid is never shown as counting -
+// also to a reader that starts from an empty cursor long after, and also
+// when its revert lies on the next page.
+func TestRevertedCreditIsNeverFinal(t *testing.T) {
+	e := newEnv(t, Config{})
+	e.f.AddBlock()
+	tx := mkTx(t, 1, 7, 500)
+	e.f.AddBlock(tx) // 2
+	e.sync()
+	e.f.Rewind(1)
+	for i := 0; i < 140; i++ { // far past the depth at which a credit is final
+		e.f.AddBlock()
+	}
+	e.sync()
+	r := e.deposits(depositQuery{Addresses: []string{txtAddr(7)}, Limit: 1})
+	ev := events(r)
+	if len(ev) != 1 || ev[0]["type"] != "credit" {
+		t.Fatalf("first page: %s", r.Raw)
+	}
+	if ev[0]["final"] != false || ev[0]["confirmations"] != 0.0 || ev[0]["reverted"] != true {
+		t.Fatalf("a reverted credit is shown as counting: %s", r.Raw)
+	}
+	// The revert still follows, in order, from the page's cursor.
+	r = e.deposits(depositQuery{Addresses: []string{txtAddr(7)}, Cursor: r.Body["cursor"].(string), Limit: 1})
+	ev = events(r)
+	if len(ev) != 1 || ev[0]["type"] != "revert" {
+		t.Fatalf("second page: %s", r.Raw)
+	}
+	// A credit that stands is final at that depth, and not marked.
+	tx2 := mkTx(t, 1, 8, 300)
+	e.f.AddBlock(tx2)
+	for i := 0; i < 140; i++ {
+		e.f.AddBlock()
+	}
+	e.sync()
+	r = e.deposits(depositQuery{Addresses: []string{txtAddr(8)}})
+	ev = events(r)
+	if len(ev) != 1 || ev[0]["final"] != true || ev[0]["reverted"] != false {
+		t.Fatalf("a standing credit: %s", r.Raw)
+	}
+}

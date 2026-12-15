@@ -312,13 +312,17 @@ Body `{"addresses":["qwd2…" or "0x…",...],"cursor":"<from the last reply>","
 
 ```json
 {"events":[{"seq":"41","type":"credit","address":"qwd2…","addressHex":"...","txHash":"...","amount":"500",
-            "creditHeight":1180,"confirmations":21,"final":false}],
+            "creditHeight":1180,"confirmations":21,"final":false,"reverted":false}],
  "cursor":"9f3c2a17b6d04e55.41","indexedHeight":1200,"nodeHeight":1200}
 ```
 
 The feed is append-only and ordered by `seq`. Two event types:
 
 - `credit`: `amount` reached `address` at `creditHeight`.
+  A credit that a fork has undone since is listed with `"reverted": true`,
+  `"confirmations": 0` and `"final": false` - whenever you read it, also from
+  an empty cursor - and its `revert` event follows at a higher `seq`,
+  possibly on a later page. Never count a credit marked `reverted`.
 - `revert`: a credit you were given earlier (same `txHash`, `amount`,
   `creditHeight`) was undone by a fork. The transfer may be credited again
   later by a new `credit` event.
