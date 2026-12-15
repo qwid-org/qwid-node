@@ -648,7 +648,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	}
 	// If operator staking transaction, verify both pubkeys are registered
 	if n > 0 && n < 256 && len(tx.TxData.OptData) > 0 && tx.GetData().Amount > 0 {
-		has, err := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), asOf)
+		has, err := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), sigName, sigName2, asOf)
 		RaiseRegistryFault(err)
 		if err != nil || !has {
 			logger.Limited().Println("operator must have both primary and secondary pubkeys registered: Verify")
@@ -664,7 +664,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	// until it is needed (registering both keys at once widened the attack
 	// surface for nothing).
 	if sender := tx.GetSenderAddress(); kind == txKindRegular && !tx.IsKeyRegistration() && !tx.IsRecoveryReveal() &&
-		!hasSpareCover(sender, asOf) {
+		!hasSpareCover(sender, sigName, sigName2, asOf) {
 		logger.Limited().Printf("Verify: sender %s has no spare: it must commit to its spare key's address "+
 			"(the Recipient of a key registration) before sending anything else",
 			sender.GetHex())
@@ -913,6 +913,24 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 			logger.Limited().Printf("Verify: commitment change of %s encloses key %s, which is not registered to it",
 				senderAddr.GetHex(), pkAddr.GetHex())
 			return false
+		}
+		// A commitment change is signed by the account's CURRENT key of the
+		// enclosed key's scheme, as of the parent (audit 2026-12-15,
+		// consensus): the newest key of that scheme in force, the one a
+		// transaction without a key verifies under. Any registered key used
+		// to do - also one the owner replaced because it may be known to
+		// somebody else, who could then still set the account's recovery
+		// commitment. A change made before the rotation and judged after it
+		// is refused alike; a block before it is judged by the key current
+		// then.
+		if !opening && tx.IsCommitmentRegistration() {
+			current, cerr := pubkeys.LoadPubKeyOfSchemeAsOf(senderAddr, pk.Scheme, asOf)
+			RaiseRegistryFault(cerr)
+			if cerr != nil || !bytes.Equal(current.Address.GetBytes(), pkAddr.GetBytes()) {
+				logger.Limited().Printf("Verify: commitment change of %s is signed by key %s, which is not its current %s key",
+					senderAddr.GetHex(), pkAddr.GetHex(), pk.Scheme)
+				return false
+			}
 		}
 		// Committed spare: a pure registration of exactly the key whose
 		// address the identity committed to, signed by that key itself. The

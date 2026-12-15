@@ -189,6 +189,19 @@ func KeyRegistrationDead(tx Transaction, asOf int64, primaryPaused, secondaryPau
 			((sigPrimary && primaryPaused) || (!sigPrimary && secondaryPaused)) {
 			return fmt.Errorf("a commitment change of %s is signed in a paused slot", sender.GetHex())
 		}
+		// Only the current key of its scheme signs a commitment change
+		// (audit 2026-12-15): one enclosing a key a newer key replaced is
+		// refused by every block check, so it leaves the pool - its sender
+		// signs it again with the current key.
+		current, cerr := pubkeys.LoadPubKeyOfSchemeAsOf(sender, pk.Scheme, asOf)
+		if cerr != nil && !errors.Is(cerr, pubkeys.ErrKeyNotFound) {
+			RaiseRegistryFault(cerr)
+			return nil
+		}
+		if cerr == nil && current.Address.ByteValue != keyID.ByteValue {
+			return fmt.Errorf("a commitment change of %s encloses key %s, which a newer %s key replaced",
+				sender.GetHex(), keyID.GetHex(), pk.Scheme)
+		}
 	}
 	if !inForce {
 		held, herr := pubkeys.LoadAddressesAsOf(sender, asOf)

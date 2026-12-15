@@ -98,6 +98,9 @@ func startRPCStub(t *testing.T) *rpcStub {
 						return
 					}
 					reply = []byte("escrow cancellation transaction required")
+				case "DETS":
+					// The cancelled transfer waits in the escrow pool.
+					reply = append([]byte("TX\x0dmemory_escrow"), 1, 2, 3)
 				case "STAT":
 					reply = statBytes
 				case "TRAN":

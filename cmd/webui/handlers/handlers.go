@@ -782,6 +782,15 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// What the user reads before and after a removal only this node performs
+// (S6): the node drops the transaction from its own pool and bans its hash
+// here; it cannot take it back from the nodes it was already relayed to.
+const (
+	localRemovalWarning = "This removes the transaction from this node only. It was already relayed: another node may still include it in a block. " +
+		"Do not send the payment again until the transaction can no longer be included (about a day), or you may pay twice. Remove it from this node?"
+	localRemovalDone = "Removed from this node only. Another node may still include it in a block: check its status before you send it again."
+)
+
 func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 	wl := currentWallet()
 	if r.Method != "POST" {
@@ -798,9 +807,10 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		GasPrice string `json:"gasPrice"`
-		Quote    bool   `json:"quote"`
-		TxHash   string `json:"txHash"`
+		GasPrice     string `json:"gasPrice"`
+		Quote        bool   `json:"quote"`
+		ConfirmLocal bool   `json:"confirmLocal"`
+		TxHash       string `json:"txHash"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -817,14 +827,55 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Name the account the cancellation is for. Without it the node checks
-	// ownership against the wallet it mines with, so any other wallet was told
-	// "you are not the owner" about its own transaction.
-	cancel := append([]byte("CNCL"), wl.MainAddress.GetBytes()...)
-	reply := clientrpc.Call(SignMessage(wl, append(cancel, tmm...)))
-	if string(reply) != "escrow cancellation transaction required" {
-		jsonResponse(w, map[string]string{"message": string(reply)})
+	// Audit 2026-12-15 S6: where the transaction is decides what "cancel"
+	// means, and it is read before anything changes. A quote used to run
+	// the node's CNCL first, which removes a pooled transaction from this
+	// node at once - and only from this node.
+	location, err := common.DETSLocation(clientrpc.Call(SignMessage(wl, append([]byte("DETS"), tmm...))))
+	if err != nil {
+		jsonError(w, "The node did not say where this transaction is - nothing was changed. Try again.", http.StatusBadGateway)
 		return
+	}
+	escrow := location == "memory_escrow"
+	switch {
+	case escrow:
+		// A cancellation transaction, built below; a quote of it sends nothing.
+	case location == "memory_main" || location == "pool_db":
+		if req.Quote || !req.ConfirmLocal {
+			code := http.StatusOK
+			if !req.Quote {
+				code = http.StatusConflict
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(code)
+			json.NewEncoder(w).Encode(map[string]any{"localOnly": true, "warning": localRemovalWarning})
+			return
+		}
+	default:
+		if req.Quote {
+			state := location
+			if state == "" {
+				state = "not known to this node"
+			}
+			jsonError(w, "This transaction is not waiting in this node's pool ("+state+"): there is nothing to cancel.", http.StatusConflict)
+			return
+		}
+	}
+
+	if !escrow || !req.Quote {
+		// Name the account the cancellation is for. Without it the node checks
+		// ownership against the wallet it mines with, so any other wallet was told
+		// "you are not the owner" about its own transaction.
+		cancel := append([]byte("CNCL"), wl.MainAddress.GetBytes()...)
+		reply := clientrpc.Call(SignMessage(wl, append(cancel, tmm...)))
+		if string(reply) == "transaction cancelled locally" {
+			jsonResponse(w, map[string]string{"message": localRemovalDone})
+			return
+		}
+		if string(reply) != "escrow cancellation transaction required" {
+			jsonResponse(w, map[string]string{"message": string(reply)})
+			return
+		}
 	}
 
 	var target common.Hash

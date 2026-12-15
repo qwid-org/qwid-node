@@ -1268,6 +1268,7 @@ SMTP_HOST=<ses-endpoint>             # Default email-smtp.us-east-1.amazonaws.co
 SMTP_PORT=587                        # Default 587 (STARTTLS).
 CONTACT_TO=support@qwid.org          # Where the contact form delivers.
 CONTACT_FROM=support@qwid.org        # Envelope + From: sender. MUST be an identity verified in SES, or SES rejects the message. Never SMTP_USER — the visitor's address goes in Reply-To.
+CHAIN_ID=23                          # cmd/website: the chain it signs for and words its page and mails for; unset = 23; 1 = mainnet wording, any other id testnet wording; not a whole number 1..32767 stops the start. Set the node's genesis chain_id.
 WELCOME_GAS_PRICE=10                 # cmd/website: gas price of every welcome payment (COORD-04, keyactions.GasPrice): empty = 10, else 1..100000; another value stops the start. The paying wallet's balance check counts the fee at it.
 WEBSITE_PUBLIC_URL=https://<host>    # cmd/website: base URL of the email-confirmation link. Required to send confirmation mails (never taken from the Host header). Without it no welcome QWD is paid.
 MAIL_FROM=support@qwid.org           # cmd/website: sender of confirmation mails; defaults to CONTACT_FROM. Same SES rules. cmd/website also uses SMTP_USER/SMTP_PASS/SMTP_HOST/SMTP_PORT.
@@ -1324,7 +1325,7 @@ Genesis config: `~/.qwid/genesis/config/genesis.json`. The repository ships one 
 - Max transaction pool: 50,000 (compiled `common.MaxTransactionInPool`, likewise)
 - Max gas per transaction / EVM call: 13,700,000 (`common.MaxGasUsage`); per block: `common.MaxGasUsagePerBlock` = 150,000,000 (its own compiled constant since stage 3E)
 - Max initcode of a deployment / CREATE / CREATE2: 49,152 bytes (`params.MaxInitCodeSize`), 2 gas per 32-byte word (`params.InitCodeWordGas`)
-- Consensus rules (testnet genesis): `consensus_rules` "v2" (protocol digest `91e789d9...`; a legacy config's is `b19b0a72...`; protocol 3G-1)
+- Consensus rules (testnet genesis): `consensus_rules` "v2" (protocol digest `a69a6581...`; a legacy config's is `2a523d59...`; protocol 3G-2, "Audit 2026-12-15 fixes" below)
 - Attestations (testnet genesis): `attestation_slots` 254, `attestation_producer_per_mille` 900, `min_staking_for_attester` 100,000,000,000 (1,000 QWD); bonus resolution 1000 (`AttestationBonusResolution`)
 - Spare-replacement spacing: 60,480 blocks (~1 week) after any scheme change (`SchemeChangeSpacingBlocks`)
 - Primary scheme handshake bounds: public key <= 15,095 bytes, public key + signature <= 15,215 bytes (protocol 3G-1)
@@ -1557,7 +1558,7 @@ this section replaces it.**
 - **Sale prover** (`ethereum/sale/prover`): the Rust and the exporter follow 3G-1; the four genesis fixture
   tests are `#[ignore]` and `TestGenesisContextMatchesRiscZeroFixture` skips until the fixtures are
   regenerated from the owner's re-signed genesis - the Rust genesis path is unverified until then.
-- **Rollout:** `ProtocolVersion` "3G-1"; protocol digests legacy
+- **Rollout (superseded by 3G-2, "Audit 2026-12-15 fixes"):** `ProtocolVersion` "3G-1"; protocol digests legacy
   `b19b0a7292566db31140e23e88226c63bb167011993c5915e916235092ae4a95`, `consensus_rules: "v2"`
   `91e789d9057f37a2d240cf0f46d4dd9edf61e14964031185e531836ec4a42ae3`. Every identity address changes, so a
   genesis config must name the NEW addresses of its staking keys (`go run ./cmd/genesisTool keys`) before
@@ -1565,6 +1566,87 @@ this section replaces it.**
   skips, naming that. Every node starts from a fresh database, all nodes together; wallets move to
   version 3; the website's `users.json` addresses are recomputed at start; the saleBot needs a new store;
   the phone app is rebuilt. The address TEXT format `qwd2…` is part B: "Address text" below.
+
+## Audit 2026-12-15 fixes (protocol 3G-2)
+
+Report `audit/2026-12-15/AUDYT_GOTOWOSCI_MAINNET.md`, decisions `audit/2026-12-15/fixes.md` (what was fixed, what
+was left: B2, B6, S1, S10 and the closed items are NOT changed). **Where an earlier section of this file says
+otherwise, this one stands.**
+
+**Consensus (from the NEXT genesis; `ProtocolVersion` "3G-2", protocol digests legacy
+`2a523d591c598b26dac07523f46295316d0ef93a7bae3682b8e1ad7e7f0fceac`, `consensus_rules: "v2"`
+`a69a65813ee71db8f0e58eb245e84184dcd64b2a04eb8ebaffcdf83cde3ba1d5`; the shipped genesis is signed under 3G-1 and
+`TestShippedGenesisIs3E` skips, naming that, until the owner signs it again - addresses unchanged):**
+
+- **Pause key quorum (B5, `blocks.checkPauseKeyQuorum`, in `checkSchemeChangeKeyQuorums`, so producer and
+  validator):** a block that pauses a live scheme needs operators of two thirds of the ELIGIBLE stake (the view
+  every scheme quorum uses) to hold, as of the parent, a key of the scheme that becomes active which the pause
+  does not void (`pubkeys.HasKeySurvivingBreakAt` with the slots the pause breaks - the producer's own test).
+  Exactly two thirds passes. The vote threshold stays a third; the producer check and the week of voidability are
+  unchanged. Until the quorum holds the pause is refused. It closes: a third of the stake pausing right after a
+  spare replacement, keeping the only spare keys that outlive the pause.
+- **Operator keys by scheme name:** `pubkeys.HasOperatorKeysAsOf(identity, sigName, sigName2, asOf)` wants a key
+  in the primary slot of scheme `sigName` and one in the secondary slot of `sigName2` - the names of the judged
+  block's parent (`Verify`'s arguments; the block check's `lastBlock.GetSigNames()`, `checkStakingTransactionUnder`;
+  pool admission and the producer filter judge on the tip with the installed names). It is the operational-staking
+  requirement and the "both keys" arm of the spare rule (`hasSpareCover`). `LoadPubKeyWithPrimaryAsOf(identity,
+  primary, scheme, asOf)` takes the scheme too. After a spare replacement B -> C an old B key, still listed as a
+  secondary key, counts for neither; an identity whose only cover was "both keys" sends key registrations only
+  until its C key is registered (a vouched registration is one).
+- **Commitment change by the current key:** a commitment change of an opened account verifies only when the key it
+  encloses is the account's newest key in force of that key's scheme as of the parent
+  (`pubkeys.LoadPubKeyOfSchemeAsOf`) - the key a keyless transaction verifies under. A change signed by a replaced
+  key, also one pooled before the rotation, is refused and leaves the pool (`KeyRegistrationDead`); a block before
+  the rotation is judged by the key current then. Openings are not affected.
+
+**Node-local (no genesis needed):**
+
+- **Fork-walk hold (B1, `services/forkWalkHold.go`):** the hold belongs to the source (transport IP) whose fork
+  request started it; only that source's answer or a rewind ends it; at most 3 min from its FIRST step (steps do
+  not extend it); every end without a rewind starts a 10-min cooldown for that source, and all sources together
+  hold production at most 10 min per 30 min. A source whose first request was never answered loses one trust point.
+- **Outbound links (B3, B4, `tcpip/outboundScope.go`, `cmd/mining`):** an outbound connection's frames have the
+  accepted side's deadline (from the frame's first byte) and are counted in the same per-topic partial-frame
+  budget. Discovery dials are reserved before they start, at most `3 x MaxPeersConnected` for peers that are not
+  configured; the thresholds that stop discovery and re-dialling count ESTABLISHED OUTBOUND links to distinct
+  non-configured peers, never accepted connections. An accepted connection triggers no dial-back: the node dials a
+  peer only when it is configured (CLI peer, `WHITELIST_IP`) or was chosen by discovery within 30 min
+  (`tcpip.MayDial`). CLI and whitelisted peers are re-dialled per topic with a back-off of 15 s to 5 min
+  (`keepOperatorPeersLinked`).
+- **Bans (S2):** a ban closes the dialled and the accepted-only connections of the address on the three peer
+  topics, and no link to a banned address is registered or re-dialled in place.
+- **`bz` (S3):** a compressed body answer is inflated only when this node asked that peer for bodies within 10 min;
+  otherwise it is dropped unread, uncharged.
+- **API (S4, S8, S9, docs/api-v1.md, docs/api-runbook.md):** a reverted credit in the deposit feed has
+  `confirmations` 0, `final` false and `"reverted": true`; one source range (IPv6 /32, IPv4 /16) holds at most 1/64
+  of a rate table; public routes use at most 2 node calls at once (`node.Throttled`), the indexer is outside that
+  bound; one build of `/v1/validators` reads at most 120 staker pages, the remaining totals are the node's figure
+  flagged approximate.
+- **Web UI cancel (S6):** `/api/cancel` reads the transaction's place first (DETS). A quote changes nothing; a
+  removal from this node's pool needs `confirmLocal` after the page showed that another node may still include the
+  transaction; escrow cancellations are as before.
+- **Pool (S7, `PoolsTx.PruneUncovered`):** after every applied block, on every node, pooled transactions whose
+  sender's balance no longer covers their own fee and amount (the producer filter's rule) are dropped, at most
+  `MaxTransactionsPerBlock` judged per block, round the pool.
+- **BLOCKHASH (`blocks.evmBlockHash`, all four EVM contexts):** zero only outside the instruction's range (decided
+  by the instruction); inside it an unreadable or missing block hash is a local storage fault (no verdict, nothing
+  persisted, nobody charged; a view answers an error). `genesis.TestEVMSourcesPinned` was re-pinned without an
+  `EVMRules` bump: behaviour on a readable database is unchanged.
+- **Registry rewind (`blocks.UnregisterPubKeysAboveHeight`):** scans up to `PJ`+`TOP` as well as the caller's top,
+  so the registrations of a block that failed before it was stored are undone by the rewind itself; without the
+  marker the journal is swept whole.
+- **RPC `TRAN` budget (`rpc/server/tranBudget.go`):** one budget for all RPC connections, apart from gossip's:
+  `2 x MaxTransactionsPerBlock` (10,000) transactions per 10 s, a batch charged whole before any costly check
+  (a transaction that then fails has spent its unit), a batch that does not fit refused whole with
+  `transaction rejected: the node is checking too many submitted transactions - nothing was taken; send it again
+  later (in about N s)` - a definite refusal (wallets may resend), which `cmd/api` answers as reason `busy`. The
+  value is the gossip budget's scale; it was not measured under website load.
+- **Website wording (`CHAIN_ID`, `cmd/website/handlers/network_text.go`, docs/website-runbook.md):** `CHAIN_ID`
+  (unset = 23) is the chain the website signs for (its transactions no longer hard-code 23) and words its page,
+  welcome messages and confirmation mail for: 1 is mainnet (real funds), any other id a test network ("testnet",
+  "test QWD", no value). `index.html` carries markers (`{{net:coin}}`, `{{net:notice}}`, `{{net:register}}`,
+  `{{net:move}}`) the server fills (`handlers.RenderPage`); a test fails on network wording written into the page.
+  The web UI, Qt, the explorer and the phone app are not covered.
 
 ## Address text (crypto-agility, part B)
 
@@ -1632,7 +1714,7 @@ Only what a PERSON reads and types changed. `go test ./genesis` passes with no p
 
 ## Rollout of stage 3F
 
-Deploy 3E and 3F together from a fresh genesis. **This release needs a new signed genesis on every network, the live testnet included.** `ProtocolVersion` 3G-1 ("Protocol 3G-1" above; 3F-4 before it, RF-1, the multisig rules above: settle once, the group leaves together, no archive fallback, staking, lock and reward transactions name no multisig transaction) changes the protocol digests (legacy `b19b0a72...`, was `5321aef0...` under 3F-4; `consensus_rules: "v2"` `91e789d9...`, was `0c492529...`) and so every ChainTag, again; under 3G-1 the owner also replaces each staking `account` by the identity its two keys make now (`go run ./cmd/genesisTool keys`). The shipped `genesis/config/genesis.json` is signed under 3F-3 (legacy rules, `attestation_slots` 255); the owner's steps: set `"consensus_rules": "v2"`, `attestation_slots` 254 and a new `date` (the owner's decision for the restart; `genesis/testdata/genesis-3e.json` is that shape, unsigned), set its `signature` fields to `""`, sign it once with this build (`go run ./cmd/genesisTool sign -genesis genesis/config/genesis.json`, the genesis operator's wallet 0), check that `go run ./cmd/genesisTool tag -genesis genesis/config/genesis.json` prints `protocol digest: 91e789d9057f37a2d240cf0f46d4dd9edf61e14964031185e531836ec4a42ae3` (the v2 digest; `b19b0a7292566db31140e23e88226c63bb167011993c5915e916235092ae4a95` is a legacy config's, so the field is missing; `TestProtocolDigestsNamedInProcedure` pins both and requires docs/genesis-procedure.md to name them) and the same `chain tag:` on every operator's machine with the same release build, distribute that exact file, and start every node from a fresh database. Until then `TestShippedGenesisIs3E` skips, naming the 3F-3 digest; a file that verifies under neither digest fails it. The bind epoch (KEYS-12, `ProtocolVersion` 3F-3) applies under both rule sets, and its constant line `RecoveryBindWindowBlocks` and the recovery commitment's new domain `qwid-recovery-commit-v2` enter the base protocol constant list that the legacy and the `consensus_rules: "v2"` digests both build on. So every configuration's protocol digest and ChainTag change: the promise of `Genesis.ProtocolDigest` that legacy configurations retain their original compiled digest no longer holds from this release. A running network cannot upgrade in place - its nodes stop at `startChainTag` on their database ("genesis.json does not match the stored chain"), and nodes of the two builds refuse each other at the handshake ("peer is on another network"). The owner re-signs the genesis config with this build, the prover fixtures are regenerated from it (until then `TestShippedGenesisIs3E`, `TestProverGenesisExecution` and `TestGenesisContextMatchesRiscZeroFixture` skip, naming that action), and every node starts from a fresh database. Older database formats are refused at startup by the EM length check. The network owner regenerates and signs the production genesis as described in `docs/genesis-procedure.md`. Upgrade all nodes, wallets, explorer and offline tools together. After the first day stop a node and run `go run ./cmd/checkState` with journal replay.
+Deploy 3E and 3F together from a fresh genesis. **This release needs a new signed genesis on every network, the live testnet included** (protocol 3G-2 now: "Audit 2026-12-15 fixes" above gives the current digests; the 3G-1 values in this paragraph are history). `ProtocolVersion` 3G-1 ("Protocol 3G-1" above; 3F-4 before it, RF-1, the multisig rules above: settle once, the group leaves together, no archive fallback, staking, lock and reward transactions name no multisig transaction) changes the protocol digests (legacy `b19b0a72...`, was `5321aef0...` under 3F-4; `consensus_rules: "v2"` `91e789d9...`, was `0c492529...`) and so every ChainTag, again; under 3G-1 the owner also replaces each staking `account` by the identity its two keys make now (`go run ./cmd/genesisTool keys`). The shipped `genesis/config/genesis.json` is signed under 3F-3 (legacy rules, `attestation_slots` 255); the owner's steps: set `"consensus_rules": "v2"`, `attestation_slots` 254 and a new `date` (the owner's decision for the restart; `genesis/testdata/genesis-3e.json` is that shape, unsigned), set its `signature` fields to `""`, sign it once with this build (`go run ./cmd/genesisTool sign -genesis genesis/config/genesis.json`, the genesis operator's wallet 0), check that `go run ./cmd/genesisTool tag -genesis genesis/config/genesis.json` prints `protocol digest: 91e789d9057f37a2d240cf0f46d4dd9edf61e14964031185e531836ec4a42ae3` (the v2 digest; `b19b0a7292566db31140e23e88226c63bb167011993c5915e916235092ae4a95` is a legacy config's, so the field is missing; `TestProtocolDigestsNamedInProcedure` pins both and requires docs/genesis-procedure.md to name them) and the same `chain tag:` on every operator's machine with the same release build, distribute that exact file, and start every node from a fresh database. Until then `TestShippedGenesisIs3E` skips, naming the 3F-3 digest; a file that verifies under neither digest fails it. The bind epoch (KEYS-12, `ProtocolVersion` 3F-3) applies under both rule sets, and its constant line `RecoveryBindWindowBlocks` and the recovery commitment's new domain `qwid-recovery-commit-v2` enter the base protocol constant list that the legacy and the `consensus_rules: "v2"` digests both build on. So every configuration's protocol digest and ChainTag change: the promise of `Genesis.ProtocolDigest` that legacy configurations retain their original compiled digest no longer holds from this release. A running network cannot upgrade in place - its nodes stop at `startChainTag` on their database ("genesis.json does not match the stored chain"), and nodes of the two builds refuse each other at the handshake ("peer is on another network"). The owner re-signs the genesis config with this build, the prover fixtures are regenerated from it (until then `TestShippedGenesisIs3E`, `TestProverGenesisExecution` and `TestGenesisContextMatchesRiscZeroFixture` skip, naming that action), and every node starts from a fresh database. Older database formats are refused at startup by the EM length check. The network owner regenerates and signs the production genesis as described in `docs/genesis-procedure.md`. Upgrade all nodes, wallets, explorer and offline tools together. After the first day stop a node and run `go run ./cmd/checkState` with journal replay.
 
 ## Before mainnet launch
 

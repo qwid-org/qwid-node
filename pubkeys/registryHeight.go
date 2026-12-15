@@ -608,19 +608,30 @@ func LoadPubKeyAsOf(a []byte, asOf int64) (common.PubKey, error) {
 	return LoadPubKey(a)
 }
 
-// LoadPubKeyWithPrimaryAsOf is LoadPubKeyWithPrimary limited to keys
-// registered by block asOf or earlier.
-func LoadPubKeyWithPrimaryAsOf(mainAddress common.Address, primary bool, asOf int64) (common.PubKey, error) {
+// LoadPubKeyWithPrimaryAsOf is the newest key of mainAddress, registered by
+// block asOf or earlier, that sits in the slot `primary` AND is of the
+// scheme `scheme` - the scheme that slot runs for the operation being judged
+// (audit 2026-12-15): the slot alone also matches a key of a scheme the
+// chain has since replaced in that slot. A listed key whose record cannot be
+// read is an error, never skipped for an older one.
+func LoadPubKeyWithPrimaryAsOf(mainAddress common.Address, primary bool, scheme string, asOf int64) (common.PubKey, error) {
 	addresses, err := LoadAddressesAsOf(mainAddress, asOf)
 	if err != nil {
 		return common.PubKey{}, err
 	}
 	for i := len(addresses) - 1; i >= 0; i-- {
-		if addresses[i].Primary == primary {
-			return LoadPubKey(addresses[i].GetBytes())
+		if addresses[i].Primary != primary {
+			continue
+		}
+		pkm, err := LoadPubKey(addresses[i].GetBytes())
+		if errors.Is(err, ErrRegistryRead) {
+			return common.PubKey{}, err
+		}
+		if err == nil && pkm.Scheme == scheme {
+			return pkm, nil
 		}
 	}
-	return common.PubKey{}, fmt.Errorf("no pubkey found: %w", ErrKeyNotFound)
+	return common.PubKey{}, fmt.Errorf("no %s key found in that slot: %w", scheme, ErrKeyNotFound)
 }
 
 // LoadPubKeyOfSchemeAsOf is the newest key of the signature scheme `scheme`
@@ -682,10 +693,15 @@ func HasKeySurvivingBreakAt(mainAddress common.Address, scheme string, asOf, bre
 	return false, nil
 }
 
-// HasOperatorKeysAsOf reports whether mainAddress had both a primary and a
-// secondary key registered by block asOf or earlier - the requirement for
-// operational staking.
-func HasOperatorKeysAsOf(mainAddress common.Address, asOf int64) (bool, error) {
+// HasOperatorKeysAsOf reports whether mainAddress had, registered by block
+// asOf or earlier, a key in the primary slot of the scheme sigName and a key
+// in the secondary slot of the scheme sigName2 - the schemes the two slots
+// run as of the judged block. It is the requirement for operational staking
+// and the "both keys" arm of the spare rule. A key of a scheme the chain
+// replaced in its slot does not count (audit 2026-12-15, consensus): after a
+// spare replacement B -> C the old B key stays listed as a secondary key,
+// and its holder cannot sign under C.
+func HasOperatorKeysAsOf(mainAddress common.Address, sigName, sigName2 string, asOf int64) (bool, error) {
 	addrs, err := LoadAddressesAsOf(mainAddress, asOf)
 	if errors.Is(err, ErrKeyNotFound) {
 		return false, nil
@@ -695,13 +711,26 @@ func HasOperatorKeysAsOf(mainAddress common.Address, asOf int64) (bool, error) {
 	}
 	hasPrimary, hasSecondary := false, false
 	for _, a := range addrs {
-		if a.Primary {
+		if (a.Primary && hasPrimary) || (!a.Primary && hasSecondary) {
+			continue
+		}
+		pk, err := LoadPubKey(a.GetBytes())
+		if errors.Is(err, ErrRegistryRead) {
+			return false, err
+		}
+		if err != nil {
+			continue
+		}
+		if a.Primary && pk.Scheme == sigName {
 			hasPrimary = true
-		} else {
+		} else if !a.Primary && pk.Scheme == sigName2 {
 			hasSecondary = true
 		}
+		if hasPrimary && hasSecondary {
+			return true, nil
+		}
 	}
-	return hasPrimary && hasSecondary, nil
+	return false, nil
 }
 
 // SecondFactorKeysAsOf returns the keys of mainAddress that may make its

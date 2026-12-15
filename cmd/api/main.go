@@ -97,6 +97,10 @@ func readAPIKeys(path string) (map[string]string, error) {
 	return keys, sc.Err()
 }
 
+// publicCallWait is how long a public request waits for one of the node
+// call slots before it is answered 503.
+const publicCallWait = 5 * time.Second
+
 func defaultDB() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -199,7 +203,9 @@ func run(ctx context.Context, args []string, d deps) error {
 	go refreshSchemes(work, n, cfg.Genesis)
 
 	srv := &http.Server{
-		Handler:           httpapi.New(n, store, ix, cfg),
+		// The routes read the node through fewer calls at once than the
+		// RPC connection carries; the indexer above keeps the rest (S9).
+		Handler:           httpapi.New(node.Throttled(n, node.PublicCallSlots, publicCallWait), store, ix, cfg),
 		ReadTimeout:       15 * time.Second,
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      30 * time.Second,

@@ -214,7 +214,7 @@ func TestGenesisProcedureEndToEnd(t *testing.T) {
 				t.Fatalf("key %s: registration record %x, want height 0, slot mask 0", kid.GetHex(), r)
 			}
 		}
-		if !mustRead(pubkeys.HasOperatorKeysAsOf(w.MainAddress, 0)) {
+		if !mustRead(pubkeys.HasOperatorKeysAsOf(w.MainAddress, common.SigName(), common.SigName2(), 0)) {
 			t.Fatalf("%s does not hold both keys as of block 0", w.MainAddress.GetHex())
 		}
 	}

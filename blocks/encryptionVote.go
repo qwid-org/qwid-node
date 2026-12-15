@@ -467,8 +467,9 @@ func operatorHasKeySurvivingSpareBreak(asOf, breakHeight int64) func(common.Addr
 }
 
 // checkSchemeChangeKeyQuorums runs the stake quorums of a scheme change: an
-// un-pause (checkUnpauseKeyQuorum) and a spare replacement
-// (checkSpareReplacementKeyQuorum), against view, the parent's staking state
+// un-pause (checkUnpauseKeyQuorum), a spare replacement
+// (checkSpareReplacementKeyQuorum) and a pause (checkPauseKeyQuorum, B5),
+// against view, the parent's staking state
 // for the changing block's height.
 func checkSchemeChangeKeyQuorums(want []byte, parent Block, primary bool, view *account.DelegatedView) error {
 	total := view.EligibleStake()
@@ -477,8 +478,75 @@ func checkSchemeChangeKeyQuorums(want []byte, parent Block, primary bool, view *
 		stakeAndOperatorOfDelegated(view), operatorHasKeyAsOf(parentHeight)); err != nil {
 		return err
 	}
-	return checkSpareReplacementKeyQuorum(want, parent, primary, total,
-		stakeAndOperatorOfDelegated(view), operatorHasKeySurvivingSpareBreak(parentHeight, view.Height()))
+	if err := checkSpareReplacementKeyQuorum(want, parent, primary, total,
+		stakeAndOperatorOfDelegated(view), operatorHasKeySurvivingSpareBreak(parentHeight, view.Height())); err != nil {
+		return err
+	}
+	return checkPauseKeyQuorum(want, parent, primary, total,
+		stakeAndOperatorOfDelegated(view), operatorHasKeySurvivingBreak(parentHeight, view.Height()))
+}
+
+// checkPauseKeyQuorum (audit 2026-12-15 B5, consensus): pausing a live
+// scheme makes the other slot's scheme the one every following block is
+// signed with, and breaks the paused slot - every key that scheme vouched
+// for within a maturity period is voided by this block (KEYS-13). The
+// producer's own key was checked (checkPauseLeavesRegisteredKey); the other
+// validators' were not: a third of the stake, the pause's vote threshold,
+// could pause right after the spare was replaced - when the validators' new
+// spare keys are all primary-vouched and young - keep the only spare keys
+// that outlive the pause, and produce alone. So a pause needs two thirds of
+// the eligible stake to sit with operators holding a key of the scheme that
+// becomes active, in force as of the parent, that this pause does not void
+// (pubkeys.HasKeySurvivingBreakAt, the producer's own test). The vote
+// threshold stays a third; until the quorum holds the pause is refused,
+// never the chain halted.
+func checkPauseKeyQuorum(want []byte, parent Block, primary bool, total int64,
+	stakeAndOperator func(id int) (int64, common.Address),
+	hasSurvivingKey func(op common.Address, scheme string, brokenSlots byte) bool) error {
+	next, err := oqs.FromBytesToEncryptionConfig(want)
+	if err != nil {
+		return err
+	}
+	cur, err := parentSlotConfig(parent, primary)
+	if err != nil {
+		return err
+	}
+	if !(next.IsPaused && !cur.IsPaused && next.SigName == cur.SigName) {
+		return nil
+	}
+	becomesActive, err := parentSlotConfig(parent, !primary)
+	if err != nil {
+		return err
+	}
+	if total <= 0 {
+		return fmt.Errorf("refusing to pause %q: nothing is staked", cur.SigName)
+	}
+	slots := slotChangeBreaks(cur, next, primary)
+	withKeys := int64(0)
+	for id := 1; id < 256; id++ {
+		staked, op := stakeAndOperator(id)
+		if staked > 0 && hasSurvivingKey(op, becomesActive.SigName, slots) {
+			withKeys += staked
+		}
+	}
+	if withKeys*3 < total*2 {
+		return fmt.Errorf("refusing to pause %q: operators holding only %d of %d staked hold a key of %q, the scheme that becomes active, that outlives the pause, two thirds are needed - "+
+			"a key registered on a signature of the paused scheme within the last %d blocks is voided by it; wait until such keys are that old, or register them through a path that is not voidable",
+			cur.SigName, withKeys, total, becomesActive.SigName, common.RecoveryCommitMaturityBlocks)
+	}
+	return nil
+}
+
+// operatorHasKeySurvivingBreak answers, from the registry as of the parent,
+// whether an operator holds a key of scheme that a break of brokenSlots at
+// breakHeight does not void.
+func operatorHasKeySurvivingBreak(asOf, breakHeight int64) func(common.Address, string, byte) bool {
+	return func(op common.Address, scheme string, brokenSlots byte) bool {
+		has, err := pubkeys.HasKeySurvivingBreakAt(op, scheme, asOf, breakHeight, brokenSlots)
+		// A failed read decides no quorum: a local fault (AUD5-3A-2).
+		transactionsDefinition.RaiseRegistryFault(err)
+		return err == nil && has
+	}
 }
 
 // checkUnpauseKeyQuorum: un-pausing a scheme makes it the one every following

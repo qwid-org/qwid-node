@@ -3,6 +3,7 @@ package tcpip
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"sync"
 
 	"github.com/qwid-org/qwid-node/common"
@@ -196,6 +197,22 @@ func banIP(ip [4]byte, flat bool) {
 		for key, tcpConn := range tcpConnections[topic] {
 			if canonicalIP(key) == ip {
 				CloseAndRemoveConnection(tcpConn)
+			}
+		}
+		// Audit 2026-12-15 S2: also the streams that are no send path - one
+		// we dialled while the accepted link held the slot, or the reverse.
+		// Their receive loops kept reading the banned source, and a dialled
+		// one re-dialled it in place.
+		for _, m := range []map[[2]byte]map[[4]byte]net.Conn{outboundConns, acceptedConnections} {
+			for key, c := range m[topic] {
+				if canonicalIP(key) != ip {
+					continue
+				}
+				delete(m[topic], key)
+				if c != nil {
+					c.Close()
+					stopSender(c)
+				}
 			}
 		}
 	}

@@ -844,6 +844,14 @@ func (f txSignatureFailure) Unwrap() error { return f.sig }
 // bodies whose signature failed, appended to dropProvisional.
 func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.MerkleTree, onlyCheck bool, s AttestationSettlement, bad, dropProvisional *[][]byte) (int64, int64, error) {
 	txs := block.TransactionsHashes
+	// The schemes the two slots run as of the parent: an operator's keys
+	// must be of them (audit 2026-12-15). A parent whose header configs do
+	// not decode is no block of a chain (CheckBaseBlock refuses its child);
+	// only a test's bare parent gets the process's names.
+	stakeSigName, stakeSigName2 := common.SigName(), common.SigName2()
+	if n1, n2, _, _, err := lastBlock.GetSigNames(); err == nil {
+		stakeSigName, stakeSigName2 = n1, n2
+	}
 	lastSupply := lastBlock.GetBlockSupply()
 	accounts := map[[common.AddressLength]byte]account.Account{}
 	// The staked balance of each staking entry the block's transactions
@@ -1128,7 +1136,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 					staked = account.GetStakingEntry(n, entry.sender).Stake
 				}
 			}
-			if !CheckStakingTransaction(poolTx, staked, running, block) {
+			if !checkStakingTransactionUnder(poolTx, staked, running, block, stakeSigName, stakeSigName2) {
 				// Drop+ban and keep scanning, like the unpayable case below
 				// (S4-04): returning here purged one invalid staking transaction
 				// per production attempt, so a flood of them stalled production.

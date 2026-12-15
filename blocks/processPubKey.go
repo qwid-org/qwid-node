@@ -601,7 +601,25 @@ func UnregisterPubKeysAboveHeight(target, top int64) error {
 	// above target is first given back its earlier record (by the later
 	// registration's undo) and only then unregistered (by the earlier one's).
 	// Bottom up, the later undo restored a record for a key already gone.
-	if top > target && top-target <= journalPerHeightScanLimit {
+	// The caller's top is the last STORED block. A block that failed after
+	// its registrations were written (application writes the registry before
+	// the block is stored) left entries one height above it, which only the
+	// journal's own top (PJ+TOP) names (audit 2026-12-15, low 2): scanned to
+	// the caller's top alone, such a key stayed registered until the next
+	// start. A database without the marker (written before stage 3B and not
+	// restarted since) has its journal swept whole, as at start-up.
+	journalTop, found, err := pubKeyJournalTop()
+	if err != nil {
+		return fmt.Errorf("%w: reading the key-registry journal top: %v", pubkeys.ErrRegistryRead, err)
+	}
+	if !found {
+		return sweepJournalAbove(target)
+	}
+	top = max(top, journalTop)
+	if top <= target {
+		return nil
+	}
+	if top-target <= journalPerHeightScanLimit {
 		for h := top; h > target; h-- {
 			if err := UnregisterPubKeysAtHeight(h); err != nil {
 				return err

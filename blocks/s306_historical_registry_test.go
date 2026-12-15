@@ -148,13 +148,13 @@ func TestS306_OperatorKeysAsOfParent(t *testing.T) {
 	if err := registerPubKeyAtHeight(testKey(t, id, 0x02, false), 6, common.SigName(), common.SigName2()); err != nil {
 		t.Fatalf("register secondary: %v", err)
 	}
-	if mustRead(pubkeys.HasOperatorKeysAsOf(id, 5)) {
+	if mustRead(pubkeys.HasOperatorKeysAsOf(id, common.SigName(), common.SigName2(), 5)) {
 		t.Fatal("secondary key registered at 6 must not count as of 5")
 	}
-	if !mustRead(pubkeys.HasOperatorKeysAsOf(id, 6)) {
+	if !mustRead(pubkeys.HasOperatorKeysAsOf(id, common.SigName(), common.SigName2(), 6)) {
 		t.Fatal("both keys exist as of 6")
 	}
-	if !mustRead(pubkeys.HasOperatorKeysAsOf(id, pubkeys.NoHeightLimit)) {
+	if !mustRead(pubkeys.HasOperatorKeysAsOf(id, common.SigName(), common.SigName2(), pubkeys.NoHeightLimit)) {
 		t.Fatal("both keys exist now")
 	}
 }

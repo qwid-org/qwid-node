@@ -58,7 +58,7 @@ func frozenCheckStaking731543a(tx transactionsDefinition.Transaction, staked int
 			}
 		}
 		if operational && amount > 0 {
-			has, kerr := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), block.GetHeader().Height-1)
+			has, kerr := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), common.SigName(), common.SigName2(), block.GetHeader().Height-1)
 			transactionsDefinition.RaiseRegistryFault(kerr)
 			if kerr != nil || !has {
 				return false, "operator keys"

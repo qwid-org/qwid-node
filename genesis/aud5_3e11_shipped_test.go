@@ -56,7 +56,7 @@ func TestShippedGenesisIs3E(t *testing.T) {
 	}
 	if err := verifyAsNode(g, op); err != nil {
 		if signedUnderProtocol(t, g, op, shippedProtocolDigestHex) {
-			t.Skipf("the shipped genesis.json is signed for the protocol digest %s of protocol 3F-3 (the settle-once multisig rule bumped ProtocolVersion to %s); "+
+			t.Skipf("the shipped genesis.json is signed for the protocol digest %s of protocol 3G-1 (the audit 2026-12-15 rules - the pause key quorum, operator keys by scheme name, commitment changes by the current key - bumped ProtocolVersion to %s); "+
 				"live again once the owner re-signs it for this binary (go run ./cmd/genesisTool sign, docs/genesis-procedure.md)",
 				shippedProtocolDigestHex, common.ProtocolVersion)
 		}
@@ -72,9 +72,9 @@ func TestShippedGenesisIs3E(t *testing.T) {
 const previousProtocolDigestHex = "e19299010804ec06a6e1a1ec78d3298c6a8f6ddca72fc437a035ffe98888a77a"
 
 // shippedProtocolDigestHex is genesis.ProtocolConstantsDigest() of protocol
-// 3F-3, the one the shipped genesis.json is signed under. Only to recognise
+// 3G-1 (consensus_rules v2), the one the shipped genesis.json is signed under. Only to recognise
 // it; drop it with the skip once the owner re-signs for this protocol.
-const shippedProtocolDigestHex = "a7a961a6f4ec2a59ce6fb220415719ee8ec2f6b28adecde04e3caf3298699fb0"
+const shippedProtocolDigestHex = "91e789d9057f37a2d240cf0f46d4dd9edf61e14964031185e531836ec4a42ae3"
 
 // withProtocolDigest runs f with the protocol digest set to d.
 func withProtocolDigest(t *testing.T, d [32]byte, f func()) {
@@ -104,6 +104,12 @@ func protocolDigestFromHex(t *testing.T, h string) [32]byte {
 // before the bump, not a bad one.
 func signedUnderProtocol(t *testing.T, g Genesis, op genesisIdentity, digestHex string) (ok bool) {
 	t.Helper()
+	// A consensus_rules v2 config takes its digest from protocolDigestV2.
+	savedV2 := protocolDigestV2
+	defer func() { protocolDigestV2 = savedV2 }()
+	if g.ConsensusRules == common.ConsensusRulesV2 {
+		protocolDigestV2 = protocolDigestFromHex(t, digestHex)
+	}
 	withProtocolDigest(t, protocolDigestFromHex(t, digestHex), func() {
 		tag, err := ChainTagOf(g)
 		if err != nil {

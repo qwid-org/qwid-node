@@ -194,3 +194,47 @@ func TestStakeRuleReason(t *testing.T) {
 		t.Fatalf("reason %q", reason)
 	}
 }
+
+// Audit 2026-12-15 S9: the staker pages one build of the list may read are
+// bounded; past the bound an account's total is the node's own figure,
+// flagged approximate, and the list is still complete.
+func TestValidatorsStakerPagesBounded(t *testing.T) {
+	e := stakingEnv(t, Config{})
+	const accounts = 40
+	perAccount := 3*stakerPage + 1 // four pages each: 160 in all, above the budget
+	var vals []node.Validator
+	for id := 1; id <= accounts; id++ {
+		vals = append(vals, node.Validator{ID: id, Address: delegated(id), TotalText: "600.00000001", Stakers: perAccount})
+		rows := make([]account.StakerRow, perAccount)
+		for i := range rows {
+			rows[i] = account.StakerRow{Staker: [20]byte{byte(id), byte(i >> 8), byte(i)}, Stake: 100000000}
+		}
+		e.f.SetStakers(id, rows)
+	}
+	e.f.SetValidators(vals)
+	e.f.StakersCalls = 0
+	vs := validatorsOf(t, e.get("/v1/validators"))
+	if len(vs) != accounts {
+		t.Fatalf("%d accounts listed, want all %d", len(vs), accounts)
+	}
+	if e.f.StakersCalls > stakerCallBudget {
+		t.Fatalf("%d staker pages read, budget %d", e.f.StakersCalls, stakerCallBudget)
+	}
+	exact, approx := 0, 0
+	for _, v := range vs {
+		if v["totalStakedApproximate"] == true {
+			approx++
+			if v["totalStaked"] != "60000000001" {
+				t.Fatalf("approximate total %v", v["totalStaked"])
+			}
+		} else {
+			exact++
+			if v["totalStaked"] != "60100000000" {
+				t.Fatalf("exact total %v", v["totalStaked"])
+			}
+		}
+	}
+	if exact == 0 || approx == 0 {
+		t.Fatalf("%d exact, %d approximate: want both (budget %d pages, %d needed)", exact, approx, stakerCallBudget, accounts*4)
+	}
+}

@@ -205,17 +205,17 @@ func TestAPIKeyRaisesLimit(t *testing.T) {
 
 func TestLimiterTableFailsClosed(t *testing.T) {
 	l := newLimiter(3, 2) // 3 a window, 2 keys
-	if !l.allow([]string{"a"}) || !l.allow([]string{"b"}) {
+	if !l.allow([]string{"a"}, "") || !l.allow([]string{"b"}, "") {
 		t.Fatal("first keys refused")
 	}
-	if l.allow([]string{"c"}) {
+	if l.allow([]string{"c"}, "") {
 		t.Fatal("a third key entered a full table")
 	}
-	if !l.allow([]string{"a"}) {
+	if !l.allow([]string{"a"}, "") {
 		t.Fatal("a tracked key was refused by a full table")
 	}
 	l.now = func() int64 { return 1 << 40 } // a later window: old keys expire
-	if !l.allow([]string{"c"}) {
+	if !l.allow([]string{"c"}, "") {
 		t.Fatal("expired keys did not make room")
 	}
 }
@@ -226,7 +226,7 @@ func TestLimiterWideKeyAtFourTimes(t *testing.T) {
 	n := 0
 	for i := 0; i < 6; i++ {
 		for j := 0; j < 2; j++ {
-			if l.allow([]string{fmt.Sprintf("net64-%d", i), "net48"}) {
+			if l.allow([]string{fmt.Sprintf("net64-%d", i), "net48"}, "") {
 				n++
 			}
 		}
