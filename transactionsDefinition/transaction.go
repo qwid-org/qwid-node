@@ -648,7 +648,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	}
 	// If operator staking transaction, verify both pubkeys are registered
 	if n > 0 && n < 256 && len(tx.TxData.OptData) > 0 && tx.GetData().Amount > 0 {
-		has, err := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), asOf)
+		has, err := pubkeys.HasOperatorKeysAsOf(tx.GetSenderAddress(), sigName, sigName2, asOf)
 		RaiseRegistryFault(err)
 		if err != nil || !has {
 			logger.Limited().Println("operator must have both primary and secondary pubkeys registered: Verify")
@@ -664,7 +664,7 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	// until it is needed (registering both keys at once widened the attack
 	// surface for nothing).
 	if sender := tx.GetSenderAddress(); kind == txKindRegular && !tx.IsKeyRegistration() && !tx.IsRecoveryReveal() &&
-		!hasSpareCover(sender, asOf) {
+		!hasSpareCover(sender, sigName, sigName2, asOf) {
 		logger.Limited().Printf("Verify: sender %s has no spare: it must commit to its spare key's address "+
 			"(the Recipient of a key registration) before sending anything else",
 			sender.GetHex())

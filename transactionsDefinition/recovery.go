@@ -650,14 +650,16 @@ func AddressOpeningRefusal(sender common.Address, acc account.Account, asOf int6
 // hasSpareCover reports whether identity has a way out of a broken scheme: a
 // commitment to its spare key's address (in force or pending), or both a
 // primary and a spare key registered (validators keep the latter: they must
-// sign at once when the primary is paused).
-func hasSpareCover(identity common.Address, asOf int64) bool {
+// sign at once when the primary is paused) - keys of the schemes the two
+// slots run as of the judged block (sigName, sigName2), never of a scheme
+// the chain replaced there.
+func hasSpareCover(identity common.Address, sigName, sigName2 string, asOf int64) bool {
 	acc := account.GetAccount(identity.ByteValue, recoveryHeight(asOf))
 	var zero [common.AddressLength]byte
 	if acc.SpareCommit != zero || acc.SparePendingCommit != zero {
 		return true
 	}
-	has, err := pubkeys.HasOperatorKeysAsOf(identity, asOf)
+	has, err := pubkeys.HasOperatorKeysAsOf(identity, sigName, sigName2, asOf)
 	RaiseRegistryFault(err)
 	return err == nil && has
 }

@@ -190,5 +190,9 @@ func LoadPubKeyOfScheme(mainAddress common.Address, scheme string) (common.PubKe
 }
 
 func LoadPubKeyWithPrimary(mainAddress common.Address, primary bool) (common.PubKey, error) {
-	return LoadPubKeyWithPrimaryAsOf(mainAddress, primary, NoHeightLimit)
+	scheme := common.SigName2()
+	if primary {
+		scheme = common.SigName()
+	}
+	return LoadPubKeyWithPrimaryAsOf(mainAddress, primary, scheme, NoHeightLimit)
 }
