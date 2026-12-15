@@ -179,7 +179,7 @@ func CreateToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	par := transactionsDefinition.TxParam{
-		ChainID:     int16(23),
+		ChainID:     common.GetChainID(),
 		Sender:      wl.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),
