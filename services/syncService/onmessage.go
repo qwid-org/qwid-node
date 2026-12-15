@@ -857,7 +857,11 @@ func OnMessage(addr [4]byte, m []byte) {
 		if !ok {
 			advertiser = addr
 		}
-		if tcpip.GetPeersCount() < common.MaxPeersConnected {
+		// Audit 2026-12-15 B3: discovery goes on while we hold outbound
+		// links to fewer than MaxPeersConnected addresses the network told
+		// us about. Inbound connections do not count: whoever fills our
+		// inbound side must not stop us from finding honest peers.
+		if tcpip.DiscoveredOutboundPeers() < common.MaxPeersConnected {
 			peers := txn[[2]byte{'P', 'P'}]
 			// S2-04: honest peers share at most MaxPeersSharedInHi addresses;
 			// each one here starts three dial lifecycles, so a longer list
@@ -893,6 +897,9 @@ func OnMessage(addr [4]byte, m []byte) {
 				// Connection maps are keyed by peer handle, so "is this address
 				// already connected" must translate through the handle table.
 				connectingPeersMutex.Lock()
+				// Discovery chose it: its reconnect notifications may dial
+				// (tcpip.MayDial), within the outbound limit.
+				tcpip.MarkChosenPeer(ip4)
 				copy(topicip[:2], tcpip.NonceTopic[:])
 				if !tcpip.IsTransportConnected(tcpip.NonceTopic, ip4) && !tcpip.IsIPBanned(ip4) && !dialPending(topicip) && reserveDialSlot(advertiser) {
 					connectingPeers[topicip] = advertiser

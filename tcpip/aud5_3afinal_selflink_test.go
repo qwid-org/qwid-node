@@ -100,7 +100,7 @@ func TestSelfNonceSupervisorNoDoubleLifecycle(t *testing.T) {
 		starts++
 		go func() {
 			defer func() { lifecycleDone <- struct{}{} }()
-			if !beginDial(SelfNonceTopic, ip) {
+			if beginDial(SelfNonceTopic, ip) != "" {
 				return
 			}
 			defer endDial(SelfNonceTopic, ip)

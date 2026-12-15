@@ -66,7 +66,7 @@ var ChanPeer = make(chan []byte, 50)
 
 var (
 	dialingMutex sync.Mutex
-	dialing      = make(map[[6]byte]struct{})
+	dialing      = make(map[[6]byte]dialState)
 )
 
 // dialKey is the dialing table's key of one (topic, address) lifecycle.
@@ -75,24 +75,6 @@ func dialKey(topic [2]byte, ip [4]byte) [6]byte {
 	copy(key[:2], topic[:])
 	copy(key[2:], ip[:])
 	return key
-}
-
-func beginDial(topic [2]byte, ip [4]byte) bool {
-	key := dialKey(topic, ip)
-	dialingMutex.Lock()
-	defer dialingMutex.Unlock()
-	if _, exists := dialing[key]; exists {
-		return false
-	}
-	dialing[key] = struct{}{}
-	return true
-}
-
-func endDial(topic [2]byte, ip [4]byte) {
-	key := dialKey(topic, ip)
-	dialingMutex.Lock()
-	delete(dialing, key)
-	dialingMutex.Unlock()
 }
 
 // quietConnTimeout is how long an outbound connection may deliver nothing
@@ -373,8 +355,8 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 		}
 		ip = real
 	}
-	if !beginDial(topic, ip) {
-		logger.GetLogger().Printf("connection already active or pending for topic %c%c peer %v", topic[0], topic[1], ip)
+	if why := beginDial(topic, ip); why != "" {
+		logger.GetLogger().Printf("%s for topic %c%c peer %v", why, topic[0], topic[1], ip)
 		select {
 		case receiveChan <- []byte("EXIT"):
 		default:
@@ -577,6 +559,26 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	}
 
 	fa := frameAssembler{topic: topic}
+	// Audit 2026-12-15 B4: a link we dialled bounds a partial frame as an
+	// accepted one does - the same deadline from the frame's first byte
+	// (frameDeadline) and the same per-topic budget, which counts both
+	// directions. The budget only marks this holder: the loop wakes at
+	// least once a partialWindow while it buffers a large frame and ends
+	// its own lifecycle then (conn is this goroutine's to close).
+	partial := &partialHolder{key: key, close: func() {}}
+	defer releasePartial(topic, partial)
+	// partialVerdict says why the link must go after a read or a timeout:
+	// its frame is overdue, or the topic's budget picked it. "" - neither.
+	partialVerdict := func() string {
+		if fa.overdue(frameNow()) {
+			size, known := fa.declaredSize()
+			return fmt.Sprintf("left a frame incomplete past its deadline (declared %d bytes, header complete %v)", size, known)
+		}
+		if notePartial(topic, partial, &fa) || enforcePartialBudget(topic, partial, frameNow()) {
+			return "holds the partial frame the topic's budget closes"
+		}
+		return ""
+	}
 
 	// lastData tracks the last moment ANY bytes arrived on this connection, so a
 	// silently dead peer (NAT drop, hard reboot - no EOF, no error, only read
@@ -584,6 +586,8 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 	// dedup blocks every reconnection. Self/loopback connections are exempt: they
 	// cannot die to a NAT and may be legitimately quiet.
 	lastData := time.Now()
+	// dropPartial is set after a read whose frame state ends the link.
+	dropPartial := ""
 
 	for {
 		select {
@@ -593,11 +597,33 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 			PeersMutex.Unlock()
 			return
 		default:
-			r := Receive(topic, conn)
-			if r == nil {
-				if !IsSelfIP(ip) && time.Since(lastData) > quietConnTimeout {
-					logger.GetLogger().Printf("no data from %v on topic %c%c for %s - dropping dead connection and reconnecting",
-						ip, topic[0], topic[1], time.Since(lastData).Truncate(time.Second))
+			// Wake up for the partial frame's deadline, and at least once a
+			// window while it counts against the budget (B4).
+			wait := acceptedIdleReadWait
+			if fa.inFrame() && cap(fa.buf) > smallFrameBytes {
+				wait = min(wait, partialWindow)
+			}
+			if due, ok := fa.dueBy(); ok {
+				if rem := due.Sub(frameNow()) + 10*time.Millisecond; rem < wait {
+					wait = max(rem, 50*time.Millisecond)
+				}
+			}
+			r := receiveWithin(conn, wait)
+			if r == nil || dropPartial != "" {
+				why := dropPartial
+				if why == "" {
+					why = partialVerdict()
+				}
+				quiet := !IsSelfIP(ip) && time.Since(lastData) > quietConnTimeout
+				if why != "" || quiet {
+					if why != "" {
+						// No penalty: a slow link is no offence (NETWORK-05).
+						logger.GetLogger().Printf("%v on topic %c%c %s - connection closed, re-dial through discovery",
+							ip, topic[0], topic[1], why)
+					} else {
+						logger.GetLogger().Printf("no data from %v on topic %c%c for %s - dropping dead connection and reconnecting",
+							ip, topic[0], topic[1], time.Since(lastData).Truncate(time.Second))
+					}
 					deletedIP := closeQuietOutbound(topic, key, peerID, conn)
 					receiveChan <- []byte("EXIT")
 					for _, d := range deletedIP {
@@ -793,6 +819,7 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 			// Framing via the shared assembler: delimiters are found INSIDE the
 			// buffer, so back-to-back messages on a busy stream all survive
 			// (the old chunk-end-only check glued and lost most of them).
+			fa.noteBytes(len(r), frameNow())
 			payloads, viol := fa.push(r)
 			if viol {
 				PeersMutex.Lock()
@@ -829,6 +856,10 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 				}
 				receiveChan <- append(key[:], m...)
 			}
+			// The clock of a frame that began in this read starts after our
+			// own handling of it, as on the accepted side.
+			fa.noteClock(frameNow())
+			dropPartial = partialVerdict()
 		}
 	}
 }
