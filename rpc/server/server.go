@@ -1311,6 +1311,15 @@ func handleTRAN(byt []byte, reply *[]byte) {
 		return
 	}
 	txs := decoded.Transactions
+	// The whole batch is charged to the RPC verification budget before any
+	// costly check and before anything is pooled (audit 2026-12-15): all or
+	// nothing, a refusal the wallet may simply repeat.
+	if ok, retry := tranVerify.reserve(len(txs), tranNow()); !ok {
+		*reply = []byte(fmt.Sprintf("transaction rejected: the node is checking too many submitted transactions - nothing was taken; send it again later (in about %d s)",
+			int(retry/time.Second)+1))
+		logger.Limited().Printf("RPC TRAN: verification budget of %d per %s used up - a submission of %d refused", tranVerifyBudget, tranVerifyWindow, len(txs))
+		return
+	}
 	if err := rejectUnacceptableTransactions(txs); err != nil {
 		logger.GetLogger().Println("refusing local submission:", err)
 		*reply = []byte("transaction rejected: " + err.Error())
