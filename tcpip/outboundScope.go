@@ -77,15 +77,24 @@ func OutboundLifecycle(topic [2]byte, ip [4]byte) bool {
 }
 
 // DiscoveredOutboundPeers is the number of distinct addresses the operator
-// did not configure that hold an outbound lifecycle: what discovery compares
-// with MaxPeersConnected. Inbound connections are not counted.
+// did not configure to which an outbound link is ESTABLISHED: what discovery
+// compares with MaxPeersConnected. Inbound connections are not counted, and
+// neither are attempts in progress - addresses that never answer must not
+// stand in for peers (the attempts have their own bounds: the lifecycle
+// limit above and discovery's pending-dial budget).
 func DiscoveredOutboundPeers() int {
-	dialingMutex.Lock()
-	defer dialingMutex.Unlock()
+	PeersMutex.RLock()
+	defer PeersMutex.RUnlock()
 	ips := map[[4]byte]struct{}{}
-	for key, st := range dialing {
-		if st.discovered {
-			ips[[4]byte(key[2:])] = struct{}{}
+	for topic, conns := range outboundConns {
+		if topic == SelfNonceTopic {
+			continue
+		}
+		for key := range conns {
+			ip := canonicalIP(key)
+			if !isConfiguredSource(ip) && !IsSelfIP(ip) {
+				ips[ip] = struct{}{}
+			}
 		}
 	}
 	return len(ips)

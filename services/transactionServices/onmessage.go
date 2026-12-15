@@ -69,6 +69,77 @@ func validateAndInflateBz(items map[[2]byte][][]byte) ([]byte, error) {
 	return raw, nil
 }
 
+// inflateBz is validateAndInflateBz; a variable so a test can count calls.
+var inflateBz = validateAndInflateBz
+
+// Body requests we sent, by the transport address asked (audit 2026-12-15
+// S3). A bz is the compressed answer to a bt of ours: one from a source we
+// asked nothing within bodyAskWindow is dropped before it is inflated - it
+// used to be inflated to up to 16 MiB first and judged unsolicited after, at
+// no cost to its sender. Nobody is charged: an honest answer may arrive
+// after its request's window.
+const (
+	// bodyAskWindow covers the slowest honest answer: a full frame at the
+	// sender's and receiver's deadlines, plus queueing.
+	bodyAskWindow = 10 * time.Minute
+	maxBodyAsks   = 4096
+)
+
+var (
+	bodyAsks = struct {
+		sync.Mutex
+		at map[[4]byte]time.Time
+	}{at: map[[4]byte]time.Time{}}
+	bodyAskNow = time.Now
+)
+
+// noteBodyAsk records a bt request sent to addr (a handle or an address).
+func noteBodyAsk(addr [4]byte) {
+	src := bxSourceIP(addr)
+	if src == ([4]byte{}) {
+		return
+	}
+	now := bodyAskNow()
+	bodyAsks.Lock()
+	defer bodyAsks.Unlock()
+	if _, ok := bodyAsks.at[src]; !ok && len(bodyAsks.at) >= maxBodyAsks {
+		var oldest [4]byte
+		first := true
+		for k, t := range bodyAsks.at {
+			if now.Sub(t) > bodyAskWindow {
+				delete(bodyAsks.at, k)
+				continue
+			}
+			if first || t.Before(bodyAsks.at[oldest]) {
+				oldest, first = k, false
+			}
+		}
+		if len(bodyAsks.at) >= maxBodyAsks && !first {
+			delete(bodyAsks.at, oldest)
+		}
+	}
+	bodyAsks.at[src] = now
+}
+
+// bodyAnswerAwaited reports whether we asked addr's source for bodies within
+// bodyAskWindow.
+func bodyAnswerAwaited(addr [4]byte) bool {
+	src := bxSourceIP(addr)
+	if src == ([4]byte{}) {
+		return false
+	}
+	bodyAsks.Lock()
+	defer bodyAsks.Unlock()
+	t, ok := bodyAsks.at[src]
+	return ok && bodyAskNow().Sub(t) <= bodyAskWindow
+}
+
+func resetBodyAsksForTest() {
+	bodyAsks.Lock()
+	bodyAsks.at = map[[4]byte]time.Time{}
+	bodyAsks.Unlock()
+}
+
 func OnMessage(addr [4]byte, m []byte) {
 
 	//logger.GetLogger().Println("New message nonce from:", addr)
@@ -617,7 +688,14 @@ func OnMessage(addr [4]byte, m []byte) {
 		// global 151MB; the reader takes limit+1 bytes so an over-cap stream is
 		// rejected rather than silently truncated; and a small global semaphore
 		// bounds concurrent decompression across all peers.
-		raw, err := validateAndInflateBz(amsg.(message.TransactionsMessage).GetTransactionsBytes())
+		if !bodyAnswerAwaited(addr) {
+			// S3: nothing was asked of this source - not inflated, not
+			// charged, counted with the unsolicited bodies.
+			atomic.AddUint64(&unsolicitedBodies, 1)
+			logger.Limited().Printf("bz from %s dropped before decompression: no body request to it is outstanding", tcpip.PeerLabel(addr))
+			return
+		}
+		raw, err := inflateBz(amsg.(message.TransactionsMessage).GetTransactionsBytes())
 		if err != nil {
 			logger.GetLogger().Println(err)
 			tcpip.ReduceAndCheckIfBanIP(addr)

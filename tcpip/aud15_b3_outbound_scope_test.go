@@ -138,9 +138,18 @@ func TestOutboundCountsIgnoreInboundConnections(t *testing.T) {
 	if n := DiscoveredOutboundPeers(); n != 0 {
 		t.Fatalf("operator peers counted as discovered: %d", n)
 	}
+	// An attempt in progress is no peer yet; an established link is.
 	if beginDial(SyncTopic, [4]byte{8, 8, 8, 8}) != "" || beginDial(NonceTopic, [4]byte{8, 8, 8, 8}) != "" {
 		t.Fatal("setup")
 	}
+	if n := DiscoveredOutboundPeers(); n != 0 {
+		t.Fatalf("%d discovered outbound peers while their dials are still pending", n)
+	}
+	PeersMutex.Lock()
+	outboundConns[SyncTopic][[4]byte{8, 8, 8, 8}] = nil
+	outboundConns[NonceTopic][[4]byte{8, 8, 8, 8}] = nil
+	outboundConns[SyncTopic][op1] = nil
+	PeersMutex.Unlock()
 	if n := DiscoveredOutboundPeers(); n != 1 {
 		t.Fatalf("%d discovered outbound peers, want 1 (two topics of one address)", n)
 	}

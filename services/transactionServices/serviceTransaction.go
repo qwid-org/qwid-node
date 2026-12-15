@@ -246,6 +246,11 @@ func SendGT(ip [4]byte, txsHashes [][]byte, syncPre string) {
 	if err != nil {
 		logger.GetLogger().Println("cannot generate transaction msg", err)
 	}
+	if syncPre == "bt" {
+		// Recorded before the send: the answer cannot be read before the
+		// request is written (S3, bodyAnswerAwaited).
+		noteBodyAsk(ip)
+	}
 	if !Send(ip, transactionMsg.GetBytes()) {
 		logger.GetLogger().Println("could not send send transaction in GT message")
 	}
