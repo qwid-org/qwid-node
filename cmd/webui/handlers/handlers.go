@@ -584,7 +584,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	ar := common.Address{}
 	if len(req.Recipient) < 20 {
 		i, err := strconv.Atoi(req.Recipient)
-		if err != nil || i > 255 {
+		if err != nil || i < 1 || i > 255 {
 			jsonError(w, "Invalid delegated account number", http.StatusBadRequest)
 			return
 		}
@@ -683,7 +683,8 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		var err error
 		scData, err = hex.DecodeString(req.SmartContractData)
 		if err != nil {
-			scData = []byte{}
+			jsonError(w, "Invalid smart contract data: expected hexadecimal bytes", http.StatusBadRequest)
+			return
 		}
 	}
 

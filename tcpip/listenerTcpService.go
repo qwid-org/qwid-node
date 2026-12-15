@@ -118,20 +118,22 @@ const quietConnTimeout = 3 * time.Minute
 // another node since is left alone - nothing closed, no re-dial asked, one log
 // line - checked and closed under one PeersMutex hold. A transport-IP key is
 // recycled as before.
-func RecycleTopicConnection(topic [2]byte, ref PeerRef) {
+func RecycleTopicConnection(topic [2]byte, ref PeerRef) bool {
 	ip := ref.Key
 	PeersMutex.Lock()
 	if handleNotOwnedBy(ref.Key, ref.Owner) {
 		PeersMutex.Unlock()
 		logStaleHandle("recycle", topic, ref)
-		return
+		return false
 	}
 	deletedIP := closeAndRemovePeerTopicLocked(topic, ip)
 	PeersMutex.Unlock()
 	logger.GetLogger().Printf("recycling connection to %s on topic %c%c", PeerLabel(ip), topic[0], topic[1])
+	queued := false
 	for _, d := range deletedIP {
 		select {
 		case ChanPeer <- d:
+			queued = true
 		default:
 			logger.GetLogger().Println("NP-M2: ChanPeer full, dropping peer notification")
 		}
@@ -139,10 +141,12 @@ func RecycleTopicConnection(topic [2]byte, ref PeerRef) {
 	if len(deletedIP) == 0 {
 		select {
 		case ChanPeer <- append(topic[:], ip[:]...):
+			queued = true
 		default:
 			logger.GetLogger().Println("NP-M2: ChanPeer full, dropping peer notification")
 		}
 	}
+	return queued
 }
 
 // DropTopicConnection closes and unregisters every connection to ref's key on

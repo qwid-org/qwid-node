@@ -82,8 +82,8 @@ var (
 	ttRecycledAt = map[[4]byte]time.Time{}
 	// recycleTransactionLink re-dials a peer's transaction-topic link; a
 	// variable so a test can count the re-dials.
-	recycleTransactionLink = func(peer tcpip.PeerRef) {
-		tcpip.RecycleTopicConnection(tcpip.TransactionTopic, peer)
+	recycleTransactionLink = func(peer tcpip.PeerRef) bool {
+		return tcpip.RecycleTopicConnection(tcpip.TransactionTopic, peer)
 	}
 )
 
@@ -538,15 +538,22 @@ func sendBodyRequests(peer tcpip.PeerRef, due, escalate [][]byte, recycle bool, 
 		// watchdog's silence threshold - recycling then destroys the very
 		// transfer being waited for, every time, and the fetch never completes.
 		// Bytes still flowing on the topic mean the answer is in flight: hold.
+		now := time.Now()
 		if d, ok := tcpip.SinceLastInbound(tcpip.TransactionTopic, addr); ok && d < missingTxRetryInterval {
 			logger.GetLogger().Printf("no complete bx from %s yet, but data is flowing (last bytes %s ago) - "+
 				"a large answer is in flight, not recycling", tcpip.PeerLabel(addr), d.Truncate(time.Second))
-		} else if ok, ago := mayRecycleTransactionLink(addr, time.Now()); !ok {
+		} else if ok, ago := mayRecycleTransactionLink(addr, now); !ok {
 			logger.GetLogger().Printf("no bx answers from %s yet, but its transaction-topic link was re-dialled %s ago - "+
 				"waiting up to %s for answers on it, not recycling", tcpip.PeerLabel(addr), ago.Truncate(time.Second), missingTxRecycleCooldown)
 		} else {
 			logger.GetLogger().Printf("no bx answers from %s for ~1 minute - recycling the transaction-topic connection", tcpip.PeerLabel(addr))
-			recycleTransactionLink(peer)
+			if !recycleTransactionLink(peer) {
+				missingTxMutex.Lock()
+				if ttRecycledAt[addr] == now {
+					delete(ttRecycledAt, addr)
+				}
+				missingTxMutex.Unlock()
+			}
 		}
 	}
 	return len(due)

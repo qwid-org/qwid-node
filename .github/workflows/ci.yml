@@ -140,6 +140,7 @@ jobs:
             grep -aE -A 8 '^[[:blank:]]*--- FAIL:|^panic:|^fatal error:|^FAIL[[:blank:]]' "$test_log" || true
             exit 1
           fi
+          go test -race -count=1 $(cat ci-pkgs.txt)
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck $(cat ci-pkgs.txt)
 

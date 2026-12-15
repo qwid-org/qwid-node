@@ -30,15 +30,16 @@ func TestTransactionLinkRecycledAtMostOncePerCooldown(t *testing.T) {
 
 	saved := recycleTransactionLink
 	recycles := 0
-	recycleTransactionLink = func(tcpip.PeerRef) { recycles++ }
+	recycleTransactionLink = func(tcpip.PeerRef) bool { recycles++; return recycles > 1 }
 	t.Cleanup(func() { recycleTransactionLink = saved })
 
 	ref := tcpip.RefOf(addr)
 	due := [][]byte{bogusHashes(1, 0xD8)[0].GetBytes()}
 	sendBodyRequests(ref, due, nil, true, 10)
 	sendBodyRequests(ref, due, nil, true, 10)
-	if recycles != 1 {
-		t.Fatalf("re-dialled %d times within the cooldown, want 1", recycles)
+	sendBodyRequests(ref, due, nil, true, 10)
+	if recycles != 2 {
+		t.Fatalf("attempted %d recycles, want one refused and one accepted", recycles)
 	}
 
 	now := time.Now()

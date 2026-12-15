@@ -385,8 +385,15 @@ func markAbandonedFork(hash []byte) {
 			delete(abandonedForks, h)
 		}
 	}
-	if len(abandonedForks) >= maxAbandonedForks {
-		abandonedForks = map[[common.HashLength]byte]time.Time{}
+	if _, known := abandonedForks[k]; !known && len(abandonedForks) >= maxAbandonedForks {
+		var oldest [common.HashLength]byte
+		var earliest time.Time
+		for h, at := range abandonedForks {
+			if earliest.IsZero() || at.Before(earliest) {
+				oldest, earliest = h, at
+			}
+		}
+		delete(abandonedForks, oldest)
 	}
 	abandonedForks[k] = now
 }
