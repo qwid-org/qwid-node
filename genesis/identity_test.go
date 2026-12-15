@@ -232,7 +232,7 @@ func TestGenesisRegistersBothKeysUnderTheIdentity(t *testing.T) {
 			t.Fatalf("key %s: registration record %x, want height 0 and no slot mask (never voidable)", k.Address.GetHex(), r)
 		}
 	}
-	if !mustRead(pubkeys.HasOperatorKeysAsOf(op.id, 0)) {
+	if !mustRead(pubkeys.HasOperatorKeysAsOf(op.id, common.SigName(), common.SigName2(), 0)) {
 		t.Fatal("the identity does not hold both keys as of block 0")
 	}
 	if err := pubkeys.KeyListsNameTheirOwner(); err != nil {
