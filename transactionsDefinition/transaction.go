@@ -914,6 +914,24 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 				senderAddr.GetHex(), pkAddr.GetHex())
 			return false
 		}
+		// A commitment change is signed by the account's CURRENT key of the
+		// enclosed key's scheme, as of the parent (audit 2026-12-15,
+		// consensus): the newest key of that scheme in force, the one a
+		// transaction without a key verifies under. Any registered key used
+		// to do - also one the owner replaced because it may be known to
+		// somebody else, who could then still set the account's recovery
+		// commitment. A change made before the rotation and judged after it
+		// is refused alike; a block before it is judged by the key current
+		// then.
+		if !opening && tx.IsCommitmentRegistration() {
+			current, cerr := pubkeys.LoadPubKeyOfSchemeAsOf(senderAddr, pk.Scheme, asOf)
+			RaiseRegistryFault(cerr)
+			if cerr != nil || !bytes.Equal(current.Address.GetBytes(), pkAddr.GetBytes()) {
+				logger.Limited().Printf("Verify: commitment change of %s is signed by key %s, which is not its current %s key",
+					senderAddr.GetHex(), pkAddr.GetHex(), pk.Scheme)
+				return false
+			}
+		}
 		// Committed spare: a pure registration of exactly the key whose
 		// address the identity committed to, signed by that key itself. The
 		// match with the committed address is the authority - the key was
