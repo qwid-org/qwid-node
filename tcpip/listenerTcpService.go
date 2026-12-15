@@ -677,6 +677,18 @@ func StartNewConnection(ip [4]byte, receiveChan chan []byte, topic [2]byte) {
 					logger.GetLogger().Println("error in read. Closing connection", ip, string(r))
 					conn.Close()
 					stopSender(conn)
+					if bannedForTopic(topic, ip) {
+						// S2: no link to a banned address comes back while
+						// its ban runs - no in-place re-dial, no notification.
+						// The operator's peers are re-dialled by their keeper
+						// once the ban is over, others by discovery.
+						logger.GetLogger().Printf("%v is banned - its link on topic %c%c ends without a re-dial", ip, topic[0], topic[1])
+						PeersMutex.Lock()
+						CloseAndRemoveConnection(conn)
+						PeersMutex.Unlock()
+						receiveChan <- []byte("EXIT")
+						return
+					}
 					tcpConn, err = dialPeer(tcpAddr)
 					if err != nil {
 						logger.GetLogger().Printf("Connection attempt to %s failed: %v", ipport, err.Error())
@@ -919,7 +931,10 @@ func dropStaleOutboundStream(topic [2]byte, key [4]byte, conn net.Conn) {
 func registerDialedOutbound(topic [2]byte, key, ip [4]byte, peerID common.Address, conn net.Conn) (stored, registered bool) {
 	PeersMutex.Lock()
 	defer PeersMutex.Unlock()
-	if handleNotOwnedBy(key, peerID) {
+	if handleNotOwnedBy(key, peerID) || bannedForTopic(topic, ip) {
+		// Banned since the dial began (S2): nothing of a banned source is
+		// registered. Judged under PeersMutex, which the ban takes to close
+		// what is registered, so no stream slips between the two.
 		return false, false
 	}
 	if _, ok := tcpConnections[topic]; !ok {
@@ -941,6 +956,12 @@ func registerDialedOutbound(topic [2]byte, key, ip [4]byte, peerID common.Addres
 	return stored, true
 }
 
+// bannedForTopic reports whether transport address ip is banned for a link
+// on topic. The self-nonce link is never judged by a ban (ruling R20).
+func bannedForTopic(topic [2]byte, ip [4]byte) bool {
+	return topic != SelfNonceTopic && IsIPBanned(ip)
+}
+
 // registerRedialedOutbound moves the registration of an outbound stream that
 // was re-dialed (oldConn under oldKey) to the fresh stream newConn under
 // newKey - the key of whichever node answered the re-dial - and returns
@@ -956,7 +977,7 @@ func registerDialedOutbound(topic [2]byte, key, ip [4]byte, peerID common.Addres
 func registerRedialedOutbound(topic [2]byte, oldKey, newKey [4]byte, newPeer common.Address, oldConn, newConn net.Conn, storedInMap bool) (stored, registered bool) {
 	PeersMutex.Lock()
 	defer PeersMutex.Unlock()
-	if handleNotOwnedBy(newKey, newPeer) {
+	if handleNotOwnedBy(newKey, newPeer) || bannedForTopic(topic, canonicalIP(newKey)) {
 		return storedInMap, false
 	}
 	stopSender(oldConn)
