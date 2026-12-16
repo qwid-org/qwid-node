@@ -106,13 +106,21 @@ func TestHeldLiveBlockWithInvalidHashListHoldsNothing(t *testing.T) {
 		oversized[i][0], oversized[i][1], oversized[i][2] = 0xC1, byte(i>>8), byte(i)
 	}
 	dup := common.Hash{0xC2}
+	height := int64(9100)
 	for name, hashes := range map[string][]common.Hash{
 		"oversized": oversized,
 		"duplicate": {dup, {0xC3}, dup},
 	} {
 		transactionsPool.PoolsTx = transactionsPool.NewTransactionPool(common.MaxTransactionInPool, 0)
 		retried := make(chan struct{})
-		holdLiveBlock(blocks.Block{TransactionsHashes: hashes}, 1, func() { close(retried) })
+		// A height of its own for each case: one block is held per height and
+		// producer, and the first case's record is released only after its
+		// retry returned - the second case, started at once, was then not held
+		// at all and never retried.
+		height++
+		block := blocks.Block{TransactionsHashes: hashes}
+		block.BaseBlock.BaseHeader.Height = height
+		holdLiveBlock(block, 1, func() { close(retried) })
 		if n := transactionsPool.PoolsTx.HeldCount(); n != 0 {
 			t.Fatalf("%s: the block's invalid hash list created %d hold(s)", name, n)
 		}

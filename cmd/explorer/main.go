@@ -71,6 +71,7 @@ func main() {
 	mux.HandleFunc("/api/tx", corsMiddleware(handlers.GetTransaction))
 	mux.HandleFunc("/api/account", corsMiddleware(handlers.GetAccount))
 	mux.HandleFunc("/api/search", corsMiddleware(handlers.Search))
+	mux.HandleFunc("/api/network", corsMiddleware(handlers.GetNetwork))
 	mux.HandleFunc("/api/validators", corsMiddleware(handlers.GetValidators))
 	mux.HandleFunc("/api/validators/stakers", corsMiddleware(handlers.GetValidatorStakers))
 	mux.HandleFunc("/api/validators/blocks", corsMiddleware(handlers.GetValidatorBlocks))
