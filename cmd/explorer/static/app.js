@@ -142,13 +142,12 @@ async function renderDashboard() {
                 <h3>Latest Blocks</h3>
                 <div class="table-scroll">
                 <table>
-                    <tr><th>Height</th><th>Hash</th><th>TXs</th><th>Fee</th><th>Time</th></tr>
+                    <tr><th>Height</th><th>Hash</th><th>TXs</th><th>Time</th></tr>
                     ${(blocksData.blocks || []).map(b => `
                         <tr>
                             <td><a href="#/block/${esc(b.height)}">${esc(b.height)}</a></td>
                             <td class="mono"><a class="truncate" href="#/block/${esc(b.height)}">${esc(truncHash(b.hash, 10))}</a></td>
                             <td>${esc(b.txCount || 0)}</td>
-                            <td>${formatAmount(b.blockFee)}</td>
                             <td>${timeAgo(b.timestamp)}</td>
                         </tr>
                     `).join('')}
@@ -180,13 +179,12 @@ async function renderBlocks() {
                 <h3>Blocks</h3>
                 <div class="table-scroll">
                 <table>
-                    <tr><th>Height</th><th>Hash</th><th>TXs</th><th>Fee</th><th>Time</th></tr>
+                    <tr><th>Height</th><th>Hash</th><th>TXs</th><th>Time</th></tr>
                     ${blocks.map(b => `
                         <tr>
                             <td><a href="#/block/${esc(b.height)}">${esc(b.height)}</a></td>
                             <td class="mono"><a class="truncate" href="#/block/${esc(b.height)}">${esc(truncHash(b.hash, 10))}</a></td>
                             <td>${esc(b.txCount || 0)}</td>
-                            <td>${formatAmount(b.blockFee)}</td>
                             <td>${timeAgo(b.timestamp)}</td>
                         </tr>
                     `).join('')}
@@ -458,6 +456,157 @@ async function renderSearch(query) {
     }
 }
 
+// --- Network view ---
+//
+// Figures of the newest blocks (/api/network), redrawn in place every few
+// seconds. The charts are SVG built from attributes and classes only: the
+// page's Content-Security-Policy allows no style="" attribute.
+
+let ageTimer = null;
+let netClockSkew = 0;   // server clock minus this browser's, seconds
+let netBestTime = 0;
+
+function ageText(sec) {
+    if (!(sec >= 0)) return '-';
+    if (sec < 120) return Math.floor(sec) + ' s';
+    if (sec < 7200) return Math.floor(sec / 60) + ' min';
+    return Math.floor(sec / 3600) + ' h';
+}
+
+function netNow() { return Date.now() / 1000 + netClockSkew; }
+
+// paceClass grades a duration against the target block time.
+function paceClass(sec, target) {
+    if (!(sec > 0)) return 'none';
+    if (sec <= 2 * target) return 'good';
+    if (sec <= 4 * target) return 'warn';
+    return 'bad';
+}
+
+function tickAge() {
+    const el = document.getElementById('net-age');
+    if (!el || !netBestTime) return;
+    const age = Math.max(0, netNow() - netBestTime);
+    el.textContent = ageText(age) + ' ago';
+    el.className = 'stat-value pace-' + paceClass(age, Number(el.dataset.target) || 10);
+}
+
+// barChart draws one bar per block. value(b) is the bar's size, cls(b) its
+// class, tip(b) its tooltip. With fromLowest the bars start a little below the
+// smallest value instead of at zero, for a figure that moves by a few percent.
+function barChart(blocks, value, cls, tip, fromLowest) {
+    const W = 6, H = 60;
+    const vals = blocks.map(b => Number(value(b)) || 0);
+    const max = Math.max(1, ...vals);
+    const low = Math.min(max, ...vals.filter(v => v > 0));
+    const base = fromLowest ? Math.max(0, low - Math.max(1, (max - low) / 3)) : 0;
+    const bars = blocks.map((b, i) => {
+        const v = vals[i];
+        const h = v > 0 ? Math.max(2, Math.round((v - base) / (max - base) * (H - 2))) : 0;
+        return `<a href="#/block/${esc(b.height)}"><rect class="bar ${esc(cls(b))}" x="${i * W}" y="${H - h}" width="${W - 1}" height="${h}"><title>${esc(tip(b))}</title></rect></a>`;
+    }).join('');
+    return `<svg class="net-chart" viewBox="0 0 ${Math.max(1, blocks.length) * W} ${H}" preserveAspectRatio="none" role="img">${bars}</svg>`;
+}
+
+function chartCard(title, figure, svg) {
+    return `<div class="net-chart-card"><div class="net-chart-head"><span class="stat-label">${esc(title)}</span><span class="net-chart-figure">${esc(figure)}</span></div>${svg}</div>`;
+}
+
+async function renderNetwork(first) {
+    const c = document.getElementById('content');
+    if (first) c.innerHTML = '<div class="loading">Loading network…</div>';
+    let n;
+    try {
+        n = await api('/api/network');
+    } catch (e) {
+        if (first) c.innerHTML = '<div class="error-msg">Failed to load: ' + esc(e.message) + '</div>';
+        return;
+    }
+    // Another view may have been opened while the request was under way.
+    if (!(window.location.hash || '').startsWith('#/network')) return;
+
+    const blocks = n.blocks || [];
+    const target = Number(n.targetBlockTime) || 10;
+    const producers = n.producers || [];
+    const active = producers.filter(p => p.blocks > 0).length;
+    const counted = blocks.filter(b => b.height > 0).length;
+    netClockSkew = (Number(n.serverTime) || Date.now() / 1000) - Date.now() / 1000;
+    netBestTime = Number(n.best && n.best.timestamp) || 0;
+    const last = blocks.length ? blocks[blocks.length - 1] : {};
+    const txMax = Math.max(0, ...blocks.map(b => b.txCount || 0));
+
+    c.innerHTML = `
+        <div class="card">
+            <h3>Network</h3>
+            <div class="stats-grid">
+                <div class="stat-item"><div class="stat-label">Best block</div>
+                    <div class="stat-value accent"><a href="#/block/${esc(n.best.height)}">#${esc(n.best.height)}</a></div></div>
+                <div class="stat-item"><div class="stat-label">Last block</div>
+                    <div class="stat-value" id="net-age" data-target="${esc(target)}">-</div></div>
+                <div class="stat-item"><div class="stat-label">Avg block time</div>
+                    <div class="stat-value pace-${paceClass(n.avgBlockTime, target / 1.5)}">${(Number(n.avgBlockTime) || 0).toFixed(1)} s</div></div>
+                <div class="stat-item"><div class="stat-label">Difficulty</div>
+                    <div class="stat-value">${esc(n.best.difficulty)}</div></div>
+                <div class="stat-item"><div class="stat-label">Producing accounts</div>
+                    <div class="stat-value">${esc(active)} <span class="stat-of">of ${esc(producers.length)}</span></div></div>
+                <div class="stat-item"><div class="stat-label">Pending TXs</div>
+                    <div class="stat-value">${esc(n.transactionsPending || 0)}</div></div>
+                <div class="stat-item"><div class="stat-label">TPS</div>
+                    <div class="stat-value">${(Number(n.tps) || 0).toFixed(2)}</div></div>
+                <div class="stat-item"><div class="stat-label">Attestations / block</div>
+                    <div class="stat-value">${(Number(n.avgAttestations) || 0).toFixed(1)}</div></div>
+                <div class="stat-item"><div class="stat-label">Total staked</div>
+                    <div class="stat-value accent">${n.totalStaked ? formatAmount(n.totalStaked) : '-'}</div></div>
+                <div class="stat-item"><div class="stat-label">Supply</div>
+                    <div class="stat-value">${n.supply ? fmt2(n.supply) : '-'}</div></div>
+                <div class="stat-item"><div class="stat-label">Price oracle</div>
+                    <div class="stat-value">${(Number(n.price) || 0).toFixed(4)}</div></div>
+                <div class="stat-item"><div class="stat-label">Node</div>
+                    <div class="stat-value pace-${n.syncing ? 'warn' : 'good'}">${n.syncing ? 'Syncing' : 'In sync'}</div></div>
+            </div>
+            <div class="net-note">Last ${esc(blocks.length)} blocks, target block time ${esc(target)} s.</div>
+        </div>
+        <div class="net-charts">
+            ${chartCard('Block time', (last.blockTime || 0) + ' s',
+                barChart(blocks, b => b.blockTime, b => 'pace-' + paceClass(b.blockTime, target), b => '#' + b.height + ': ' + (b.blockTime ? b.blockTime + ' s' : 'time not known')))}
+            ${chartCard('Difficulty', String(last.difficulty || 0),
+                barChart(blocks, b => b.difficulty, () => 'plain', b => '#' + b.height + ': difficulty ' + b.difficulty, true))}
+            ${chartCard('Transactions', txMax ? 'max ' + txMax : 'none',
+                barChart(blocks, b => b.txCount, () => 'accent', b => '#' + b.height + ': ' + b.txCount + ' tx'))}
+            ${chartCard('Attestations', String(last.attestations || 0),
+                barChart(blocks, b => b.attestations, () => 'plain', b => '#' + b.height + ': ' + b.attestations + ' attestations, ' + b.oracleProofs + ' oracle proofs'))}
+        </div>
+        <div class="card">
+            <h3>Block producers</h3>
+            <div class="table-scroll">
+            <table>
+                <tr><th></th><th>Account</th><th>Operator</th><th>Stake</th><th>Stakers</th><th>Blocks</th><th>Share</th><th>Last block</th><th>Seen</th></tr>
+                ${producers.map(p => {
+                    const age = p.lastTime ? Math.max(0, netNow() - p.lastTime) : -1;
+                    // An account with share s of the blocks is expected about every target/s seconds.
+                    const expect = p.blocks > 0 && counted > 0 ? target * counted / p.blocks : target;
+                    const cls = p.blocks > 0 ? paceClass(age, expect * 1.5) : 'none';
+                    return `<tr>
+                        <td><span class="dot pace-${cls}" title="${p.blocks > 0 ? 'produced in this window' : 'no block in this window'}"></span></td>
+                        <td><a href="#/validators/${esc(p.id)}">${esc(p.id)}</a>${p.isOperational ? '' : ' <span class="badge">not operational</span>'}</td>
+                        <td class="mono">${p.operatorHex && !/^0+$/.test(p.operatorHex) ? `<a class="truncate" href="#/account/${esc(p.operatorHex)}">${esc(truncHash(p.operator, 8))}</a>` : '-'}</td>
+                        <td>${p.totalStaked ? formatAmount(p.totalStaked) : '-'}</td>
+                        <td>${esc(p.stakerCount || 0)}</td>
+                        <td>${esc(p.blocks || 0)}</td>
+                        <td><progress class="share" max="${esc(Math.max(1, counted))}" value="${esc(p.blocks || 0)}"></progress> ${counted ? (100 * (p.blocks || 0) / counted).toFixed(0) : 0}%</td>
+                        <td>${p.lastHeight ? `<a href="#/block/${esc(p.lastHeight)}">${esc(p.lastHeight)}</a>` : '-'}</td>
+                        <td class="pace-${cls}">${age >= 0 ? ageText(age) + ' ago' : 'not in this window'}</td>
+                    </tr>`;
+                }).join('')}
+            </table>
+            </div>
+            <div class="net-note">Taken from the blocks this explorer's node stores. "Seen" is an account's last block on the chain: nodes report nothing about themselves, so peers, latency and whether a machine is online are not shown.</div>
+        </div>
+    `;
+    tickAge();
+}
+
+
 // --- Router ---
 
 function setActiveNav(id) {
@@ -468,6 +617,7 @@ function setActiveNav(id) {
 
 function route() {
     if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+    if (ageTimer) { clearInterval(ageTimer); ageTimer = null; }
     const hash = window.location.hash || '#/';
     const parts = hash.split('/').filter(Boolean);
     const path = parts[0] || '#';
@@ -476,6 +626,11 @@ function route() {
         setActiveNav('nav-dashboard');
         renderDashboard();
         refreshTimer = setInterval(renderDashboard, 10000);
+    } else if (path === '#' && parts[1] === 'network') {
+        setActiveNav('nav-network');
+        renderNetwork(true);
+        refreshTimer = setInterval(() => renderNetwork(false), 5000);
+        ageTimer = setInterval(tickAge, 1000);
     } else if (path === '#' && parts[1] === 'blocks') {
         setActiveNav('nav-blocks');
         blocksPage = null;
