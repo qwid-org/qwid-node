@@ -456,6 +456,33 @@ func RestoreKeptSuffixIfDue(now time.Time) bool {
 	return restoreKeptSuffixLocked(m, now)
 }
 
+// IsLeftBranchBlock reports whether hash is the block a live fork rewind
+// removed at height - the first block of the branch the node left - while the
+// rewind's adoption is pending (the kept record stands). A sync batch offering
+// it back is refused (SYNC-LB1): on 2026-12-15 every node but one held branch
+// B and one node a longer branch A; each fork rewind toward A left the node at
+// the fork point, and the next batch of a B peer - which had rewound the same
+// way and fetched B back from us - re-applied B before A's blocks arrived, so
+// the network turned in a loop at the fork point for hours. The left branch
+// comes back only through the record itself: when the adopted branch stops
+// advancing for ForkAdoptionWindow (RestoreKeptSuffixIfDue). A record or
+// block that cannot be read refuses nothing.
+func IsLeftBranchBlock(height int64, hash []byte) bool {
+	m, ok, err := loadKeptMeta()
+	if err != nil || !ok || height != m.ForkHeight || height <= m.ForkParent {
+		return false
+	}
+	raw, found, err := database.MainDB.GetOptional(keptBlockKey(height))
+	if err != nil || !found || len(raw) == 0 {
+		return false
+	}
+	bl, err := (&blocks.Block{}).GetFromBytes(raw)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(bl.BlockHash.GetBytes(), hash) && !bytes.Equal(fixedHash(m.ForkBlock), fixedHash(hash))
+}
+
 // keptArmed: this process has started the record's progress window (a fork
 // rewind it made, or the first look after a start).
 var keptArmed atomic.Bool

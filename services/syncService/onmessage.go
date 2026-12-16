@@ -1268,6 +1268,14 @@ func OnMessage(addr [4]byte, m []byte) {
 				}
 				return
 			}
+			// SYNC-LB1: a fork rewind left this block's branch for a longer
+			// one; taking it back at once undoes the rewind before the
+			// adopted branch arrives (services.IsLeftBranchBlock).
+			if index == h+1 && services.IsLeftBranchBlock(index, block.BlockHash.GetBytes()) {
+				logger.Limited().Printf("block %d from %s is the one a fork rewind just left for a longer branch - waiting for that branch (at most %v without progress)",
+					index, tcpip.PeerLabel(addr), services.ForkAdoptionWindow)
+				return
+			}
 			// S2-05: act on a new block's transaction list only if its header is
 			// authentic. Otherwise any batch could fill the missing-tx
 			// bookkeeping with arbitrary hashes and fan bt requests out to every
