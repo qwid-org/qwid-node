@@ -11,7 +11,7 @@ In `~/.qwid/.env` of the node, then restart it:
 
 ```
 STATS_URL=https://explorer.qwid.org/api/node-report
-STATS_NAME=<a label for the page, optional, at most 32 characters>
+STATS_NAME=<a label for the page, optional, at most 32 characters; default: the delegated account number>
 ```
 
 - `STATS_URL` must be `https://`. Plain `http://` is accepted only for this

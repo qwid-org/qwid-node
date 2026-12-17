@@ -1253,7 +1253,7 @@ NODE_IP_SELF_NONCE=<ip>      # Ignored: the self-nonce link always uses 127.0.0.
 STATS_URL=<url>              # Optional, default OFF (docs/explorer-node-reports.md). The node sends its own figures (height, peers,
                              # latency, version), signed with the key it signs nonces with, to this explorer every 10 s; https only
                              # (http for this host or a private address). It tells the explorer the node's address. No consensus rule.
-STATS_NAME=<label>           # Optional label of the node on the explorer's Network page, at most 32 characters.
+STATS_NAME=<label>           # Optional label of the node on the explorer's Network page, at most 32 characters; default: the delegated account number.
 P2P_KEMS=<suites>            # Optional, comma separated, in order of preference: the KEM suites this node accepts on peer
                              # links; the first is offered. Default: every catalogue suite its liboqs can run, the hybrid
                              # X25519+ML-KEM-768+BIKE-L3 first. List only the suites you trust to drop a component

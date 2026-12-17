@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -110,6 +111,15 @@ func (w *tipWatch) last() (int64, int64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.height, w.atMs
+}
+
+// nameOr is the node's label: the operator's STATS_NAME, or the delegated
+// account number when none is set.
+func nameOr(name string, account int) string {
+	if name == "" {
+		return strconv.Itoa(account)
+	}
+	return name
 }
 
 type config struct {

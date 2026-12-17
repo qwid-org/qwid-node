@@ -172,3 +172,13 @@ func TestReportsBypassEnvironmentProxies(t *testing.T) {
 		t.Fatal("the reporter's client would use a proxy from the environment")
 	}
 }
+
+// Without STATS_NAME the node is named by its delegated account number.
+func TestNameDefaultsToTheAccountNumber(t *testing.T) {
+	if got := nameOr("", 7); got != "7" {
+		t.Fatalf("default name %q, want the account number", got)
+	}
+	if got := nameOr("tokyo-1", 7); got != "tokyo-1" {
+		t.Fatalf("a set name was replaced: %q", got)
+	}
+}

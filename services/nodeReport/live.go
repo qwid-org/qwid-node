@@ -86,7 +86,7 @@ func Start() {
 			return nodereport.Report{}, false
 		}
 		return nodereport.Report{
-			Account: int(account), Name: cfg.name, Operator: w.MainAddress.GetHex(), Scheme: scheme, PubKey: pub,
+			Account: int(account), Name: nameOr(cfg.name, int(account)), Operator: w.MainAddress.GetHex(), Scheme: scheme, PubKey: pub,
 			Height: height, TipHash: hex.EncodeToString(hash), TipAppliedMs: appliedMs,
 			PeersNonce: len(tcpip.GetPeersConnected(tcpip.NonceTopic)),
 			PeersTx:    len(tcpip.GetPeersConnected(tcpip.TransactionTopic)),
