@@ -417,3 +417,4 @@ progress.share{width:5rem;height:.5rem;vertical-align:middle;accent-color:var(--
 .node-label{font:700 2.6px 'JetBrains Mono',monospace;fill:#fff;pointer-events:none}
 .net-map a:hover .node-dot{stroke:var(--text)}
 .net-table th,.net-table td{white-space:nowrap}
+.net-nodes{margin-top:1rem}

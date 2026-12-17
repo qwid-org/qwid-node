@@ -518,7 +518,7 @@ function nodeState(node) {
 
 // nodeMap draws the reporting nodes on the world outline (world.svg: x is
 // longitude + 180, y is 90 - latitude). Nodes of one city fan out around it.
-function nodeMap(producers) {
+function nodeMap(producers, bestHeight) {
     const located = producers.filter(p => p.node && p.node.located);
     const places = {};
     located.forEach(p => { const k = p.node.lat + ',' + p.node.lon; (places[k] = places[k] || []).push(p); });
@@ -538,10 +538,34 @@ function nodeMap(producers) {
     const note = reporting === 0
         ? 'No node reports yet. An operator shows a node here by setting STATS_URL=' + window.location.origin + API + '/api/node-report in the node\'s ~/.qwid/.env.'
         : reporting + ' node' + (reporting === 1 ? '' : 's') + ' reporting' + (unplaced > 0 ? ', ' + unplaced + ' without a known place' : '') + '. A dot is placed at city level.';
+    const ms = v => v > 0 ? esc(v) + ' ms' : v === 0 ? '&lt;1 ms' : '-';
+    const rows = producers.filter(p => p.node).sort((a, b) => a.id - b.id).map(p => {
+        const nd = p.node;
+        const behind = Math.max(0, (bestHeight || 0) - nd.height);
+        return `<tr>
+                        <td><span class="dot pace-${nodeState(nd)}" title="${nd.online ? 'node online' : 'node silent for ' + esc(ageText(nd.ageSec))}"></span></td>
+                        <td><a href="#/validators/${esc(p.id)}">${esc(p.id)}</a></td>
+                        <td>${esc(nd.name || '-')}${nd.syncing ? ' <span class="badge">syncing</span>' : ''}</td>
+                        <td class="pace-${behind > 3 ? 'bad' : behind > 1 ? 'warn' : 'good'}">${esc(nd.height)}${behind ? ' (−' + behind + ')' : ''}</td>
+                        <td>${esc(nd.peers)}</td>
+                        <td>${ms(nd.latencyMs)}</td>
+                        <td>${ms(nd.propagationMs)}</td>
+                        <td>${esc(nd.version || '-')}</td>
+                        <td>${nd.located ? esc([nd.city, nd.country].filter(Boolean).join(', ')) : '-'}</td>
+                    </tr>`;
+    }).join('');
+    const table = rows ? `<div class="table-scroll net-nodes">
+            <table class="net-table">
+                <tr><th></th><th>Account</th><th>Node</th><th>Height</th><th>Peers</th><th>Latency</th><th>Propagation</th><th>Version</th><th>Location</th></tr>
+                ${rows}
+            </table>
+            </div>
+            <div class="net-note">What each node reports about itself, signed by its operator's key. Latency is the round trip of its report to this explorer; propagation is how long after the first reporting node it applied its newest block.</div>` : '';
     return `<div class="card">
             <h3>Nodes</h3>
             <div class="net-map"><img src="world.svg" alt="World map"><svg class="net-map-dots" viewBox="0 0 360 150" role="img">${dots}</svg></div>
             <div class="net-note">${esc(note)}</div>
+            ${table}
         </div>`;
 }
 
@@ -613,30 +637,20 @@ async function renderNetwork(first) {
             ${chartCard('Attestations', String(last.attestations || 0),
                 barChart(blocks, b => b.attestations, () => 'plain', b => '#' + b.height + ': ' + b.attestations + ' attestations, ' + b.oracleProofs + ' oracle proofs'))}
         </div>
-        ${nodeMap(producers)}
+        ${nodeMap(producers, n.best.height)}
         <div class="card">
             <h3>Block producers</h3>
             <div class="table-scroll">
             <table class="net-table">
-                <tr><th></th><th>Account</th><th>Node</th><th>Height</th><th>Peers</th><th>Latency</th><th>Propagation</th><th>Version</th><th>Location</th><th>Operator</th><th>Stake</th><th>Stakers</th><th>Blocks</th><th>Share</th><th>Last block</th><th>Seen</th></tr>
-                ${producers.map(p => {
+                <tr><th></th><th>Account</th><th>Operator</th><th>Stake</th><th>Stakers</th><th>Blocks</th><th>Share</th><th>Last block</th><th>Seen</th></tr>
+                ${producers.filter(p => p.blocks > 0 || p.totalStaked > 0).map(p => {
                     const age = p.lastTime ? Math.max(0, netNow() - p.lastTime) : -1;
                     // An account with share s of the blocks is expected about every target/s seconds.
                     const expect = p.blocks > 0 && counted > 0 ? target * counted / p.blocks : target;
                     const cls = p.blocks > 0 ? paceClass(age, expect * 1.5) : 'none';
-                    const nd = p.node;
-                    const behind = nd ? Math.max(0, (n.best.height || 0) - nd.height) : 0;
-                    const ms = v => v > 0 ? esc(v) + ' ms' : v === 0 ? '&lt;1 ms' : '-';
                     return `<tr>
-                        <td><span class="dot pace-${nodeState(nd)}" title="${nd ? (nd.online ? 'node online' : 'node silent for ' + ageText(nd.ageSec)) : 'this node sends no reports'}"></span></td>
+                        <td><span class="dot pace-${cls}" title="${p.blocks > 0 ? 'produced in this window' : 'no block in this window'}"></span></td>
                         <td><a href="#/validators/${esc(p.id)}">${esc(p.id)}</a>${p.isOperational || !p.totalStaked ? '' : ' <span class="badge">not operational</span>'}</td>
-                        <td>${nd ? esc(nd.name || '-') + (nd.syncing ? ' <span class="badge">syncing</span>' : '') : '-'}</td>
-                        <td class="pace-${nd ? (behind > 3 ? 'bad' : behind > 1 ? 'warn' : 'good') : 'none'}">${nd ? esc(nd.height) + (behind ? ' (−' + behind + ')' : '') : '-'}</td>
-                        <td>${nd ? esc(nd.peers) : '-'}</td>
-                        <td>${nd ? ms(nd.latencyMs) : '-'}</td>
-                        <td>${nd ? ms(nd.propagationMs) : '-'}</td>
-                        <td>${nd ? esc(nd.version || '-') : '-'}</td>
-                        <td>${nd && nd.located ? esc([nd.city, nd.country].filter(Boolean).join(', ')) : '-'}</td>
                         <td class="mono">${p.operatorHex && !/^0+$/.test(p.operatorHex) ? `<a class="truncate" href="#/account/${esc(p.operatorHex)}">${esc(truncHash(p.operator, 8))}</a>` : '-'}</td>
                         <td>${p.totalStaked ? formatAmount(p.totalStaked) : '-'}</td>
                         <td>${esc(p.stakerCount || 0)}</td>
@@ -648,7 +662,7 @@ async function renderNetwork(first) {
                 }).join('')}
             </table>
             </div>
-            <div class="net-note">Blocks, share and "Seen" come from the chain this explorer's node stores. Node, height, peers, latency, propagation, version and location are what a node reports about itself, signed by its operator's key; an account whose node sends no reports shows "-" there.</div>
+            <div class="net-note">Taken from the blocks this explorer's node stores: an account's blocks and share among the last blocks, and when its last block was made.</div>
         </div>
     `;
     tickAge();
