@@ -187,3 +187,14 @@ func TestNetworkProducersWithValidators(t *testing.T) {
 		t.Errorf("total staked %v", s.TotalStaked)
 	}
 }
+
+func TestNetworkProducersWithNodes(t *testing.T) {
+	s := networkSummary{Producers: []networkProducer{{ID: 2, Blocks: 4}, {ID: 9, Blocks: 1}}}
+	withNodes(&s, map[int]networkNode{9: {Name: "nine", Height: 5}, 4: {Name: "four"}})
+	if len(s.Producers) != 3 || s.Producers[0].Node != nil || s.Producers[1].Node == nil || s.Producers[1].Node.Name != "nine" {
+		t.Fatalf("producers %+v", s.Producers)
+	}
+	if p := s.Producers[2]; p.ID != 4 || p.Node == nil || p.Node.Name != "four" {
+		t.Fatalf("a reporting node without a row was not listed: %+v", p)
+	}
+}
