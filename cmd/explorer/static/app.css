@@ -406,3 +406,14 @@ td.pace-none{color:var(--muted)}
 .dot.pace-warn{background:var(--orange);opacity:1}
 .dot.pace-bad{background:var(--red);opacity:1}
 progress.share{width:5rem;height:.5rem;vertical-align:middle;accent-color:var(--cyan)}
+
+/* Node map: the dots lie over the outline, both drawn in a 360 x 150 box. */
+.net-map{position:relative;width:100%;aspect-ratio:360/150;background:var(--deep);border-radius:12px;overflow:hidden}
+.net-map img,.net-map svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.node-dot{fill:var(--muted);stroke:#faf5eb;stroke-width:.5}
+.node-dot.pace-good{fill:var(--green)}
+.node-dot.pace-warn{fill:var(--orange)}
+.node-dot.pace-bad{fill:var(--red)}
+.node-label{font:700 2.6px 'JetBrains Mono',monospace;fill:#fff;pointer-events:none}
+.net-map a:hover .node-dot{stroke:var(--text)}
+.net-table th,.net-table td{white-space:nowrap}

@@ -1250,6 +1250,10 @@ RPC_ALLOWED_IPS=<ips>        # Optional, comma-separated (LEDGER-07). The non-lo
                              # always served. With a non-loopback bind and no list the node logs a WARNING and serves only local
                              # connections: list the wallet/UI host here.
 NODE_IP_SELF_NONCE=<ip>      # Ignored: the self-nonce link always uses 127.0.0.1 ("Protocol 3G-1", self-nonce item).
+STATS_URL=<url>              # Optional, default OFF (docs/explorer-node-reports.md). The node sends its own figures (height, peers,
+                             # latency, version), signed with the key it signs nonces with, to this explorer every 10 s; https only
+                             # (http for this host or a private address). It tells the explorer the node's address. No consensus rule.
+STATS_NAME=<label>           # Optional label of the node on the explorer's Network page, at most 32 characters.
 P2P_KEMS=<suites>            # Optional, comma separated, in order of preference: the KEM suites this node accepts on peer
                              # links; the first is offered. Default: every catalogue suite its liboqs can run, the hybrid
                              # X25519+ML-KEM-768+BIKE-L3 first. List only the suites you trust to drop a component
@@ -1268,6 +1272,7 @@ SMTP_HOST=<ses-endpoint>             # Default email-smtp.us-east-1.amazonaws.co
 SMTP_PORT=587                        # Default 587 (STARTTLS).
 CONTACT_TO=support@qwid.org          # Where the contact form delivers.
 CONTACT_FROM=support@qwid.org        # Envelope + From: sender. MUST be an identity verified in SES, or SES rejects the message. Never SMTP_USER — the visitor's address goes in Reply-To.
+EXPLORER_GEOIP_DB=<path.mmdb>        # cmd/explorer: city database placing reporting nodes on the Network page's map (docs/explorer-node-reports.md); unset = listed without a place.
 CHAIN_ID=23                          # cmd/website: the chain it signs for and words its page and mails for; unset = 23; 1 = mainnet wording, any other id testnet wording; not a whole number 1..32767 stops the start. Set the node's genesis chain_id.
 WELCOME_GAS_PRICE=10                 # cmd/website: gas price of every welcome payment (COORD-04, keyactions.GasPrice): empty = 10, else 1..100000; another value stops the start. The paying wallet's balance check counts the fee at it.
 WEBSITE_PUBLIC_URL=https://<host>    # cmd/website: base URL of the email-confirmation link. Required to send confirmation mails (never taken from the Host header). Without it no welcome QWD is paid.
