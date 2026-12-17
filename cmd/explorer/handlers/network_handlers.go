@@ -131,6 +131,8 @@ type networkProducer struct {
 	TotalStaked   float64 `json:"totalStaked"`
 	StakerCount   int     `json:"stakerCount"`
 	IsOperational bool    `json:"isOperational"`
+	// Node: what the account's node reports about itself, when it does.
+	Node *networkNode `json:"node,omitempty"`
 }
 
 type networkBest struct {
@@ -250,6 +252,32 @@ func withValidators(s *networkSummary, vals ValidatorsResponse) {
 	s.Producers = append(s.Producers, idle...)
 }
 
+// withNodes attaches the reporting nodes to their delegated accounts; one
+// whose account is not in the list (no stake, no block in the window) gets a
+// row of its own.
+func withNodes(s *networkSummary, nodes map[int]networkNode) {
+	left := map[int]networkNode{}
+	for id, n := range nodes {
+		left[id] = n
+	}
+	for i := range s.Producers {
+		if n, ok := left[s.Producers[i].ID]; ok {
+			n := n
+			s.Producers[i].Node = &n
+			delete(left, s.Producers[i].ID)
+		}
+	}
+	ids := []int{}
+	for id := range left {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	for _, id := range ids {
+		n := left[id]
+		s.Producers = append(s.Producers, networkProducer{ID: id, Node: &n})
+	}
+}
+
 // pointOfBlock reads what the page keeps from a block and its encoded size.
 func pointOfBlock(bb blocks.Block, size int) blockPoint {
 	h := bb.BaseBlock.BaseHeader
@@ -302,6 +330,7 @@ func buildNetwork() ([]byte, bool) {
 	if v := clientrpc.Call(SignMessage([]byte("VALS"))); json.Unmarshal(v, &vals) == nil {
 		withValidators(&s, vals)
 	}
+	withNodes(&s, liveBook.view())
 	out, err := json.Marshal(s)
 	return out, err == nil
 }

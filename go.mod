@@ -24,6 +24,8 @@ require (
 
 require golang.org/x/mobile v0.0.0-20260821160754-b994778512bb
 
+require github.com/oschwald/maxminddb-golang v1.13.1
+
 require (
 	github.com/0xPolygonHermez/zisk/ziskasm/lang/go v0.0.0-20261103142117-f557332704da // indirect
 	github.com/DataDog/zstd v1.5.7 // indirect

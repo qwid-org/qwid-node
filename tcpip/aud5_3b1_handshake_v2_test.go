@@ -604,15 +604,19 @@ func TestOwnSelfNonceLinkUnderV2(t *testing.T) {
 	self := [4]byte{127, 0, 0, 1}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
+		// The link is ready once its ACCEPTED end is the send path: the dial
+		// end registers first and is the send path until then, and what is
+		// written to it goes to the accept side's reader, not to recv.
 		PeersMutex.RLock()
-		_, sending := tcpConnections[SelfNonceTopic][self]
+		send, sending := tcpConnections[SelfNonceTopic][self]
+		accepted, isAccepted := acceptedConnections[SelfNonceTopic][self]
 		_, reading := outboundConns[SelfNonceTopic][self]
 		PeersMutex.RUnlock()
-		if sending && reading {
+		if sending && reading && isAccepted && send == accepted {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("own self-nonce link not registered: send=%v read=%v", sending, reading)
+			t.Fatalf("own self-nonce link not registered: send=%v read=%v accepted end sends=%v", sending, reading, isAccepted && send == accepted)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
