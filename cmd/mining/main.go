@@ -30,6 +30,7 @@ import (
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/genesis"
 	serverrpc "github.com/qwid-org/qwid-node/rpc/server"
+	"github.com/qwid-org/qwid-node/services/nodeReport"
 	nonceService "github.com/qwid-org/qwid-node/services/nonceService"
 	syncServices "github.com/qwid-org/qwid-node/services/syncService"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -220,6 +221,10 @@ func main() {
 	// inside 'hi' messages, which need a live connection to arrive, so once every
 	// connection drops nothing reconnects on its own.
 	go keepOperatorPeersLinked(bootstrapPeers, bootstrapDialer)
+
+	// Optional: this node's own figures for an explorer's network page, only
+	// when the operator set STATS_URL (docs/explorer-node-reports.md).
+	nodeReport.Start()
 
 	time.Sleep(time.Second)
 
