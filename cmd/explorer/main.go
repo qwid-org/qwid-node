@@ -72,6 +72,15 @@ func main() {
 	mux.HandleFunc("/api/account", corsMiddleware(handlers.GetAccount))
 	mux.HandleFunc("/api/search", corsMiddleware(handlers.Search))
 	mux.HandleFunc("/api/network", corsMiddleware(handlers.GetNetwork))
+	// Nodes whose operators set STATS_URL report their own figures here
+	// (docs/explorer-node-reports.md). The city database places them on the map.
+	handlers.ClientIP = clientIP
+	if db := os.Getenv("EXPLORER_GEOIP_DB"); db != "" {
+		if err := handlers.OpenGeoIP(db); err != nil {
+			fmt.Printf("WARNING: EXPLORER_GEOIP_DB %s cannot be read (%v): reporting nodes are listed without a place\n", db, err)
+		}
+	}
+	mux.HandleFunc("/api/node-report", corsMiddleware(handlers.PostNodeReport))
 	mux.HandleFunc("/api/validators", corsMiddleware(handlers.GetValidators))
 	mux.HandleFunc("/api/validators/stakers", corsMiddleware(handlers.GetValidatorStakers))
 	mux.HandleFunc("/api/validators/blocks", corsMiddleware(handlers.GetValidatorBlocks))
