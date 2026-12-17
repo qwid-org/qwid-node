@@ -156,3 +156,19 @@ func TestConfigFromEnv(t *testing.T) {
 		t.Fatalf("name of %d bytes", len(long.name))
 	}
 }
+
+// Whatever goes wrong while the report is put together, the node goes on.
+func TestAPanicWhileCollectingIsOnlyAFailedRound(t *testing.T) {
+	rep := newReporter("http://127.0.0.1:1/", func() (nodereport.Report, bool) { panic("registry read") }, signWith(1))
+	if err := rep.sendOnce(); err == nil || !strings.Contains(err.Error(), "registry read") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A proxy named in the environment must not see reports.
+func TestReportsBypassEnvironmentProxies(t *testing.T) {
+	tr, ok := newReporter("https://e.example.org/", fixedReport, signWith(1)).client.Transport.(*http.Transport)
+	if !ok || tr.Proxy != nil {
+		t.Fatal("the reporter's client would use a proxy from the environment")
+	}
+}

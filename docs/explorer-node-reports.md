@@ -57,8 +57,9 @@ and keeps nothing:
    per account per 3 s.
 2. The explorer's node (RPC `VALS`) names the report's operator address as the
    operator of the delegated account, and (RPC `PUBA`) the enclosed key is a
-   key in force of that address under the named scheme. The answer is
-   remembered for one minute per account.
+   key in force of that address under the named scheme. The chain's answer
+   (operator and its key list) is remembered for one minute per account, so
+   reports with wrong keys do not multiply the node calls.
 3. The signature - by that key, of the slot the key is registered in, under a
    scheme that is not paused - verifies for
    `H(LB("QWID-node-report-v1") ‖ ChainTag ‖ H(report bytes))`. The domain is
@@ -72,7 +73,10 @@ operator's own word about its own node.
 - **Latency:** the round trip of the node's previous report to the explorer.
 - **Propagation:** how long after the first node that reported a block this
   node applied it. It compares the nodes' clocks. A node times its tip by
-  looking at its height every 100 ms.
+  looking at its height every 100 ms. A time counts only for a block the
+  explorer's node holds at that height, not earlier than 2 s before the
+  block's own timestamp and not in the future; any other time gives "-" for
+  that node and moves nobody else's figure.
 - **Height (−k):** how far the node's reported height is behind the explorer's
   best block; a report is up to 10 s old.
 
@@ -80,6 +84,11 @@ operator's own word about its own node.
 
 - A node behind NAT or a VPN is placed where its public address is.
 - Nodes that operate no delegated account are not shown.
+- A report is at most 32 KiB. A node signing with a spare scheme whose
+  signature is larger than about 12 KB (primary paused, a large cross-rsdp
+  spare) gets 413 and is not shown; the default schemes are far below it.
+- The node's reports go straight to `STATS_URL`, never through a proxy named
+  in the environment.
 - The page's target block time is the build's default (10 s); the explorer does
   not read the genesis `block_time_interval`.
 - `cmd/explorer/e2e/run.sh` runs three real validators with reports on and

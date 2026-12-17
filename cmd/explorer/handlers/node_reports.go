@@ -27,11 +27,15 @@ import (
 // then dropped.
 
 const (
-	reportClockSkew  = 60 * time.Second // a report's send time against our clock
-	reportMinGap     = 3 * time.Second  // between two accepted reports of one account
-	reportOnlineFor  = 30 * time.Second // a node is "online" this long after a report
-	reportKeptFor    = 10 * time.Minute // then it leaves the page
-	reportTrustFor   = time.Minute      // how long a chain lookup is remembered
+	reportClockSkew = 60 * time.Second // a report's send time against our clock
+	reportMinGap    = 3 * time.Second  // between two accepted reports of one account
+	reportOnlineFor = 30 * time.Second // a node is "online" this long after a report
+	reportKeptFor   = 10 * time.Minute // then it leaves the page
+	reportTrustFor  = time.Minute      // how long a chain lookup is remembered
+	reportNoneFor   = 10 * time.Second // ... when it found no operator
+	// tipClockSlack: how far before its block's own second a node may say it
+	// applied it (clocks differ) and still be counted for propagation.
+	tipClockSlack    = 2 * time.Second
 	reportTipsKept   = 512              // block hashes whose first sighting is remembered
 	validatorsShared = 10 * time.Second // one VALS reply serves the lookups of this long
 )
@@ -46,12 +50,23 @@ type nodeRecord struct {
 	report nodereport.Report
 	at     time.Time
 	loc    nodeLocation
+	// timed: the report's "applied at" is of a block this explorer's node
+	// holds and not before that block existed, so it counts for propagation.
+	timed bool
 }
 
-type trustedKey struct {
+// registeredKey is one key in force of an operator.
+type registeredKey struct {
+	id      common.Address
+	scheme  string
+	primary bool
+}
+
+// accountKeys is what the chain says about a delegated account: its operator
+// (40 lowercase hex digits, "" for none) and that operator's keys in force.
+type accountKeys struct {
 	operator string
-	keyID    common.Address
-	primary  bool
+	keys     []registeredKey
 	until    time.Time
 }
 
@@ -76,9 +91,11 @@ type networkNode struct {
 }
 
 type reportBook struct {
-	mu      sync.Mutex
-	nodes   map[int]*nodeRecord
-	trusted map[int]trustedKey
+	mu    sync.Mutex
+	nodes map[int]*nodeRecord
+	// chain: the chain lookups, remembered per account - whatever keys a
+	// sender tries, one account costs the node one lookup per reportTrustFor.
+	chain map[int]accountKeys
 	// firstApplied: per block hash, the earliest time a node said it applied
 	// it; tipOrder bounds the map.
 	firstApplied map[string]int64
@@ -88,11 +105,14 @@ type reportBook struct {
 	// operatorOf: the operator (40 hex digits) of a delegated account, "" when
 	// it has none; an error when the node gave no answer.
 	operatorOf func(account int) (string, error)
-	// keyOf: whether the key id is a registered key, in force, of that
-	// operator under that scheme, and its slot.
-	keyOf  func(operator, scheme string, keyID common.Address) (primary, registered bool, err error)
-	verify func(msg, sig, pub []byte, primary bool) bool
-	locate func(ip string) nodeLocation
+	// keysOf: the operator's keys in force.
+	keysOf func(operator string) ([]registeredKey, error)
+	// blockTime: the timestamp (seconds) of the block with that hash at that
+	// height, when this explorer's node holds it. Asked only for a report
+	// whose signature verified.
+	blockTime func(hash string, height int64) (int64, bool)
+	verify    func(msg, sig, pub []byte, primary bool) bool
+	locate    func(ip string) nodeLocation
 }
 
 func (b *reportBook) pruneLocked(now time.Time) {
@@ -123,6 +143,9 @@ func (b *reportBook) accept(env []byte, sourceIP string) (int, string) {
 	}
 
 	b.mu.Lock()
+	if b.nodes == nil {
+		b.nodes, b.chain, b.firstApplied = map[int]*nodeRecord{}, map[int]accountKeys{}, map[string]int64{}
+	}
 	if last, ok := b.nodes[r.Account]; ok {
 		if r.SentMs <= last.report.SentMs {
 			b.mu.Unlock()
@@ -133,45 +156,56 @@ func (b *reportBook) accept(env []byte, sourceIP string) (int, string) {
 			return http.StatusTooManyRequests, "reports of one account are taken every few seconds"
 		}
 	}
-	known, remembered := b.trusted[r.Account]
+	known, remembered := b.chain[r.Account]
 	b.mu.Unlock()
 
-	primary := known.primary
-	if !remembered || !now.Before(known.until) || known.operator != r.Operator || known.keyID != keyID {
+	if !remembered || !now.Before(known.until) {
 		operator, err := b.operatorOf(r.Account)
 		if err != nil {
 			return http.StatusServiceUnavailable, "this explorer's node did not answer - try again"
 		}
-		if operator == "" || operator != strings.ToLower(r.Operator) {
-			return http.StatusForbidden, "the chain names another operator for this delegated account"
+		known = accountKeys{operator: operator, until: now.Add(reportNoneFor)}
+		if operator != "" {
+			if known.keys, err = b.keysOf(operator); err != nil {
+				return http.StatusServiceUnavailable, "this explorer's node did not answer - try again"
+			}
+			known.until = now.Add(reportTrustFor)
 		}
-		var registered bool
-		if primary, registered, err = b.keyOf(operator, r.Scheme, keyID); err != nil {
-			return http.StatusServiceUnavailable, "this explorer's node did not answer - try again"
+		b.mu.Lock()
+		b.chain[r.Account] = known
+		b.mu.Unlock()
+	}
+	if known.operator == "" || known.operator != strings.ToLower(r.Operator) {
+		return http.StatusForbidden, "the chain names another operator for this delegated account"
+	}
+	primary, registered := false, false
+	for _, k := range known.keys {
+		if k.id == keyID && k.scheme == r.Scheme {
+			primary, registered = k.primary, true
 		}
-		if !registered {
-			return http.StatusForbidden, "the key is not a registered key of the account's operator"
-		}
-		remembered = false
+	}
+	if !registered {
+		return http.StatusForbidden, "the key is not a registered key of the account's operator"
 	}
 	if !b.verify(msg, sig, r.PubKey, primary) {
 		return http.StatusForbidden, "the signature does not verify under the operator's key"
 	}
 	loc := b.locate(sourceIP)
+	// The applied time counts for propagation only when it can be true: of a
+	// block this explorer's node holds, not before that block's own second
+	// and not after now. Anything else is shown for nobody.
+	timed := false
+	if ts, held := b.blockTime(r.TipHash, r.Height); held && r.TipAppliedMs > 0 {
+		timed = r.TipAppliedMs >= ts*1000-tipClockSlack.Milliseconds() && r.TipAppliedMs <= now.Add(reportClockSkew).UnixMilli()
+	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.nodes == nil {
-		b.nodes, b.trusted, b.firstApplied = map[int]*nodeRecord{}, map[int]trustedKey{}, map[string]int64{}
-	}
 	if last, ok := b.nodes[r.Account]; ok && r.SentMs <= last.report.SentMs {
 		return http.StatusConflict, "a report at least as new was already taken"
 	}
-	if !remembered {
-		b.trusted[r.Account] = trustedKey{operator: r.Operator, keyID: keyID, primary: primary, until: now.Add(reportTrustFor)}
-	}
-	b.nodes[r.Account] = &nodeRecord{report: r, at: now, loc: loc}
-	if r.TipAppliedMs > 0 {
+	b.nodes[r.Account] = &nodeRecord{report: r, at: now, loc: loc, timed: timed}
+	if timed {
 		first, seen := b.firstApplied[r.TipHash]
 		if !seen {
 			b.tipOrder = append(b.tipOrder, r.TipHash)
@@ -208,7 +242,7 @@ func (b *reportBook) view() map[int]networkNode {
 		v := networkNode{Name: r.Name, Online: age < reportOnlineFor, AgeSec: int64(age / time.Second), Height: r.Height,
 			Peers: peers, LatencyMs: r.LatencyMs, PropagationMs: -1, Version: r.Version, Syncing: r.Syncing,
 			Pending: r.Pending, UptimeSec: r.UptimeSec}
-		if first, ok := b.firstApplied[r.TipHash]; ok && r.TipAppliedMs >= first && r.TipAppliedMs > 0 {
+		if first, ok := b.firstApplied[r.TipHash]; ok && n.timed && r.TipAppliedMs >= first {
 			v.PropagationMs = r.TipAppliedMs - first
 		}
 		if n.loc.OK {
@@ -232,24 +266,36 @@ func liveVerify(msg, sig, pub []byte, primary bool) bool {
 }
 
 var (
-	valsMu     sync.Mutex
-	valsAnswer ValidatorsResponse
-	valsAt     time.Time
+	valsMu         sync.Mutex
+	valsAnswer     ValidatorsResponse
+	valsAt         time.Time
+	valsKnown      bool
+	valsRefreshing bool
 )
 
 // liveOperatorOf asks the node's validator list, shared for a few seconds.
+// One caller refreshes it; the others use the list they have meanwhile, so a
+// slow node does not queue every report behind one call.
 func liveOperatorOf(account int) (string, error) {
 	valsMu.Lock()
-	defer valsMu.Unlock()
-	if time.Since(valsAt) >= validatorsShared {
+	if time.Since(valsAt) >= validatorsShared && !valsRefreshing {
+		valsRefreshing = true
+		valsMu.Unlock()
 		reply := clientrpc.Call(SignMessage([]byte("VALS")))
 		var v ValidatorsResponse
-		if bytes.Equal(reply, []byte("Timeout")) || json.Unmarshal(reply, &v) != nil {
-			return "", errors.New("no validator list")
+		ok := !bytes.Equal(reply, []byte("Timeout")) && json.Unmarshal(reply, &v) == nil
+		valsMu.Lock()
+		valsRefreshing = false
+		if ok {
+			valsAnswer, valsAt, valsKnown = v, time.Now(), true
 		}
-		valsAnswer, valsAt = v, time.Now()
 	}
-	for _, v := range valsAnswer.Validators {
+	list, have := valsAnswer, valsKnown
+	valsMu.Unlock()
+	if !have {
+		return "", errors.New("no validator list")
+	}
+	for _, v := range list.Validators {
 		if v.ID == account {
 			op := strings.ToLower(v.OperatorAddress)
 			if strings.Trim(op, "0") == "" {
@@ -261,11 +307,11 @@ func liveOperatorOf(account int) (string, error) {
 	return "", nil
 }
 
-// liveKeyOf asks the node which keys the operator has in force (RPC PUBA).
-func liveKeyOf(operator, scheme string, keyID common.Address) (bool, bool, error) {
+// liveKeysOf asks the node which keys the operator has in force (RPC PUBA).
+func liveKeysOf(operator string) ([]registeredKey, error) {
 	addr, err := hex.DecodeString(operator)
 	if err != nil || len(addr) != common.AddressLength {
-		return false, false, nil
+		return nil, nil
 	}
 	reply := clientrpc.Call(SignMessage(append([]byte("PUBA"), addr...)))
 	var resp struct {
@@ -277,21 +323,40 @@ func liveKeyOf(operator, scheme string, keyID common.Address) (bool, bool, error
 		} `json:"addresses"`
 	}
 	if bytes.Equal(reply, []byte("Timeout")) || json.Unmarshal(reply, &resp) != nil || resp.Error != "" {
-		return false, false, errors.New("no key list")
+		return nil, errors.New("no key list")
 	}
-	want := keyID.GetHex()
+	keys := []registeredKey{}
 	for _, a := range resp.Addresses {
-		if strings.EqualFold(a.Address, want) && a.Scheme == scheme {
-			return a.Primary, true, nil
+		raw, err := hex.DecodeString(a.Address)
+		id := common.Address{}
+		if err != nil || id.Init(raw) != nil {
+			continue
+		}
+		keys = append(keys, registeredKey{id: id, scheme: a.Scheme, primary: a.Primary})
+	}
+	return keys, nil
+}
+
+// liveBlockTime answers from the Network page's window of newest blocks and,
+// for a block not in it (nobody has the page open, or the node is ahead of
+// the last refresh), from the node's block at that height.
+func liveBlockTime(hash string, height int64) (int64, bool) {
+	liveWindow.mu.Lock()
+	p, held := liveWindow.points[height]
+	liveWindow.mu.Unlock()
+	if !held || p.Hash.GetHex() != hash {
+		if p, held = nodeBlockPoint(height); !held || p.Hash.GetHex() != hash {
+			return 0, false
 		}
 	}
-	return false, false, nil
+	return p.Timestamp, true
 }
 
 var liveBook = &reportBook{
 	now:        time.Now,
 	operatorOf: liveOperatorOf,
-	keyOf:      liveKeyOf,
+	keysOf:     liveKeysOf,
+	blockTime:  liveBlockTime,
 	verify:     liveVerify,
 	locate:     func(string) nodeLocation { return nodeLocation{} },
 }

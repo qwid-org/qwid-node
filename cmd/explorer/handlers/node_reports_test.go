@@ -14,10 +14,14 @@ import (
 
 const opHex = "abababababababababababababababababababab"
 
+// otherOp operates account 4 with the key {9}.
+const otherOp = "efefefefefefefefefefefefefefefefefefefef"
+
 type bookFixture struct {
-	book    *reportBook
-	now     time.Time
-	lookups int
+	book       *reportBook
+	now        time.Time
+	lookups    int
+	keyLookups int
 }
 
 // newBookFixture: account 3 is operated by opHex, whose registered primary key
@@ -31,15 +35,27 @@ func newBookFixture(t *testing.T) *bookFixture {
 		now: func() time.Time { return f.now },
 		operatorOf: func(account int) (string, error) {
 			f.lookups++
-			if account == 3 {
-				return opHex, nil
-			}
-			return "", nil
+			return map[int]string{3: opHex, 4: otherOp}[account], nil
 		},
-		keyOf: func(operator, scheme string, id common.Address) (bool, bool, error) {
-			return true, operator == opHex && scheme == "Falcon-padded-512" && id == keyID, nil
+		keysOf: func(operator string) ([]registeredKey, error) {
+			f.keyLookups++
+			if operator == opHex {
+				return []registeredKey{{id: keyID, scheme: "Falcon-padded-512", primary: true}}, nil
+			}
+			if operator == otherOp {
+				other, _ := common.KeyID("Falcon-padded-512", []byte{9})
+				return []registeredKey{{id: other, scheme: "Falcon-padded-512", primary: true}}, nil
+			}
+			return nil, nil
 		},
 		verify: func(msg, sig, pub []byte, primary bool) bool { return primary && len(sig) == 2 && sig[1] == 1 },
+		blockTime: func(hash string, height int64) (int64, bool) {
+			// The explorer's node holds the cd.. block, stamped 2 s before now.
+			if hash == strings.Repeat("cd", 32) {
+				return f.now.Unix() - 2, true
+			}
+			return 0, false
+		},
 		locate: func(ip string) nodeLocation {
 			if ip == "203.0.113.7" {
 				return nodeLocation{City: "Tokyo", Country: "JP", Lat: 35.6895, Lon: 139.6917, OK: true}
@@ -93,6 +109,7 @@ func TestReportsOfOthersAreRefused(t *testing.T) {
 		code   int
 	}{
 		"another account":         {func(r *nodereport.Report) { r.Account = 4 }, http.StatusForbidden},
+		"an account nobody runs":  {func(r *nodereport.Report) { r.Account = 5 }, http.StatusForbidden},
 		"not the operator":        {func(r *nodereport.Report) { r.Operator = strings.Repeat("cd", 20) }, http.StatusForbidden},
 		"a key not registered":    {func(r *nodereport.Report) { r.PubKey = []byte{8} }, http.StatusForbidden},
 		"another scheme's name":   {func(r *nodereport.Report) { r.Scheme = "MAYO-2" }, http.StatusForbidden},
@@ -185,18 +202,10 @@ func TestNodeGoesLateThenLeaves(t *testing.T) {
 // applied it.
 func TestBlockPropagation(t *testing.T) {
 	f := newBookFixture(t)
-	keyID4, _ := common.KeyID("Falcon-padded-512", []byte{9})
-	f.book.operatorOf = func(account int) (string, error) {
-		return map[int]string{3: opHex, 4: strings.Repeat("ef", 20)}[account], nil
-	}
-	keyID3, _ := common.KeyID("Falcon-padded-512", []byte{7})
-	f.book.keyOf = func(operator, scheme string, id common.Address) (bool, bool, error) {
-		return true, (operator == opHex && id == keyID3) || (operator == strings.Repeat("ef", 20) && id == keyID4), nil
-	}
 	base := f.now.UnixMilli()
 	f.book.accept(f.report(func(r *nodereport.Report) { r.TipAppliedMs = base - 300 }), "203.0.113.7")
 	f.book.accept(f.report(func(r *nodereport.Report) {
-		r.Account, r.Operator, r.PubKey, r.TipAppliedMs = 4, strings.Repeat("ef", 20), []byte{9}, base-800
+		r.Account, r.Operator, r.PubKey, r.TipAppliedMs = 4, otherOp, []byte{9}, base-800
 	}), "203.0.113.8")
 	v := f.book.view()
 	if v[4].PropagationMs != 0 || v[3].PropagationMs != 500 {
@@ -207,6 +216,82 @@ func TestBlockPropagation(t *testing.T) {
 	f.book.accept(f.report(func(r *nodereport.Report) { r.TipHash, r.TipAppliedMs = strings.Repeat("11", 32), 0 }), "203.0.113.7")
 	if p := f.book.view()[3].PropagationMs; p != -1 {
 		t.Fatalf("propagation without an applied time: %d, want -1", p)
+	}
+}
+
+// One operator's word must not set every other node's figure: a time before
+// the block existed, or for a block the explorer's node does not hold, counts
+// for nobody's propagation.
+func TestPropagationIgnoresImpossibleTimes(t *testing.T) {
+	f := newBookFixture(t)
+	other := otherOp
+	base := f.now.UnixMilli()
+	liar := func(applied int64, hash string) []byte {
+		return f.report(func(r *nodereport.Report) {
+			r.Account, r.Operator, r.PubKey, r.TipAppliedMs, r.TipHash = 4, other, []byte{9}, applied, hash
+		})
+	}
+	// Account 4 claims it applied the block an hour before it was made.
+	if code, why := f.book.accept(liar(base-3_600_000, strings.Repeat("cd", 32)), "203.0.113.8"); code != http.StatusOK {
+		t.Fatalf("the report itself is the operator's word and is taken: %d %s", code, why)
+	}
+	f.book.accept(f.report(func(r *nodereport.Report) { r.TipAppliedMs = base - 300 }), "203.0.113.7")
+	v := f.book.view()
+	if v[3].PropagationMs != 0 || v[4].PropagationMs != -1 {
+		t.Fatalf("honest node %d ms, impossible claim %d ms; want 0 and -1", v[3].PropagationMs, v[4].PropagationMs)
+	}
+	// A block the explorer's node does not hold gives no figure either.
+	g := newBookFixture(t)
+	g.book.accept(g.report(func(r *nodereport.Report) { r.TipHash = strings.Repeat("11", 32) }), "203.0.113.7")
+	if p := g.book.view()[3].PropagationMs; p != -1 {
+		t.Fatalf("propagation of an unknown block: %d, want -1", p)
+	}
+}
+
+// A sender without the operator's key cannot make the explorer ask its node
+// about the same wrong key again and again.
+func TestWrongKeysDoNotMultiplyChainLookups(t *testing.T) {
+	f := newBookFixture(t)
+	n := byte(20)
+	// A different wrong key each time: remembering refused keys would not help.
+	bad := func() []byte { n++; return f.report(func(r *nodereport.Report) { r.PubKey = []byte{n} }) }
+	for i := 0; i < 5; i++ {
+		if code, _ := f.book.accept(bad(), "203.0.113.9"); code != http.StatusForbidden {
+			t.Fatalf("attempt %d answered %d", i, code)
+		}
+		f.now = f.now.Add(time.Second)
+	}
+	if f.keyLookups != 1 || f.lookups != 1 {
+		t.Fatalf("5 reports with wrong keys cost %d key and %d operator lookups, want 1 and 1", f.keyLookups, f.lookups)
+	}
+	// The real key is not held back by it, and the memory lapses.
+	if code, why := f.book.accept(f.report(nil), "203.0.113.7"); code != http.StatusOK {
+		t.Fatalf("the operator's own report refused: %s", why)
+	}
+	if f.keyLookups != 1 {
+		t.Fatalf("the operator's own report cost another lookup (%d)", f.keyLookups)
+	}
+	f.now = f.now.Add(time.Minute)
+	f.book.accept(bad(), "203.0.113.9")
+	if f.keyLookups != 2 {
+		t.Fatalf("the chain's answer was remembered for good (%d lookups)", f.keyLookups)
+	}
+}
+
+// The explorer follows the chain's pause flags, not only its scheme names:
+// a report signed by a paused scheme is refused, one signed after an un-pause
+// accepted.
+func TestExplorerFollowsPauseFlags(t *testing.T) {
+	name1, name2 := common.SigName(), common.SigName2()
+	p1, p2 := common.IsPaused(), common.IsPaused2()
+	t.Cleanup(func() { common.SetIsPaused(p1, true); common.SetIsPaused(p2, false) })
+	adoptPauseFlags(name1, true, name2, false)
+	if !common.IsPaused() || common.IsPaused2() {
+		t.Fatal("a pause of the primary did not reach the explorer")
+	}
+	adoptPauseFlags(name1, false, name2, true)
+	if common.IsPaused() || !common.IsPaused2() {
+		t.Fatal("an un-pause did not reach the explorer")
 	}
 }
 

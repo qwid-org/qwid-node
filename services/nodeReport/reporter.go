@@ -38,15 +38,27 @@ type reporter struct {
 
 func newReporter(url string, collect func() (nodereport.Report, bool), sign func([]byte) ([]byte, error)) *reporter {
 	return &reporter{url: url, collect: collect, sign: sign, latencyMs: -1,
-		client: &http.Client{Timeout: sendTimeout, CheckRedirect: func(*http.Request, []*http.Request) error {
-			// A report goes where the operator sent it, nowhere else.
-			return http.ErrUseLastResponse
-		}}}
+		client: &http.Client{Timeout: sendTimeout,
+			// Straight to STATS_URL: no proxy from the environment reads the
+			// report or learns where it goes.
+			Transport: &http.Transport{Proxy: nil, MaxIdleConns: 1, IdleConnTimeout: 90 * time.Second,
+				TLSHandshakeTimeout: sendTimeout, ResponseHeaderTimeout: sendTimeout},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				// A report goes where the operator sent it, nowhere else.
+				return http.ErrUseLastResponse
+			}}}
 }
 
 // sendOnce sends one report and returns why it did not arrive, nil when it
-// did or when there was nothing to report.
-func (r *reporter) sendOnce() error {
+// did or when there was nothing to report. A panic below it (a read of the
+// node's state failing in a way nobody foresaw) is that round's error: the
+// reporter must never take the node down.
+func (r *reporter) sendOnce() (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("report not built: %v", p)
+		}
+	}()
 	rep, ok := r.collect()
 	if !ok {
 		return nil

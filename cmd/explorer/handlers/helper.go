@@ -52,6 +52,9 @@ func SyncEncryptionFromNode() error {
 	if err != nil {
 		return fmt.Errorf("cannot decode secondary encryption config: %w", err)
 	}
+	// A pause or un-pause changes no name: follow it too, or signatures are
+	// judged under flags of the day this process started.
+	adoptPauseFlags(enc1.SigName, enc1.IsPaused, enc2.SigName, enc2.IsPaused)
 	if enc1.SigName == common.SigName() && enc2.SigName == common.SigName2() {
 		return nil
 	}
@@ -60,4 +63,15 @@ func SyncEncryptionFromNode() error {
 	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
 	common.SetEncryption(enc2.SigName, enc2.PubKeyLength, enc2.PrivateKeyLength, enc2.SignatureLength, enc2.IsPaused, false)
 	return nil
+}
+
+// adoptPauseFlags sets the pause flags the node reports for the schemes this
+// process already runs; a scheme that changed is installed whole by the caller.
+func adoptPauseFlags(name1 string, paused1 bool, name2 string, paused2 bool) {
+	if name1 == common.SigName() && paused1 != common.IsPaused() {
+		common.SetIsPaused(paused1, true)
+	}
+	if name2 == common.SigName2() && paused2 != common.IsPaused2() {
+		common.SetIsPaused(paused2, false)
+	}
 }

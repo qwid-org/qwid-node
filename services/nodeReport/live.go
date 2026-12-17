@@ -69,6 +69,7 @@ func Start() {
 	version := buildVersion()
 	watch := &tipWatch{}
 	go func() {
+		// Reads one atomic value: nothing here can fail.
 		for range time.Tick(tipSampleEvery) {
 			watch.observe(common.GetHeight(), time.Now())
 		}
