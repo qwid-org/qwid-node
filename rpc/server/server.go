@@ -855,6 +855,24 @@ func handleVOTE(line []byte, reply *[]byte) {
 		}
 		en2, _ = oqs.GenerateBytesFromParams(config2.SigName, config2.PubKeyLength, config2.PrivateKeyLength, config2.SignatureLength, config2.IsPaused)
 	}
+	for slot, en := range [][]byte{en1, en2} {
+		if len(en) == 0 {
+			continue
+		}
+		name, _, _, _, _, err := oqs.GenerateParamsEncryptionSchemesFromBytes(en)
+		if err == nil {
+			err = blocks.SchemeVoteRefusal(name, slot == 0)
+		}
+		if err == nil && !oqs.CanonicalVote(en) {
+			err = fmt.Errorf("scheme %q: the vote is not in its canonical form", name)
+		}
+		if err != nil {
+			// A vote the nonce shape refuses would make every nonce of this
+			// node invalid on every peer (review 2026-12-18).
+			*reply = []byte("vote refused: " + err.Error())
+			return
+		}
+	}
 	nonceServices.SetEncryptionData(en1, en2)
 	*reply = []byte("Voting for new encryption is successful")
 }

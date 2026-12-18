@@ -46,17 +46,19 @@ func newIdentityTestWallet(t *testing.T, phrase bool) *wallet.Wallet {
 // keyNodeStub answers PUBA with puba, STAT with a height, decodes and
 // records TRAN, and answers everything else "Timeout".
 type keyNodeStub struct {
-	encr  []byte
-	pend  []byte
-	vote  []byte
-	shis  []byte
-	mu    sync.Mutex
-	acct  []byte // ACCT answer, "Timeout" when nil
-	accs  []byte // ACCS answer, "Timeout" when nil
-	vals  []byte // VALS answer, "Timeout" when nil
-	puba  string
-	calls map[string]int // requests per operation
-	tran  []transactionsDefinition.Transaction
+	encr []byte
+	pend []byte
+	vote []byte
+	// voteLine: the last VOTE request's payload after its op code.
+	voteLine []byte
+	shis     []byte
+	mu       sync.Mutex
+	acct     []byte // ACCT answer, "Timeout" when nil
+	accs     []byte // ACCS answer, "Timeout" when nil
+	vals     []byte // VALS answer, "Timeout" when nil
+	puba     string
+	calls    map[string]int // requests per operation
+	tran     []transactionsDefinition.Transaction
 	// tranReply, when set, answers every TRAN and records nothing.
 	tranReply []byte
 }
@@ -107,6 +109,7 @@ func startKeyNodeStub(t *testing.T, puba string) *keyNodeStub {
 					n.mu.Unlock()
 				case "VOTE":
 					n.mu.Lock()
+					n.voteLine = append([]byte{}, line...)
 					reply = n.vote
 					n.mu.Unlock()
 				case "SHIS":
