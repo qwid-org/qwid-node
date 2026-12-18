@@ -133,6 +133,39 @@ func (w *Wallet) SetIdentity(keys [2]common.Address) {
 	w.normalizeAccountRoles()
 }
 
+// SetIdentityFromSeed makes the wallet's address the identity of the two
+// keys its recovery phrase derives under the schemes sig1 (primary slot) and
+// sig2 (secondary slot) - the schemes in force when the wallet was created -
+// and keeps each of those keys that is not a live key of the wallet in its
+// key archive. A load checks that the file holds a key for every identity
+// key (checkHeldKeys): without the archived keys a phrase restored after a
+// scheme replacement wrote a file no program could load (review 2026-12-18
+// K2). The live keys stay the keys of the current schemes.
+func (w *Wallet) SetIdentityFromSeed(sig1, sig2 string) error {
+	if !w.HasSeed() {
+		return fmt.Errorf("the wallet has no recovery phrase to derive its identity keys from")
+	}
+	acc1, err := GenerateNewAccountFromSeed(*w, sig1, true)
+	if err != nil {
+		return fmt.Errorf("deriving the %s identity key: %w", sig1, err)
+	}
+	acc2, err := GenerateNewAccountFromSeed(*w, sig2, false)
+	if err != nil {
+		releaseSigner(&acc1.signer)
+		return fmt.Errorf("deriving the %s identity key: %w", sig2, err)
+	}
+	if sig1 != w.SigName {
+		w.setArchivedAccount(sig1, acc1)
+	}
+	if sig2 != w.SigName2 {
+		w.setArchivedAccount(sig2, acc2)
+	}
+	releaseSigner(&acc1.signer)
+	releaseSigner(&acc2.signer)
+	w.SetIdentity([2]common.Address{acc1.Address, acc2.Address})
+	return nil
+}
+
 // GenerateIdentityAccounts creates the wallet's two keys under its scheme
 // names - from the recovery phrase when it has one, random otherwise -
 // whatever is paused, and makes their identity the wallet's address. Every
