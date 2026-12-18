@@ -164,8 +164,13 @@ func ShowStakingPage() *widgets.QTabWidget {
 		// key" on the Send tab: a stake carries none.
 		primary = primaryChb.IsChecked()
 		txd := stakingTxData(ar, am, isoperator)
+		if err := clientrpc.EnsureChainTag(); err != nil {
+			v = err.Error()
+			info = &v
+			return
+		}
 		par := transactionsDefinition.TxParam{
-			ChainID:     ChainID,
+			ChainID:     common.GetChainID(),
 			Sender:      MainWallet.MainAddress,
 			SendingTime: common.GetCurrentTimeStampInSecond(),
 			Nonce:       int64(rand.Intn(0xffff)),

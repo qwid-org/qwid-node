@@ -23,9 +23,13 @@ go run ./cmd/api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/ind
   `-listen`).
 - `CORS_ALLOWED_ORIGINS`: comma-separated origins a browser wallet may call
   from. Default: none.
-- `-genesis`: the network's genesis.json. It must be of the node's chain tag
-  (else the start is refused); with it `/v1/network` serves `blockInterval` and
-  `maxGasPrice`.
+- The API asks the node for the network tag and numeric chain ID together
+  (RPC `CHTG` with payload `ID`). It checks them again after reconnecting.
+  The same ID goes into all HTTP responses and the RPC submission header.
+- With `-genesis`, the file pins both values before connecting. It also
+  supplies `blockInterval`, `maxGasPrice` and the minimum stake. A node
+  returning only a tag requires a matching `-genesis` file. Without a trusted
+  ID, startup fails instead of assuming 23.
 - The node and the API upgrade together: the API needs the node's `TIPS`,
   `BHAT` and `CRED` commands.
 
@@ -36,7 +40,7 @@ Each is one `FATAL:` line and exit status 1.
 | message | what to do |
 |---|---|
 | `the node at <ip> did not answer its chain tag` | start the node first; check `-node` |
-| `genesis file <path> is of chain tag X, the node answers Y` | pass the genesis.json the node runs |
+| `the node now answers for another network` or `genesis file <path> is of chain tag X, the node answers Y` | pass the genesis.json the node runs |
 | `another cmd/api holds <path>` | one API per index file; stop the other or give this one its own `-db` |
 | `index <path> belongs to chain tag X, the node answers Y: start with a new -db file` | the chain restarted from a new genesis: move the old file away, start on a new one |
 | `index <path> has schema version ...` | an index of another program version: start with a new file |

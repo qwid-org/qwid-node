@@ -128,16 +128,13 @@ func resolveChainTag(fetch func() error, genesisPath string) (string, error) {
 	if nodeErr == nil {
 		return "node", nil
 	}
-	tag, err := genesis.ChainTagFromFile(genesisPath)
+	g, tag, err := genesis.ReadNetworkConfig(genesisPath)
 	if err != nil {
 		return "", fmt.Errorf("no network tag: the node did not give one (%v) and genesis file %s: %w", nodeErr, genesisPath, err)
 	}
-	if err := common.SetChainTag(tag); err != nil {
+	if err := clientrpc.PinGenesis(tag, g.ChainID); err != nil {
 		return "", err
 	}
-	// Unconfirmed: the node is asked again before anything is sent
-	// (signAndSend), and nothing goes out unless it answers this tag.
-	clientrpc.MarkChainTagUnconfirmed()
 	return "genesis file " + genesisPath + ", unconfirmed by the node", nil
 }
 

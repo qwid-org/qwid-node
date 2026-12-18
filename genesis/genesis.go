@@ -153,6 +153,16 @@ var removedGenesisFields = []struct{ key, why string }{
 // node's Load, ChainTagFromFile, genesisTool): a config carrying a removed
 // field is refused, naming it.
 func DecodeConfig(content []byte) (Genesis, error) {
+	return decodeConfig(content, false)
+}
+
+// DecodeConfigForSigning also rejects unknown fields, including those in
+// allocations. A typo here would otherwise be dropped from the signed file.
+func DecodeConfigForSigning(content []byte) (Genesis, error) {
+	return decodeConfig(content, true)
+}
+
+func decodeConfig(content []byte, rejectUnknownFields bool) (Genesis, error) {
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(content, &keys); err != nil {
 		return Genesis{}, err
@@ -164,7 +174,11 @@ func DecodeConfig(content []byte) (Genesis, error) {
 		}
 	}
 	var g Genesis
-	if err := json.Unmarshal(content, &g); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(content))
+	if rejectUnknownFields {
+		decoder.DisallowUnknownFields()
+	}
+	if err := decoder.Decode(&g); err != nil {
 		return Genesis{}, err
 	}
 	return g, nil
@@ -888,6 +902,13 @@ func GenesisTransaction(sender common.Address, recipient common.Address, genTx G
 // to g's, as a node starting from g does, so it belongs in a process of its
 // own. It returns that ChainTag.
 func SignConfig(g *Genesis, w *wallet.Wallet) ([32]byte, error) {
+	// Startup copies bare staking addresses into a fixed-size key. Require
+	// its exact width at signing so an allocation cannot be padded or cut.
+	for i, stake := range g.StakedBalances {
+		if len(stake.Account) != hex.EncodedLen(common.AddressLength) {
+			return [32]byte{}, fmt.Errorf("staked_balances[%d].account must contain exactly %d hex digits (%d bytes)", i, hex.EncodedLen(common.AddressLength), common.AddressLength)
+		}
+	}
 	op, _, err := deriveGenesisIdentities(*g)
 	if err != nil {
 		return [32]byte{}, err
@@ -1322,7 +1343,8 @@ func applyGenesisParams(genesisConfig Genesis) error {
 	return validateGenesisPolicies(genesisConfig)
 }
 
-// Load opens and consumes the genesis file.
+// Load checks genesis parameters and identities independently of the local
+// wallet. A successor to operator 1 must be able to sync from block 0.
 func Load(path string) (Genesis, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -1337,41 +1359,9 @@ func Load(path string) (Genesis, error) {
 		return Genesis{}, fmt.Errorf("genesis config %s: %w", path, err)
 	}
 
-	op, _, err := deriveGenesisIdentities(genesis)
-	if err != nil {
+	if _, _, err := deriveGenesisIdentities(genesis); err != nil {
 		return Genesis{}, fmt.Errorf("genesis config %s: %w (a config from before stage 2B identity "+
 			"addresses must be regenerated: docs/genesis-procedure.md)", path, err)
-	}
-
-	mainWallet := wallet.GetActiveWallet()
-	if mainWallet == nil {
-		return genesis, nil
-	}
-	// Labelled, and through the logger. A bare address printed on its own line
-	// immediately above a failure that mentions "address" is what suggested the
-	// check compares addresses.
-	logger.GetLogger().Println("Active wallet identity:", mainWallet.MainAddress.GetHex())
-
-	// The node producing for delegated account 1 is the genesis operator: its
-	// wallet must hold both operator keys, whose identity signs the genesis.
-	// Compare bounded prefixes: operator_pub_key is hand-edited text.
-	del1 := common.GetDelegatedAccountAddress(1)
-	delegatedAccount := common.GetDelegatedAccount()
-	if delegatedAccount.GetHex() == del1.GetHex() && len(mainWallet.Account1.PublicKey.GetBytes()) > 0 &&
-		(common.HexPrefix(genesis.OperatorPubKey, 100) != common.HexPrefix(mainWallet.Account1.PublicKey.GetHex(), 100) ||
-			common.HexPrefix(genesis.OperatorPubKey2, 100) != common.HexPrefix(mainWallet.Account2.PublicKey.GetHex(), 100)) {
-		// Name the fields that disagree, show both sides, and say which file
-		// was read: the node reads the copy under ~/.qwid, which is easily
-		// not the one just edited in the repo.
-		return Genesis{}, fmt.Errorf(
-			"genesis mismatch: operator_pub_key / operator_pub_key_2 in %s are not this wallet's keys.\n"+
-				"  genesis operator identity %s: %s / %s\n"+
-				"  wallet identity %s:           %s / %s\n"+
-				"Start the node with the operator's wallet, or rebuild the config (docs/genesis-procedure.md).",
-			path,
-			op.address.GetHex(), common.HexPrefix(genesis.OperatorPubKey, 40), common.HexPrefix(genesis.OperatorPubKey2, 40),
-			mainWallet.MainAddress.GetHex(),
-			common.HexPrefix(mainWallet.Account1.PublicKey.GetHex(), 40), common.HexPrefix(mainWallet.Account2.PublicKey.GetHex(), 40))
 	}
 	return genesis, nil
 }

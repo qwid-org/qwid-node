@@ -4,7 +4,7 @@
 // containers that have no curl.
 //
 //	tool mkwallet <password>                       wallet 0 under $HOME/.qwid/wallet
-//	tool sign <password> <chainTag> <height> <recipient> <amount>   prints "HASH <hex>" and "RAW <hex>"
+//	tool sign <password> <chainTag> <chainId> <height> <recipient> <amount>   prints "HASH <hex>" and "RAW <hex>"
 //	tool get <url>
 //	tool post <url> <json>
 package main
@@ -49,7 +49,7 @@ func mkwallet(password string) {
 	fmt.Println("\nADDRESS", w.MainAddress.GetHex())
 }
 
-func sign(password, tagHex, heightText, recipientHex, amountText string) {
+func sign(password, tagHex, idText, heightText, recipientHex, amountText string) {
 	var tag [32]byte
 	if b, err := hex.DecodeString(tagHex); err != nil || len(b) != 32 {
 		fail("chain tag:", tagHex)
@@ -59,6 +59,11 @@ func sign(password, tagHex, heightText, recipientHex, amountText string) {
 	if err := common.SetChainTag(tag); err != nil {
 		fail(err)
 	}
+	id, err := strconv.ParseInt(idText, 10, 16)
+	if err != nil || id <= 0 {
+		fail("chain ID:", idText)
+	}
+	common.SetChainID(int16(id))
 	height, err := strconv.ParseInt(heightText, 10, 64)
 	if err != nil {
 		fail(err)
@@ -118,13 +123,13 @@ func main() {
 	switch {
 	case len(a) == 2 && a[0] == "mkwallet":
 		mkwallet(a[1])
-	case len(a) == 6 && a[0] == "sign":
-		sign(a[1], a[2], a[3], a[4], a[5])
+	case len(a) == 7 && a[0] == "sign":
+		sign(a[1], a[2], a[3], a[4], a[5], a[6])
 	case len(a) == 2 && a[0] == "get":
 		request("GET", a[1], "")
 	case len(a) == 3 && a[0] == "post":
 		request("POST", a[1], a[2])
 	default:
-		fail("usage: mkwallet <password> | sign <password> <chainTag> <height> <recipient> <amount> | get <url> | post <url> <json>")
+		fail("usage: mkwallet <password> | sign <password> <chainTag> <chainId> <height> <recipient> <amount> | get <url> | post <url> <json>")
 	}
 }

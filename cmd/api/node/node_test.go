@@ -23,6 +23,7 @@ func TestMain(m *testing.M) {
 func testTx(t *testing.T, amount int64) transactionsDefinition.Transaction {
 	t.Helper()
 	tx := transactionsDefinition.EmptyTransaction()
+	tx.TxParam.ChainID = common.GetChainID()
 	tx.TxData.Amount = amount
 	tx.TxData.Recipient.ByteValue[0] = 7
 	tx.TxParam.Sender.ByteValue[0] = 9
@@ -220,6 +221,25 @@ func TestSubmitSendsOnce(t *testing.T) {
 	n, sent = rpcWith([]byte("Timeout"))
 	if err := n.Submit(tx.GetBytes()); err == nil || len(*sent) != 1 {
 		t.Fatalf("timeout: %v, %d requests", err, len(*sent))
+	}
+}
+
+func TestSubmitUsesNetworkIDInTransportAndKeepsSignedBytes(t *testing.T) {
+	saved := common.GetChainID()
+	t.Cleanup(func() { common.SetChainID(saved) })
+	for _, id := range []int16{1, 23, 513} {
+		common.SetChainID(id)
+		tx := testTx(t, 5)
+		raw := tx.GetBytes()
+		n, sent := rpcWith([]byte("transaction sent"))
+		if err := n.Submit(raw); err != nil || len(*sent) != 1 {
+			t.Fatalf("chain %d: submit %v, requests %d", id, err, len(*sent))
+		}
+		line, rest, err := common.BytesWithLenToBytes((*sent)[0])
+		if err != nil || len(rest) != 0 || !bytes.HasPrefix(line, append([]byte("TRANtx"), common.GetByteInt16(id)...)) ||
+			!bytes.HasSuffix(line, common.BytesToLenAndBytes(raw)) {
+			t.Fatalf("wrong TRAN framing for chain %d", id)
+		}
 	}
 }
 

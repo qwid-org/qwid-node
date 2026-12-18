@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net"
@@ -54,6 +55,7 @@ func main() {
 		os.Exit(1)
 	}
 	common.SetChainID(chainID)
+	clientrpc.ExpectChainID(chainID)
 	if handlers.NetworkTexts().Mainnet {
 		fmt.Println("Chain ID 1: this website serves QWID MAINNET - its texts describe real funds")
 	} else {
@@ -102,6 +104,10 @@ func main() {
 	// Without it the site still comes up, and every signing handler answers
 	// why until a later attempt reaches the node.
 	if err := clientrpc.EnsureChainTag(); err != nil {
+		if errors.Is(err, clientrpc.ErrNodeOnAnotherNetwork) {
+			fmt.Fprintln(os.Stderr, "Check CHAIN_ID and the configured node:", err)
+			os.Exit(1)
+		}
 		fmt.Println("WARNING:", err, "- signing is refused until the node answers")
 	}
 

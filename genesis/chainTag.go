@@ -39,19 +39,27 @@ func ChainTagOf(g Genesis) ([32]byte, error) {
 }
 
 // ChainTagFromFile computes the ChainTag from a genesis.json alone, for
-// offline tools: no wallet (Load would open one) and no database. Decoded as
+// offline tools without a wallet or database. Decoded as
 // the node decodes it (DecodeConfig: a removed field is refused). The tag
 // depends on this binary's protocol constants as well as on the file.
 func ChainTagFromFile(path string) ([32]byte, error) {
+	_, tag, err := ReadNetworkConfig(path)
+	return tag, err
+}
+
+// ReadNetworkConfig derives the tag and all client parameters, including
+// the numeric chain ID, from the same read of genesis.json.
+func ReadNetworkConfig(path string) (Genesis, [32]byte, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return [32]byte{}, err
+		return Genesis{}, [32]byte{}, err
 	}
 	g, err := DecodeConfig(content)
 	if err != nil {
-		return [32]byte{}, fmt.Errorf("cannot decode genesis config %s: %w", path, err)
+		return Genesis{}, [32]byte{}, fmt.Errorf("cannot decode genesis config %s: %w", path, err)
 	}
-	return ChainTagOf(g)
+	tag, err := ChainTagOf(g)
+	return g, tag, err
 }
 
 // storedGenesisDigest reads the StateRoot of the stored block 0 - the

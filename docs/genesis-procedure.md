@@ -14,9 +14,9 @@ signed, loaded and started), so the procedure and the code cannot drift apart.
 ## Roles
 
 - **Operators** run validating nodes. Each one has a wallet on its node.
-- **The genesis operator** is the operator whose node creates block 0 and runs
-  delegated account 1. Its keys are the config's `operator_pub_key` and
-  `operator_pub_key_2`, and its wallet signs the config.
+- **The genesis operator** signs the config with the wallet holding
+  `operator_pub_key` and `operator_pub_key_2` and initially operates delegated
+  account 1. Each node builds block 0 from that same signed file.
 - **The chain owner** assembles the config. It needs no wallet of its own and
   never sees a secret key: operators send only public data.
 
@@ -146,6 +146,12 @@ on this config yet):
 go run ./cmd/genesisTool sign -genesis genesis.json
 ```
 
+Before signing, the tool checks field names throughout the JSON, including
+each transaction and staking allocation. Every `staked_balances[].account`
+must contain exactly 40 hexadecimal digits, including for stakers without
+registered keys. A validation error names the field and stops the operation
+before the output file is written.
+
 It uses wallet 0, the wallet the genesis operator's node runs. It asks for
 the wallet password and refuses a wallet that does not hold
 `operator_pub_key` and `operator_pub_key_2`. It signs every genesis transaction
@@ -247,28 +253,26 @@ an earlier run is another network.
    to start and names both config digests). At start the node:
    - checks the identities, keys and addresses as listed under "What genesis
      derives", and stops naming the entry at fault;
-   - checks that its wallet holds `operator_pub_key` and `operator_pub_key_2`
-     when it runs delegated account 1;
    - verifies every genesis transaction and the header signature, and stops if
      one fails (sign the file again with step 3);
    - logs `chain tag: <hex>`, which must be the tag `sign` printed (a
      running node also answers `go run ./cmd/genesisTool tag -node 127.0.0.1`
      on its machine), and
      `genesis block hash: <hex>`;
-   - logs a `WARNING:` when wallet 0's identity is not the operator of its
-     `DELEGATED_ACCOUNT` in the staking state (genesis included). Only the
-     genesis operator's wallet is checked against the config (above); for
-     every other operator this warning is the only sign that wallet 0 is not
-     the wallet of its staking entry or that `DELEGATED_ACCOUNT` is wrong. Such
-     a node follows the chain but produces nothing. The warning never stops
-     the node.
+   - logs a warning if the loaded staking state names a different operator
+     for the next block or has no operator for `DELEGATED_ACCOUNT`. This
+     applies to account 1 as well. A successor can sync from block 0 using
+     its own wallet and the original signed file. It can produce for that
+     account only once the operator change takes effect.
 3. The other operators start their nodes on empty databases with the genesis
    operator's IP as peer. Each logs the same `chain tag` and `genesis block
    hash`. A node with another config is refused in the sync handshake (`GB`).
 4. Wallets and tools (Qt, web UI, website, sendingTransaction, recoverKey,
-   saleBot) fetch the tag from their node with the `CHTG` RPC and sign nothing
-   until they have it. A tool that already holds a tag refuses to sign when its
-   node answers another one.
+   saleBot) fetch the tag and numeric chain ID from their node before signing.
+   RPC `CHTG` with payload `ID` returns the 32-byte tag followed by a two-byte
+   little-endian chain ID. Bare `CHTG` still returns the 32-byte tag. Upgrade
+   the node before its clients. A changed tag or ID after reconnecting stops
+   signing until restart. Set the website's `CHAIN_ID` to match the node.
 
 Operators do not need to open their accounts: genesis registered both keys of
 every staking identity. Every other address opens itself on chain with an

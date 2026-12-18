@@ -28,7 +28,7 @@ func fakeDeps(f *node.Fake) deps {
 	return deps{
 		connect: func(string) (node.Node, error) { return f, nil },
 		genesis: func(string) ([32]byte, *httpapi.GenesisInfo, error) {
-			return [32]byte{1}, &httpapi.GenesisInfo{BlockInterval: 10, MaxGasPrice: 100000}, nil
+			return [32]byte{1}, &httpapi.GenesisInfo{ChainID: 23, BlockInterval: 10, MaxGasPrice: 100000}, nil
 		},
 	}
 }
@@ -74,12 +74,11 @@ func getJSON(t *testing.T, url string) (int, map[string]any) {
 }
 
 func TestStartRefusesGenesisOfOtherChain(t *testing.T) {
-	d := fakeDeps(node.NewFake([32]byte{1}))
-	d.genesis = func(string) ([32]byte, *httpapi.GenesisInfo, error) { return [32]byte{2}, nil, nil }
+	d := fakeDeps(node.NewFake([32]byte{2}))
 	db := filepath.Join(t.TempDir(), "index.db")
 	_, err := start(t, d, "-db", db, "-genesis", "/some/genesis.json")
-	if err == nil || !strings.Contains(err.Error(), "genesis file /some/genesis.json is of chain tag 02") ||
-		!strings.Contains(err.Error(), "the node answers 01") {
+	if err == nil || !strings.Contains(err.Error(), "genesis file /some/genesis.json is of chain tag 01") ||
+		!strings.Contains(err.Error(), "the node answers 02") {
 		t.Fatal(err)
 	}
 	if _, e := os.Stat(db); e == nil {

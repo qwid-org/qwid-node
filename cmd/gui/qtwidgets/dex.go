@@ -544,8 +544,13 @@ func MakeTransaction(sender, coinAddr common.Address, primary bool) {
 			DelegatedAccountForLocking: common.GetDelegatedAccountAddress(1),
 		}
 
+		if err := clientrpc.EnsureChainTag(); err != nil {
+			v = err.Error()
+			info = &v
+			return
+		}
 		par := transactionsDefinition.TxParam{
-			ChainID:     ChainID,
+			ChainID:     common.GetChainID(),
 			Sender:      sender,
 			SendingTime: common.GetCurrentTimeStampInSecond(),
 			Nonce:       int64(rand.Intn(0xffff)),
@@ -654,8 +659,13 @@ func MakeTrade(sender, coinAddr common.Address, isBuy bool, primary bool) {
 			DelegatedAccountForLocking: common.GetDelegatedAccountAddress(1),
 		}
 
+		if err := clientrpc.EnsureChainTag(); err != nil {
+			v = err.Error()
+			info = &v
+			return
+		}
 		par := transactionsDefinition.TxParam{
-			ChainID:     ChainID,
+			ChainID:     common.GetChainID(),
 			Sender:      sender,
 			SendingTime: common.GetCurrentTimeStampInSecond(),
 			Nonce:       int64(rand.Intn(0xffff)),

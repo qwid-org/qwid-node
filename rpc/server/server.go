@@ -564,7 +564,7 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 	case "ENCR":
 		handleENCR(byt, reply)
 	case "CHTG":
-		handleCHTG(reply)
+		handleCHTG(byt, reply)
 	case "VOTE":
 		handleVOTE(byt, reply)
 	case "DETS":
@@ -673,16 +673,18 @@ func handleENCR(line []byte, reply *[]byte) {
 	*reply = enb
 }
 
-// handleCHTG answers the node's ChainTag, 32 bytes: wallets fetch it (no
-// signature, they cannot sign before they have it) and bind every signature
-// to it. Unset, the answer is an error text, never 32 bytes.
-func handleCHTG(reply *[]byte) {
+// Bare CHTG retains the original 32-byte reply. CHTG with payload "ID"
+// returns the same tag followed by the genesis ID (little-endian int16).
+func handleCHTG(payload []byte, reply *[]byte) {
 	tag, err := common.ChainTag()
 	if err != nil {
 		*reply = []byte(err.Error())
 		return
 	}
 	*reply = append([]byte(nil), tag[:]...)
+	if string(payload) == "ID" {
+		*reply = append(*reply, common.GetByteInt16(common.GetChainID())...)
+	}
 }
 
 // handleBHAT answers the hash of the block this node stores at a height

@@ -544,8 +544,7 @@ function nodeMap(producers, bestHeight) {
         const behind = Math.max(0, (bestHeight || 0) - nd.height);
         return `<tr>
                         <td><span class="dot pace-${nodeState(nd)}" title="${nd.online ? 'node online' : 'node silent for ' + esc(ageText(nd.ageSec))}"></span></td>
-                        <td><a href="#/validators/${esc(p.id)}">${esc(p.id)}</a></td>
-                        <td>${esc(nd.name || '-')}${nd.syncing ? ' <span class="badge">syncing</span>' : ''}</td>
+                        <td><a href="#/validators/${esc(p.id)}" title="delegated account ${esc(p.id)}">${esc(nd.name || p.id)}</a>${nd.syncing ? ' <span class="badge">syncing</span>' : ''}</td>
                         <td class="pace-${behind > 3 ? 'bad' : behind > 1 ? 'warn' : 'good'}">${esc(nd.height)}${behind ? ' (−' + behind + ')' : ''}</td>
                         <td>${esc(nd.peers)}</td>
                         <td>${ms(nd.latencyMs)}</td>
@@ -556,7 +555,7 @@ function nodeMap(producers, bestHeight) {
     }).join('');
     const table = rows ? `<div class="table-scroll net-nodes">
             <table class="net-table">
-                <tr><th></th><th>Account</th><th>Node</th><th>Height</th><th>Peers</th><th>Latency</th><th>Propagation</th><th>Version</th><th>Location</th></tr>
+                <tr><th></th><th>Node</th><th>Height</th><th>Peers</th><th>Latency</th><th>Propagation</th><th>Version</th><th>Location</th></tr>
                 ${rows}
             </table>
             </div>

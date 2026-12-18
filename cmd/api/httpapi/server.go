@@ -6,8 +6,10 @@ package httpapi
 import (
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -27,8 +29,9 @@ type Config struct {
 	Genesis *GenesisInfo
 }
 
-// GenesisInfo is what only genesis.json tells.
+// GenesisInfo holds the network ID and optional parameters from genesis.json.
 type GenesisInfo struct {
+	ChainID                    int16
 	BlockInterval, MaxGasPrice int64
 	// MinStake is min_staking_user: the least a stake transaction stakes
 	// and the least an unstake leaves. 0: not known.
@@ -85,6 +88,8 @@ func (sv *server) route(method, pattern string, c class, h http.HandlerFunc) {
 
 // serve answers CORS and recovers a handler's panic.
 func (sv *server) serve(w http.ResponseWriter, r *http.Request) {
+	// Also covers bodyless responses (OPTIONS, HEAD) and mux redirects.
+	w.Header().Set("X-QWID-Chain-ID", strconv.Itoa(int(common.GetChainID())))
 	defer func() {
 		if p := recover(); p != nil {
 			logger.GetLogger().Printf("api: panic serving %s %s: %v", r.Method, r.URL.Path, p)
@@ -95,6 +100,7 @@ func (sv *server) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Origin")
 		if slices.Contains(sv.cfg.CORSOrigins, o) {
 			w.Header().Set("Access-Control-Allow-Origin", o)
+			w.Header().Set("Access-Control-Expose-Headers", "X-QWID-Chain-ID")
 			if r.Method == http.MethodOptions {
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-API-Key")
@@ -109,13 +115,16 @@ func (sv *server) serve(w http.ResponseWriter, r *http.Request) {
 	sv.mux.ServeHTTP(w, r)
 }
 
-func writeJSON(w http.ResponseWriter, v any) { writeStatus(w, http.StatusOK, v) }
+func writeJSON(w http.ResponseWriter, v map[string]any) { writeStatus(w, http.StatusOK, v) }
 
-func writeStatus(w http.ResponseWriter, status int, v any) {
+func writeStatus(w http.ResponseWriter, status int, v map[string]any) {
+	// Cached responses (including validators) are shared by concurrent readers.
+	body := maps.Clone(v)
+	body["chainId"] = common.GetChainID()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
+	json.NewEncoder(w).Encode(body)
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {

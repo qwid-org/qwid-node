@@ -707,7 +707,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	par := transactionsDefinition.TxParam{
-		ChainID:     int16(23),
+		ChainID:     common.GetChainID(),
 		Sender:      wl.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),
@@ -887,7 +887,7 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 			OptData:   transactionsDefinition.CancellationOptData(target),
 		},
 		TxParam: transactionsDefinition.TxParam{
-			ChainID:     int16(23),
+			ChainID:     common.GetChainID(),
 			Sender:      wl.MainAddress,
 			SendingTime: common.GetCurrentTimeStampInSecond(),
 			Nonce:       common.RandomNonce(),
@@ -1080,7 +1080,7 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	}
 
 	par := transactionsDefinition.TxParam{
-		ChainID:     int16(23),
+		ChainID:     common.GetChainID(),
 		Sender:      wl.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),
@@ -1923,7 +1923,7 @@ func ModifyEscrow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	par := transactionsDefinition.TxParam{
-		ChainID:     int16(23),
+		ChainID:     common.GetChainID(),
 		Sender:      wl.MainAddress,
 		SendingTime: common.GetCurrentTimeStampInSecond(),
 		Nonce:       common.RandomNonce(),

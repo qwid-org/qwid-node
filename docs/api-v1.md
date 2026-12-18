@@ -6,13 +6,19 @@ and builds no transaction for a client. Operation: `docs/api-runbook.md`.
 
 ## Conventions
 
-- Every path starts with `/v1`. Replies are JSON (`application/json`).
+- Every path starts with `/v1`. Every JSON response has a numeric top-level
+  `chainId` (1 for QWID mainnet), including errors, cached data and empty lists.
+  For a failed submission it identifies the network served by the API, even
+  if the submitted transaction was signed for a different network.
+- The API also sends `X-QWID-Chain-ID` in decimal on every response, including
+  bodyless `OPTIONS` and `HEAD` responses. Allowed CORS origins can read it.
+  Examples below use test network 23.
 - Hashes are lowercase hexadecimal without a prefix, 64 characters. Addresses
   and key ids have a checksummed text form: see "Addresses" below.
 - **Amounts are decimal strings of base units** (1 QWD = 100,000,000 base
   units), never floats. Heights and counts are numbers.
-- An error is `{"error":{"code":"...","message":"..."}}`. Act on `code`; the
-  message is for a person.
+- An error is `{"chainId":23,"error":{"code":"...","message":"..."}}`.
+  Use `code` in software and show the message to the user.
 
 | HTTP | code | meaning |
 |---|---|---|
@@ -106,7 +112,7 @@ transfers, tell your users; in any case reconcile the sum of your credits with
 
 ### GET /v1/health
 
-`{"node":true,"indexed":1200,"nodeHeight":1200,"lag":0,"stopped":""}`. Always
+`{"chainId":23,"node":true,"indexed":1200,"nodeHeight":1200,"lag":0,"stopped":""}`. Always
 200. `node` false: the node does not answer. `stopped` non-empty: the indexer
 stopped for good and the operator must act; reads still answer from the index
 as it stands.
@@ -121,9 +127,13 @@ as it stands.
  "blockInterval":10,"maxGasPrice":"100000"}
 ```
 
-`chainTag` is the network a signature is bound to: sign only for the tag you
-expect. `schemes` are the signature schemes in force; a chain vote can change
-them. `paused` on the secondary is the normal state: it is the spare, held in
+Use `chainId` in the transaction body and check `chainTag` against the
+expected genesis before signing. Different genesis files can share a numeric
+ID. Only this route returns the tag. A block hash, an address or a tag alone
+cannot tell a client the numeric ID.
+
+`schemes` lists the active signature configuration. A chain vote can change
+it. `paused` on the secondary is the normal state: it is the spare, held in
 reserve while the primary is live; sign transactions with the scheme that is
 not paused. `blockInterval` and `maxGasPrice` appear only when the operator started
 the service with the network's genesis file. Cached for one second.
@@ -131,7 +141,7 @@ the service with the network's genesis file. Cached for one second.
 
 ### GET /v1/blocks/{height} and /v1/blocks/latest
 
-`{"height","hash","parentHash","time","producer","transactions":["<hash>",...],"confirmations","final"}`.
+`{"chainId","height","hash","parentHash","time","producer","transactions":["<hash>",...],"confirmations","final"}`.
 `time` is the block's Unix second, `producer` its delegated account's address.
 `latest` is the highest indexed block. Above the index: 404.
 
@@ -170,7 +180,7 @@ Compare and store the `…Hex` value; show the text form.
 ### GET /v1/accounts/{address}
 
 ```json
-{"address":"qwd2…","addressHex":"<40 hex>","balance":"1500000000","sentCount":3,"receivedCount":7,"height":1200,
+{"chainId":23,"address":"qwd2…","addressHex":"<40 hex>","balance":"1500000000","sentCount":3,"receivedCount":7,"height":1200,
  "policy":{"escrowDelay":0,"multisigThreshold":0,"multisigSigners":[]},
  "pendingPolicy":{"escrowDelay":8640,"multisigThreshold":0,"multisigSigners":[],"takesForceAt":61000}}
 ```
@@ -195,7 +205,7 @@ identity). When the node cannot read its key registry the answer is 503, never
 History from the index, newest first. `limit` 1..100, default 50.
 
 ```json
-{"transactions":[{"hash","kind","state","sender","recipient","amount","fee","height",
+{"chainId":23,"transactions":[{"hash","kind","state","sender","recipient","amount","fee","height",
                   "creditHeight","confirmations","final","direction","counterparty"}],
  "next":"<cursor or empty>","indexedHeight":1200}
 ```
@@ -211,7 +221,7 @@ The account's staking positions as the node holds them at `height`, ascending
 by delegated account.
 
 ```json
-{"height": 5600, "pacingBlocks": 36, "minStake": "100000000000",
+{"chainId":23,"height": 5600, "pacingBlocks": 36, "minStake": "100000000000",
  "positions": [{"id": 1, "address": "qwd2…", "addressHex": "0001000000000000000000000000000000000000",
    "staked": "200000000000", "withdrawable": "4140000", "locked": "0",
    "lastStakeHeight": 5500, "nextChangeAt": 5536, "operational": false, "locks": []}]}
@@ -243,7 +253,7 @@ Every delegated account that holds stake, ascending by id, with what the
 indexed blocks say about it. Built at most once a block interval.
 
 ```json
-{"height": 5600, "indexedHeight": 5600, "window": 1000,
+{"chainId":23,"height": 5600, "indexedHeight": 5600, "window": 1000,
  "validators": [{"id": 1, "address": "qwd2…", "addressHex": "0001000000000000000000000000000000000000",
    "operator": "qwd2…", "operatorHex": "9c0f...", "hasOperator": true,
    "totalStaked": "100000000000000", "totalStakedApproximate": false, "stakerCount": 3,
@@ -278,7 +288,7 @@ indexed blocks say about it. Built at most once a block interval.
 
 Body `{"raw":"<hex of exactly one signed transaction>"}`.
 
-- **202** `{"hash":"...","state":"pending"}`: the node took it (or already had
+- **202** `{"chainId":23,"hash":"...","state":"pending"}`: the node took it (or already had
   it).
 - **400**: not one well-formed transaction whose hash matches its body. Nothing
   was sent.
@@ -313,7 +323,7 @@ Body `{"addresses":["qwd2…" or "0x…",...],"cursor":"<from the last reply>","
 1..1,000 addresses, `limit` 1..1,000.
 
 ```json
-{"events":[{"seq":"41","type":"credit","address":"qwd2…","addressHex":"...","txHash":"...","amount":"500",
+{"chainId":23,"events":[{"seq":"41","type":"credit","address":"qwd2…","addressHex":"...","txHash":"...","amount":"500",
             "creditHeight":1180,"confirmations":21,"final":false,"reverted":false}],
  "cursor":"9f3c2a17b6d04e55.41","indexedHeight":1200,"nodeHeight":1200}
 ```

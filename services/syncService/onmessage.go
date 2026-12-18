@@ -156,9 +156,9 @@ func recordPeerHeightClaim(addr [4]byte, height int64, blockHash []byte) {
 // peerGenesisAccepted reports whether a 'hi' came from a node on our chain.
 //
 // ChainID, checked one layer down in message.BaseMessage, only establishes that
-// the sender speaks this protocol at chain 23. Two networks started from
+// the sender uses the same numeric chain ID. Two networks started from
 // different genesis configs - a testnet reset, different operator keys, a
-// different staked allocation - share that number and are otherwise
+// different staked allocation - can share that number and are otherwise
 // indistinguishable to the sync service.
 //
 // A peer that sends no GB tag is rejected too: it is running a version from

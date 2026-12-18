@@ -181,8 +181,14 @@ func TestGenesisProcedureEndToEnd(t *testing.T) {
 	common.ClearChainTagForTest(t)
 	openNodeState(t, t.TempDir())
 	savedWallet := wallet.GetActiveWallet()
-	wallet.SetActiveWallet(w0)
 	t.Cleanup(func() { wallet.SetActiveWallet(savedWallet) })
+	// A successor to operator 1 must be able to read the same genesis
+	// before the node has loaded the current staking state.
+	wallet.SetActiveWallet(w1)
+	if _, err := genesis.Load(cfgPath); err != nil {
+		t.Fatalf("loading the signed genesis with a different wallet: %v", err)
+	}
+	wallet.SetActiveWallet(w0)
 	genesis.InitGenesis(true)
 
 	if got, err := common.ChainTag(); err != nil || got != tag {

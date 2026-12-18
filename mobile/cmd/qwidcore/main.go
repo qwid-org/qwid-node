@@ -4,7 +4,7 @@
 // the caller posts to the API.
 //
 //	qwidcore selftest
-//	qwidcore address  -phrase-file F -chain-tag H [-chain-id N] [-primary S] [-secondary S]
+//	qwidcore address  -phrase-file F -chain-tag H -chain-id N [-primary S] [-secondary S]
 //	qwidcore opening  ... -gas-price P -height H
 //	qwidcore stake|unstake|withdraw ... -account N -amount 1000 -gas-price P -height H
 //	qwidcore transfer ... -to ADDR -amount 1.5 -gas-price P -height H
@@ -48,7 +48,7 @@ func run(args []string) error {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	phraseFile := fs.String("phrase-file", "", "file holding the 24-word phrase")
 	chainTag := fs.String("chain-tag", "", "the network's chain tag, hex (GET /v1/network)")
-	chainID := fs.Int64("chain-id", 23, "the network's chain id")
+	chainID := fs.Int64("chain-id", 0, "required chainId from GET /v1/network")
 	primary := fs.String("primary", "Falcon-padded-512", "primary scheme")
 	secondary := fs.String("secondary", "MAYO-2", "secondary scheme")
 	paused := fs.Bool("primary-paused", false, "the primary scheme is paused")
@@ -61,6 +61,9 @@ func run(args []string) error {
 	height := fs.Int64("height", -1, "the node's height (GET /v1/network)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
+	}
+	if *chainID < 1 || *chainID > 32767 {
+		return fmt.Errorf("provide -chain-id 1..32767 from GET /v1/network alongside -chain-tag")
 	}
 	phrase, err := os.ReadFile(*phraseFile)
 	if err != nil {

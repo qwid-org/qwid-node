@@ -12,12 +12,12 @@ KEEP=1 cmd/api/e2e/run.sh     # leave everything running to look around
 ```
 
 It makes its own network from `genesis/testdata/genesis-3e.json` - three
-validators, block interval 3 s, a new chain tag each run - in a temporary
+validators, ID 1, block interval 3 s, a new chain tag each run - in a temporary
 directory, on the Docker network `qwid-api-e2e` (172.29.77.0/24), containers
 `e2e-n1..3`, `e2e-api1`, `e2e-api2`. `tool/` is the client: it makes the
 wallets and signs each transfer offline from what `/v1/network` answered (chain
-tag, height), the way a wallet that holds its own keys does; the script then
-POSTs the bytes to `/v1/transactions`.
+tag, numeric chain ID and height). The script POSTs the bytes to
+`/v1/transactions`. API 1 uses `-genesis`. API 2 learns both values from RPC.
 
 The fork (check d): node 1 is disconnected from the network, a transfer is
 submitted to it and it includes it on its own branch; node 1 is then frozen

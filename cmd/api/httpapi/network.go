@@ -67,7 +67,7 @@ func (sv *server) network(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := map[string]any{
-		"chainTag": hexOf(tag[:]), "chainId": common.GetChainID(),
+		"chainTag":   hexOf(tag[:]),
 		"nodeHeight": tip.Height, "indexedHeight": indexed, "tipHash": hexOf(tipHash[:]),
 		"schemes":         map[string]any{"primary": schemeJSON(primary), "secondary": schemeJSON(secondary)},
 		"finalityDepth":   common.MaxForkRewindDepth,

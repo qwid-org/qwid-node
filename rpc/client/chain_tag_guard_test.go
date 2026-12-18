@@ -19,6 +19,7 @@ import (
 type tagNode struct {
 	mu    sync.Mutex
 	tag   [32]byte
+	id    int16
 	chtg  int
 	lines [][]byte
 }
@@ -28,9 +29,9 @@ type tagNodeRPC struct{ n *tagNode }
 func (r *tagNodeRPC) Send(line []byte, reply *[]byte) error {
 	r.n.mu.Lock()
 	defer r.n.mu.Unlock()
-	if bytes.Equal(line, common.BytesToLenAndBytes([]byte("CHTG"))) {
+	if bytes.Equal(line, common.BytesToLenAndBytes([]byte("CHTGID"))) {
 		r.n.chtg++
-		*reply = append([]byte(nil), r.n.tag[:]...)
+		*reply = append(r.n.tag[:], common.GetByteInt16(r.n.id)...)
 		return nil
 	}
 	if bytes.Equal(line, heloProbe) {
@@ -48,7 +49,7 @@ func (n *tagNode) received() int     { n.mu.Lock(); defer n.mu.Unlock(); return 
 
 func startTagNode(t *testing.T, tag [32]byte) (*tagNode, string) {
 	t.Helper()
-	n := &tagNode{tag: tag}
+	n := &tagNode{tag: tag, id: 23}
 	srv := rpc.NewServer()
 	if err := srv.RegisterName("Listener", &tagNodeRPC{n}); err != nil {
 		t.Fatal(err)
@@ -215,11 +216,78 @@ func TestEnsureChainTagNodeUnreachable(t *testing.T) {
 
 // resetTagGuardForTest forgets a mismatch and a pending refresh, for one test.
 func resetTagGuardForTest(t *testing.T) {
+	savedID := common.GetChainID()
+	t.Cleanup(func() { common.SetChainID(savedID) })
 	reset := func() {
+		ExpectChainID(0)
 		tagMismatch.Store(nil)
 		tagStale.Store(false)
 		lastRefusal.Store(nil)
 	}
 	reset()
 	t.Cleanup(reset)
+}
+
+func TestNetworkIDFromNodeAndRedial(t *testing.T) {
+	resetClient(t)
+	resetTagGuardForTest(t)
+	common.ClearChainTagForTest(t)
+	captureWarnings(t)
+	n, addr := startTagNode(t, tagA)
+	n.mu.Lock()
+	n.id = 1
+	n.mu.Unlock()
+	if err := connectDirect(addr); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureChainTag(); err != nil || common.GetChainID() != 1 {
+		t.Fatalf("chain ID %d, err %v", common.GetChainID(), err)
+	}
+	// Even a reply repeating the held tag cannot change the ID.
+	n.mu.Lock()
+	n.id = 23
+	n.mu.Unlock()
+	markTagStale()
+	if err := EnsureChainTag(); !errors.Is(err, ErrNodeOnAnotherNetwork) || common.GetChainID() != 1 {
+		t.Fatalf("ID changed on redial: %d, err %v", common.GetChainID(), err)
+	}
+	if req := SignRequest(nil, []byte("TRAN")); req != nil {
+		t.Fatal("signed request after a network mismatch")
+	}
+}
+
+func TestNetworkReplyNeedsIDOrMatchingGenesis(t *testing.T) {
+	resetTagGuardForTest(t)
+	common.ClearChainTagForTest(t)
+	for _, bad := range [][]byte{nil, tagA[:], append(tagA[:], 1), append(tagA[:], 0, 0),
+		append(tagA[:], 255, 255), append(tagA[:], 1, 0, 0), append(make([]byte, 32), 1, 0)} {
+		if _, _, err := networkFromReply(bad, false); err == nil {
+			t.Fatalf("accepted malformed or incomplete identity %x", bad)
+		}
+	}
+	if err := PinGenesis(tagA, 513); err != nil {
+		t.Fatal(err)
+	}
+	tag, id, err := networkFromReply(tagA[:], true)
+	if err != nil || tag != tagA || id != 513 || !tagStale.Load() {
+		t.Fatalf("legacy reply with pinned genesis: tag %x, ID %d, err %v", tag, id, err)
+	}
+}
+
+func TestExpectedChainIDRefusesAnotherNode(t *testing.T) {
+	resetClient(t)
+	resetTagGuardForTest(t)
+	common.ClearChainTagForTest(t)
+	captureWarnings(t)
+	ExpectChainID(1)
+	_, addr := startTagNode(t, tagA)
+	if err := connectDirect(addr); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureChainTag(); !errors.Is(err, ErrNodeOnAnotherNetwork) {
+		t.Fatalf("accepted the wrong network: %v", err)
+	}
+	if _, err := common.ChainTag(); err == nil {
+		t.Fatal("published a tag with an unexpected ID")
+	}
 }

@@ -213,7 +213,10 @@ Optional node settings (leave unset for the secure defaults):
     P2P_KEMS= comma-separated key-exchange suites this node accepts on peer links, in order of preference (the first is offered). Default: every suite its liboqs can run, the hybrid X25519+ML-KEM-768+BIKE-L3 first, then X25519+ML-KEM-768+sntrup761, X25519+ML-KEM-768, ML-KEM-768. Set it only to stop using a component you no longer trust. A value naming no runnable suite leaves none and the node makes no peer link.
 
 
-In the case you are the first who run blockchain and generate genesis block you need to set in .env: DELEGATED_ACCOUNT=1. In other case if you join to other node which is running you can choose unique DELEGATED_ACCOUNT > 1 and < 255.
+Set `DELEGATED_ACCOUNT` in `.env` to the delegated account your node operates (1–255).
+The genesis operator starts with account 1. A successor can sync the chain
+with its own wallet and the original signed genesis. The staking state determines
+which operator can produce for that account.
 
 ### Operators, locks and account policies
 
