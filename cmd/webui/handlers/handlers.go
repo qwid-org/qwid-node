@@ -1742,6 +1742,10 @@ func GetEncryptionStatus(w http.ResponseWriter, r *http.Request) {
 		"secondarySignatureLength": common.SignatureLength2(),
 
 		"votingWindow": common.VotingHeightDistance,
+
+		// The only schemes a replacement vote may name (blocks.SchemeVoteChoices).
+		"primaryChoices":   blocks.SchemeVoteChoices(true, common.SigName(), common.SigName2()),
+		"secondaryChoices": blocks.SchemeVoteChoices(false, common.SigName(), common.SigName2()),
 	})
 }
 
@@ -1773,9 +1777,19 @@ func Vote(w http.ResponseWriter, r *http.Request) {
 
 	switch req.Action {
 	case "pausePrimary", "unpausePrimary", "replacePrimary":
-		encName := req.EncryptionName
-		if encName == "" {
-			encName = common.SigName()
+		// A pause or un-pause names the primary in force: a vote naming any
+		// other scheme is a replacement, whatever the button said.
+		encName := common.SigName()
+		if req.Action == "replacePrimary" {
+			encName = req.EncryptionName
+			if encName == "" {
+				jsonError(w, "choose the scheme to replace the primary with", http.StatusBadRequest)
+				return
+			}
+		}
+		if err := blocks.SchemeVoteRefusal(encName, true); err != nil {
+			jsonError(w, err.Error(), http.StatusBadRequest)
+			return
 		}
 		config, err := oqs.GenerateEncConfig(encName)
 		if err != nil {
@@ -1806,7 +1820,12 @@ func Vote(w http.ResponseWriter, r *http.Request) {
 	case "replaceSecondary":
 		encName := req.EncryptionName
 		if encName == "" {
-			encName = common.SigName2()
+			jsonError(w, "choose the scheme to replace the spare with", http.StatusBadRequest)
+			return
+		}
+		if err := blocks.SchemeVoteRefusal(encName, false); err != nil {
+			jsonError(w, err.Error(), http.StatusBadRequest)
+			return
 		}
 		config, err := oqs.GenerateEncConfig(encName)
 		if err != nil {
