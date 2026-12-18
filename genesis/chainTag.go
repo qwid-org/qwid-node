@@ -39,7 +39,7 @@ func ChainTagOf(g Genesis) ([32]byte, error) {
 }
 
 // ChainTagFromFile computes the ChainTag from a genesis.json alone, for
-// offline tools: no wallet (Load would open one) and no database. Decoded as
+// offline tools without a wallet or database. Decoded as
 // the node decodes it (DecodeConfig: a removed field is refused). The tag
 // depends on this binary's protocol constants as well as on the file.
 func ChainTagFromFile(path string) ([32]byte, error) {
