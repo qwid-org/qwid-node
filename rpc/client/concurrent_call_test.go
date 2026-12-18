@@ -15,8 +15,8 @@ import (
 type Listener struct{}
 
 func (Listener) Send(line []byte, reply *[]byte) error {
-	if bytes.Equal(line, common.BytesToLenAndBytes([]byte("CHTG"))) {
-		*reply = append([]byte(nil), fakeChainTag[:]...)
+	if bytes.Equal(line, common.BytesToLenAndBytes([]byte("CHTGID"))) {
+		*reply = append(fakeChainTag[:], common.GetByteInt16(23)...)
 		return nil
 	}
 	if string(line) == "SLOW" {

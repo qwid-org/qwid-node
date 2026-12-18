@@ -100,6 +100,12 @@ func (e *env) do(method, path string, body any, hdr ...string) reply {
 	e.h.ServeHTTP(w, r)
 	out := reply{Code: w.Code, Header: w.Header(), Raw: w.Body.String()}
 	json.Unmarshal(w.Body.Bytes(), &out.Body)
+	// Applies to the entire route suite, including failures and rate limits.
+	id := common.GetChainID()
+	if out.Header.Get("X-QWID-Chain-ID") != fmt.Sprint(id) ||
+		(out.Code != http.StatusNoContent && out.Body["chainId"] != float64(id)) {
+		e.t.Fatalf("%s %s: missing or wrong chain ID for %d: %v %s", method, path, id, out.Header, out.Raw)
+	}
 	return out
 }
 
@@ -125,6 +131,7 @@ func hexAddr(b byte) string { a := addr(b); return hex.EncodeToString(a.ByteValu
 func mkTx(t *testing.T, s, r byte, amount int64) transactionsDefinition.Transaction {
 	t.Helper()
 	tx := transactionsDefinition.EmptyTransaction()
+	tx.TxParam.ChainID = common.GetChainID()
 	tx.TxParam.Sender, tx.TxData.Recipient, tx.TxData.Amount = addr(s), addr(r), amount
 	serial++
 	tx.TxParam.Nonce = serial
@@ -134,6 +141,43 @@ func mkTx(t *testing.T, s, r byte, amount int64) transactionsDefinition.Transact
 		t.Fatal(err)
 	}
 	return tx
+}
+
+func TestChainIDOnAllRoutes(t *testing.T) {
+	saved := common.GetChainID()
+	t.Cleanup(func() { common.SetChainID(saved) })
+	const origin = "https://wallet.example"
+	for _, id := range []int16{1, 23, 137} {
+		common.SetChainID(id)
+		e := newEnv(t, Config{CORSOrigins: []string{origin}})
+		tx := mkTx(t, 1, 2, 5)
+		e.f.AddBlock(tx)
+		e.sync()
+		base := "/v1/accounts/0x" + hexAddr(1)
+		for _, path := range []string{
+			"/v1/health", "/v1/network", "/v1/blocks/latest", "/v1/blocks/1",
+			base, base + "/keys", base + "/transactions", base + "/staking",
+			"/v1/validators", "/v1/transactions/" + hexOf(tx.Hash[:]),
+		} {
+			r := e.get(path, "Origin", origin)
+			if r.Code != 200 || r.Header.Get("Access-Control-Expose-Headers") != "X-QWID-Chain-ID" {
+				t.Fatalf("chain %d %s: %d %s", id, path, r.Code, r.Raw)
+			}
+		}
+		if r := e.do("POST", "/v1/transactions", rawOf(mkTx(t, 1, 2, 9))); r.Code != 202 {
+			t.Fatal(r.Raw)
+		}
+		q := map[string]any{"addresses": []string{"0x" + hexAddr(1)}}
+		if r := e.do("POST", "/v1/deposits/query", q); r.Code != 200 {
+			t.Fatal(r.Raw)
+		}
+		if r := e.get("/v1/missing"); r.Code != 404 {
+			t.Fatal(r.Raw)
+		}
+		if r := e.do("OPTIONS", "/v1/transactions", nil, "Origin", origin); r.Code != 204 || r.Raw != "" {
+			t.Fatalf("preflight %d %s", r.Code, r.Raw)
+		}
+	}
 }
 
 func TestErrorShape(t *testing.T) {

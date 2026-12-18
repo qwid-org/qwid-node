@@ -47,12 +47,14 @@ start_node() {
     /e2e/mining -password-file=/home/q/pass $peers >/dev/null
 }
 start_api() {
-  local i=$1
+  local i=$1 genesis=()
+  # API 2 must learn the network ID from RPC alone.
+  if [ "$i" = 1 ]; then genesis=(-genesis /home/q/.qwid/genesis/config/genesis.json); fi
   docker rm -f e2e-api$i >/dev/null 2>&1
   docker run -d --name e2e-api$i --net=container:e2e-n$i --user "$(id -u):$(id -g)" \
     -e HOME=/home/q -e LD_LIBRARY_PATH=/usr/local/lib -v /usr/local/lib:/usr/local/lib:ro \
     -v "$D/n$i":/home/q -v "$D/bin":/e2e:ro ubuntu:22.04 \
-    /e2e/api -db /home/q/api/index.db -genesis /home/q/.qwid/genesis/config/genesis.json >/dev/null
+    /e2e/api -db /home/q/api/index.db "${genesis[@]}" >/dev/null
 }
 synced() { api $1 GET /v1/health; [ "$CODE" = 200 ] && [ "$(field '.node and .lag == 0 and .indexed > 2')" = true ]; }
 
@@ -79,6 +81,7 @@ setup() {
 import json, sys, time
 D, fixture = sys.argv[1], sys.argv[2]
 g = json.load(open(fixture))
+g['chain_id'] = 1  # exercise a different ID from the process default (23)
 k = [json.load(open(f'{D}/keys{i}.json')) for i in (1, 2, 3)]
 g['date'], g['block_time_interval'], g['difficulty'], g['signature'] = int(time.time()), 3, 500, ""
 g['operator_pub_key'], g['operator_pub_key_2'] = k[0]['pub_key'], k[0]['pub_key_2']
@@ -105,9 +108,9 @@ teardown() { docker rm -f e2e-api1 e2e-api2 e2e-n1 e2e-n2 e2e-n3 >/dev/null 2>&1
 # what /v1/network says and submits; sets HASH and RAW, CODE and BODY.
 send() {
   api $1 GET /v1/network
-  local tag height out
-  tag=$(field .chainTag); height=$(field .nodeHeight)
-  out=$(HOME="$D/n$2" "$D/bin/tool" sign e2e-pass-$2 "$tag" "$height" "$3" "$4" 2>/dev/null)
+  local tag id height out
+  tag=$(field .chainTag); id=$(field .chainId); height=$(field .nodeHeight)
+  out=$(HOME="$D/n$2" "$D/bin/tool" sign e2e-pass-$2 "$tag" "$id" "$height" "$3" "$4" 2>/dev/null)
   HASH=$(printf '%s\n' "$out" | awk '/^HASH/{print $2}'); RAW=$(printf '%s\n' "$out" | awk '/^RAW/{print $2}')
   api $1 POST /v1/transactions "{\"raw\":\"$RAW\"}"
 }
@@ -122,7 +125,10 @@ say "sync"
 until_true 120 synced 1 && until_true 60 synced 2 && pass "both APIs indexed their node to its tip" || { fail "the APIs did not reach their nodes' tips"; docker logs e2e-api1 2>&1 | tail -5; exit 1; }
 
 say "a. network"
+api 2 GET /v1/network
+check "chain ID from RPC without a genesis file" '.chainId == 1' "$BODY"
 api 1 GET /v1/network
+check "chain ID with the genesis file" '.chainId == 1' "$BODY"
 want=$(HOME="$D/n1" "$D/bin/genesisTool" tag -genesis "$D/genesis.json" 2>/dev/null | awk '/^chain tag:/{print $3}')
 check "chain tag equals genesisTool's ($want)" ".chainTag == \"$want\" and .blockInterval == 3 and .maxGasPrice == \"100000\"" "$BODY"
 A2=$(jq -r .account "$D/keys2.json")
@@ -244,9 +250,9 @@ say "f. a phone wallet: the mobile core (mobile/cmd/qwidcore) opens its account 
 (cd "$REPO" && go build -o "$D/bin/qwidcore" ./mobile/cmd/qwidcore) || fail "qwidcore does not build"
 MH="$D/phone"; mkdir -p "$MH"   # an empty HOME: the core needs no .env
 (umask 077; echo "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless" > "$D/phrase")
-core() { HOME="$MH" "$D/bin/qwidcore" "$@" -phrase-file "$D/phrase" -chain-tag "$TAG" 2>"$D/qwidcore.err"; }
+core() { HOME="$MH" "$D/bin/qwidcore" "$@" -phrase-file "$D/phrase" -chain-tag "$TAG" -chain-id "$CHAIN_ID" 2>"$D/qwidcore.err"; }
 HOME="$MH" "$D/bin/qwidcore" selftest 2>/dev/null | grep -q '^SELFTEST ok' && pass "the core's self-test passes on an empty HOME" || fail "self-test: $(cat "$D/qwidcore.err" 2>/dev/null)"
-api 1 GET /v1/network; TAG=$(field .chainTag)
+api 1 GET /v1/network; TAG=$(field .chainTag); CHAIN_ID=$(field .chainId)
 out=$(core address); MW=$(printf '%s\n' "$out" | awk '$1=="ADDRESS"{print $2}'); MK=$(printf '%s\n' "$out" | awk '/^KEYIDS/{print $2}')
 MWT=$(printf '%s\n' "$out" | awk '$1=="ADDRESSTEXT"{print $2}')
 [ ${#MW} = 40 ] && pass "address from the phrase: $MW" || fail "no address: $(cat "$D/qwidcore.err")"

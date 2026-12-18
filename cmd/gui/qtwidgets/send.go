@@ -16,7 +16,6 @@ import (
 	"strconv"
 )
 
-var ChainID = int16(23)
 var SmartContractData *widgets.QTextEdit
 var Recipient *widgets.QLineEdit
 var Amount *widgets.QLineEdit
@@ -258,8 +257,13 @@ func ShowSendPage() *widgets.QTabWidget {
 			ReleasePerBlock:            rlam,
 			DelegatedAccountForLocking: lar,
 		}
+		if err := clientrpc.EnsureChainTag(); err != nil {
+			v = err.Error()
+			info = &v
+			return
+		}
 		par := transactionsDefinition.TxParam{
-			ChainID:     ChainID,
+			ChainID:     common.GetChainID(),
 			Sender:      MainWallet.MainAddress,
 			SendingTime: common.GetCurrentTimeStampInSecond(),
 			Nonce:       int64(rand.Intn(0xffff)),

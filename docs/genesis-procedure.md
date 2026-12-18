@@ -266,9 +266,11 @@ an earlier run is another network.
    operator's IP as peer. Each logs the same `chain tag` and `genesis block
    hash`. A node with another config is refused in the sync handshake (`GB`).
 4. Wallets and tools (Qt, web UI, website, sendingTransaction, recoverKey,
-   saleBot) fetch the tag from their node with the `CHTG` RPC and sign nothing
-   until they have it. A tool that already holds a tag refuses to sign when its
-   node answers another one.
+   saleBot) fetch the tag and numeric chain ID from their node before signing.
+   RPC `CHTG` with payload `ID` returns the 32-byte tag followed by a two-byte
+   little-endian chain ID. Bare `CHTG` still returns the 32-byte tag. Upgrade
+   the node before its clients. A changed tag or ID after reconnecting stops
+   signing until restart. Set the website's `CHAIN_ID` to match the node.
 
 Operators do not need to open their accounts: genesis registered both keys of
 every staking identity. Every other address opens itself on chain with an

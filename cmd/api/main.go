@@ -34,8 +34,7 @@ type deps struct {
 	// connect reaches the node at ip and returns once its chain tag is
 	// known.
 	connect func(ip string) (node.Node, error)
-	// genesis reads the chain tag and the two values only genesis.json
-	// tells.
+	// genesis reads the network tag, ID and optional HTTP metadata.
 	genesis func(path string) ([32]byte, *httpapi.GenesisInfo, error)
 	// ready is called with the listener's address once the API serves.
 	ready func(addr string)
@@ -50,6 +49,9 @@ func connectNode(ip string) (node.Node, error) {
 		if err = clientrpc.EnsureChainTag(); err == nil {
 			return node.NewRPC(), nil
 		}
+		if errors.Is(err, clientrpc.ErrNodeOnAnotherNetwork) || errors.Is(err, clientrpc.ErrChainIDUnavailable) {
+			return nil, err
+		}
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("the node at %s did not answer its chain tag: %v", ip, err)
 		}
@@ -57,19 +59,11 @@ func connectNode(ip string) (node.Node, error) {
 }
 
 func readGenesis(path string) ([32]byte, *httpapi.GenesisInfo, error) {
-	tag, err := genesis.ChainTagFromFile(path)
+	g, tag, err := genesis.ReadNetworkConfig(path)
 	if err != nil {
 		return tag, nil, err
 	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return tag, nil, err
-	}
-	g, err := genesis.DecodeConfig(content)
-	if err != nil {
-		return tag, nil, err
-	}
-	return tag, &httpapi.GenesisInfo{BlockInterval: g.BlockTimeInterval, MaxGasPrice: g.MaxGasPrice, MinStake: g.MinStakingUser}, nil
+	return tag, &httpapi.GenesisInfo{ChainID: g.ChainID, BlockInterval: g.BlockTimeInterval, MaxGasPrice: g.MaxGasPrice, MinStake: g.MinStakingUser}, nil
 }
 
 // readAPIKeys reads "<sha256 hex of the key> <consumer name>" lines; empty
@@ -117,7 +111,7 @@ func run(ctx context.Context, args []string, d deps) error {
 	nodeIP := fs.String("node", "127.0.0.1", "IP of the node whose RPC this service reads")
 	listen := fs.String("listen", "127.0.0.1:8091", "address the HTTP API listens on")
 	dbPath := fs.String("db", defaultDB(), "the index file")
-	genesisPath := fs.String("genesis", "", "the network's genesis.json (adds blockInterval and maxGasPrice to /v1/network)")
+	genesisPath := fs.String("genesis", "", "pin the network tag and ID from genesis.json (required with a tag-only RPC node)")
 	keysPath := fs.String("api-keys", "", "file of API keys: \"<sha256 hex> <name>\" per line")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -146,7 +140,21 @@ func run(ctx context.Context, args []string, d deps) error {
 		*listen = net.JoinHostPort(h, port)
 	}
 
-	// 1. The node and its network.
+	// 1. Pin the optional file before contacting the node. Older RPC
+	// servers can confirm its tag but cannot supply the numeric ID.
+	var fileTag [32]byte
+	if *genesisPath != "" {
+		var err error
+		fileTag, cfg.Genesis, err = d.genesis(*genesisPath)
+		if err != nil {
+			return fmt.Errorf("genesis file %s: %v", *genesisPath, err)
+		}
+		if err := clientrpc.PinGenesis(fileTag, cfg.Genesis.ChainID); err != nil {
+			return fmt.Errorf("genesis file %s: %w", *genesisPath, err)
+		}
+	}
+
+	// 2. Confirm the network before serving or touching the index.
 	n, err := d.connect(*nodeIP)
 	if err != nil {
 		return err
@@ -155,21 +163,13 @@ func run(ctx context.Context, args []string, d deps) error {
 	if err != nil {
 		return fmt.Errorf("the node did not answer its chain tag: %v", err)
 	}
-	// 2. The signature schemes in force: blocks and transactions decode
+	if cfg.Genesis != nil && fileTag != tag {
+		return fmt.Errorf("genesis file %s is of chain tag %x, the node answers %x", *genesisPath, fileTag, tag)
+	}
+	// 3. The signature schemes in force: blocks and transactions decode
 	// under them.
 	if _, _, err := n.Schemes(); err != nil {
 		return fmt.Errorf("the node did not answer its signature schemes: %v", err)
-	}
-	// 3. The genesis file must be this network's.
-	if *genesisPath != "" {
-		fileTag, info, err := d.genesis(*genesisPath)
-		if err != nil {
-			return fmt.Errorf("genesis file %s: %v", *genesisPath, err)
-		}
-		if fileTag != tag {
-			return fmt.Errorf("genesis file %s is of chain tag %x, the node answers %x", *genesisPath, fileTag, tag)
-		}
-		cfg.Genesis = info
 	}
 	// 4. The index, bound to this network.
 	if err := os.MkdirAll(filepath.Dir(*dbPath), 0o700); err != nil {

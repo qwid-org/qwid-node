@@ -51,7 +51,7 @@ func startChannelNode(t *testing.T) *channelNode {
 			var reply []byte
 			n.mu.Lock()
 			switch {
-			case bytes.Equal(body, []byte("CHTG")):
+			case bytes.Equal(body, []byte("CHTGID")):
 				reply = n.chtg
 			case bytes.Equal(body, []byte("STAT")):
 				reply = stat

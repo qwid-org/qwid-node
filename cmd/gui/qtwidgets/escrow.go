@@ -103,8 +103,13 @@ func ShowEscrowPage() *widgets.QTabWidget {
 		}
 
 		txd := policyTxData(MainWallet.MainAddress, escrowDelay, uint8(numMulti), multiAddresses_mod)
+		if err := clientrpc.EnsureChainTag(); err != nil {
+			v = err.Error()
+			info = &v
+			return
+		}
 		par := transactionsDefinition.TxParam{
-			ChainID:     ChainID,
+			ChainID:     common.GetChainID(),
 			Sender:      MainWallet.MainAddress,
 			SendingTime: common.GetCurrentTimeStampInSecond(),
 			Nonce:       int64(rand.Intn(0xffff)),
@@ -293,7 +298,7 @@ func ShowEscrowPage() *widgets.QTabWidget {
 	//		MultiSignAddresses:      multiAddresses_mod,
 	//	}
 	//	par := transactionsDefinition.TxParam{
-	//		ChainID:     ChainID,
+	//		ChainID:     common.GetChainID(),
 	//		Sender:      MainWallet.MainAddress,
 	//		SendingTime: common.GetCurrentTimeStampInSecond(),
 	//		Nonce:       int64(rand.Intn(0xffff)),
