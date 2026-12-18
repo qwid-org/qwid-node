@@ -53,11 +53,14 @@ func TestCandidatesAreDeduplicated(t *testing.T) {
 	}
 }
 
+// generatorPassword is the password of every wallet these tests make.
+const generatorPassword = "generator-test-password"
+
 func generatorWallet(t *testing.T, sigName, sigName2 string) (*wallet.Wallet, []byte) {
 	t.Helper()
 	w := wallet.EmptyWallet(9, sigName, sigName2)
 	w.HomePath = t.TempDir()
-	w.SetPassword("generator-test-password")
+	w.SetPassword(generatorPassword)
 	w.Iv = wallet.GenerateNewIv()
 	m, err := wallet.NewMnemonic24()
 	if err != nil {
@@ -144,6 +147,21 @@ func TestRestoreUnderReplacedSchemes(t *testing.T) {
 	}
 	if r.Account1.Address.ByteValue == orig.Account1.Address.ByteValue {
 		t.Fatal("the restored wallet does not sign with the current scheme's key (test is vacuous)")
+	}
+	// Review 2026-12-18 K2: the restored file must load - the node, recoverKey
+	// and every front end refuse a wallet that holds no key of its identity.
+	if err := r.StoreJSON(); err != nil {
+		t.Fatal("store:", err)
+	}
+	back, err := wallet.LoadJSONFromDir(r.HomePath, 9, generatorPassword, replaced, common.SigName2())
+	if err != nil {
+		t.Fatalf("the restored wallet does not load: %v", err)
+	}
+	if back.MainAddress.ByteValue != orig.MainAddress.ByteValue {
+		t.Fatalf("reloaded under another address")
+	}
+	if back.Account1.Address.ByteValue != r.Account1.Address.ByteValue {
+		t.Fatal("reloaded wallet does not sign with the current scheme's key")
 	}
 
 	// Not on chain (never opened): another address, and the CLI says so.
@@ -249,5 +267,34 @@ func TestParseArgsGenesisFlag(t *testing.T) {
 		if (err != nil) != c.bad || (!c.bad && (ip != c.ip || g != c.genesis)) {
 			t.Fatalf("parseArgs(%v) = %q %v %v", c.args, ip, g, err)
 		}
+	}
+}
+
+// Review 2026-12-18 K2, the secondary slot: a phrase restored after the
+// spare was replaced loads too, under its old address.
+func TestRestoreAfterSpareReplacementLoads(t *testing.T) {
+	const replaced = "ML-DSA-44"
+	orig, m := generatorWallet(t, common.SigName(), common.SigName2())
+	if err := buildWallet(&bytes.Buffer{}, orig, m, false, defaults, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := generatorWallet(t, common.SigName(), replaced)
+	known := func(a common.Address) bool { return a.ByteValue == orig.MainAddress.ByteValue }
+	var out bytes.Buffer
+	if err := buildWallet(&out, r, m, true, defaults, known); err != nil {
+		t.Fatal(err)
+	}
+	if r.MainAddress.ByteValue != orig.MainAddress.ByteValue {
+		t.Fatalf("the restore did not find the on-chain identity: %s", out.String())
+	}
+	if err := r.StoreJSON(); err != nil {
+		t.Fatal("store:", err)
+	}
+	back, err := wallet.LoadJSONFromDir(r.HomePath, 9, generatorPassword, common.SigName(), replaced)
+	if err != nil {
+		t.Fatalf("the restored wallet does not load: %v", err)
+	}
+	if back.MainAddress.ByteValue != orig.MainAddress.ByteValue || back.Account2.Address.ByteValue != r.Account2.Address.ByteValue {
+		t.Fatal("reloaded under another address or another signing key")
 	}
 }
