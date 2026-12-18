@@ -97,6 +97,8 @@ func protocolExclusions() map[string]string {
  EventLockPaid EventRewardWithdrawal EventLockReturned EventLockUnlocked`)
 	// transactionsDefinition
 	add(whyFormat, "transactionsDefinition", `HeldNone HeldEscrow HeldMultiSig`)
+	// The execution output kept with a body is outside the hash and the root.
+	add(whyNodeLocal, "transactionsDefinition", `MaxExecutionOutputBytes`)
 	// pubkeys
 	add(whyRuntime, "pubkeys", `GlobalMerkleTree`)
 	add(whyFormat, "pubkeys", `NoHeightLimit NotVoidable Slot1 Slot2 BothSlots SchemeChangePausePrimary

@@ -61,12 +61,16 @@ func OnMessage(addr [4]byte, m []byte) {
 		var txn map[[2]byte][]transactionsDefinition.Transaction
 		var err error
 		if fault := blocks.GuardLocalFault(func() {
-			txn, err = amsg.(message.TransactionsMessage).GetNonceTransactionsFromBytes(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+			txn, err = amsg.(message.TransactionsMessage).GetNonceTransactionsFromBytes()
 		}); fault != nil {
 			noteNonceLocalFault(fault)
 			return
 		}
 		if err != nil {
+			if errors.Is(err, message.ErrNonceMessageShape) {
+				// No honest node sends more than one nonce in a message.
+				penalizePeer(addr)
+			}
 			return
 		}
 		nonceTransaction := map[[2]byte]transactionsDefinition.Transaction{}
