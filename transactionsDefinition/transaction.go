@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
@@ -197,13 +198,34 @@ func (mt *Transaction) GetHash() common.Hash {
 	return mt.Hash
 }
 
-// RecordExecution stores the local execution result with the unsigned trace.
+// MaxExecutionOutputBytes bounds the execution output a node keeps with a
+// transaction (OutputLogs: the outcome header, the trace and the EVM log
+// events). The output is outside the transaction hash and the state root and
+// every node writes it into its archive for good; unbounded, a loop of empty
+// LOG0 events stored about 0.8 byte per gas - some 120 MB per full block -
+// on every node (review 2026-12-18). Node-local: no consensus rule reads it.
+const MaxExecutionOutputBytes = 64 << 10
+
+// maxOutcomeHeaderBytes bounds the header line (a failure's reason).
+const maxOutcomeHeaderBytes = 1024
+
+// RecordExecution stores the local execution result with the unsigned trace,
+// at most MaxExecutionOutputBytes; a longer output is cut and the cut marked.
 func (tx *Transaction) RecordExecution(trace string, failure error) {
 	header := "QWID execution: completed"
 	if failure != nil {
-		header = "QWID execution: failed: " + failure.Error()
+		reason := strings.ReplaceAll(failure.Error(), "\n", " ")
+		if len(reason) > maxOutcomeHeaderBytes {
+			reason = reason[:maxOutcomeHeaderBytes]
+		}
+		header = "QWID execution: failed: " + reason
 	}
-	tx.OutputLogs = []byte(header + "\n" + trace)
+	out := header + "\n" + trace
+	if len(out) > MaxExecutionOutputBytes {
+		note := fmt.Sprintf("\n... the rest of %d bytes of execution output not kept", len(out))
+		out = out[:MaxExecutionOutputBytes-len(note)] + note
+	}
+	tx.OutputLogs = []byte(out)
 }
 
 // ExecutionResult leaves older bodies without a recorded outcome undecided.
