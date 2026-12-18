@@ -199,11 +199,31 @@ func TestNewNetworkRefusals(t *testing.T) {
 		t.Error("an unknown scheme")
 	}
 	if ok(testTag[:], 23, common.SigName(), common.SigName()) == nil {
-		t.Error("two schemes of one key length")
+		t.Error("one scheme in both slots")
 	}
 	var e *core.Error
 	err := ok(testTag[:31], 23, common.SigName(), common.SigName2())
 	if !asError(err, &e) || e.Code != core.CodeNetworkInvalid {
 		t.Errorf("code: %v", err)
+	}
+}
+
+// Since protocol 3G-1 a key is identified by its scheme's NAME: two schemes
+// of one public-key length may hold the two slots (the SPHINCS+ pair, 32-byte
+// keys both; Dilithium2 and ML-DSA-44). The phone refused such a network, so
+// after a vote for one every phone wallet stopped (review 2026-12-18).
+func TestNewNetworkTakesTwoSchemesOfOneKeyLength(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"SPHINCS+-SHA2-128s-simple", "SPHINCS+-SHAKE-128s-simple"},
+		{"Dilithium2", "ML-DSA-44"},
+	} {
+		n, err := core.NewNetwork(testTag[:], 23, pair[0], pair[1], false, 10)
+		if err != nil {
+			t.Errorf("%s / %s: %v", pair[0], pair[1], err)
+			continue
+		}
+		if n.Primary.PubKeyLen != n.Secondary.PubKeyLen {
+			t.Errorf("%s / %s: the test needs schemes of one key length", pair[0], pair[1])
+		}
 	}
 }
