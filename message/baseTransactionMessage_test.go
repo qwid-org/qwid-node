@@ -19,7 +19,7 @@ func TestAnyNonceMessage_GetTransactions(t *testing.T) {
 		TransactionsBytes: nonceBytes,
 	}
 	// Call GetTransactionsBytes method
-	transactions, err := anyNonceMessage.GetNonceTransactionsFromBytes("Falcon-512", "MAYO-5", false, false)
+	transactions, err := anyNonceMessage.GetNonceTransactionsFromBytes()
 	if err != nil {
 		return
 	}

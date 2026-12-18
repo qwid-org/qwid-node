@@ -1,6 +1,7 @@
 package message
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -10,8 +11,6 @@ import (
 	"github.com/qwid-org/qwid-node/tcpip"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
-
-var validTopics = [][2]byte{{'N', 'N'}, {'S', 'S'}, {'T', 'T'}, {'B', 'B'}}
 
 // Envelope limits apply across ALL fields, including unrecognized field keys.
 // Current producers use at most four fields (hi). Leave bounded headroom for
@@ -87,82 +86,44 @@ func (a TransactionsMessage) DecodeTransactionTopic() DecodedTransactions {
 }
 
 // GetNonceTransactionsFromBytes decodes a NONCE-topic message (head "nn") for
-// the nonce service, and only for it: items under NN and SS are returned
-// WITHOUT verification, because the nonce service checks them with
-// VerifyNonce itself; items under TT and BB are verified as ordinary
-// transactions. Never use it on a path that admits to the transaction pool -
+// the nonce service, and only for it: the one nonce under NN or SS is
+// returned WITHOUT verification, because the nonce service checks it with
+// VerifyNonce itself; any other shape is ErrNonceMessageShape. Never use it
+// on a path that admits to the transaction pool -
 // the topic key is the sender's choice (audit 2026-12-04 M1); use
 // DecodeTransactionTopic there.
-func (a TransactionsMessage) GetNonceTransactionsFromBytes(sigName, sigName2 string, isPaused, isPaused2 bool) (map[[2]byte][]transactionsDefinition.Transaction, error) {
-	txn := map[[2]byte][]transactionsDefinition.Transaction{}
-	// One message can carry thousands of transactions, and a peer whose
-	// transactions this node cannot accept re-gossips them every round. Counting
-	// the rejects and logging one line per MESSAGE keeps that visible without
-	// letting a single unhealthy peer own the log.
-	var tooShort, failedVerify int
-	var firstErr error
-	firstFailFacts := ""
-	for _, topic := range validTopics {
-		if _, ok := a.TransactionsBytes[topic]; ok {
-			for _, tb := range a.TransactionsBytes[topic] {
-				tx := transactionsDefinition.Transaction{}
-				at, rest, err := tx.GetFromBytes(tb)
-				if err != nil || len(rest) > 0 {
-					tooShort++
-					if firstErr == nil {
-						if err != nil {
-							firstErr = err
-						} else {
-							firstErr = fmt.Errorf("%v trailing bytes after transaction", len(rest))
-						}
-					}
-					continue
-				}
-				if topic == tcpip.NonceTopic || topic == tcpip.SelfNonceTopic {
-					txn[topic] = append(txn[topic], at)
-				} else if at.Verify(sigName, sigName2, isPaused, isPaused2) {
-					txn[topic] = append(txn[topic], at)
-				} else {
-					failedVerify++
-					if firstFailFacts == "" {
-						// Capture WHAT failed, once per message: wallet.Verify
-						// rejects silently when the signature's slot is paused
-						// and no registration exemption applies, and the
-						// per-sender failure logs are throttled — leaving the
-						// operator with an anonymous "1 unverifiable" while
-						// debugging a registration (incident 2026-09-08).
-						sigSlot := "?"
-						if p, ok := common.SignatureFlag(at.GetSignature().GetBytes()); ok {
-							sigSlot = map[bool]string{true: "primary", false: "secondary"}[p]
-						}
-						sender := at.GetSenderAddress()
-						firstFailFacts = fmt.Sprintf("; first unverifiable: hash=%s sender=%s amount=%d pubkeyBytes=%d signedWith=%s slot (paused: primary=%v secondary=%v)",
-							common.HexPrefix(at.GetHash().GetHex(), 8), sender.GetHex(),
-							at.TxData.Amount, len(at.TxData.GetPubKey().GetBytes()), sigSlot, isPaused, isPaused2)
-					}
-				}
-			}
+func (a TransactionsMessage) GetNonceTransactionsFromBytes() (map[[2]byte][]transactionsDefinition.Transaction, error) {
+	// A nonce message carries exactly one nonce, under NN or SS (what
+	// generateNonceMsg sends). Anything else is refused before any decoding:
+	// items under TT/BB used to be verified here as transactions - up to
+	// MaxTransactionsPerBlock signature checks per message, outside the
+	// gossip verification budget and uncharged (review 2026-12-18).
+	var topic [2]byte
+	items := 0
+	for k, v := range a.TransactionsBytes {
+		if k != tcpip.NonceTopic && k != tcpip.SelfNonceTopic {
+			return nil, fmt.Errorf("%w: field %q", ErrNonceMessageShape, k[:])
 		}
+		topic = k
+		items += len(v)
 	}
-	if tooShort > 0 || failedVerify > 0 {
-		// Throttled, and reporting the volume it suppressed. Anyone can send a
-		// message full of transactions this node will refuse, so an untuned
-		// line here is an amplifier: one forged transaction, one guaranteed
-		// write. The decode error is named only when there was one — printing
-		// "first decode error: <nil>" beside a purely unverifiable batch stated
-		// a fact that did not exist.
-		if ok, skipped := shouldLogDropSummary(); ok {
-			detail := ""
-			if tooShort > 0 {
-				detail = fmt.Sprintf("; first decode error: %v", firstErr)
-			}
-			logger.GetLogger().Printf("warning: dropped %d undecodable and %d unverifiable transaction(s) from this message%s%s%s",
-				tooShort, failedVerify, detail, firstFailFacts, dropSummarySuppressed(skipped))
-		}
+	if items != 1 {
+		return nil, fmt.Errorf("%w: %d items", ErrNonceMessageShape, items)
 	}
-
-	return txn, nil
+	tx := transactionsDefinition.Transaction{}
+	at, rest, err := tx.GetFromBytes(a.TransactionsBytes[topic][0])
+	if err != nil {
+		return nil, err
+	}
+	if len(rest) > 0 {
+		return nil, fmt.Errorf("%d trailing bytes after the nonce", len(rest))
+	}
+	return map[[2]byte][]transactionsDefinition.Transaction{topic: {at}}, nil
 }
+
+// ErrNonceMessageShape: a nonce message that is not one nonce under NN or SS.
+// No honest node sends one; the nonce service charges its sender.
+var ErrNonceMessageShape = errors.New("a nonce message carries exactly one nonce under NN or SS")
 
 func (b TransactionsMessage) GetHead() []byte {
 	return b.BaseMessage.Head
