@@ -153,6 +153,16 @@ var removedGenesisFields = []struct{ key, why string }{
 // node's Load, ChainTagFromFile, genesisTool): a config carrying a removed
 // field is refused, naming it.
 func DecodeConfig(content []byte) (Genesis, error) {
+	return decodeConfig(content, false)
+}
+
+// DecodeConfigForSigning also rejects unknown fields, including those in
+// allocations. A typo here would otherwise be dropped from the signed file.
+func DecodeConfigForSigning(content []byte) (Genesis, error) {
+	return decodeConfig(content, true)
+}
+
+func decodeConfig(content []byte, rejectUnknownFields bool) (Genesis, error) {
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(content, &keys); err != nil {
 		return Genesis{}, err
@@ -164,7 +174,11 @@ func DecodeConfig(content []byte) (Genesis, error) {
 		}
 	}
 	var g Genesis
-	if err := json.Unmarshal(content, &g); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(content))
+	if rejectUnknownFields {
+		decoder.DisallowUnknownFields()
+	}
+	if err := decoder.Decode(&g); err != nil {
 		return Genesis{}, err
 	}
 	return g, nil
@@ -888,6 +902,13 @@ func GenesisTransaction(sender common.Address, recipient common.Address, genTx G
 // to g's, as a node starting from g does, so it belongs in a process of its
 // own. It returns that ChainTag.
 func SignConfig(g *Genesis, w *wallet.Wallet) ([32]byte, error) {
+	// Startup copies bare staking addresses into a fixed-size key. Require
+	// its exact width at signing so an allocation cannot be padded or cut.
+	for i, stake := range g.StakedBalances {
+		if len(stake.Account) != hex.EncodedLen(common.AddressLength) {
+			return [32]byte{}, fmt.Errorf("staked_balances[%d].account must contain exactly %d hex digits (%d bytes)", i, hex.EncodedLen(common.AddressLength), common.AddressLength)
+		}
+	}
 	op, _, err := deriveGenesisIdentities(*g)
 	if err != nil {
 		return [32]byte{}, err

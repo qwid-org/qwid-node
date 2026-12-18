@@ -181,7 +181,7 @@ func signFile(in, out string, w *wallet.Wallet) ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, err
 	}
-	g, err := genesis.DecodeConfig(raw)
+	g, err := genesis.DecodeConfigForSigning(raw)
 	if err != nil {
 		return [32]byte{}, fmt.Errorf("cannot decode %s: %w", in, err)
 	}

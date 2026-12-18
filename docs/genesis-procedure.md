@@ -146,6 +146,12 @@ on this config yet):
 go run ./cmd/genesisTool sign -genesis genesis.json
 ```
 
+Before signing, the tool checks field names throughout the JSON, including
+each transaction and staking allocation. Every `staked_balances[].account`
+must contain exactly 40 hexadecimal digits, including for stakers without
+registered keys. A validation error names the field and stops the operation
+before the output file is written.
+
 It uses wallet 0, the wallet the genesis operator's node runs. It asks for
 the wallet password and refuses a wallet that does not hold
 `operator_pub_key` and `operator_pub_key_2`. It signs every genesis transaction
