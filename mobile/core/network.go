@@ -66,8 +66,11 @@ func NewNetwork(chainTag []byte, chainID int64, primaryName, secondaryName strin
 	if n.Secondary, err = schemeOf(secondaryName); err != nil {
 		return nil, err
 	}
-	if n.Primary.PubKeyLen == n.Secondary.PubKeyLen {
-		return nil, errf(CodeNetworkInvalid, "both schemes have %d-byte public keys", n.Primary.PubKeyLen)
+	// A key is identified by its scheme's name (protocol 3G-1), so two schemes
+	// of one public-key length may hold the two slots; only one scheme in both
+	// is refused, as genesis refuses it.
+	if n.Primary.Name == n.Secondary.Name {
+		return nil, errf(CodeNetworkInvalid, "%s is named in both slots", n.Primary.Name)
 	}
 	if n.MaxGasPrice <= 0 {
 		n.MaxGasPrice = DefaultMaxGasPrice
