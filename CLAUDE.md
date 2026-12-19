@@ -1330,7 +1330,7 @@ Genesis config: `~/.qwid/genesis/config/genesis.json`. The repository ships one 
 - Max transaction pool: 50,000 (compiled `common.MaxTransactionInPool`, likewise)
 - Max gas per transaction / EVM call: 13,700,000 (`common.MaxGasUsage`); per block: `common.MaxGasUsagePerBlock` = 150,000,000 (its own compiled constant since stage 3E)
 - Max initcode of a deployment / CREATE / CREATE2: 49,152 bytes (`params.MaxInitCodeSize`), 2 gas per 32-byte word (`params.InitCodeWordGas`)
-- Consensus rules (testnet genesis): `consensus_rules` "v2" (protocol digest `a69a6581...`; a legacy config's is `2a523d59...`; protocol 3G-2, "Audit 2026-12-15 fixes" below)
+- Consensus rules (testnet genesis): `consensus_rules` "v2" (protocol digest `84b8c3fc...`; a legacy config's is `85abba90...`; protocol 3G-3, "Protocol 3G-3" below)
 - Attestations (testnet genesis): `attestation_slots` 254, `attestation_producer_per_mille` 900, `min_staking_for_attester` 100,000,000,000 (1,000 QWD); bonus resolution 1000 (`AttestationBonusResolution`)
 - Spare-replacement spacing: 60,480 blocks (~1 week) after any scheme change (`SchemeChangeSpacingBlocks`)
 - Primary scheme handshake bounds: public key <= 15,095 bytes, public key + signature <= 15,215 bytes (protocol 3G-1)
@@ -1652,6 +1652,28 @@ otherwise, this one stands.**
   "test QWD", no value). `index.html` carries markers (`{{net:coin}}`, `{{net:notice}}`, `{{net:register}}`,
   `{{net:move}}`) the server fills (`handlers.RenderPage`); a test fails on network wording written into the page.
   The web UI, Qt, the explorer and the phone app are not covered.
+
+## Protocol 3G-3 (RANDAO commitment at an immediate operator change)
+
+**Where an earlier section says the 3G-2 digests are current, this one stands.** Consensus from the NEXT genesis:
+`ProtocolVersion` "3G-3", protocol digests legacy
+`85abba90c8306a6e15935ddd4d4b51d9b13c6a8a785dc12d606a31914f9b394d`, `consensus_rules: "v2"`
+`84b8c3fc76827eb17b06e458ea9551dad13cab7fbe77b53a49a8d56a408695b6`. The shipped genesis is signed under 3G-2 and
+`TestShippedGenesisIs3E` skips, naming that, until the owner signs it again (addresses unchanged).
+
+- **Rule (`account.recordLiveOperatorCandidate`):** whenever the stored operator of a delegated account becomes a NEW
+  address in the end-of-block operator step - the immediate cases: genesis, an account with no operator and no other
+  staker's stake as of the parent, and under `v2` an incumbent that lost its role in this very block - the account's
+  RANDAO commitment is cleared, as the delayed promotion always cleared it (`applyOperatorChanges`). The new operator's
+  first block reveals nothing and commits afresh.
+- **Why:** on the testnet (delegated account 8) the operator left and the next staker took the account at once; it
+  inherited a commitment only the old wallet can open, every block must reveal a commitment younger than
+  `RandaoCommitExpiry` (8,640 blocks), so it produced nothing for a day (`cannot open this node's RANDAO commitment
+  ... it can produce again from height N`).
+- **Cost:** an operator that loses and regains its role at once (A -> none -> A) has its own commitment cleared too:
+  one skipped reveal, the bit stage 2C limit (2) already grants per handover.
+- **On a chain started before 3G-3** such an operator waits out the expiry, or the previous operator's wallet
+  produces one block for the account while it still can; there is no node-local way around it.
 
 ## Address text (crypto-agility, part B)
 

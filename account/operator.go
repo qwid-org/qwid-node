@@ -130,6 +130,7 @@ func recordLiveOperatorCandidate(n int, height int64, before *parentStakers) {
 	d := liveStaking.delegated[n]
 	candidate := liveStaking.candidate(n, height)
 	var none [20]byte
+	was := d.Operator
 	// Do this during the state transition so historical views and live
 	// eligibility both see the effective operator for the following block.
 	if common.ConsensusRules == common.ConsensusRulesV2 && d.Total >= common.MinStakingForNode {
@@ -170,6 +171,16 @@ func recordLiveOperatorCandidate(n int, height int64, before *parentStakers) {
 				d.PendingSince = height
 			}
 		}
+	}
+	// An operator that takes the account here, at once, cannot open the
+	// RANDAO commitment the account's last block made: its seed comes from
+	// the previous operator's wallet, and every block must reveal it while
+	// it is younger than RandaoCommitExpiry - the new operator would produce
+	// nothing for a day (testnet 2026-12, delegated account 8). The delayed
+	// promotion clears it in applyOperatorChanges; this is the same rule for
+	// the immediate one (protocol 3G-3).
+	if d.Operator != none && d.Operator != was {
+		d.RandCommit, d.RandCommitHeight = [common.HashLength]byte{}, 0
 	}
 	liveStaking.putDelegated(n, d)
 }
