@@ -146,9 +146,12 @@ func recordPeerHeightClaim(addr [4]byte, height int64, blockHash []byte) {
 	}
 	peerHeightClaimsMutex.Lock()
 	defer peerHeightClaimsMutex.Unlock()
+	// A copy: blockHash is a slice of the received message, and the claim
+	// lives 90 s - it kept a whole frame of up to 16 MiB alive (review
+	// 2026-12-19 M2).
 	peerHeightClaims[addr] = peerHeightClaim{
 		height:    height,
-		blockHash: blockHash,
+		blockHash: append([]byte(nil), blockHash[:min(len(blockHash), common.HashLength)]...),
 		timestamp: time.Now(),
 	}
 }
