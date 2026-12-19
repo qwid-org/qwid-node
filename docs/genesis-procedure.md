@@ -29,8 +29,11 @@ signed, loaded and started), so the procedure and the code cannot drift apart.
   except a staking entry's `account`, which must equal its identity.
 - Both keys of the operator and of every staking entry are registered at height
   0 under that identity: key record, list entry, never voidable.
-- A genesis transaction pays its `account`. It registers no key: its `pub_key`
-  field is ignored (leave it `""`). The recipient owns a bare address and opens
+- A genesis transaction pays its `account`. With BOTH `pub_key` and `pub_key_2`
+  set it also registers the recipient's two keys at height 0 (never voidable, as
+  a staking entry's); `account` must then be their identity, and the same
+  refusals apply as for a staking entry. With `pub_key` alone, or neither, it
+  registers no key (`pub_key` alone is ignored; leave it `""`). The recipient owns a bare address and opens
   it on chain later with an opening registration (the web UI's "Register Key" on the Send tab, or the website
   automatically). The recipient can be the identity address of a wallet that
   is not in the staking list.
@@ -131,7 +134,9 @@ since a config signed under an earlier protocol does not verify on this build
    from `init_supply`; the genesis operator's identity receives the rest.
 4. `transactions` (optional): per payment, `account` (the recipient), `amount`
    and the lock or policy fields (a policy applies to the recipient, see
-   "Stage 2C" below). Leave `pub_key` and `signature` as `""`. Pay
+   "Stage 2C" below). Leave `signature` as `""`, and `pub_key` as `""` unless the
+   recipient's keys are to be registered from block 0: then set `pub_key` and
+   `pub_key_2` from its keys file (`account` is that file's `account`). Pay
    ordinary addresses only: a reserved address (a number in the first two
    bytes, zeros after: delegated accounts, reward and DEX accounts) makes the
    transaction fail to verify.
