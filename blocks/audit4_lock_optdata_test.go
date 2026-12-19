@@ -56,7 +56,7 @@ func TestPoolAndFilterRefuseAThirdPartyLockWithOptData(t *testing.T) {
 	k, _ := stakingFixture(t)
 	bad := auditLock(t, k.addr, testAddress(0xa2), []byte{1}, 1)
 
-	if err := PoolStateRefusal(bad, 101); !errors.Is(err, ErrLockCarriesData) {
+	if err := PoolStateRefusal(bad, 101); !errors.Is(err, transactionsDefinition.ErrLockCarriesData) {
 		t.Errorf("pool admission's state rule answered %v for a third-party lock carrying OptData, want ErrLockCarriesData", err)
 	}
 	pooled(t, bad)

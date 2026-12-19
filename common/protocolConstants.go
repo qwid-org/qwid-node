@@ -32,7 +32,7 @@ const ProtocolVersion = "3G-3"
 // v1.17.11 - twistPoint.Neg, gfP12.MulScalar (cloudflare and google) and the
 // arm64 multiplication's registers - with equal precompile results; this tree
 // keeps cloudflare on amd64/arm64, where geth now uses gnark).
-const EVMRules = "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails+bn256-geth-1.17.11"
+const EVMRules = "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails+bn256-geth-1.17.11+dex-transfer-result"
 
 // ProtocolConstantsKind is the domain of the protocol-constants digest.
 const ProtocolConstantsKind = "QWID-protocol-v1"
