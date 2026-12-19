@@ -104,6 +104,26 @@ func dropBadTransaction(t transactionsDefinition.Transaction, bl Block, err erro
 	transactionsPool.RemoveBlockBreakingTransactionByHash(t.Hash.GetBytes(), bl.GetHeader().Height)
 }
 
+// ErrDexTokenCallRefused: the token's transfer did not revert but answered
+// something other than success (protocol 3G-3).
+var ErrDexTokenCallRefused = errors.New("the token's transfer returned no success")
+
+// dexTransferSucceeded judges what a token's transfer returned.
+func dexTransferSucceeded(ret []byte) bool {
+	if len(ret) == 0 {
+		return true
+	}
+	if len(ret) < 32 {
+		return false
+	}
+	for _, b := range ret[:32] {
+		if b != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // isEVMExecutionError reports whether err is an EVM execution failure — a
 // contract-caused failure the sender pays for and the block includes — as
 // opposed to a node/processing error, which must stay block-fatal. Anything
@@ -125,6 +145,7 @@ func isEVMExecutionError(err error) bool {
 		errors.Is(err, vm.ErrInvalidCode),
 		errors.Is(err, vm.ErrNonceUintOverflow),
 		errors.Is(err, vm.ErrPrecompileFailed),
+		errors.Is(err, ErrDexTokenCallRefused),
 		errors.Is(err, ErrNativeSupplyChanged):
 		return true
 	}
@@ -844,9 +865,19 @@ func EvaluateSCDex(tokenAddress common.Address, sender common.Address, optData [
 	// does (audit 2026-12-05 EVM-05).
 	State.PrepareAccessList(sender, &tokenAddress, vm.ActivePrecompiles(VM.ChainConfig().Rules(blockCtx.BlockNumber, blockCtx.Random != nil)), nil)
 
+	snapshot := State.Snapshot()
 	ret, leftOverGas, err = VM.Call(vm.AccountRef(sender), tokenAddress, optData, uint64(common.DexTokenCallGas), new(big.Int).SetInt64(0))
 	if err != nil {
 		return logger.ToString(), ret, tokenAddress, leftOverGas, err
+	}
+	// Protocol 3G-3 (review 2026-12-19, M3): "did not revert" is not
+	// success. A transfer that answers must answer a 32-byte word that is
+	// not zero; an empty return is a token that reports failure by
+	// reverting (the template's). Anything else is a failed execution: what
+	// the call changed is undone and the order is skipped, its fee paid.
+	if !dexTransferSucceeded(ret) {
+		State.RevertToSnapshot(snapshot)
+		return logger.ToString(), ret, tokenAddress, leftOverGas, ErrDexTokenCallRefused
 	}
 	if err = finishExecution(); err != nil {
 		return logger.ToString(), nil, tokenAddress, 0, err

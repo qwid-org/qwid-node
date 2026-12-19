@@ -2,6 +2,7 @@ package transactionsDefinition
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -152,6 +153,31 @@ func (mt *Transaction) GasUsageEstimate() int64 {
 		gas = reserve + evmPart*common.EVMGasEstimateHeadroom
 	}
 	return gas
+}
+
+// ErrLockCarriesData: LockDataRefusal's refusal.
+var ErrLockCarriesData = errors.New("a lock paid into another address's stake carries no OptData")
+
+// LockDataRefusal refuses a lock paid into ANOTHER address's stake that
+// carries OptData (audit 2026-12-19 round 4, E1; a validity rule since
+// protocol 3G-3, in Verify). Such a lock has an ordinary recipient, so block
+// execution ran it as a contract call first - the EVM stage reads only the
+// recipient and OptData - and moved its amount to the recipient; the native
+// stage then staked the amount and debited the sender again. The block check
+// counts the amount once and runs no EVM: with a balance under twice the
+// amount the block failed on application on every node, and with more the
+// sender paid twice. An own lock keeps its OptData: there it is the operator
+// flag, and the EVM transfer is to the sender itself.
+func LockDataRefusal(tx *Transaction) error {
+	if tx.GetLockedAmount() <= 0 || len(tx.TxData.OptData) == 0 {
+		return nil
+	}
+	sender, recipient := tx.GetSenderAddress(), tx.TxData.Recipient
+	if recipient.ByteValue == sender.ByteValue {
+		return nil
+	}
+	return fmt.Errorf("%w (lock %x of %s into the stake of %s)", ErrLockCarriesData,
+		tx.Hash.GetBytes()[:8], sender.GetHex(), recipient.GetHex())
 }
 
 // runsEVM mirrors the transaction-side part of blocks.isContractCallTx:
@@ -681,6 +707,12 @@ func (tx *Transaction) verify(kind txKind, sigName, sigName2 string, isPausedTmp
 	if AmountOutOfRange(tx.GetData().Amount) || AmountOutOfRange(tx.GetLockedAmount()) ||
 		AmountOutOfRange(tx.GetReleasePerBlock()) {
 		logger.Limited().Println("transaction amount is beyond the total supply")
+		return false
+	}
+	// Protocol 3G-3: a lock paid into another address's stake carries no
+	// OptData (LockDataRefusal).
+	if err := LockDataRefusal(tx); err != nil {
+		logger.Limited().Println(err)
 		return false
 	}
 	// If operator staking transaction, verify both pubkeys are registered

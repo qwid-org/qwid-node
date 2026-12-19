@@ -931,34 +931,13 @@ func LockRefusal(tx transactionsDefinition.Transaction) error {
 	return nil
 }
 
-// ErrLockCarriesData: LockDataRefusal's refusal.
-var ErrLockCarriesData = errors.New("a lock paid into another address's stake carries no OptData")
-
-// LockDataRefusal refuses a lock paid into ANOTHER address's stake that
-// carries OptData (audit 2026-12-19 round 4, E1). Such a lock has an ordinary
-// recipient, so block execution runs it as a contract call first
-// (isContractCallTx reads only the recipient and OptData) and moves its
-// amount to the recipient, and the native stage then stakes the amount and
-// debits the sender again. The block check counts the amount once and runs
-// no EVM: with a balance under twice the amount the block fails on
-// application on every node, the producer's included, and no fee is paid;
-// with more, the sender pays twice. An own lock keeps its OptData - there it
-// is the operator flag and the EVM transfer is to the sender itself.
-//
-// Node-local: pool admission (PoolStateRefusal) and the producer filter call
-// it, so no honest node relays or builds such a lock. The consensus rules are
-// unchanged - a block carrying one is judged as before - until a genesis
-// makes this a validity rule.
+// LockDataRefusal refuses a lock paid into another address's stake that
+// carries OptData: transactionsDefinition.LockDataRefusal, the rule Verify
+// applies since protocol 3G-3. Pool admission (PoolStateRefusal) and the
+// producer filter call it too, so the refusal names its reason and such a
+// lock leaves the pool.
 func LockDataRefusal(tx transactionsDefinition.Transaction) error {
-	if tx.GetLockedAmount() <= 0 || len(tx.TxData.OptData) == 0 {
-		return nil
-	}
-	sender, recipient := tx.GetSenderAddress(), tx.TxData.Recipient
-	if recipient.ByteValue == sender.ByteValue {
-		return nil
-	}
-	return fmt.Errorf("%w (lock %x of %s into the stake of %s)", ErrLockCarriesData,
-		tx.Hash.GetBytes()[:8], sender.GetHex(), recipient.GetHex())
+	return transactionsDefinition.LockDataRefusal(&tx)
 }
 
 // senderAndDelegated identifies one staker's entry in delegated account n
