@@ -104,6 +104,9 @@ func (a TransactionsMessage) GetNonceTransactionsFromBytes() (map[[2]byte][]tran
 		if k != tcpip.NonceTopic && k != tcpip.SelfNonceTopic {
 			return nil, fmt.Errorf("%w: field %q", ErrNonceMessageShape, k[:])
 		}
+		if len(v) == 0 {
+			return nil, fmt.Errorf("%w: field %q is empty", ErrNonceMessageShape, k[:])
+		}
 		topic = k
 		items += len(v)
 	}

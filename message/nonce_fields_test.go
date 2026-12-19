@@ -35,3 +35,22 @@ func TestNonceMessageWithMoreThanOneItemIsRefused(t *testing.T) {
 		t.Fatalf("no item: err %v, want ErrNonceMessageShape", err)
 	}
 }
+
+// Review 2026-12-19: NN with no item beside SS with one counted as one item,
+// and the decoder then read the field it visited last - in about half the
+// runs the empty one, an index panic, uncharged. An empty field is a bad shape.
+func TestNonceMessageWithAnEmptyFieldIsRefused(t *testing.T) {
+	for i := 0; i < 64; i++ { // map order varies between runs
+		m := nonceMsg(map[[2]byte][][]byte{{'N', 'N'}: {}, {'S', 'S'}: {[]byte{1}}})
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("panic: %v", r)
+				}
+			}()
+			if _, err := m.GetNonceTransactionsFromBytes(); !errors.Is(err, ErrNonceMessageShape) {
+				t.Fatalf("empty NN beside SS: err %v, want ErrNonceMessageShape", err)
+			}
+		}()
+	}
+}
