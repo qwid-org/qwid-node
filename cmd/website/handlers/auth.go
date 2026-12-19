@@ -327,6 +327,17 @@ func Login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !trusted {
+		// C-1 (audit 2026-12-19 round 4): a bounded number of untrusted
+		// logins wait on one account, so its trusted owner is never
+		// behind more than those.
+		leave := enterUntrustedLogin(accountKey(loginName))
+		if leave == nil {
+			JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
+			return
+		}
+		defer leave()
+	}
 	recordFailure := func() {
 		if !trusted { // a trusted attempt was counted as a failure in advance
 			recordLoginFailure(loginName, ip)
