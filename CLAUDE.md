@@ -44,7 +44,7 @@ go run cmd/webui/main.go <node_ip> <port>   # custom node IP and port
 # Binds 127.0.0.1 (behind a TLS proxy); BIND_ADDRESS=0.0.0.0 to serve directly.
 # Operations: docs/website-runbook.md
 go run cmd/website/main.go <node_ip> <port> <wallet_num>
-go run cmd/website/main.go 127.0.0.1 9090 1
+go run cmd/website/main.go 127.0.0.1 9090 254
 
 # Run the public API (docs/api-v1.md, docs/api-runbook.md): an indexer following one node over its RPC into a
 # SQLite index, and the /v1 HTTP routes (accounts, history, signed-transaction relay, deposit feed, validators with statistics
