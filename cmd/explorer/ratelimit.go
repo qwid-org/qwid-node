@@ -76,16 +76,25 @@ func newRateLimiter(limit int, window time.Duration) *rateLimiter {
 	}
 }
 
+// newAPILimiter is the read API's limiter. A request there costs up to ~50
+// node calls, so a table full of live windows refuses a NEW source (tracked
+// ones go on) instead of serving it unthrottled (audit 2026-12-19 round 4,
+// H-M1).
+func newAPILimiter(limit int) *rateLimiter {
+	rl := newRateLimiter(limit, time.Minute)
+	rl.failClosed = true
+	return rl
+}
+
 // allow records a request from ip and reports whether it is within the limit.
 func (rl *rateLimiter) allow(ip string) bool {
 	return rl.allowKeys([]string{ip}, []int{rl.limit})
 }
 
 // allowKeys charges every key at once when each is under its limit. A table
-// full of live windows serves a new key (fail open: the per-key ceilings on
-// the keys already tracked still hold, and nginx or the network layer is the
-// right place to answer a distributed flood of reads) unless the limiter
-// fails closed - the contact form's, where a request is a mail (WEB-08).
+// full of live windows serves a new key (fail open: static files cost almost
+// nothing) unless the limiter fails closed - the contact form's, where a
+// request is a mail (WEB-08), and the read API's, where it is node calls.
 func (rl *rateLimiter) allowKeys(keys []string, limits []int) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -201,7 +210,7 @@ func envLimit(name string, def int) int {
 // rateLimit throttles requests per client IP, with a tighter ceiling on the
 // API than on static assets.
 func rateLimit(next http.Handler) http.Handler {
-	apiLimiter := newRateLimiter(envLimit("RATE_LIMIT_API", defaultAPILimit), time.Minute)
+	apiLimiter := newAPILimiter(envLimit("RATE_LIMIT_API", defaultAPILimit))
 	staticLimiter := newRateLimiter(envLimit("RATE_LIMIT_STATIC", defaultStaticLimit), time.Minute)
 	contactLimiter := newRateLimiter(envLimit("RATE_LIMIT_CONTACT", defaultContactLimit), defaultContactWindow)
 	contactLimiter.failClosed = true
@@ -239,6 +248,15 @@ func rateLimit(next http.Handler) http.Handler {
 			if allowed && !contactSite.allow("site") {
 				limiter, key, allowed = contactSite, "site", false
 			}
+		} else if limiter == apiLimiter {
+			// H-M1: per source as the contact form keys it - an IPv4
+			// address; an IPv6 /64, and its /48 at four times the limit.
+			// Per whole address, one host rotating inside its /64 was
+			// never throttled.
+			keys := clientip.Keys(ip)
+			limits := []int{apiLimiter.limit, 4 * apiLimiter.limit}[:len(keys)]
+			key = keys[0]
+			allowed = apiLimiter.allowKeys(keys, limits)
 		} else {
 			allowed = limiter.allow(ip)
 		}

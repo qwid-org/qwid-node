@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/qwid-org/qwid-node/internal/clientip"
@@ -72,6 +73,39 @@ func acquireKDF(ctx context.Context, reserved bool) func() {
 	case <-t.C:
 	}
 	return nil
+}
+
+// maxQueuedUntrustedLogins is how many logins without a trusted-device cookie
+// may wait for or hold one account's credential lock at a time (audit
+// 2026-12-19 round 4, C-1).
+const maxQueuedUntrustedLogins = 2
+
+var (
+	untrustedQueueMu sync.Mutex
+	untrustedQueue   = map[string]int{}
+)
+
+// enterUntrustedLogin takes one of account's places for a login without a
+// trusted-device cookie and returns its release, or nil when they are taken.
+// Such logins are charged to their sources only, so any number of sources
+// could queue on one account's credential lock, each holding it for a
+// password hash or for the whole wait for a KDF slot, with the owner's
+// trusted login behind them all. A refused login judged no password: it is
+// answered busy and counts as no failure.
+func enterUntrustedLogin(account string) func() {
+	untrustedQueueMu.Lock()
+	defer untrustedQueueMu.Unlock()
+	if untrustedQueue[account] >= maxQueuedUntrustedLogins {
+		return nil
+	}
+	untrustedQueue[account]++
+	return func() {
+		untrustedQueueMu.Lock()
+		defer untrustedQueueMu.Unlock()
+		if untrustedQueue[account]--; untrustedQueue[account] <= 0 {
+			delete(untrustedQueue, account)
+		}
+	}
 }
 
 // S7-03: change-password verifies the current password, so it is a guessing
