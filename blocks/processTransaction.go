@@ -399,6 +399,14 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
+			// A third-party lock carrying OptData fails its block on
+			// application (LockDataRefusal): never built, and it cannot
+			// become valid.
+			if err := LockDataRefusal(tx); err != nil {
+				logger.GetLogger().Printf("dropping lock %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
 			// A deployment from an escrow or multisig account can never execute and
 			// the account cannot be converted back, so this is permanent: drop it
 			// rather than let it fail validation on every block attempt.
@@ -923,6 +931,36 @@ func LockRefusal(tx transactionsDefinition.Transaction) error {
 	return nil
 }
 
+// ErrLockCarriesData: LockDataRefusal's refusal.
+var ErrLockCarriesData = errors.New("a lock paid into another address's stake carries no OptData")
+
+// LockDataRefusal refuses a lock paid into ANOTHER address's stake that
+// carries OptData (audit 2026-12-19 round 4, E1). Such a lock has an ordinary
+// recipient, so block execution runs it as a contract call first
+// (isContractCallTx reads only the recipient and OptData) and moves its
+// amount to the recipient, and the native stage then stakes the amount and
+// debits the sender again. The block check counts the amount once and runs
+// no EVM: with a balance under twice the amount the block fails on
+// application on every node, the producer's included, and no fee is paid;
+// with more, the sender pays twice. An own lock keeps its OptData - there it
+// is the operator flag and the EVM transfer is to the sender itself.
+//
+// Node-local: pool admission (PoolStateRefusal) and the producer filter call
+// it, so no honest node relays or builds such a lock. The consensus rules are
+// unchanged - a block carrying one is judged as before - until a genesis
+// makes this a validity rule.
+func LockDataRefusal(tx transactionsDefinition.Transaction) error {
+	if tx.GetLockedAmount() <= 0 || len(tx.TxData.OptData) == 0 {
+		return nil
+	}
+	sender, recipient := tx.GetSenderAddress(), tx.TxData.Recipient
+	if recipient.ByteValue == sender.ByteValue {
+		return nil
+	}
+	return fmt.Errorf("%w (lock %x of %s into the stake of %s)", ErrLockCarriesData,
+		tx.Hash.GetBytes()[:8], sender.GetHex(), recipient.GetHex())
+}
+
 // senderAndDelegated identifies one staker's entry in delegated account n
 // (1..255) or its reward account (256..511) within a block.
 type senderAndDelegated struct {
@@ -1075,6 +1113,9 @@ func stakingRefusalAtTip(tx transactionsDefinition.Transaction, height int64) er
 // here used to meet only in a candidate. It raises the registry fault: call
 // it under GuardLocalFault (admitToPool does).
 func PoolStateRefusal(tx transactionsDefinition.Transaction, height int64) error {
+	if err := LockDataRefusal(tx); err != nil {
+		return err
+	}
 	if IsStakingTx(tx) {
 		if err := stakingRefusalAtTip(tx, height); err != nil {
 			return err
