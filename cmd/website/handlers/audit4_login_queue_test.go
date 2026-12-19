@@ -26,26 +26,31 @@ func TestFloodOnOneAccountDoesNotHoldItsTrustedOwner(t *testing.T) {
 		defer release()
 	}
 	const flood = 12
-	results := make(chan int, flood)
+	waited := make(chan time.Duration, flood)
 	for i := range flood {
 		go func() {
-			results <- loginAt(lockOwner, "wrong guess", fmt.Sprintf("203.0.113.%d", i+1), nil).Code
+			start := time.Now()
+			loginAt(lockOwner, "wrong guess", fmt.Sprintf("203.0.113.%d", i+1), nil)
+			waited <- time.Since(start)
 		}()
 	}
 	time.Sleep(300 * time.Millisecond) // the flood is queued on the account
-	start := time.Now()
 	owner := loginAt(lockOwner, lockOwnerPw, "198.51.100.77", device)
-	took := time.Since(start)
+	// Counted, not timed against a wall-clock bound (a loaded CI runner under
+	// the race detector is slow in the owner's own hash): a login that got a
+	// place waits generalKDFWait for a slot; one refused at the gate answers
+	// at once. Unbounded, all twelve waited, one after another.
+	slow := 0
 	for range flood {
-		<-results
+		if <-waited >= generalKDFWait/2 {
+			slow++
+		}
 	}
 	if owner.Code != http.StatusOK {
 		t.Fatalf("trusted owner during a flood on its own account: got %d, want 200", owner.Code)
 	}
-	// Bound: the untrusted logins ahead of it, each at most the wait for a
-	// general slot, and its own hash. Unbounded it was flood x that wait.
-	limit := time.Duration(maxQueuedUntrustedLogins)*generalKDFWait + 4*time.Second
-	if took > limit {
-		t.Fatalf("the owner's trusted login took %v behind %d untrusted logins to its account, want at most %v", took, flood, limit)
+	if slow > maxQueuedUntrustedLogins {
+		t.Fatalf("%d of %d untrusted logins to one account waited on its lock, want at most %d: the owner's trusted login is behind all of them",
+			slow, flood, maxQueuedUntrustedLogins)
 	}
 }
