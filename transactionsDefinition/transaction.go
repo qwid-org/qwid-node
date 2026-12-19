@@ -222,11 +222,26 @@ func (tx *Transaction) RecordExecution(trace string, failure error) {
 	}
 	out := header + "\n" + trace
 	if len(out) > MaxExecutionOutputBytes {
+		// The EVM log events follow the opcode trace (blocks/evaluate.go) and
+		// an ordinary contract call's trace passes the bound: cut the trace
+		// first and keep the events whole while they fit (review 2026-12-19).
+		head, events := out, ""
+		if i := strings.LastIndex(out, evmLogsMarker); i >= 0 {
+			head, events = out[:i], out[i:]
+		}
 		note := fmt.Sprintf("\n... the rest of %d bytes of execution output not kept", len(out))
-		out = out[:MaxExecutionOutputBytes-len(note)] + note
+		if room := MaxExecutionOutputBytes - len(note) - len(events); room >= len(header)+1 {
+			out = head[:min(len(head), room)] + note + events
+		} else {
+			out = out[:MaxExecutionOutputBytes-len(note)] + note
+		}
 	}
 	tx.OutputLogs = []byte(out)
 }
+
+// evmLogsMarker opens the EVM log events in an execution output
+// (blocks.formatEVMLogs writes it).
+const evmLogsMarker = "\nEVM Logs:\n"
 
 // ExecutionResult leaves older bodies without a recorded outcome undecided.
 func (tx *Transaction) ExecutionResult() (status, reason string) {

@@ -38,3 +38,33 @@ func TestExecutionOutputIsBounded(t *testing.T) {
 		t.Fatalf("a short output changed: %q", tx.OutputLogs)
 	}
 }
+
+// Review 2026-12-19: the EVM log events come after the opcode trace
+// (blocks/evaluate.go), and the trace of an ordinary token transfer passes
+// 64 KiB, so the bound cut exactly the events. The trace is cut first; the
+// events are kept whole while they fit.
+func TestExecutionOutputKeepsEventsAfterALongTrace(t *testing.T) {
+	trace := strings.Repeat("Scope: {stack and memory of one opcode}\n", 10_000) // ~400 KB
+	events := "\nEVM Logs:\n" + `[{"address":"0x01","topics":["0xddf252ad"],"data":"0x2a"}]`
+	var tx Transaction
+	tx.RecordExecution(trace+events, nil)
+	if len(tx.OutputLogs) > MaxExecutionOutputBytes {
+		t.Fatalf("kept %d bytes, the bound is %d", len(tx.OutputLogs), MaxExecutionOutputBytes)
+	}
+	if !strings.HasSuffix(string(tx.OutputLogs), events) {
+		t.Fatalf("the events were cut: output ends %q", tail(tx.OutputLogs))
+	}
+	if !strings.Contains(string(tx.OutputLogs), "not kept") {
+		t.Fatal("the trace's cut is not marked")
+	}
+	if st, _ := tx.ExecutionResult(); st != "completed" {
+		t.Fatalf("outcome %q, want completed", st)
+	}
+}
+
+func tail(b []byte) string {
+	if len(b) > 120 {
+		return string(b[len(b)-120:])
+	}
+	return string(b)
+}
