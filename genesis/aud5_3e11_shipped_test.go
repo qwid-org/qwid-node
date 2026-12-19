@@ -56,7 +56,7 @@ func TestShippedGenesisIs3E(t *testing.T) {
 	}
 	if err := verifyAsNode(g, op); err != nil {
 		if signedUnderProtocol(t, g, op, shippedProtocolDigestHex) {
-			t.Skipf("the shipped genesis.json is signed for the protocol digest %s of protocol 3G-1 (the audit 2026-12-15 rules - the pause key quorum, operator keys by scheme name, commitment changes by the current key - bumped ProtocolVersion to %s); "+
+			t.Skipf("the shipped genesis.json is signed for the protocol digest %s of protocol 3G-2 (protocol 3G-3 clears a delegated account's RANDAO commitment when a new operator takes it at once) and this build is protocol %s; "+
 				"live again once the owner re-signs it for this binary (go run ./cmd/genesisTool sign, docs/genesis-procedure.md)",
 				shippedProtocolDigestHex, common.ProtocolVersion)
 		}
@@ -74,7 +74,7 @@ const previousProtocolDigestHex = "e19299010804ec06a6e1a1ec78d3298c6a8f6ddca72fc
 // shippedProtocolDigestHex is genesis.ProtocolConstantsDigest() of protocol
 // 3G-1 (consensus_rules v2), the one the shipped genesis.json is signed under. Only to recognise
 // it; drop it with the skip once the owner re-signs for this protocol.
-const shippedProtocolDigestHex = "91e789d9057f37a2d240cf0f46d4dd9edf61e14964031185e531836ec4a42ae3"
+const shippedProtocolDigestHex = "a69a65813ee71db8f0e58eb245e84184dcd64b2a04eb8ebaffcdf83cde3ba1d5"
 
 // withProtocolDigest runs f with the protocol digest set to d.
 func withProtocolDigest(t *testing.T, d [32]byte, f func()) {
