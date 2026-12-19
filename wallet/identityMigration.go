@@ -151,17 +151,19 @@ func (w *Wallet) SetIdentityFromSeed(sig1, sig2 string) error {
 	}
 	acc2, err := GenerateNewAccountFromSeed(*w, sig2, false)
 	if err != nil {
-		releaseSigner(&acc1.signer)
+		discardDerived(&acc1)
 		return fmt.Errorf("deriving the %s identity key: %w", sig2, err)
 	}
+	// The archive keeps each key encrypted (setArchivedAccount drops the
+	// plaintext from its copy), so the derived plaintext goes in every case.
 	if sig1 != w.SigName {
 		w.setArchivedAccount(sig1, acc1)
 	}
 	if sig2 != w.SigName2 {
 		w.setArchivedAccount(sig2, acc2)
 	}
-	releaseSigner(&acc1.signer)
-	releaseSigner(&acc2.signer)
+	discardDerived(&acc1)
+	discardDerived(&acc2)
 	w.SetIdentity([2]common.Address{acc1.Address, acc2.Address})
 	return nil
 }
@@ -587,4 +589,12 @@ func (w *Wallet) reidentify() error {
 	w.SetIdentity(keys)
 	w.migration = &AddressMigration{Old: old, New: w.MainAddress, KeyRule: true}
 	return nil
+}
+
+// discardDerived frees a derived account's signer and zeroes its secret-key
+// bytes: key material a caller does not keep never stays in memory
+// (CRYPTOIMPL-09/10, review 2026-12-19).
+func discardDerived(acc *Account) {
+	releaseSigner(&acc.signer)
+	acc.secretKey.Cleanse()
 }
