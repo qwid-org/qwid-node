@@ -491,6 +491,13 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 					room[pool]--
 					if tx.IsApproval() {
 						tally.keep(tx)
+						// The approval that settles a transfer debits its owner
+						// here, mid-block: a later transaction of the owner is
+						// judged after that debit, as application judges it
+						// (review 2026-12-19 M1).
+						if owner, amount, ok := settlingDebit(tx, tally, held, height); ok {
+							spent[owner] += amount
+						}
 					}
 				}
 				keep[i] = true
@@ -805,6 +812,23 @@ func (a *approvalTally) complete(main transactionsDefinition.Transaction) bool {
 	g := a.group(key)
 	approvals, required := CountMultiSignApprovals(main, append(g[:len(g):len(g)], main))
 	return approvals >= required
+}
+
+// settlingDebit reports the owner and the amount ProcessTransactionsMultiSign
+// would debit when approval, just kept, completes its transaction: a plain
+// transfer (no delegated recipient, no lock, no commitment change) not yet
+// expired at height. A settlement the owner cannot pay is voided, not a block
+// error, so counting it only ever holds a later transaction of the owner back.
+func settlingDebit(approval transactionsDefinition.Transaction, tally *approvalTally, held *heldBlockState, height int64) ([common.AddressLength]byte, int64, bool) {
+	main, ok := pendingMultiSigMain(approval.TxParam.MultiSignTx, held, false)
+	if !ok || !tally.complete(main) || main.IsCommitmentRegistration() || main.GetLockedAmount() > 0 ||
+		height-main.GetHeight() > common.MaxTransactionInMultiSigPool || main.TxData.Amount <= 0 {
+		return [common.AddressLength]byte{}, 0, false
+	}
+	if _, err := account.IntDelegatedAccountFromAddress(main.TxData.Recipient); err == nil {
+		return [common.AddressLength]byte{}, 0, false
+	}
+	return main.TxParam.Sender.ByteValue, main.TxData.Amount, true
 }
 
 // keep records an approval the candidate keeps.
