@@ -38,12 +38,17 @@ type GenesisStaking struct {
 }
 
 type GenesisTransactions struct {
-	Account                 string `json:"account"`
-	Amount                  int64  `json:"amount"`
-	LockedAmount            int64  `json:"locked_amount"`
-	ReleasedPerBlock        int64  `json:"released_per_block"`
-	DelegatedAccount        int16  `json:"delegated_account"`
-	PubKey                  string `json:"pub_key"` // ignored (stage 2B): genesis transactions register no key
+	Account          string `json:"account"`
+	Amount           int64  `json:"amount"`
+	LockedAmount     int64  `json:"locked_amount"`
+	ReleasedPerBlock int64  `json:"released_per_block"`
+	DelegatedAccount int16  `json:"delegated_account"`
+	// PubKey and PubKey2: both given, the recipient's two keys, registered
+	// at height 0 under Account, which must be their identity (never
+	// voidable, as a staking entry's). PubKey alone is ignored, as it has
+	// been since stage 2B.
+	PubKey                  string `json:"pub_key"`
+	PubKey2                 string `json:"pub_key_2,omitempty"`
 	Signature               string `json:"signature"`
 	EscrowTransactionsDelay int64  `json:"escrow_transactions_delay"`
 	MultiSignNumber         uint8  `json:"multi_sign_number"`
@@ -416,7 +421,51 @@ func deriveGenesisIdentities(g Genesis) (genesisIdentity, map[int]genesisIdentit
 		}
 		stakers[i] = id
 	}
+	// A genesis transaction carrying both keys of its recipient: the same
+	// rules, under the index genesisTxIdentity gives it.
+	for i, tx := range g.Transactions {
+		if tx.PubKey2 == "" {
+			continue // pub_key alone is ignored (stage 2B)
+		}
+		entry := fmt.Sprintf("transactions[%d] (account %s)", i, tx.Account)
+		if tx.PubKey == "" {
+			return genesisIdentity{}, nil, fmt.Errorf("%s: pub_key_2 without pub_key", entry)
+		}
+		id, err := genesisIdentityOf(entry, tx.PubKey, tx.PubKey2)
+		if err != nil {
+			return genesisIdentity{}, nil, err
+		}
+		stated, err := hex.DecodeString(tx.Account)
+		if err != nil || !bytes.Equal(stated, id.address.GetBytes()) {
+			return genesisIdentity{}, nil, fmt.Errorf("transactions[%d]: account %s is not the identity %s its pub_key and pub_key_2 make "+
+				"(an identity address is derived from both keys: go run ./cmd/genesisTool keys prints it)",
+				i, tx.Account, id.address.GetHex())
+		}
+		if err := claim(id); err != nil {
+			return genesisIdentity{}, nil, err
+		}
+		stakers[genesisTxIdentity(g, i)] = id
+	}
 	return op, stakers, nil
+}
+
+// genesisTxIdentity is the place of genesis transaction i's identity in the
+// map deriveGenesisIdentities returns: after the staking entries'.
+func genesisTxIdentity(g Genesis, i int) int {
+	return len(g.StakedBalances) + i
+}
+
+// registerGenesisTransactionIdentities registers the keys of every genesis
+// transaction that carries both (ids: deriveGenesisIdentities' map).
+func registerGenesisTransactionIdentities(g Genesis, ids map[int]genesisIdentity) error {
+	for i := range g.Transactions {
+		if id, ok := ids[genesisTxIdentity(g, i)]; ok {
+			if err := registerGenesisIdentity(id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // initGenesisOperators sets each delegated account's operator to the
@@ -550,6 +599,9 @@ func CreateBlockFromGenesis(genesis Genesis) blocks.Block {
 	addressOp1 := op.address
 	account.SetBalance(addressOp1.ByteValue, initSupplyWithoutStaked)
 
+	if err := registerGenesisTransactionIdentities(genesis, stakers); err != nil {
+		logger.GetLogger().Fatalf("genesis: %v", err)
+	}
 	walletNonce := int64(0)
 	blockTransactionsHashesBytes := [][]byte{}
 	blockTransactionsHashes := []common.Hash{}
@@ -1111,6 +1163,9 @@ func ProducerRefusal(g Genesis) error {
 		}
 		account.SetBalance(op.address.ByteValue, free)
 		initGenesisOperators()
+		if err := registerGenesisTransactionIdentities(g, stakers); err != nil {
+			return err
+		}
 		for i, genTx := range g.Transactions {
 			recipient, err := genesisRecipient(genTx)
 			if err != nil {

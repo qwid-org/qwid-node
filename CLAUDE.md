@@ -1685,6 +1685,14 @@ otherwise, this one stands.**
   reverted and the order is skipped, its fee paid - never a block error. Before, a token answering `false` moved
   nothing and the seller was still paid from the pool. Not covered: a fee-on-transfer token (the pool books the
   nominal amount) and a token that returns nothing without moving anything.
+- **Genesis transactions may register their recipient's keys (`genesis.deriveGenesisIdentities`,
+  `registerGenesisTransactionIdentities`):** a `transactions[]` entry with BOTH `pub_key` and `pub_key_2` registers
+  the two keys at height 0 under `account`, which must be their identity - never voidable, the staking entries'
+  rules and refusals (a key of two identities, a stated address that disagrees, `pub_key_2` without `pub_key`). So a
+  paid account that stakes nothing holds both keys, and with them its spare cover, from block 0. `pub_key` alone is
+  still ignored; `pub_key_2` is `omitempty`, so a config without it keeps its digest. `RegisteredKeyOwners` lists
+  these keys too. The Rust sale prover's genesis path (`ethereum/sale/prover/header/src/genesis.rs`) does NOT know
+  this field: it is unverified since 3G-1 anyway and must follow before light-client mode is used.
 - **On a chain started before 3G-3** such an operator waits out the expiry, or the previous operator's wallet
   produces one block for the account while it still can; there is no node-local way around it.
 
