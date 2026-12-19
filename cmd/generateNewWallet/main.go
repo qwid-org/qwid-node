@@ -320,15 +320,23 @@ func restoreIdentity(out io.Writer, w *wallet.Wallet, sch schemeContext, known f
 				if err1 != nil || err2 != nil {
 					continue
 				}
-				cands = append(cands, identityCandidate{keys: [2]common.Address{k1, k2}, label: n1 + " / " + n2})
+				cands = append(cands, identityCandidate{keys: [2]common.Address{k1, k2}, label: n1 + " / " + n2, names: [2]string{n1, n2}})
 			}
 		}
 		if c, ok := chooseRestoredIdentity(identityCandidates(cands), known); ok {
-			w.SetIdentity(c.keys)
-			fmt.Fprintln(out, "Restored the on-chain identity of the keys of the schemes", c.label)
-			return
+			// The keys of the creation schemes go into the file's archive: a
+			// load requires a key for every identity key.
+			if err := w.SetIdentityFromSeed(c.names[0], c.names[1]); err == nil {
+				fmt.Fprintln(out, "Restored the on-chain identity of the keys of the schemes", c.label)
+				return
+			} else {
+				fmt.Fprintln(out, "WARNING: the identity", common.AddressForCopy(c.addr().ByteValue),
+					"is on chain but its keys could not be kept in the wallet:", err,
+					"- using the identity of the two keys of the current schemes.")
+			}
+		} else {
+			fmt.Fprintln(out, "WARNING: no identity of this phrase is registered on chain; using the identity of the two keys of the current schemes.")
 		}
-		fmt.Fprintln(out, "WARNING: no identity of this phrase is registered on chain; using the identity of the two keys of the current schemes.")
 	} else {
 		fmt.Fprintln(out, "WARNING: no node to look the identity up; using the identity of the two keys of the schemes "+
 			w.SigName+" / "+w.SigName2+".")
@@ -552,6 +560,8 @@ func knownOnChain(a common.Address) bool {
 type identityCandidate struct {
 	keys  [2]common.Address
 	label string
+	// names: the schemes (primary, secondary) the phrase derived keys under.
+	names [2]string
 }
 
 func (c identityCandidate) addr() common.Address {

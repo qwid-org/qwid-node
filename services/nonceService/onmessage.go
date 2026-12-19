@@ -61,12 +61,16 @@ func OnMessage(addr [4]byte, m []byte) {
 		var txn map[[2]byte][]transactionsDefinition.Transaction
 		var err error
 		if fault := blocks.GuardLocalFault(func() {
-			txn, err = amsg.(message.TransactionsMessage).GetNonceTransactionsFromBytes(common.SigName(), common.SigName2(), common.IsPaused(), common.IsPaused2())
+			txn, err = amsg.(message.TransactionsMessage).GetNonceTransactionsFromBytes()
 		}); fault != nil {
 			noteNonceLocalFault(fault)
 			return
 		}
 		if err != nil {
+			if errors.Is(err, message.ErrNonceMessageShape) {
+				// No honest node sends more than one nonce in a message.
+				penalizePeer(addr)
+			}
 			return
 		}
 		nonceTransaction := map[[2]byte]transactionsDefinition.Transaction{}
@@ -179,6 +183,17 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		logger.GetLogger().Printf("+++++ Processing block in nonce service ++++++")
 		txnbytes := amsg.GetTransactionsBytes()
+		// A block message carries exactly one block: one field, one item
+		// (GenerateBlockMessage). The handler judges every block against the
+		// height and parent it read above, so a second block in the same
+		// message - the same block again, or a competitor - would be judged
+		// on a parent that is no longer our tip and, failing the state root
+		// there, rewind the block just applied (review 2026-12-18 K1).
+		if !singleBlockMessage(txnbytes) {
+			logger.GetLogger().Println("block message carries more than one block - refused")
+			penalizePeer(addr)
+			return
+		}
 		for k, v := range txnbytes {
 			if k[0] == byte('N') {
 				// v[0] panics on an empty item list from a malformed peer
@@ -1077,4 +1092,17 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 	}
 	common.SetHeight(h + 1)
 	return true
+}
+
+// singleBlockMessage: the fields of a `bl` message hold exactly one item in
+// all, under a key starting with 'N' - what GenerateBlockMessage sends.
+func singleBlockMessage(fields map[[2]byte][][]byte) bool {
+	items := 0
+	for k, v := range fields {
+		if k[0] != byte('N') {
+			return false
+		}
+		items += len(v)
+	}
+	return items == 1
 }

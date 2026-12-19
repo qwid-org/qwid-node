@@ -901,10 +901,12 @@
 
         // Vote
         async function vote(action) {
+            // Only a replacement names a scheme; a pause or un-pause is of the
+            // primary in force.
             let encryptionName = '';
-            if (action.includes('Primary')) {
+            if (action === 'replacePrimary') {
                 encryptionName = document.getElementById('newPrimaryEncryption').value;
-            } else {
+            } else if (action === 'replaceSecondary') {
                 encryptionName = document.getElementById('newSecondaryEncryption').value;
             }
 
@@ -1156,6 +1158,22 @@
             }
         }
 
+        // fillSchemeChoices: the replacement schemes the node accepts, as the
+        // options of a select; the choice made stays while it is still offered.
+        function fillSchemeChoices(id, names) {
+            const sel = document.getElementById(id);
+            if (!sel || !Array.isArray(names)) return;
+            const keep = sel.value;
+            sel.textContent = '';
+            names.forEach(n => {
+                const o = document.createElement('option');
+                o.value = n;
+                o.textContent = n;
+                sel.appendChild(o);
+            });
+            if (names.includes(keep)) sel.value = keep;
+        }
+
         async function updateEncryptionStatus() {
             try {
                 const res = await api('/api/encryption-status');
@@ -1188,6 +1206,8 @@
                 if (res.votingWindow !== undefined) {
                     document.getElementById('encVotingWindow').textContent = res.votingWindow;
                 }
+                fillSchemeChoices('newPrimaryEncryption', res.primaryChoices);
+                fillSchemeChoices('newSecondaryEncryption', res.secondaryChoices);
 
                 // No auto-disable — user has full manual control over encryption choice
             } catch (e) {
