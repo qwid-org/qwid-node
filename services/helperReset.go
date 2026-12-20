@@ -256,6 +256,15 @@ func resetAccountsAndBlocksSyncLocked(height int64, adopt *ForkAdoption) resetOu
 		return resetFatal
 	}
 	blocks.ApplyEncryptionConfigs(enc1, enc2)
+	// The wallet follows the installed schemes, or the node keeps signing
+	// with the abandoned branch's key (audit/2026-12-20/fork-vote.md). A
+	// failure leaves the node following the chain without a key of that
+	// scheme, as on the install path - never a failed rewind.
+	if err := followWalletSchemes(enc1.SigName, enc2.SigName); err != nil {
+		logger.GetLogger().Printf("WARNING: after the rewind to %d the wallet cannot sign under %s / %s: %v - "+
+			"restore it from its recovery phrase or a wallet-file backup; until then this node's nonces do not count",
+			height, enc1.SigName, enc2.SigName, err)
+	}
 
 	// Stage 2D (design sec. 6): no transaction journal is replayed; the EVM
 	// store goes back through its undo records and must reproduce SC+height
@@ -341,3 +350,8 @@ var rewindBeforeHeightPublish func()
 func SetRewindBeforeHeightPublishForTest(f func()) {
 	rewindBeforeHeightPublish = f
 }
+
+// followWalletSchemes makes the active wallet sign under a rewind target's
+// schemes (blocks.FollowSchemesInActiveWallet); a variable only so a test can
+// watch the call.
+var followWalletSchemes = blocks.FollowSchemesInActiveWallet
