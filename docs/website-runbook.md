@@ -6,7 +6,7 @@ Operating the multi-user public wallet website. Environment variables are listed
 ## Starting it
 
     go run cmd/website/main.go <node_ip> <port> <wallet_num>
-    go run cmd/website/main.go 127.0.0.1 9090 1
+    go run cmd/website/main.go 127.0.0.1 9090 255
 
 - `<wallet_num>` is the paying wallet (welcome payments). Use a dedicated wallet, made with
   `go run cmd/generateNewWallet/main.go` under its own number and funded with the faucet budget only.

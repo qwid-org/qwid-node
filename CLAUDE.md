@@ -44,7 +44,7 @@ go run cmd/webui/main.go <node_ip> <port>   # custom node IP and port
 # Binds 127.0.0.1 (behind a TLS proxy); BIND_ADDRESS=0.0.0.0 to serve directly.
 # Operations: docs/website-runbook.md
 go run cmd/website/main.go <node_ip> <port> <wallet_num>
-go run cmd/website/main.go 127.0.0.1 9090 1
+go run cmd/website/main.go 127.0.0.1 9090 255
 
 # Run the public API (docs/api-v1.md, docs/api-runbook.md): an indexer following one node over its RPC into a
 # SQLite index, and the /v1 HTTP routes (accounts, history, signed-transaction relay, deposit feed, validators with statistics
@@ -1330,7 +1330,7 @@ Genesis config: `~/.qwid/genesis/config/genesis.json`. The repository ships one 
 - Max transaction pool: 50,000 (compiled `common.MaxTransactionInPool`, likewise)
 - Max gas per transaction / EVM call: 13,700,000 (`common.MaxGasUsage`); per block: `common.MaxGasUsagePerBlock` = 150,000,000 (its own compiled constant since stage 3E)
 - Max initcode of a deployment / CREATE / CREATE2: 49,152 bytes (`params.MaxInitCodeSize`), 2 gas per 32-byte word (`params.InitCodeWordGas`)
-- Consensus rules (testnet genesis): `consensus_rules` "v2" (protocol digest `a69a6581...`; a legacy config's is `2a523d59...`; protocol 3G-2, "Audit 2026-12-15 fixes" below)
+- Consensus rules (testnet genesis): `consensus_rules` "v2" (protocol digest `34b96b3e...`; a legacy config's is `df5dd74b...`; protocol 3G-3, "Protocol 3G-3" below)
 - Attestations (testnet genesis): `attestation_slots` 254, `attestation_producer_per_mille` 900, `min_staking_for_attester` 100,000,000,000 (1,000 QWD); bonus resolution 1000 (`AttestationBonusResolution`)
 - Spare-replacement spacing: 60,480 blocks (~1 week) after any scheme change (`SchemeChangeSpacingBlocks`)
 - Primary scheme handshake bounds: public key <= 15,095 bytes, public key + signature <= 15,215 bytes (protocol 3G-1)
@@ -1652,6 +1652,49 @@ otherwise, this one stands.**
   "test QWD", no value). `index.html` carries markers (`{{net:coin}}`, `{{net:notice}}`, `{{net:register}}`,
   `{{net:move}}`) the server fills (`handlers.RenderPage`); a test fails on network wording written into the page.
   The web UI, Qt, the explorer and the phone app are not covered.
+
+## Protocol 3G-3 (RANDAO at an operator change, lock OptData, DEX transfer result)
+
+**Where an earlier section says the 3G-2 digests are current, this one stands.** Consensus from the NEXT genesis:
+`ProtocolVersion` "3G-3", protocol digests legacy
+`df5dd74b5a34697f2749094686888bba0bc4c37f39e08b2d1662c08bd24daa6b`, `consensus_rules: "v2"`
+`34b96b3eb2e0b2acd4f65b270b20604e04da9cd7283f7682e8018838f131841c`. The shipped genesis is signed under 3G-2 and
+`TestShippedGenesisIs3E` skips, naming that, until the owner signs it again (addresses unchanged).
+
+- **Rule (`account.recordLiveOperatorCandidate`):** whenever the stored operator of a delegated account becomes a NEW
+  address in the end-of-block operator step - the immediate cases: genesis, an account with no operator and no other
+  staker's stake as of the parent, and under `v2` an incumbent that lost its role in this very block - the account's
+  RANDAO commitment is cleared, as the delayed promotion always cleared it (`applyOperatorChanges`). The new operator's
+  first block reveals nothing and commits afresh.
+- **Why:** on the testnet (delegated account 8) the operator left and the next staker took the account at once; it
+  inherited a commitment only the old wallet can open, every block must reveal a commitment younger than
+  `RandaoCommitExpiry` (8,640 blocks), so it produced nothing for a day (`cannot open this node's RANDAO commitment
+  ... it can produce again from height N`).
+- **Cost:** an operator that loses and regains its role at once (A -> none -> A) has its own commitment cleared too:
+  one skipped reveal, the bit stage 2C limit (2) already grants per handover.
+- **A third-party lock carries no OptData (`transactionsDefinition.LockDataRefusal`, in `Verify`):** a transaction
+  with `LockedAmount > 0`, non-empty `OptData` and a recipient other than its sender is invalid - pool, block check
+  and producer alike (audit 2026-12-19 round 4, E1). Its recipient is an ordinary address, so the EVM stage ran it as
+  a contract call and moved the amount, and the native stage staked it and debited the sender again: with a balance
+  under twice the amount the block failed on application everywhere, at no cost to the sender. An own lock keeps
+  its OptData (the operator flag). `blocks.LockDataRefusal` is the same rule for pool admission's reason and the
+  producer filter's eviction.
+- **DEX token call result (`blocks.EvaluateSCDex`, `dexTransferSucceeded`; `EVMRules` gained `+dex-transfer-result`):**
+  a token's `transfer` that does not revert must return nothing, or at least 32 bytes whose first word is not zero.
+  Anything else (`false`, a short return) is a failed execution, `ErrDexTokenCallRefused`: the call's changes are
+  reverted and the order is skipped, its fee paid - never a block error. Before, a token answering `false` moved
+  nothing and the seller was still paid from the pool. Not covered: a fee-on-transfer token (the pool books the
+  nominal amount) and a token that returns nothing without moving anything.
+- **Genesis transactions may register their recipient's keys (`genesis.deriveGenesisIdentities`,
+  `registerGenesisTransactionIdentities`):** a `transactions[]` entry with BOTH `pub_key` and `pub_key_2` registers
+  the two keys at height 0 under `account`, which must be their identity - never voidable, the staking entries'
+  rules and refusals (a key of two identities, a stated address that disagrees, `pub_key_2` without `pub_key`). So a
+  paid account that stakes nothing holds both keys, and with them its spare cover, from block 0. `pub_key` alone is
+  still ignored; `pub_key_2` is `omitempty`, so a config without it keeps its digest. `RegisteredKeyOwners` lists
+  these keys too. The Rust sale prover's genesis path (`ethereum/sale/prover/header/src/genesis.rs`) does NOT know
+  this field: it is unverified since 3G-1 anyway and must follow before light-client mode is used.
+- **On a chain started before 3G-3** such an operator waits out the expiry, or the previous operator's wallet
+  produces one block for the account while it still can; there is no node-local way around it.
 
 ## Address text (crypto-agility, part B)
 

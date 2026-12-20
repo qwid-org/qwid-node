@@ -399,6 +399,14 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
+			// A third-party lock carrying OptData fails its block on
+			// application (LockDataRefusal): never built, and it cannot
+			// become valid.
+			if err := LockDataRefusal(tx); err != nil {
+				logger.GetLogger().Printf("dropping lock %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
 			// A deployment from an escrow or multisig account can never execute and
 			// the account cannot be converted back, so this is permanent: drop it
 			// rather than let it fail validation on every block attempt.
@@ -923,6 +931,15 @@ func LockRefusal(tx transactionsDefinition.Transaction) error {
 	return nil
 }
 
+// LockDataRefusal refuses a lock paid into another address's stake that
+// carries OptData: transactionsDefinition.LockDataRefusal, the rule Verify
+// applies since protocol 3G-3. Pool admission (PoolStateRefusal) and the
+// producer filter call it too, so the refusal names its reason and such a
+// lock leaves the pool.
+func LockDataRefusal(tx transactionsDefinition.Transaction) error {
+	return transactionsDefinition.LockDataRefusal(&tx)
+}
+
 // senderAndDelegated identifies one staker's entry in delegated account n
 // (1..255) or its reward account (256..511) within a block.
 type senderAndDelegated struct {
@@ -1075,6 +1092,9 @@ func stakingRefusalAtTip(tx transactionsDefinition.Transaction, height int64) er
 // here used to meet only in a candidate. It raises the registry fault: call
 // it under GuardLocalFault (admitToPool does).
 func PoolStateRefusal(tx transactionsDefinition.Transaction, height int64) error {
+	if err := LockDataRefusal(tx); err != nil {
+		return err
+	}
 	if IsStakingTx(tx) {
 		if err := stakingRefusalAtTip(tx, height); err != nil {
 			return err
