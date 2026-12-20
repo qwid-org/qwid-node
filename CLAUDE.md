@@ -38,6 +38,10 @@ go run cmd/webui/main.go                    # localhost:8080
 go run cmd/webui/main.go <node_ip>          # custom node IP
 go run cmd/webui/main.go <node_ip> <port>   # custom node IP and port
 
+# Terminal wallet for a server without a screen (docs/cli-wallet.md): balance, send, stake, unstake,
+# withdraw, multisig approve, register (key / account opening), the node's scheme vote; shows the fee, asks y/N (-yes)
+go run ./cmd/qwid <command> [-wallet N] [-node IP] [-gas-price P] [-password-file F] [-yes] ...
+
 # Run Public Wallet Website (multi-user, prompts for password). <wallet_num> is a
 # dedicated wallet funded with the faucet budget, never the node's (wallet 0):
 # the website refuses the node's wallet and any operator's (HOSTSUPPLY-12).

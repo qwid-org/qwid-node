@@ -1,0 +1,379 @@
+// Command qwid is a terminal wallet for a server without a screen: balance,
+// transfers, staking, reward withdrawal, multisig approvals and the node's
+// scheme vote, signed with a local wallet and sent to the node over RPC.
+// Every transaction is shown with its fee and sent only after "y" (or -yes).
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/qwid-org/qwid-node/account"
+	"github.com/qwid-org/qwid-node/blocks"
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/keyactions"
+	"github.com/qwid-org/qwid-node/logger"
+	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
+	"github.com/qwid-org/qwid-node/services/transactionServices"
+	"github.com/qwid-org/qwid-node/statistics"
+	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/wallet"
+	"golang.org/x/crypto/ssh/terminal"
+)
+
+func main() {
+	logger.InitLogger()
+	defer logger.CloseLogger()
+	r, err := parseArgs(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(os.Stderr, usageText)
+		os.Exit(2)
+	}
+	oqs.RequireLibraryVersion()
+	oqs.StopProcessOnKnownAnswerFailure()
+	if err := run(r); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run(r request) error {
+	go clientrpc.ConnectRPC(r.node)
+	if err := chainTag(); err != nil {
+		return fmt.Errorf("nothing sent: %w", err)
+	}
+	sig1, sig2, err := installSchemes()
+	if err != nil {
+		return fmt.Errorf("cannot read the node's signature schemes: %w", err)
+	}
+	pass, err := password(r)
+	if err != nil {
+		return err
+	}
+	wallet.InitActiveWallet(r.wallet, pass, sig1, sig2) // zeroes pass; exits on a wrong password
+	w := wallet.GetActiveWallet()
+	defer w.Wipe()
+	tag, _ := common.ChainTag()
+	fmt.Printf("wallet %d: %s\nnetwork: chain ID %d, tag %x\n", r.wallet, common.AddressForCopy(w.MainAddress.ByteValue), common.GetChainID(), tag[:8])
+	switch r.cmd {
+	case "balance":
+		return balance(w)
+	case "vote":
+		return vote(r, w, sig1, sig2)
+	case "register":
+		return register(r, w)
+	default:
+		return transact(r, w)
+	}
+}
+
+// chainTag fetches the node's network tag (and chain ID), a few tries while
+// the connection comes up.
+func chainTag() error {
+	var err error
+	for i := 0; i < 10; i++ {
+		if err = clientrpc.EnsureChainTag(); err == nil {
+			return nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return err
+}
+
+// installSchemes takes the node's two schemes (after their known answers)
+// and the chain parameters ENCR carries.
+func installSchemes() (string, string, error) {
+	reply := clientrpc.Call(common.BytesToLenAndBytes([]byte("ENCR")))
+	enc1b, left, err := common.BytesWithLenToBytes(reply)
+	if err != nil {
+		return "", "", fmt.Errorf("%q", reply)
+	}
+	enc2b, left, err := common.BytesWithLenToBytes(left)
+	if err != nil {
+		return "", "", err
+	}
+	enc1, err := blocks.FromBytesToEncryptionConfig(enc1b, true)
+	if err != nil {
+		return "", "", err
+	}
+	enc2, err := blocks.FromBytesToEncryptionConfig(enc2b, false)
+	if err != nil {
+		return "", "", err
+	}
+	if err := oqs.EnsureSchemesInForce(enc1.SigName, enc2.SigName); err != nil {
+		return "", "", err
+	}
+	common.SetEncryption(enc1.SigName, enc1.PubKeyLength, enc1.PrivateKeyLength, enc1.SignatureLength, enc1.IsPaused, true)
+	common.SetEncryption(enc2.SigName, enc2.PubKeyLength, enc2.PrivateKeyLength, enc2.SignatureLength, enc2.IsPaused, false)
+	if err := common.ApplyChainParams(left); err != nil {
+		return "", "", err
+	}
+	return enc1.SigName, enc2.SigName, nil
+}
+
+func password(r request) ([]byte, error) {
+	if r.passwordFile != "" {
+		return readPasswordFile(r.passwordFile)
+	}
+	fmt.Printf("Password for wallet %d: ", r.wallet)
+	defer fmt.Println()
+	if terminal.IsTerminal(0) {
+		return terminal.ReadPassword(0)
+	}
+	line, err := bufio.NewReader(os.Stdin).ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		return nil, err
+	}
+	return bytes.TrimRight(line, "\r\n"), nil
+}
+
+// readPasswordFile reads a password from a regular file no one but its
+// owner may read or write, one trailing newline stripped (the node's rule,
+// HOSTSUPPLY-15).
+func readPasswordFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("password file %s is not a regular file", path)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("password file %s has mode %v: no one but its owner may read or write it (chmod 600)", path, fi.Mode().Perm())
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b, []byte("\n")), nil
+}
+
+func signedCall(w *wallet.Wallet, line []byte) []byte {
+	return clientrpc.Call(clientrpc.SignRequest(w, line))
+}
+
+// query is a read the node answers without a signature (STAT, PUBA, ACCS,
+// VALS, DETS, TRAN): it works for a wallet the node neither holds nor knows -
+// an unopened account - and against a node on another machine.
+func query(line []byte) []byte {
+	return clientrpc.Call(common.BytesToLenAndBytes(line))
+}
+
+// accountReply is the node's account record of addr (an ACCT reply), read
+// through DETS, which needs no signature.
+func accountReply(addr common.Address) ([]byte, error) {
+	r := query(append([]byte("DETS"), addr.GetBytes()...))
+	if len(r) < 2 || string(r[:2]) != "AC" {
+		return nil, fmt.Errorf("the node did not answer the account: %q", r)
+	}
+	return r[2:], nil
+}
+
+func height(_ *wallet.Wallet) (int64, error) {
+	st := &statistics.Stats{} // only the node's reply is read
+	if err := common.Unmarshal(query([]byte("STAT")), common.StatDBPrefix, &st); err != nil {
+		return 0, fmt.Errorf("cannot read the node's height: %w", err)
+	}
+	return st.Height, nil
+}
+
+func qwdText(units int64) string {
+	return fmt.Sprintf("%.8f QWD", account.Int64toFloat64(units))
+}
+
+func balance(w *wallet.Wallet) error {
+	h, err := height(w)
+	if err != nil {
+		return err
+	}
+	var acc account.Account
+	ar, err := accountReply(w.MainAddress)
+	if err != nil {
+		return err
+	}
+	if err := acc.ReadReply(ar); err != nil {
+		return fmt.Errorf("cannot read the account: %w", err)
+	}
+	fmt.Printf("height %d\nliquid balance: %s\n", h, qwdText(acc.Balance))
+	if acc.PolicyInForce() {
+		fmt.Printf("policy: escrow %d blocks, multisig %d of %d\n", acc.TransactionDelay, acc.MultiSignNumber, len(acc.MultiSignAddresses))
+	}
+	ops, _ := keyactions.ParseVALS(query([]byte("VALS")))
+	positions, err := keyactions.ReadStakePositions(query(append([]byte("ACCS"), w.MainAddress.GetBytes()...)), w.MainAddress.ByteValue, h, ops)
+	if err != nil {
+		return fmt.Errorf("cannot read staking positions: %w", err)
+	}
+	if len(positions) == 0 {
+		fmt.Println("staking: none")
+	}
+	for _, p := range positions {
+		fmt.Printf("delegated account %d: staked %s, rewards %s, locked %s\n", p.DelegatedAccount, qwdText(p.Staked), qwdText(p.Rewards), qwdText(p.Locked))
+		if p.OperatorNote != "" {
+			fmt.Println("  ", p.OperatorNote)
+		}
+	}
+	return nil
+}
+
+// describe is what the user approves.
+func describe(r request, tx transactionsDefinition.Transaction) string {
+	var b strings.Builder
+	switch r.cmd {
+	case "send":
+		fmt.Fprintf(&b, "send %s to %s", qwdText(r.amount), common.AddressForCopy(r.to.ByteValue))
+	case "stake":
+		fmt.Fprintf(&b, "stake %s in delegated account %d", qwdText(r.amount), r.account)
+		if r.operator {
+			b.WriteString(" (intend to be its operator)")
+		}
+	case "unstake":
+		fmt.Fprintf(&b, "unstake %s from delegated account %d", qwdText(r.amount), r.account)
+	case "withdraw":
+		fmt.Fprintf(&b, "withdraw %s of rewards from delegated account %d", qwdText(r.amount), r.account)
+	case "approve":
+		fmt.Fprintf(&b, "approve multisig transfer %s to %s", r.msigTx.GetHex(), common.AddressForCopy(r.to.ByteValue))
+	}
+	fmt.Fprintf(&b, "\nfee: %s (gas price %d x %d gas)", qwdText(tx.GasPrice*tx.GasUsage), tx.GasPrice, tx.GasUsage)
+	return b.String()
+}
+
+func confirm(r request, what string) bool {
+	fmt.Println(what)
+	if r.yes {
+		return true
+	}
+	fmt.Print("Send? [y/N] ")
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	return strings.TrimSpace(strings.ToLower(line)) == "y"
+}
+
+func transact(r request, w *wallet.Wallet) error {
+	tx, err := buildTx(r, w.MainAddress)
+	if err != nil {
+		return err
+	}
+	signPrimary := !common.IsPaused()
+	keys, err := wallet.ParsePUBA(query(keyactions.PUBARequest(w)))
+	if err != nil {
+		return err
+	}
+	signingPaused := (signPrimary && common.IsPaused()) || (!signPrimary && common.IsPaused2())
+	if refusal := wallet.SendRefusal(keys, false, false, signingPaused, nil, false, tx.WalletShape()); refusal != "" {
+		return errors.New(refusal)
+	}
+	if tx.Height, err = height(w); err != nil {
+		return err
+	}
+	tx.GasUsage = tx.GasUsageEstimate()
+	// An escrow or multisig sender pays for the pool slot (F-POOL-01).
+	acct, err := accountReply(w.MainAddress)
+	if err != nil {
+		return err
+	}
+	if err := transactionsDefinition.ApplyHoldFeeFromAccount(&tx, acct); err != nil {
+		return err
+	}
+	if err := tx.CalcHashAndSet(); err != nil {
+		return err
+	}
+	if !confirm(r, describe(r, tx)) {
+		return errors.New("not sent")
+	}
+	if err := tx.SignTx(w, signPrimary); err != nil {
+		return err
+	}
+	if err := submit(w, tx); err != nil {
+		return err
+	}
+	var acc account.Account
+	if tx.TxData.Amount > 0 && acc.ReadReply(acct) == nil && acc.PolicyInForce() {
+		fmt.Println("this account has a policy: the transfer waits in the pool until its delay ends or it is approved")
+	}
+	return nil
+}
+
+func vote(r request, w *wallet.Wallet, sig1, sig2 string) error {
+	payload, err := votePayload(r.voteAction, r.scheme, sig1, sig2)
+	if err != nil {
+		return err
+	}
+	what := fmt.Sprintf("vote: %s", r.voteAction)
+	if r.scheme != "" {
+		what += " with " + r.scheme
+	}
+	if !confirm(r, what+"\n(the node carries this vote in every nonce until you change it)") {
+		return errors.New("not sent")
+	}
+	reply := signedCall(w, append(append([]byte("VOTE"), w.MainAddress.GetBytes()...), payload...))
+	if string(reply) != "Voting for new encryption is successful" {
+		return fmt.Errorf("vote refused: %s", reply)
+	}
+	fmt.Println(string(reply))
+	return nil
+}
+
+// register sends what the web UI's "Register key" sends (keyactions.RegisterKey):
+// the opening of an unopened account, the committed spare's own registration,
+// or a vouched registration of the key the chain lacks.
+func register(r request, w *wallet.Wallet) error {
+	keys, err := wallet.ParsePUBA(query(keyactions.PUBARequest(w)))
+	if err != nil {
+		return errors.New("the node did not say which keys are registered - try again")
+	}
+	acct, err := accountReply(w.MainAddress)
+	if err != nil {
+		return err
+	}
+	policy, err := keyactions.PolicyAccount(acct, w.MainAddress)
+	if err != nil {
+		return err
+	}
+	act, err := keyactions.RegisterKey(w, keys, policy, common.IsPaused(), common.IsPaused2())
+	if err != nil {
+		return fmt.Errorf("nothing to register: %w", err)
+	}
+	act.GasPrice = r.gasPrice
+	h, err := height(w)
+	if err != nil {
+		return err
+	}
+	tx, err := keyactions.Build(w, act, keys, h, acct)
+	if err != nil {
+		return err
+	}
+	what := fmt.Sprintf("%s of key %s\n%s\nfee: %s (gas price %d x %d gas)", act.Kind, common.KeyIDText(act.Key.Address.ByteValue),
+		act.Note, qwdText(tx.GasPrice*tx.GasUsage), tx.GasPrice, tx.GasUsage)
+	if !confirm(r, what) {
+		return errors.New("not sent")
+	}
+	if err := tx.SignTx(w, act.SignPrimary); err != nil {
+		return err
+	}
+	return submit(w, tx)
+}
+
+func submit(w *wallet.Wallet, tx transactionsDefinition.Transaction) error {
+	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
+	if err != nil {
+		return err
+	}
+	if err := clientrpc.SubmitTransaction(common.BytesToLenAndBytes(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
+		text, _ := keyactions.SubmitFailure(err)
+		return errors.New(text)
+	}
+	fmt.Println("sent:", tx.Hash.GetHex())
+	return nil
+}
