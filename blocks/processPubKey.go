@@ -902,3 +902,24 @@ func PrunePubKeyJournal(floor int64) (cut int64, err error) {
 
 // pruneJournalAtPersist is PrunePubKeyJournal (a test seam).
 var pruneJournalAtPersist = PrunePubKeyJournal
+
+// FollowSchemesInActiveWallet makes the active wallet's slots run sigName and
+// sigName2 (wallet.FollowSchemes) and stores the file when it switched one. A
+// rewind calls it with its target block's schemes, which it has just
+// installed in the process (report audit/2026-12-20/fork-vote.md): left on the
+// abandoned branch's key, the node signed nonces that did not count - no
+// vote, no price - until it was restarted. Nil without an active wallet.
+func FollowSchemesInActiveWallet(sigName, sigName2 string) error {
+	w := wallet.GetActiveWallet()
+	if w == nil {
+		return nil
+	}
+	changed, err := w.FollowSchemes(sigName, sigName2)
+	if changed {
+		logger.GetLogger().Printf("the wallet signs again under %s / %s, the schemes of the block the node rewound to", sigName, sigName2)
+		if serr := w.StoreJSON(); serr != nil {
+			err = errors.Join(err, serr)
+		}
+	}
+	return err
+}
