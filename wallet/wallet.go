@@ -499,13 +499,60 @@ func (w *Wallet) AddNewEncryptionToActiveWallet(sigName string, primary bool) er
 	m := w.lock()
 	m.Lock()
 	defer m.Unlock()
+	return w.addNewEncryptionLocked(sigName, primary)
+}
 
+// FollowSchemes makes the wallet's two slots run sigName (primary) and
+// sigName2 (secondary), switching only a slot whose scheme differs; true when
+// it switched one. A rewind calls it with its target block's schemes (report
+// audit/2026-12-20/fork-vote.md): it installs the chain's config, and a
+// wallet left on the abandoned branch's key signed nonces that did not count
+// until the node was restarted.
+func (w *Wallet) FollowSchemes(sigName, sigName2 string) (bool, error) {
+	m := w.lock()
+	m.Lock()
+	defer m.Unlock()
+	changed := false
+	var errs []error
+	for _, slot := range []struct {
+		name    string
+		primary bool
+	}{{sigName, true}, {sigName2, false}} {
+		if w.GetSigName(slot.primary) == slot.name {
+			continue
+		}
+		if err := w.addNewEncryptionLocked(slot.name, slot.primary); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		changed = true
+	}
+	return changed, errors.Join(errs...)
+}
+
+// addNewEncryptionLocked is AddNewEncryptionToActiveWallet under the wallet
+// lock the caller holds.
+func (w *Wallet) addNewEncryptionLocked(sigName string, primary bool) error {
 	if len(w.password) < 1 {
 		return fmt.Errorf("password cannot be empty")
 	}
 
-	if len(w.EncryptedRecoveryRoot) > 0 {
-		acc, err := w.fileSchemeAccount(sigName, primary)
+	// A key the archive already holds for the scheme comes back as it was: a
+	// rewind returning to the scheme before an abandoned replacement
+	// (FollowSchemes) must sign with the key the chain knows, which the phrase
+	// need not derive (a random or migrated key).
+	archived := false
+	if acc, ok := w.Accounts[sigName]; ok && len(acc.EncryptedSecretKey) > 0 {
+		archived = true
+	}
+	if archived || len(w.EncryptedRecoveryRoot) > 0 {
+		var acc Account
+		var err error
+		if archived {
+			acc, err = w.ArchivedAccount(sigName, primary)
+		} else {
+			acc, err = w.fileSchemeAccount(sigName, primary)
+		}
 		if err != nil {
 			return err
 		}
