@@ -49,6 +49,11 @@ An index written before the staking routes (schema version 1) is refused:
 start with a new `-db` file. The chain is indexed again from block 0 (minutes
 on the testnet); the old file can be deleted once the new one has caught up.
 
+On the first start with the rollback optimization, the API scans the existing
+version 2 transaction table once to create `txs_hold_decision`. Allow extra
+startup time on large databases. Keep the same database file to preserve
+the index ID and deposit cursors. Subsequent starts reuse the index.
+
 ## Files
 
 `index.db`, `index.db-wal`, `index.db-shm` (SQLite, write-ahead log) and

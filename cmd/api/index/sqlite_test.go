@@ -3,6 +3,7 @@ package index
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -351,5 +352,79 @@ func TestReopenKeepsIndex(t *testing.T) {
 	}
 	if r, found, _ := s.Tx(h32(1)); !found || r.Amount != 5 || r.Recipient != a20(2) {
 		t.Fatal("row lost on reopen")
+	}
+}
+
+func TestRollbackIndexOnExistingDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.db")
+	old, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Pin(h32(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.(*sqliteStore).db.Exec("DROP INDEX txs_hold_decision"); err != nil {
+		t.Fatal(err)
+	}
+	kept, expired := row(1, 1, 2, 10), row(2, 1, 2, 20)
+	kept.Pool, kept.CreditHeight = "escrow", 1
+	expired.Pool, expired.State, expired.DecidedAt = "multisig", StateExpired, 2
+	mustApply(t, old, blockAt(0, kept, expired))
+	c := blockAt(1)
+	c.Credits = []Event{credit(kept, 1)}
+	mustApply(t, old, c)
+	mustApply(t, old, blockAt(2))
+	_, id, _, err := old.Meta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, got, h, err := s.Meta(); err != nil || got != id || h != 2 {
+		t.Fatalf("meta after upgrade: %q %d %v", got, h, err)
+	}
+	for _, query := range []string{reopenHolds, resetHolds} {
+		rows, err := s.(*sqliteStore).db.Query("EXPLAIN QUERY PLAN "+query, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var a, b, c int
+			var detail string
+			if err := rows.Scan(&a, &b, &c, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(plan, " "), "SEARCH txs USING INDEX txs_hold_decision") {
+			t.Fatalf("expected a range search for %s, got %v", query, plan)
+		}
+	}
+	if err := s.Rollback(1); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok, err := s.Tx(kept.Hash); err != nil || !ok || r.State != StateConfirmed || r.CreditHeight != 1 {
+		t.Fatalf("credit at target changed: %+v %v", r, err)
+	}
+	if r, ok, err := s.Tx(expired.Hash); err != nil || !ok || r.State != StateHeld || r.DecidedAt != -1 {
+		t.Fatalf("expiry not undone: %+v %v", r, err)
+	}
+	if w, ok, err := s.WaitingNamedBy(expired.Hash); err != nil || !ok || w.Reason != "multisig" {
+		t.Fatalf("missing multisig: %+v %v", w, err)
+	}
+	if ev, err := s.Events([][20]byte{kept.Recipient}, 0, 10); err != nil || len(ev) != 1 || ev[0].Seq != 1 || ev[0].Reverted {
+		t.Fatalf("deposit changed: %+v %v", ev, err)
 	}
 }
