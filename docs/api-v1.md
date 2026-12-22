@@ -56,9 +56,19 @@ at which this service stops expecting reverts.
 |---|---|
 | `pending` | the node holds it in its pool; no block includes it yet (with `"indexing": true`: a block includes it and the index has not reached it) |
 | `held` | a block includes it and its value has not moved: it waits in the escrow or multisig pool, or the index has not yet decided whether it was held |
-| `confirmed` | a block includes it and it took effect; a transfer's value reached the recipient at `creditHeight` |
+| `confirmed` | a block includes it and any hold has cleared. A transfer reached the recipient at `creditHeight`. For contracts check `executionStatus`. |
 | `cancelled` | a held escrow transfer its sender cancelled; the value never moved |
 | `expired` | a held multisig transfer that was not approved in time, or could not be paid; the value never moved |
+
+`executionStatus` reports the recorded outcome for contract deployments, calls
+and DEX operations. Check it even when `state` is `confirmed` and `final` is true.
+A failed transaction can be included in a block and incur a fee.
+
+| executionStatus | meaning |
+|---|---|
+| `completed` | Execution succeeded. |
+| `failed` | Execution failed, for example because the call reverted or ran out of gas. |
+| `unknown` | No recorded outcome is available or applicable. This includes pending and unindexed transactions, older records without an outcome and ordinary transfers. |
 
 | kind | meaning |
 |---|---|
@@ -205,7 +215,7 @@ identity). When the node cannot read its key registry the answer is 503, never
 History from the index, newest first. `limit` 1..100, default 50.
 
 ```json
-{"chainId":23,"transactions":[{"hash","kind","state","sender","recipient","amount","fee","height",
+{"chainId":23,"transactions":[{"hash","kind","state","executionStatus","sender","recipient","amount","fee","height",
                   "creditHeight","confirmations","final","direction","counterparty"}],
  "next":"<cursor or empty>","indexedHeight":1200}
 ```
@@ -288,7 +298,7 @@ indexed blocks say about it. Built at most once a block interval.
 
 Body `{"raw":"<hex of exactly one signed transaction>"}`.
 
-- **202** `{"chainId":23,"hash":"...","state":"pending"}`: the node took it (or already had
+- **202** `{"chainId":23,"hash":"...","state":"pending","executionStatus":"unknown"}`: the node took it (or already had
   it).
 - **400**: not one well-formed transaction whose hash matches its body. Nothing
   was sent.

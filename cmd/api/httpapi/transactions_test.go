@@ -19,7 +19,7 @@ func TestSubmitAccepted202(t *testing.T) {
 	e := newEnv(t, Config{})
 	tx := mkTx(t, 1, 2, 5)
 	r := e.do("POST", "/v1/transactions", rawOf(tx))
-	if r.Code != 202 || r.Body["hash"] != hexOf(tx.Hash[:]) || r.Body["state"] != "pending" {
+	if r.Code != 202 || r.Body["hash"] != hexOf(tx.Hash[:]) || r.Body["state"] != "pending" || r.Body["executionStatus"] != "unknown" {
 		t.Fatalf("%d %s", r.Code, r.Raw)
 	}
 	if len(e.f.Submitted) != 1 || hex.EncodeToString(e.f.Submitted[0]) != rawOf(tx)["raw"] {
@@ -168,7 +168,7 @@ func TestStatusFromIndex(t *testing.T) {
 	r := e.get("/v1/transactions/" + hexOf(tx.Hash[:]))
 	if r.Code != 200 || r.Body["state"] != "confirmed" || r.Body["height"] != 1.0 || r.Body["creditHeight"] != 1.0 ||
 		r.Body["confirmations"] != 2.0 || r.Body["final"] != false || r.Body["amount"] != "5" ||
-		r.Body["sender"] != txtAddr(1) || r.Body["recipient"] != txtAddr(2) || r.Body["kind"] != "transfer" {
+		r.Body["sender"] != txtAddr(1) || r.Body["recipient"] != txtAddr(2) || r.Body["kind"] != "transfer" || r.Body["executionStatus"] != "unknown" {
 		t.Fatalf("%d %s", r.Code, r.Raw)
 	}
 	if _, ok := r.Body["direction"]; ok {
@@ -246,5 +246,43 @@ func TestStatusUnknown404(t *testing.T) {
 		if r := e.get("/v1/transactions/" + h); r.Code != 400 {
 			t.Fatalf("%q: %d", h, r.Code)
 		}
+	}
+}
+
+func TestContractExecutionStatus(t *testing.T) {
+	for _, want := range []string{"completed", "failed", "unknown"} {
+		t.Run(want, func(t *testing.T) {
+			e := newEnv(t, Config{})
+			tx := mkTx(t, 1, 2, 5)
+			tx.TxData.OptData = []byte{1, 2, 3, 4}
+			if err := tx.CalcHashAndSet(); err != nil {
+				t.Fatal(err)
+			}
+			switch want {
+			case "completed":
+				tx.RecordExecution("private trace", nil)
+			case "failed":
+				tx.RecordExecution("private trace", errors.New("private reason"))
+			case "unknown":
+				tx.OutputLogs = []byte("legacy trace")
+			}
+			e.f.AddBlock(tx)
+			path := "/v1/transactions/" + hexOf(tx.Hash[:])
+			if r := e.get(path); r.Code != 200 || r.Body["executionStatus"] != "unknown" || r.Body["indexing"] != true {
+				t.Fatalf("before indexing: %s", r.Raw)
+			}
+			e.sync()
+			r := e.get(path)
+			h := e.get("/v1/accounts/" + txtAddr(1) + "/transactions")
+			if r.Code != 200 || h.Code != 200 || strings.Contains(r.Raw+h.Raw, "private") {
+				t.Fatalf("detail %s history %s", r.Raw, h.Raw)
+			}
+			row := h.Body["transactions"].([]any)[0].(map[string]any)
+			for _, x := range []map[string]any{r.Body, row} {
+				if x["kind"] != "contract" || x["state"] != "confirmed" || x["executionStatus"] != want {
+					t.Fatalf("want %s, got %v", want, x)
+				}
+			}
+		})
 	}
 }
