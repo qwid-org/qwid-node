@@ -85,6 +85,8 @@
   "stateRefused": "Not sent",
   "stateExpired": "Expired",
   "stateCancelled": "Cancelled",
+  "stateFailed": "Failed",
+  "failedNote": "The transaction is in a block, but its execution failed. The fee was charged.",
   "unresolvedNote": "The network has not confirmed whether it took this transaction. It may still go through. Do not send it again until this is resolved.",
   "settingsTitle": "Settings",
   "showPhrase": "Show recovery phrase",

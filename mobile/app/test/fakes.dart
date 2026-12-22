@@ -143,6 +143,7 @@ TxInfo tx(
   int amount = 5,
   String kind = 'transfer',
   String recipient = 'r',
+  String executionStatus = 'unknown',
 }) => TxInfo(
   hash: hash,
   kind: kind,
@@ -155,6 +156,7 @@ TxInfo tx(
   confirmations: confirmations,
   isFinal: isFinal,
   direction: direction,
+  executionStatus: executionStatus,
 );
 
 /// A core that signs nothing real and records what it was asked.

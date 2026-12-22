@@ -9,6 +9,13 @@ import '../wallet/send_tracker.dart';
 import '../wallet/session.dart';
 import 'common.dart';
 
+/// The state a person reads: an execution that failed reads as failed, also
+/// when the block that holds it is final.
+String txStateText(AppLocalizations l, TxInfo t) =>
+    t.executionStatus == 'failed' && t.state == 'confirmed'
+    ? l.stateFailed
+    : stateText(l, t.state, t.isFinal);
+
 String stateText(AppLocalizations l, String state, bool isFinal) =>
     switch (state) {
       'confirmed' => isFinal ? l.stateFinal : l.stateConfirmed,
@@ -80,9 +87,11 @@ class TxDetailScreen extends StatelessWidget {
         children: [
           LabeledRow(
             l.stateLabel,
-            stateText(l, t.state, t.isFinal),
+            txStateText(l, t),
             strong: true,
           ),
+          if (t.executionStatus == 'failed' && t.state == 'confirmed')
+            Text(l.failedNote),
           LabeledRow(l.amountRow, qwd(l, t.amount)),
           LabeledRow(l.feeRow, qwd(l, t.fee)),
           LabeledRow(

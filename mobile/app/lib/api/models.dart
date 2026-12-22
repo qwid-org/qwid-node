@@ -342,6 +342,7 @@ class TxInfo {
     required this.confirmations,
     required this.isFinal,
     required this.direction,
+    this.executionStatus = 'unknown',
   });
 
   final String hash;
@@ -366,6 +367,12 @@ class TxInfo {
   /// sent, received, self; empty in a status answer.
   final String direction;
 
+  /// The recorded outcome of a contract call, deployment or DEX operation:
+  /// completed, failed, or unknown (none recorded, not applicable, pending).
+  /// A failed one is in a block and paid its fee, even when [state] is
+  /// confirmed and [isFinal] true.
+  final String executionStatus;
+
   factory TxInfo.fromJson(Map<String, dynamic> j) => TxInfo(
     hash: j['hash'] as String,
     kind: (j['kind'] as String?) ?? '',
@@ -380,6 +387,7 @@ class TxInfo {
     confirmations: (j['confirmations'] as int?) ?? 0,
     isFinal: (j['final'] as bool?) ?? false,
     direction: (j['direction'] as String?) ?? '',
+    executionStatus: (j['executionStatus'] as String?) ?? 'unknown',
   );
 }
 

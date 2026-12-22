@@ -32,6 +32,24 @@ void main() {
     await endApp(t);
   });
 
+  testWidgets('a confirmed transaction whose execution failed reads as failed, not final', (t) async {
+    final h = Harness();
+    h.api.pages = [
+      HistoryPage([
+        tx('h1', 'confirmed', direction: 'sent', kind: 'contract', isFinal: true, confirmations: 200, executionStatus: 'failed'),
+        tx('h2', 'confirmed', direction: 'sent', kind: 'contract', isFinal: true, confirmations: 200, executionStatus: 'completed'),
+      ], ''),
+    ];
+    await pumpApp(t, h);
+    await tapKey(t, 'unlock');
+    expect(find.text('FAILED'), findsOneWidget);
+    expect(find.text('FINAL'), findsOneWidget);
+    await tapKey(t, 'tx-h1');
+    expect(find.text('Failed'), findsOneWidget);
+    expect(find.text('The transaction is in a block, but its execution failed. The fee was charged.'), findsOneWidget);
+    await endApp(t);
+  });
+
   testWidgets('no server at start: the wallet still opens, shows its address, and says it is offline', (t) async {
     final h = Harness()..api.fail = 'unreachable';
     await pumpApp(t, h);
