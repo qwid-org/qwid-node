@@ -225,7 +225,7 @@ class TxTile extends StatelessWidget {
       onTap: onTap,
       icon: sent ? Icons.north_east : Icons.south_west,
       title: directionText(l, t),
-      subtitle: stateText(l, t.state, t.isFinal),
+      subtitle: txStateText(l, t),
       amount: '${sent ? '−' : '+'}${qwd(l, t.amount.abs())}',
       positive: !sent,
     );
