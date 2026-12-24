@@ -10,7 +10,8 @@ pragma solidity ^0.8.4;
 ///   Balances are int64, as the DEX reads them (not ERC-20 uint256).
 /// * PRICE ORACLE (0x…0100): 1 QUSD is minted for 1 USD worth of QWD and can
 ///   be redeemed for 1 USD worth of QWD, at the price sealed in the block of
-///   the transaction. On testnet the oracle carries BTC/USD as a stand-in.
+///   the transaction. QWD has no market yet: nodes
+///   submit a fixed 0.1 USD per QWD, not a market price.
 /// * RAND ORACLE (0x…0101): a periodic prize draw among QUSD holders who
 ///   entered it, using the commit-first pattern — entries close at a block
 ///   height and the draw runs at least DRAW_DELAY blocks later, so the

@@ -48,8 +48,8 @@ func UpdateAccountStats() {
 	txt += fmt.Sprintln("Heights max:", st.HeightMax)
 	txt += fmt.Sprintln("Time interval [sec.]:", st.TimeInterval)
 	txt += fmt.Sprintln("Difficulty:", st.Difficulty)
-	// No ticker: on testnet the feed carries a stand-in quote, because QWD is
-	// not traded anywhere yet. Labelling it QWD/USD would state a market price
+	// No ticker: the feed carries a fixed price (oracles.FixedQWDUSDPrice),
+	// because QWD is not traded anywhere yet. Labelling it QWD/USD would state a market price
 	// that does not exist.
 	txt += fmt.Sprintln("\nPrice Oracle:", st.PriceOracle)
 	txt += fmt.Sprintln("Rand Oracle:", st.RandOracle)
