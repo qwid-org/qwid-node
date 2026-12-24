@@ -536,6 +536,15 @@ func GetDelegatedAccount() Address {
 	return delegatedAccount
 }
 
+// SetDelegatedAccountForTest makes n this node's delegated account, which the
+// node reads from .env once at start. Tests only: one process standing for
+// several validators in turn. restore puts the former account back.
+func SetDelegatedAccountForTest(n int16) (restore func()) {
+	old := delegatedAccount
+	delegatedAccount = GetDelegatedAccountAddress(n)
+	return func() { delegatedAccount = old }
+}
+
 func GetMyRewardPercentage() int16 {
 	return rewardPercentage
 }
