@@ -2,7 +2,6 @@ package qtwidgets
 
 import (
 	"fmt"
-	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
@@ -90,31 +89,11 @@ func ShowStakingPage() *widgets.QTabWidget {
 			info = &v
 			return
 		}
-		ar := common.Address{}
-		di, err := strconv.ParseInt(delegatedEdit.Text(), 10, 16)
+		// The operation is the chosen button's, whatever form names the
+		// account (W1).
+		ar, err := keyactions.StakingRecipient(delegatedEdit.Text(), withdrawButton.IsChecked())
 		if err != nil {
-			bar, err := common.ParseAddressInput(delegatedEdit.Text())
-			if err != nil {
-				v = "Delegated account: a number, or " + err.Error()
-				info = &v
-				return
-			}
-			err = ar.Init(bar[:])
-			if err != nil {
-				v = fmt.Sprint(err)
-				info = &v
-				return
-			}
-		} else {
-			if withdrawButton.IsChecked() {
-				ar = common.GetDelegatedAccountAddress(int16(di + 256))
-			} else {
-				ar = common.GetDelegatedAccountAddress(int16(di))
-			}
-		}
-
-		if _, err := account.IntDelegatedAccountFromAddress(ar); err != nil {
-			v = fmt.Sprint("This is not a valid delegated account: ", ar.Text())
+			v = fmt.Sprint(err)
 			info = &v
 			return
 		}
