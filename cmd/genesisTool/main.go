@@ -162,14 +162,14 @@ func runSign(in, out string, n uint8) error {
 func keysOf(w *wallet.Wallet) (genesis.WalletKeys, error) { return genesis.KeysOfWallet(w) }
 
 // nodeWalletWarning is printed by keys for a wallet other than 0: the mining
-// node signs with wallet 0, so the keys of another wallet in a genesis config
+// node signs with wallet 0 unless started with -wallet N, so the keys of another wallet in a genesis config
 // are keys the operator's node never uses.
 func nodeWalletWarning(n uint8) string {
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("WARNING: these are the keys of wallet %d, but the mining node always signs with wallet 0. "+
-		"Put them in a genesis config only if this wallet will be wallet 0 on the node machine "+
+	return fmt.Sprintf("WARNING: these are the keys of wallet %d, but the mining node signs with wallet 0 unless it is started with -wallet N. "+
+		"Put them in a genesis config only if the node will run this wallet "+
 		"(docs/genesis-procedure.md, step 1).", n)
 }
 

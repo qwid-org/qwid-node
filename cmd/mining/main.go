@@ -46,6 +46,12 @@ func main() {
 		logger.GetLogger().Println("WARNING: cannot keep the wallet out of core dumps:", hardenErr)
 	}
 	defer logger.CloseLogger()
+	// Before the database is opened: a mistyped option changes nothing.
+	walletNumber, args, err := takeWalletArg(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		logger.GetLogger().Fatalf("FATAL: %v", err)
+	}
 	// Stage 3E section 6 (CRYPTOIMPL-04/-05): the liboqs version against the
 	// pin, before anything else. The known answers checked are those of the
 	// schemes in force at the tip (installTipSchemes) and of every scheme a
@@ -66,7 +72,7 @@ func main() {
 	// profiles. The Host check closes the rebinding route.
 	// `go tool pprof http://127.0.0.1:6060/debug/pprof/profile` answers "what
 	// is this node doing right now" definitively.
-	if pprofRequested(os.Args[1:]) {
+	if pprofRequested(args) {
 		go func() {
 			if err := http.ListenAndServe("127.0.0.1:6060", loopbackHostOnly(http.DefaultServeMux)); err != nil {
 				logger.GetLogger().Println("pprof server:", err)
@@ -79,10 +85,10 @@ func main() {
 	// Now you can use log functions as usual
 	logger.GetLogger().Println("Application started")
 	var password []byte
-	if path := passwordFileArg(os.Args[1:]); path != "" {
+	if path := passwordFileArg(args); path != "" {
 		password, err = readPasswordFile(path) // HOSTSUPPLY-15: unattended start
 	} else {
-		logger.GetLogger().Println("Password:")
+		logger.GetLogger().Printf("Password of wallet %d:", walletNumber)
 		password, err = term.ReadPassword(int(os.Stdin.Fd()))
 	}
 	if err != nil {
@@ -90,7 +96,7 @@ func main() {
 	}
 	// Initialize wallet
 	logger.GetLogger().Println("Initializing wallet...")
-	wallet.InitActiveWallet(0, password, common.SigName(), common.SigName2()) // zeroes password (LEDGER-10)
+	wallet.InitActiveWallet(walletNumber, password, common.SigName(), common.SigName2()) // zeroes password (LEDGER-10)
 
 	printGenesisKeys()
 
@@ -129,7 +135,7 @@ func main() {
 		genesis.InitGenesis(true)
 	}
 
-	// Final review I2: nothing else checks that wallet 0 runs the delegated
+	// Final review I2: nothing else checks that this wallet runs the delegated
 	// account this node is configured for. Warning only.
 	warnIfNotOperator()
 
@@ -202,7 +208,7 @@ func main() {
 	time.Sleep(time.Second)
 
 	// Bootstrap peers from the command line (flags like -log are skipped).
-	bootstrapPeers, err := parsePeerIPs(os.Args[1:])
+	bootstrapPeers, err := parsePeerIPs(args)
 	if err != nil {
 		logger.GetLogger().Println(err)
 		return
@@ -308,7 +314,7 @@ func printGenesisKeys() {
 	log.Println("==============================================================================")
 }
 
-// warnIfNotOperator logs a WARNING when wallet 0's identity is not the
+// warnIfNotOperator logs a WARNING when the node's wallet's identity is not the
 // operator of this node's DELEGATED_ACCOUNT for the next block in the loaded
 // staking state (genesis or later, stage 2C account.OperatorAt): such a node
 // follows the chain but produces no block for that account. Never fatal -
@@ -344,7 +350,7 @@ func pendingOperatorNote(n int, self, operator [common.AddressLength]byte, hasPe
 		return ""
 	}
 	if pending == self {
-		return fmt.Sprintf("delegated account %d (DELEGATED_ACCOUNT): wallet 0 (%s) is recorded as its next operator and operates it from height %d",
+		return fmt.Sprintf("delegated account %d (DELEGATED_ACCOUNT): this node's wallet (%s) is recorded as its next operator and operates it from height %d",
 			n, hex.EncodeToString(self[:]), from)
 	}
 	if operator == self {
@@ -353,7 +359,7 @@ func pendingOperatorNote(n int, self, operator [common.AddressLength]byte, hasPe
 		if pending != none {
 			next = hex.EncodeToString(pending[:])
 		}
-		return fmt.Sprintf("WARNING: wallet 0 (%s) stops operating delegated account %d (DELEGATED_ACCOUNT) at height %d: the recorded next operator is %s",
+		return fmt.Sprintf("WARNING: this node's wallet (%s) stops operating delegated account %d (DELEGATED_ACCOUNT) at height %d: the recorded next operator is %s",
 			hex.EncodeToString(self[:]), n, from, next)
 	}
 	return ""
@@ -368,10 +374,10 @@ func operatorMismatch(n int, self, operator [common.AddressLength]byte, ok bool,
 	selfHex := hex.EncodeToString(self[:])
 	if !ok {
 		return fmt.Sprintf("WARNING: delegated account %d (DELEGATED_ACCOUNT) has no operator in the staking state at height %d; "+
-			"wallet 0 (%s) is not its operator and this node will not produce blocks for it", n, height, selfHex)
+			"this node's wallet (%s) is not its operator and this node will not produce blocks for it", n, height, selfHex)
 	}
-	return fmt.Sprintf("WARNING: wallet 0 (%s) is not the operator of delegated account %d (DELEGATED_ACCOUNT) at height %d - "+
-		"the operator is %s; this node will not produce blocks for it. Check that wallet 0 holds the keys of the "+
+	return fmt.Sprintf("WARNING: this node's wallet (%s) is not the operator of delegated account %d (DELEGATED_ACCOUNT) at height %d - "+
+		"the operator is %s; this node will not produce blocks for it. Check that it holds the keys of the "+
 		"account's staking entry (genesis: pub_key / pub_key_2) and that DELEGATED_ACCOUNT is right", selfHex, n, height, hex.EncodeToString(operator[:]))
 }
 
@@ -595,6 +601,41 @@ func mayDialNotified(topic [2]byte, ip [4]byte) bool {
 }
 
 // pprofRequested reports whether the operator asked for the profiling server.
+// takeWalletArg reads -wallet N (also --wallet, and -wallet=N) and returns the
+// other arguments without it, so that the number is not read as a peer address.
+// No option is wallet 0. An option that cannot be read, or is misspelt, is an
+// error, never wallet 0: that could run one identity on two nodes.
+func takeWalletArg(args []string) (uint8, []string, error) {
+	var n uint8
+	seen := false
+	rest := []string{}
+	for i := 0; i < len(args); i++ {
+		name, value, hasValue := strings.Cut(args[i], "=")
+		if name != "-wallet" && name != "--wallet" {
+			if strings.HasPrefix(strings.ToLower(strings.TrimLeft(name, "-")), "wallet") && strings.HasPrefix(name, "-") {
+				return 0, nil, fmt.Errorf("unknown option %s: the node's wallet is chosen with -wallet N", name)
+			}
+			rest = append(rest, args[i])
+			continue
+		}
+		if seen {
+			return 0, nil, fmt.Errorf("-wallet is given twice: a node runs one wallet")
+		}
+		seen = true
+		if !hasValue {
+			if i++; i < len(args) {
+				value = args[i]
+			}
+		}
+		v, err := strconv.ParseUint(value, 10, 8)
+		if err != nil {
+			return 0, nil, fmt.Errorf("-wallet needs a wallet number from 0 to 255, got %q", value)
+		}
+		n = uint8(v)
+	}
+	return n, rest, nil
+}
+
 // passwordFileArg is the path of -password-file=<path>, or "" (one
 // argument, so parsePeerIPs skips it as a flag).
 func passwordFileArg(args []string) string {
@@ -606,7 +647,7 @@ func passwordFileArg(args []string) string {
 	return ""
 }
 
-// readPasswordFile reads wallet 0's password from a regular file no one but
+// readPasswordFile reads the node's wallet's password from a regular file no one but
 // its owner may read or write (HOSTSUPPLY-15), one trailing newline
 // stripped. There is no environment-variable source: without the flag the
 // node asks on the terminal.

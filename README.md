@@ -344,9 +344,11 @@ To create account and manage wallet:
 
 Run Node:
 
-    go run ./cmd/mining 178.182.254.9
+    go run ./cmd/mining 3.224.122.58 18.158.175.188
 
-It asks for wallet 0's password on the terminal. To run it unattended - started
+It runs wallet 0; `-wallet N` runs another one (`go run ./cmd/mining -wallet 12 3.224.122.58 18.158.175.188`).
+Never run one wallet on two nodes, and set `DELEGATED_ACCOUNT` to the account that wallet operates.
+It asks for the wallet's password on the terminal. To run it unattended - started
 at boot and restarted after a stop - use `docs/systemd/qwid-node.service`: it
 passes `-password-file=<path>` to the node, which reads the password from that
 file and refuses one that anyone but its owner may read or write (`chmod 600`).

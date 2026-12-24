@@ -26,7 +26,7 @@ go run cmd/generateNewWallet/main.go [-genesis | node_ip]
 
 # Run mining node (requires peer IP); logging is always on (-log is accepted and ignored; parts and stops.log in ~/.qwid/logs, README;
 # state-root mismatch dumps state-<h>-mismatch.txt there too: at most 16 MiB each, the newest 4 kept, removed after 7 days, R2-NETWORK-02), -pprof starts
-# the loopback-only profiler on 127.0.0.1:6060; -password-file=<path> reads wallet 0's password from
+# the loopback-only profiler on 127.0.0.1:6060; -wallet N runs wallet N instead of 0; -password-file=<path> reads the wallet's password from
 # an owner-only file instead of the terminal (unattended start, docs/systemd/qwid-node.service)
 go run ./cmd/mining <peer_ip>
 
