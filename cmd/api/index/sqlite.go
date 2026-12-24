@@ -75,7 +75,7 @@ func OpenSQLite(path string) (Store, error) {
 		}
 	}
 	if err == nil {
-		_, err = db.Exec(statsIndexes)
+		_, err = db.Exec(secondaryIndexes)
 	}
 	if err != nil {
 		if db != nil {
@@ -401,6 +401,16 @@ func (s *sqliteStore) Apply(c Change) (err error) {
 	return tx.Commit()
 }
 
+// Both heights are NOT NULL and use -1 for an absent decision. The later
+// height lets both rollback statements seek directly into the removed range.
+const reopenHolds = `INSERT INTO waiting (tx, reason, height, due, decide_by)
+	SELECT hash, pool, height, CASE pool WHEN 'escrow' THEN ?1 + 1 ELSE 0 END, 0 FROM txs
+	WHERE pool != '' AND max(credit_height, decided_at) > ?1
+	ON CONFLICT (tx) DO NOTHING`
+
+const resetHolds = `UPDATE txs SET state = 'held', credit_height = -1, decided_at = -1
+	WHERE pool != '' AND max(credit_height, decided_at) > ?1`
+
 func (s *sqliteStore) Rollback(to int64) (err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -429,12 +439,8 @@ func (s *sqliteStore) Rollback(to int64) (err error) {
 		{`DELETE FROM attestations WHERE height > ?`, []any{to}},
 		// A held transfer that stays, whose settlement or void lay above
 		// the target, is open again and read at the next block.
-		{`INSERT INTO waiting (tx, reason, height, due, decide_by)
-			SELECT hash, pool, height, CASE pool WHEN 'escrow' THEN ?1 + 1 ELSE 0 END, 0 FROM txs
-			WHERE pool != '' AND (credit_height > ?1 OR decided_at > ?1)
-			ON CONFLICT (tx) DO NOTHING`, []any{to}},
-		{`UPDATE txs SET state = 'held', credit_height = -1, decided_at = -1
-			WHERE pool != '' AND (credit_height > ?1 OR decided_at > ?1)`, []any{to}},
+		{reopenHolds, []any{to}},
+		{resetHolds, []any{to}},
 		// A credit that was not held (a deferred or plain one) cannot lie
 		// above its own block, so nothing else refers above the target.
 		{`UPDATE meta SET v = ? WHERE k = 'indexed'`, []any{fmt.Sprint(to)}},
@@ -447,11 +453,12 @@ func (s *sqliteStore) Rollback(to int64) (err error) {
 	return tx.Commit()
 }
 
-// statsIndexes are created after the schema version was accepted: an index
+// secondaryIndexes are created after the schema version was accepted: an index
 // file of an earlier version lacks their columns.
-const statsIndexes = `
+const secondaryIndexes = `
 CREATE INDEX IF NOT EXISTS blocks_producer ON blocks (producer, height);
 CREATE INDEX IF NOT EXISTS attestations_account ON attestations (account, height);
+CREATE INDEX IF NOT EXISTS txs_hold_decision ON txs (max(credit_height, decided_at)) WHERE pool != '';
 `
 
 func producerID(p []byte) (int, bool) {

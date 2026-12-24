@@ -103,7 +103,7 @@ func SampleTransaction(w *wallet.Wallet) transactionsDefinition.Transaction {
 	sender := w.MainAddress
 	recv := cfg.recipient
 	var err error
-	amount := int64(rand2.Intn(1000000000))
+	amount := int64(rand2.Intn(100000000))
 	txdata := transactionsDefinition.TxData{
 		Recipient: recv,
 		Amount:    amount,

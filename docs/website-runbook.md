@@ -166,9 +166,11 @@ file was unchanged.
 
 `CHAIN_ID` is the chain the website signs for and words its page, welcome
 messages and mails for: `1` is QWID mainnet, any other id a test network.
-Unset, it is the compiled default (23, the public test network). On a test
+Unset, it is the compiled default (23, a test network). On a test
 network the texts say "testnet" and "test QWD" and that the funds have no
 value; on mainnet they say the funds are real. A value that is not a whole
-number 1..32767 stops the start. The website has no way to ask its node for
-the chain id: set the one of the node's genesis config (`chain_id`), or every
-transaction the site signs is refused.
+number 1..32767 stops the start. Set the one
+of the node's genesis config (`chain_id`; the mainnet needs `CHAIN_ID=1`): at
+start the website compares it with its node's and stops when they differ
+("Check CHAIN_ID and the configured node"); when the node is reached only
+later, the site stays up and refuses to sign.

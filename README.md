@@ -9,7 +9,7 @@ Only one network interface should be with external public IP
 
 ## Server requirements for a node
 
-Reference measurements from the public testnet reset on 2026-11-27:
+Reference measurements from the public test network reset on 2026-11-27:
 
 | | Minimum | Recommended |
 |---|---|---|
@@ -19,14 +19,14 @@ Reference measurements from the public testnet reset on 2026-11-27:
 | Disk | 100 GB SSD | 250 GB+ NVMe SSD |
 | Network | public IPv4, 10 Mbit/s | public IPv4, 100 Mbit/s |
 
-- **Worst-case blocks:** the table reflects the testnet's ordinary load. How
+- **Worst-case blocks:** the table reflects that test network's ordinary load. How
   long a machine takes for a block filled with the most expensive EVM work is
   measured, not read off this table: [docs/node-requirements.md](docs/node-requirements.md)
   gives the measurements, the open owner decision on the criterion and a
   proposed minimum (proposed; the owner decides), and
   `scripts/check-node-machine.sh` checks a candidate machine.
 - **Disk growth:** the database reached about 27 GB in the first three days
-  of this testnet (stress tests included). Plan for several GB a day and watch
+  of that test network (stress tests included). Plan for several GB a day and watch
   `~/.qwid/db`. Logs take at most 256 MiB in `~/.qwid/logs` (16 parts of
   16 MiB, kept 7 days), plus at most four state-root mismatch dumps
   (`state-<height>-mismatch.txt`, 16 MiB each, kept 7 days); every stop is
@@ -42,11 +42,11 @@ Reference measurements from the public testnet reset on 2026-11-27:
 - **Genesis:** obtain the signed `genesis.json` and expected ChainTag from the
   operators of the network you intend to join. Nodes synchronize only with
   peers on the same chain. To create a network, follow the
-  [genesis procedure](docs/genesis-procedure.md). This release (protocol
-  3F-4, multisig transactions settle once) changes the ChainTag of every `genesis.json`,
-  so every network - the live testnet included - restarts from a newly signed
-  genesis and a fresh database; this version refuses to start on a database
-  of an earlier genesis.
+  [genesis procedure](docs/genesis-procedure.md). The repository ships the
+  signed mainnet config, `genesis/config/genesis.json` (`chain_id` 1, protocol
+  3G-3); the procedure's "The shipped config" gives the `chain tag` and
+  `protocol digest` to compare. Every node starts from a fresh database: this
+  version refuses to start on a database of an earlier genesis.
 - **Network binding:** every signature (transactions, nonces, block headers,
   signed wallet requests) and every recovery secret and RANDAO seed is bound to
   the network's *ChainTag*, a hash of the exact `genesis.json` (signature
@@ -344,9 +344,11 @@ To create account and manage wallet:
 
 Run Node:
 
-    go run ./cmd/mining 178.182.254.9
+    go run ./cmd/mining 3.224.122.58 18.158.175.188
 
-It asks for wallet 0's password on the terminal. To run it unattended - started
+It runs wallet 0; `-wallet N` runs another one (`go run ./cmd/mining -wallet 12 3.224.122.58 18.158.175.188`).
+Never run one wallet on two nodes, and set `DELEGATED_ACCOUNT` to the account that wallet operates.
+It asks for the wallet's password on the terminal. To run it unattended - started
 at boot and restarted after a stop - use `docs/systemd/qwid-node.service`: it
 passes `-password-file=<path>` to the node, which reads the password from that
 file and refuses one that anyone but its owner may read or write (`chmod 600`).

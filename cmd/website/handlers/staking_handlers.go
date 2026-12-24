@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 
-	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
@@ -52,23 +50,10 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ar := common.Address{}
-	di, err := strconv.ParseInt(req.DelegatedAccount, 10, 16)
+	// The operation is req.Action's, whatever form names the account (W1).
+	ar, err := keyactions.StakingRecipient(req.DelegatedAccount, req.Action == "withdraw")
 	if err != nil {
-		if ar, err = addressFromInput(req.DelegatedAccount); err != nil {
-			JsonError(w, "Delegated account: a number, or "+err.Error(), http.StatusBadRequest)
-			return
-		}
-	} else {
-		if req.Action == "withdraw" {
-			ar = common.GetDelegatedAccountAddress(int16(di + 256))
-		} else {
-			ar = common.GetDelegatedAccountAddress(int16(di))
-		}
-	}
-
-	if _, err := account.IntDelegatedAccountFromAddress(ar); err != nil {
-		JsonError(w, fmt.Sprintf("Invalid delegated account: %s", ar.Text()), http.StatusBadRequest)
+		JsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 

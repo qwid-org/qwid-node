@@ -247,6 +247,14 @@ void main() {
     expect([s.sender, s.senderText, s.recipient, s.recipientText], ['a', 'qwd2a', 'b', 'qwd2b']);
     expect(s.isFinal, true);
     expect(s.amount, 5);
+    expect(s.executionStatus, 'unknown', reason: 'an answer without the field is unknown');
+    final failed = await client(
+      (r) async => http.Response(
+        '{"hash":"h","kind":"contract","state":"confirmed","executionStatus":"failed","amount":"5","fee":"1","final":true}',
+        200,
+      ),
+    ).status('h');
+    expect(failed!.executionStatus, 'failed');
     final pending = await client(
       (r) async => http.Response(
         '{"hash":"h","state":"pending","amount":"5","fee":"1"}',

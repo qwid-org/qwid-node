@@ -133,14 +133,22 @@ type Chain struct {
 // the database, the operator's stake and the sender's balance, and the
 // blocks 0..Base stored, each with every snapshot and its persist point. The
 // globals it replaces are restored by t.Cleanup.
-func New(t *testing.T) *Chain { return newChain(t, nil, nil) }
+func New(t *testing.T) *Chain { return newChain(t, nil, nil, defaultAge) }
+
+// defaultAge is how many seconds before now the block at Base is stamped: room
+// for about 300 blocks before one would be stamped in the future.
+const defaultAge = int64(3000)
+
+// NewAged is New with the block at Base stamped age seconds ago, for a test
+// that seals more blocks than defaultAge has room for.
+func NewAged(t *testing.T, age int64) *Chain { return newChain(t, nil, nil, age) }
 
 // NewSeeded fixes both account addresses for state-root regression vectors.
 func NewSeeded(t *testing.T) *Chain {
-	return newChain(t, bytes.Repeat([]byte{1}, 64), bytes.Repeat([]byte{2}, 64))
+	return newChain(t, bytes.Repeat([]byte{1}, 64), bytes.Repeat([]byte{2}, 64), defaultAge)
 }
 
-func newChain(t *testing.T, operatorSeed, senderSeed []byte) *Chain {
+func newChain(t *testing.T, operatorSeed, senderSeed []byte, age int64) *Chain {
 	t.Helper()
 	common.BlockMutex.Lock()
 	defer common.BlockMutex.Unlock()
@@ -204,7 +212,7 @@ func newChain(t *testing.T, operatorSeed, senderSeed []byte) *Chain {
 			BaseHeader: blocks.BaseHeader{PreviousHash: prev, Height: h, Difficulty: common.MinDifficulty, Encryption1: enc1, Encryption2: enc2,
 				SignatureMessage: []byte{1}, Signature: placeholder},
 			Supply:          supply,
-			BlockTimeStamp:  now - 3000 - 10*(Base-h),
+			BlockTimeStamp:  now - age - 10*(Base-h),
 			RandMix:         common.GetHashFromBytes([]byte(strings.Repeat("m", 32))),
 			PriceOracleData: []byte{}, RandOracleData: []byte{},
 		}, TransactionsHashes: []common.Hash{}}

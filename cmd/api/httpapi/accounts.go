@@ -183,7 +183,8 @@ func txJSON(r index.TxRow, indexed int64, viewer *[20]byte) map[string]any {
 	}
 	n, final := confirmations(indexed, decided)
 	out := map[string]any{"hash": hexOf(r.Hash[:]), "kind": string(r.Kind), "state": string(r.State),
-		"amount": amountText(r.Amount), "fee": amountText(r.Fee),
+		"executionStatus": executionStatus(r),
+		"amount":          amountText(r.Amount), "fee": amountText(r.Fee),
 		"height": r.Height, "confirmations": n, "final": final}
 	putAddress(out, "sender", r.Sender)
 	putAddress(out, "recipient", r.Recipient)

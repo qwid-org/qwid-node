@@ -28,7 +28,7 @@ var (
 	// block time to it (stage 3E section 4).
 	BlockTimeInterval        int64 = 10
 	MaxBlockTimeInterval     int64 = 2000
-	MinNumberOfBlocksInStake int64 = 36 // should be 36 but for testnet is released this number
+	MinNumberOfBlocksInStake int64 = 36 // about 6 minutes; a protocol constant
 	MaxBlockForwardInTime    int64 = 15
 	// The difficulty controller (stage 3E section 4.1, DEVNET-05): from
 	// height 3 a block's difficulty is its parent's plus DifficultyGain x
@@ -534,6 +534,15 @@ func operatorEnv(da, rp string) (int16, int16, error) {
 
 func GetDelegatedAccount() Address {
 	return delegatedAccount
+}
+
+// SetDelegatedAccountForTest makes n this node's delegated account, which the
+// node reads from .env once at start. Tests only: one process standing for
+// several validators in turn. restore puts the former account back.
+func SetDelegatedAccountForTest(n int16) (restore func()) {
+	old := delegatedAccount
+	delegatedAccount = GetDelegatedAccountAddress(n)
+	return func() { delegatedAccount = old }
 }
 
 func GetMyRewardPercentage() int16 {

@@ -140,7 +140,7 @@ Hardware that passes is expected to have at least:
 | Network | 100 Mbit/s or more, symmetric; public IPv4; TCP 16023, 18023 and 19023 open (17023 is local, bound to 127.0.0.1) | A full block's bodies are about 35 MB per 10 s on average (about 28 Mbit/s in), relayed to up to 6 peers. Raise `net.core.wmem_max` to at least 524288 (`sysctl -w net.core.wmem_max=524288`, kept in `/etc/sysctl.d/`): with the default, a sync from a peer 150-200 ms away runs near 1-2 MB/s |
 | OS | 64-bit Linux | The cold run of the check needs Linux |
 
-The table in README's "Server requirements for a node" reflects the testnet's
+The table in README's "Server requirements for a node" reflects a test network's
 ordinary load; it says nothing about worst-case blocks.
 
 ## Checking a machine

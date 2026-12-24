@@ -461,8 +461,8 @@
                     document.getElementById('txPending').textContent = res.transactionsPending;
                     document.getElementById('difficulty').textContent = res.difficulty;
                     document.getElementById('tps').textContent = res.tps.toFixed(2);
-                    // No ticker while on testnet: QWD is not traded anywhere,
-                    // so the oracle carries a stand-in quote and calling it
+                    // No ticker: QWD is not traded anywhere yet, so the
+                    // oracle carries a fixed price and calling it
                     // QWD/USD would assert a market price that does not exist.
                     document.getElementById('priceOracle').textContent = res.priceOracle.toFixed(2);
                     document.getElementById('randOracle').textContent = res.randOracle;
@@ -1050,7 +1050,7 @@
                     // chain, so everything except the value transfer looks
                     // like a completed one.
                     cancelled:               ['Cancelled · not transferred', '#93353e'],
-                    expired:                 ['Expired · not enough signatures', '#93353e'],
+                    expired:                 ['Expired · not enough signatures or funds', '#93353e'],
                     confirmed_db:            ['Confirmed',                       '#31633e'],
                     'confirmed_db+escrow':   ['Confirmed · not settled',         '#815419'],
                     'confirmed_db+multisig': ['Confirmed · needs signatures',    '#815419'],

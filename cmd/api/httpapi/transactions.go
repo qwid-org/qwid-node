@@ -103,7 +103,7 @@ func (sv *server) submit(w http.ResponseWriter, r *http.Request) {
 	err = sv.n.Submit(raw)
 	switch {
 	case err == nil:
-		writeStatus(w, http.StatusAccepted, map[string]any{"hash": hexOf(tx.Hash[:]), "state": string(index.StatePending)})
+		writeStatus(w, http.StatusAccepted, map[string]any{"hash": hexOf(tx.Hash[:]), "state": string(index.StatePending), "executionStatus": "unknown"})
 	case errors.Is(err, node.ErrMalformed):
 		bad("raw is not exactly one transaction whose hash matches its body")
 	case keyactions.DefiniteRefusal(err):
@@ -165,7 +165,8 @@ func (sv *server) status(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		out := map[string]any{"hash": hexOf(hash[:]), "kind": string(index.Classify(tx)),
-			"amount": amountText(tx.TxData.Amount), "fee": amountText(fee), "confirmations": 0, "final": false}
+			"executionStatus": "unknown",
+			"amount":          amountText(tx.TxData.Amount), "fee": amountText(fee), "confirmations": 0, "final": false}
 		putAddress(out, "sender", tx.TxParam.Sender.ByteValue)
 		putAddress(out, "recipient", tx.TxData.Recipient.ByteValue)
 		st := index.StateOf(loc)
@@ -180,4 +181,21 @@ func (sv *server) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nodeDown(w)
+}
+
+// Only the indexed contract body can supply an outcome. Pending submissions
+// may contain sender-provided output, and older bodies may lack the header.
+func executionStatus(r index.TxRow) string {
+	if r.Kind != index.KindContract || r.State != index.StateConfirmed {
+		return "unknown"
+	}
+	var decoder transactionsDefinition.Transaction
+	tx, rest, err := decoder.GetFromBytes(r.Raw)
+	if err != nil || len(rest) != 0 || tx.Hash != r.Hash {
+		return "unknown"
+	}
+	if status, _ := tx.ExecutionResult(); status != "" {
+		return status
+	}
+	return "unknown"
 }

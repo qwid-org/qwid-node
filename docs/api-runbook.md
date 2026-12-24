@@ -47,7 +47,12 @@ Each is one `FATAL:` line and exit status 1.
 
 An index written before the staking routes (schema version 1) is refused:
 start with a new `-db` file. The chain is indexed again from block 0 (minutes
-on the testnet); the old file can be deleted once the new one has caught up.
+on a chain a few days old); the old file can be deleted once the new one has caught up.
+
+On the first start with the rollback optimization, the API scans the existing
+version 2 transaction table once to create `txs_hold_decision`. Allow extra
+startup time on large databases. Keep the same database file to preserve
+the index ID and deposit cursors. Subsequent starts reuse the index.
 
 ## Files
 
@@ -124,7 +129,7 @@ found" or "zero", and never repeats the node's own refusal text to a client
 ## Behind nginx on a host that already serves a site
 
 `www/deploy/nginx-wallet-api-location.conf` is a `location /v1/` block for a
-server that already has TLS (the testnet's `wallet.qwid.org`, which serves the
+server that already has TLS (`wallet.qwid.org`, which serves the
 website): the API stays on `127.0.0.1:8091`, runs with `TRUST_PROXY=true`, and
 needs no certificate or open port of its own.
 
