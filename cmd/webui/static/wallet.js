@@ -1050,7 +1050,7 @@
                     // chain, so everything except the value transfer looks
                     // like a completed one.
                     cancelled:               ['Cancelled · not transferred', '#93353e'],
-                    expired:                 ['Expired · not enough signatures', '#93353e'],
+                    expired:                 ['Expired · not enough signatures or funds', '#93353e'],
                     confirmed_db:            ['Confirmed',                       '#31633e'],
                     'confirmed_db+escrow':   ['Confirmed · not settled',         '#815419'],
                     'confirmed_db+multisig': ['Confirmed · needs signatures',    '#815419'],

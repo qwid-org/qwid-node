@@ -1771,3 +1771,13 @@ Deploy 3E and 3F together from a fresh genesis. **This release needs a new signe
 ## Before mainnet launch
 
 Search the entire repository for `testnet` (case-insensitive) and review every occurrence, including the website, faucet and email templates.
+
+Prepare a pool of public bootstrap IPs across independent operators, providers and regions.
+Start with 8–12 addresses and give each new node a varied subset of 3–4.
+These are deployment recommendations. Nodes keep reconnecting to every CLI and
+`WHITELIST_IP` peer, so using the same list everywhere can exhaust inbound slots.
+Before launch, start a node with an empty database while some configured peers
+are offline and others have full inbound slots. Verify that it reaches the
+remaining peers, discovers additional peers and syncs to a known block hash.
+Check peer advertisements from outside each provider's private network. Public
+nodes should advertise reachable public addresses and omit private VPC addresses.
