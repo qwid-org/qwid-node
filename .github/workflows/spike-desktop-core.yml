@@ -23,6 +23,7 @@ jobs:
           - { os: ubuntu-24.04, lib: libqwid.so }
           - { os: windows-2022, lib: qwid.dll }
           - { os: macos-15, lib: libqwid.dylib }
+          - { os: macos-14, lib: libqwid.dylib }
           - { os: macos-15-intel, lib: libqwid.dylib }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -72,9 +73,9 @@ jobs:
       - name: Shared library self-test (as an app would load it)
         run: |
           set -euo pipefail
-          here=$(pwd); ld=(); if [ "$RUNNER_OS" = Windows ]; then here=$(cygpath -m "$here"); export CC=gcc; ld=(-ldflags '-extldflags "-static"'); fi
+          here=$(pwd); ld=""; if [ "$RUNNER_OS" = Windows ]; then here=$(cygpath -m "$here"); export CC=gcc; ld="-extldflags=-static"; fi
           export CGO_ENABLED=1 PKG_CONFIG_PATH="$here/oqs/lib/pkgconfig"
-          go build -buildmode=c-shared "${ld[@]}" -o "${{ matrix.lib }}" ./mobile/cmd/spikelib
+          go build -buildmode=c-shared -ldflags "$ld" -o "${{ matrix.lib }}" ./mobile/cmd/spikelib
           ls -l "${{ matrix.lib }}"
       - name: Load it from another program
         shell: bash
