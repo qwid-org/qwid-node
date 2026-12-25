@@ -43,7 +43,10 @@ Future<(Process, String)> anotherCopy(Directory dir) async {
       dir.path,
     ],
   );
-  addTearDown(() => p.kill(ProcessSignal.sigkill));
+  addTearDown(() async {
+    p.kill(ProcessSignal.sigkill);
+    await p.exitCode;
+  });
   final errors = p.stderr.transform(utf8.decoder).join();
   final said = await p.stdout
       .transform(utf8.decoder)
@@ -57,7 +60,13 @@ void main() {
   final l = AppLocalizationsEn();
   late Directory temp;
   setUp(() => temp = Directory.systemTemp.createTempSync('qwid Łódź '));
-  tearDown(() => temp.deleteSync(recursive: true));
+  tearDown(() async {
+    // Windows deletes no folder with an open file in it.
+    for (final lock in [...InstanceLock.held]) {
+      await lock.release();
+    }
+    temp.deleteSync(recursive: true);
+  });
 
   group('desktopDataDir', () {
     final support = Directory('/home/a/.local/share/org.qwid.qwidchain');
@@ -98,9 +107,7 @@ void main() {
 
     first.kill(ProcessSignal.sigkill);
     await first.exitCode;
-    final lock = await InstanceLock.take(temp);
-    expect(lock, isNotNull);
-    await lock!.release();
+    expect(await InstanceLock.take(temp), isNotNull);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a folder that cannot hold the lock is an error, not a copy', () async {
@@ -288,7 +295,6 @@ void withLibrary(Directory Function() temp) {
     expect(app, isA<QwidChainApp>());
     final (_, said) = await anotherCopy(dir);
     expect(said, 'refused');
-    await InstanceLock.held.single.release();
   });
 
   test('desktopApp: another copy is open', () async {
