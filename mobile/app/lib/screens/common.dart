@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/qwid_core.dart';
@@ -21,6 +22,23 @@ String qwd(AppLocalizations l, int units) => l.amountQwd(formatAmount(units));
 /// "1a78b81c…6dbce63e"
 String shortAddress(String a) =>
     a.length <= 20 ? a : '${a.substring(0, 8)}…${a.substring(a.length - 8)}';
+
+/// Beside the recovery words where the system cannot keep the window out of
+/// screenshots ([QwidCore.setSecure]).
+class ScreenshotNote extends StatelessWidget {
+  const ScreenshotNote({super.key});
+  @override
+  Widget build(BuildContext context) =>
+      defaultTargetPlatform == TargetPlatform.linux
+      ? Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Text(
+            tr(context).noScreenshotBlock,
+            key: const Key('no-screenshot-block'),
+          ),
+        )
+      : const SizedBox.shrink();
+}
 
 class ErrorLine extends StatelessWidget {
   const ErrorLine(this.text, {super.key});

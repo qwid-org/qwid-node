@@ -13,10 +13,10 @@ func TestMain(m *testing.M) { os.Exit(testhome.Run(m)) }
 
 const module = "github.com/qwid-org/qwid-node/"
 
-// The phone cannot load the node's packages: common ends the process without
+// The phone and the desktop wallet cannot load the node's packages: common ends the process without
 // a node's .env, and wallet and transactionsDefinition link RocksDB.
 func TestCoreImportsNoNodePackage(t *testing.T) {
-	out, err := exec.Command("go", "list", "-deps", module+"mobile/core", module+"mobile/bind", module+"mobile/cmd/qwidcore").Output()
+	out, err := exec.Command("go", "list", "-deps", module+"mobile/core", module+"mobile/bind", module+"mobile/desktop", module+"mobile/cmd/qwidcore").Output()
 	if err != nil {
 		t.Fatal(err)
 	}

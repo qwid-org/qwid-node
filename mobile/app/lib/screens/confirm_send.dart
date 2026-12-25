@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../desktop/shell.dart';
 import '../l10n/app_localizations.dart';
 import '../theme.dart';
 import '../wallet/send_planner.dart';
@@ -30,6 +31,8 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
 
   Future<void> _send() async {
     final l = tr(context);
+    final shell = DesktopShell.maybeOf(context);
+    shell?.busy = true;
     setState(() {
       _error = '';
       _step = SendStep.sending;
@@ -57,6 +60,8 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
           _error = errorText(l, e);
         });
       }
+    } finally {
+      shell?.busy = false;
     }
   }
 

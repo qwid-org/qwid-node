@@ -7,14 +7,17 @@ docs/api-v1.md) and to nothing else.
 
 Design: docs/superpowers/specs/2026-12-13-mobile-wallet-design.md.
 
+The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
+
 ## Parts
 
 | Path | What |
 |---|---|
 | `mobile/core` | Go: phrase -> keys, identity address, recovery commitment, signed transfer and account opening. Imports no node package but `crypto/oqs` and `crypto/blake2b` (`TestCoreImportsNoNodePackage`): package `common` exits at start without `~/.qwid/.env`, and `wallet`/`transactionsDefinition` link RocksDB. Every function it repeats is pinned byte for byte to the node's by the `parity_*_test.go` files. |
 | `mobile/bind` | The gomobile surface (`qwidmobile`): what the app calls. |
+| `mobile/desktop`, `mobile/vault` | The same surface as a C shared library for the desktop app; the password-encrypted file it keeps the phrase in. |
 | `mobile/cmd/qwidcore` | The same core as a desktop tool (`selftest`, `address`, `opening`, `transfer`); `cmd/api/e2e/run.sh` section f drives it against three real nodes. |
-| `mobile/app` | The Flutter app. `lib/wallet` holds the rules (below), `lib/screens` the screens, `lib/l10n/app_en.arb` every text. |
+| `mobile/app` | The Flutter app. `lib/wallet` holds the rules (below), `lib/screens` the screens, `lib/l10n/app_en.arb` every text; `lib/desktop` is the desktop program's part. |
 | `mobile/build` | Toolchain and build scripts (`mobile/build/README.md`). |
 
 ## Rules the app keeps

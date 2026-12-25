@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
+import '../desktop/shell.dart';
 import '../theme.dart';
 import '../wallet/pending_store.dart';
 import '../wallet/send_tracker.dart';
@@ -19,34 +20,44 @@ class HomeScreen extends StatelessWidget {
   const HomeScreen(this.session, {super.key});
   final Session session;
 
-  void _go(BuildContext c, Widget w) =>
-      Navigator.of(c).push(MaterialPageRoute<void>(builder: (_) => w));
+  /// [name]: the entry of the desktop's navigation that [w] belongs to.
+  void _go(BuildContext c, Widget w, {String? name}) => Navigator.of(c).push(
+    MaterialPageRoute<void>(
+      settings: RouteSettings(name: name),
+      builder: (_) => w,
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
     final l = tr(context);
     final s = session;
+    // The navigation beside this screen has the rest of the buttons.
+    final wide = DesktopShell.maybeOf(context)?.wide ?? false;
     final unresolved = [
       for (final p in s.tracker?.sends ?? const <PendingSend>[])
         if (p.unresolved || p.state == SendState.refused) p,
     ];
     return Scaffold(
       appBar: AppBar(
-        title: const QwidLogo(size: 18),
-        actions: [
-          IconButton(
-            key: const Key('lock'),
-            tooltip: l.lockNow,
-            icon: const Icon(Icons.lock_outline),
-            onPressed: s.lock,
-          ),
-          IconButton(
-            key: const Key('settings'),
-            tooltip: l.settings,
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => _go(context, SettingsScreen(s)),
-          ),
-        ],
+        title: wide ? Text(l.home) : const QwidLogo(size: 18),
+        actions: wide
+            ? null
+            : [
+                IconButton(
+                  key: const Key('lock'),
+                  tooltip: l.lockNow,
+                  icon: const Icon(Icons.lock_outline),
+                  onPressed: s.lock,
+                ),
+                IconButton(
+                  key: const Key('settings'),
+                  tooltip: l.settings,
+                  icon: const Icon(Icons.settings_outlined),
+                  onPressed: () =>
+                      _go(context, SettingsScreen(s), name: 'settings'),
+                ),
+              ],
       ),
       body: RefreshIndicator(
         onRefresh: s.refresh,
@@ -117,7 +128,7 @@ class HomeScreen extends StatelessWidget {
                 Expanded(
                   child: FilledButton(
                     key: const Key('send'),
-                    onPressed: () => _go(context, SendScreen(s)),
+                    onPressed: () => _go(context, SendScreen(s), name: 'send'),
                     child: Text(l.send),
                   ),
                 ),
@@ -125,8 +136,11 @@ class HomeScreen extends StatelessWidget {
                 Expanded(
                   child: OutlinedButton(
                     key: const Key('receive'),
-                    onPressed: () =>
-                        _go(context, ReceiveScreen(s.addressText)),
+                    onPressed: () => _go(
+                      context,
+                      ReceiveScreen(s.addressText),
+                      name: 'receive',
+                    ),
                     child: Text(l.receive),
                   ),
                 ),
@@ -174,13 +188,16 @@ class HomeScreen extends StatelessWidget {
                 ),
               ),
             ],
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              key: const Key('staking'),
-              onPressed: () => _go(context, StakingScreen(s)),
-              icon: const Icon(Icons.savings_outlined, size: 18),
-              label: Text(l.stakingTitle),
-            ),
+            if (!wide) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                key: const Key('staking'),
+                onPressed: () =>
+                    _go(context, StakingScreen(s), name: 'staking'),
+                icon: const Icon(Icons.savings_outlined, size: 18),
+                label: Text(l.stakingTitle),
+              ),
+            ],
             const SizedBox(height: 24),
             Eyebrow(l.recentActivity),
             const SizedBox(height: 8),
@@ -196,10 +213,11 @@ class HomeScreen extends StatelessWidget {
               ),
             for (final t in s.history.take(5))
               TxTile(t, onTap: () => _go(context, TxDetailScreen(t))),
-            if (s.history.length > 5 || s.historyNext.isNotEmpty)
+            if (!wide && (s.history.length > 5 || s.historyNext.isNotEmpty))
               TextButton(
                 key: const Key('history'),
-                onPressed: () => _go(context, HistoryScreen(s)),
+                onPressed: () =>
+                    _go(context, HistoryScreen(s), name: 'history'),
                 child: Text(l.history),
               ),
           ],

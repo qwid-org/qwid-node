@@ -367,6 +367,9 @@ with its password, or restore the phrase into an unused wallet number. After
 restoration, check the address before using it. The **Create New Wallet** button
 in the Wallet tab creates a wallet backed up by its encrypted file.
 
+Without a node of your own, use the QWIDChain wallet for Windows, macOS and Linux
+(docs/desktop-wallet.md): it signs on your computer and talks to a public API.
+
 Run Web UI (alternative to Qt GUI):
 
     go run cmd/webui/main.go [node_ip] [port]

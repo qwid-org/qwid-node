@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=QWIDChain
+Comment=Wallet for QWD
+Exec=/opt/qwidchain/qwidchain
+Icon=org.qwid.qwidchain
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=org.qwid.qwidchain

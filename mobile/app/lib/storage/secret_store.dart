@@ -23,6 +23,11 @@ class PhraseLost implements Exception {
   const PhraseLost();
 }
 
+/// The vault was written by a newer version of this program.
+class VaultNewer implements Exception {
+  const VaultNewer();
+}
+
 /// The sealed store did not give back what was written to it.
 class VaultFault implements Exception {
   const VaultFault();
@@ -47,6 +52,20 @@ abstract class SecretStore {
   /// The device's biometric or passcode check alone.
   Future<void> authenticate(String reason);
   Future<void> delete();
+}
+
+/// A [SecretStore] that protects the phrase with a password (the desktop's,
+/// password_store.dart).
+abstract class PasswordSecrets implements SecretStore {
+  /// Asks for the current password, then seals the phrase under a new one.
+  Future<void> changePassword(String reason);
+
+  /// Ends every request made so far: it asks for no further password and is
+  /// answered as cancelled. What the file is already doing is finished.
+  void endRequests();
+
+  /// True while the stored file is being read, opened or sealed.
+  ValueListenable<bool> get working;
 }
 
 enum VaultState { empty, sealed, lost }

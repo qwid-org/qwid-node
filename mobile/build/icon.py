@@ -5,7 +5,8 @@ the site's paper ground. Run from anywhere; needs Pillow.
 
 Writes, under mobile/app: the adaptive icon (vector foreground, monochrome
 layer for themed icons, background colour) and its bitmap sizes for
-Android, the iOS icon set, and store/icon-512.png for the store listing."""
+Android, the iOS and macOS icon sets, the icons of the Windows program and the
+Linux window, and store/icon-512.png for the store listing."""
 import json
 import os
 from PIL import Image, ImageDraw
@@ -95,5 +96,19 @@ with open(os.path.join(IOS, 'Contents.json')) as f:
     for image in json.load(f)['images']:
         px = round(float(image['size'].split('x')[0]) * int(image['scale'].rstrip('x')))
         bitmap(px, 0.62, 0.0).convert('RGB').save(os.path.join(IOS, image['filename']))
+# macOS: every size its asset catalog names, with rounded corners of its own.
+MACOS = os.path.join(APP, 'macos/Runner/Assets.xcassets/AppIcon.appiconset')
+with open(os.path.join(MACOS, 'Contents.json')) as f:
+    for image in json.load(f)['images']:
+        px = round(float(image['size'].split('x')[0]) * int(image['scale'].rstrip('x')))
+        bitmap(px, 0.62, 0.22).save(os.path.join(MACOS, image['filename']))
+# Windows: one file with every size the system picks from.
+SIZES = [16, 24, 32, 48, 64, 128, 256]
+bitmap(256, 0.62, 0.22).save(os.path.join(APP, 'windows/runner/resources/app_icon.ico'),
+                             sizes=[(n, n) for n in SIZES],
+                             append_images=[bitmap(n, 0.62, 0.22) for n in SIZES[:-1]])
+LINUX = os.path.join(APP, 'linux/runner/resources')
+os.makedirs(LINUX, exist_ok=True)
+bitmap(256, 0.62, 0.22).save(os.path.join(LINUX, 'app_icon.png'))
 os.makedirs(os.path.join(APP, 'store'), exist_ok=True)
 bitmap(512, 0.62, 0.0).convert('RGB').save(os.path.join(APP, 'store/icon-512.png'))  # square: the store rounds it

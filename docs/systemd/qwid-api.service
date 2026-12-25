@@ -1,0 +1,44 @@
+# The public QWID API (cmd/api, docs/api-runbook.md) beside a node, behind
+# nginx on the same host (www/deploy/nginx-wallet-api-location.conf).
+#
+#   CGO_ENABLED=1 go build -o /opt/qwid/api ./cmd/api
+#   useradd --system --home-dir /var/lib/qwid-api --shell /usr/sbin/nologin qwid-api
+#   install -m 644 genesis/config/genesis.json /etc/qwid-api-genesis.json   (the file the node runs)
+#   install -d -m 700 -o qwid-api -g qwid-api /var/lib/qwid-api /var/lib/qwid-api/.qwid
+#   printf 'DELEGATED_ACCOUNT=1\nREWARD_PERCENTAGE=0\nHEIGHT_OF_NETWORK=0\n' > /var/lib/qwid-api/.qwid/.env
+#   (the node's packages refuse to start without that file; the API uses none
+#   of the three values)
+#   cp docs/systemd/qwid-api.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now qwid-api
+#   curl -s http://127.0.0.1:8091/v1/health
+#
+# It has no wallet and no key, and reads nothing of the node's but its RPC on
+# 127.0.0.1:19009.
+
+[Unit]
+Description=QWID public API
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=qwid-api
+Group=qwid-api
+StateDirectory=qwid-api
+StateDirectoryMode=0700
+Environment=TRUST_PROXY=true HOME=/var/lib/qwid-api
+ExecStart=/opt/qwid/api -node 127.0.0.1 -listen 127.0.0.1:8091 -db /var/lib/qwid-api/index.db -genesis /etc/qwid-api-genesis.json
+# It stops when the node does not answer at start, and the node may be started
+# by hand much later: it is tried again without end.
+Restart=on-failure
+RestartSec=30
+MemoryMax=1G
+LimitCORE=0
+MemorySwapMax=0
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

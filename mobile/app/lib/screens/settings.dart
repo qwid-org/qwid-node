@@ -1,10 +1,13 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../desktop/about.dart';
 import '../theme.dart';
 import '../wallet/session.dart';
 import 'common.dart';
 import 'create_phrase.dart';
 import 'key_status.dart';
+import 'remove_wallet.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen(this.session, {super.key});
@@ -30,43 +33,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _delete() async {
+  Future<void> _changePassword() async {
     final l = tr(context);
-    final c = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, set) => AlertDialog(
-          title: Text(l.deleteWallet),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(l.deleteWarning),
-              gap,
-              TextField(
-                key: const Key('delete-word'),
-                controller: c,
-                onChanged: (_) => set(() {}),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: Text(l.cancel),
-            ),
-            FilledButton(
-              key: const Key('delete-confirm'),
-              onPressed: c.text == l.deleteWord
-                  ? () => Navigator.of(context).pop(true)
-                  : null,
-              child: Text(l.deleteAction),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (ok == true) await s.deleteWallet();
+    var error = '';
+    try {
+      await s.changePassword(l.changePassword);
+    } catch (e) {
+      error = errorText(l, e);
+    }
+    if (!mounted) return;
+    setState(() => _error = error);
+    if (error.isEmpty) _say(l.passwordChanged);
+  }
+
+  void _say(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+  Future<void> _delete() async {
+    final error = await removeWallet(context, s);
+    if (mounted) setState(() => _error = error);
   }
 
   @override
@@ -82,6 +67,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: Text(l.showPhrase),
             onTap: _showPhrase,
           ),
+          if (s.s.desktop)
+            ListTile(
+              key: const Key('change-password'),
+              title: Text(l.changePassword),
+              onTap: _changePassword,
+            ),
           ListTile(
             key: const Key('key-status'),
             title: Text(l.keyStatusTitle),
@@ -102,6 +93,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: Text(l.deleteWallet),
             onTap: _delete,
           ),
+          if (s.s.desktop) ...[
+            ListTile(
+              key: const Key('app-version'),
+              title: Text(l.versionLabel),
+              subtitle: const Text(appVersion),
+            ),
+            ListTile(
+              title: Text(l.releasesLabel),
+              subtitle: const SelectableText(releasesAddress),
+              trailing: IconButton(
+                key: const Key('copy-releases'),
+                tooltip: l.copyAddress,
+                icon: const Icon(Icons.copy),
+                onPressed: () async {
+                  await Clipboard.setData(
+                    const ClipboardData(text: releasesAddress),
+                  );
+                  if (mounted) _say(l.copied);
+                },
+              ),
+            ),
+          ],
           ErrorLine(_error),
         ],
       ),
@@ -139,6 +152,7 @@ class _ShowPhraseScreenState extends State<ShowPhraseScreen> {
         padding: pagePadding,
         children: [
           Text(l.phraseWarning),
+          const ScreenshotNote(),
           gap,
           PhraseGrid(widget.words.split(' ')),
         ],

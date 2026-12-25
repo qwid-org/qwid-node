@@ -82,12 +82,14 @@ class _SendScreenState extends State<SendScreen> {
             style: mono,
             decoration: InputDecoration(
               labelText: l.recipientLabel,
-              suffixIcon: IconButton(
-                key: const Key('scan'),
-                tooltip: l.scanQr,
-                icon: const Icon(Icons.qr_code_scanner),
-                onPressed: _scan,
-              ),
+              suffixIcon: widget.session.s.desktop
+                  ? null
+                  : IconButton(
+                      key: const Key('scan'),
+                      tooltip: l.scanQr,
+                      icon: const Icon(Icons.qr_code_scanner),
+                      onPressed: _scan,
+                    ),
             ),
           ),
           gap,
