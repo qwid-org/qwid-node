@@ -184,8 +184,8 @@ void main() {
       testWidgets('after a sleep the first ${byKey ? 'key' : 'click'} locks '
           'and does nothing else', (t) async {
         final d = await unlocked(t);
-        await tapKey(t, 'settings');
         if (byKey) {
+          await tapKey(t, 'settings');
           Focus.of(t.element(find.text(l.keyStatusTitle))).requestFocus();
           await t.pump();
         }
@@ -193,12 +193,13 @@ void main() {
         if (byKey) {
           await t.sendKeyEvent(LogicalKeyboardKey.enter);
         } else {
-          await t.tap(key('key-status'));
+          await t.tap(key('send'));
         }
         expect(d.session.stage, Stage.locked);
         await t.pumpAndSettle();
         expect(key('unlock'), findsOneWidget);
         expect(find.text(l.keyStatusTitle), findsNothing);
+        expect(key('recipient'), findsNothing);
         await endApp(t);
       });
     }
