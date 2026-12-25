@@ -19,7 +19,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -247,16 +249,49 @@ func Change(path string, old, new []byte) error {
 	return replace(path, secret, p, nil)
 }
 
-// Remove deletes the vault and a temporary file a crash may have left beside
-// it. Copies of damaged files stay. A vault that is not there is no error.
+// Remove deletes the vault, the copies of damaged files that Seal made of it
+// and a temporary file a crash may have left: each may hold the encrypted
+// words. A vault that is not there is no error.
 func Remove(path string) error {
-	for _, name := range []string{temporary(path), path} {
+	doomed, err := damagedCopiesOf(path)
+	if err != nil {
+		return err
+	}
+	// The vault goes last: after a failure it is still there to remove again.
+	for _, name := range append(doomed, temporary(path), path) {
 		if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
 	syncDir(path)
 	return nil
+}
+
+// damagedName is what follows damagedPrefix(path) in the name of a copy: the
+// time, and freeName's number if that second was taken.
+var damagedName = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$`)
+
+func damagedPrefix(path string) string { return path + ".damaged-" }
+
+// damagedCopiesOf lists the folder rather than using a glob, which would read
+// characters such as [ ] in the path as a pattern.
+func damagedCopiesOf(path string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	prefix := damagedPrefix(filepath.Base(path))
+	var copies []string
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), prefix)
+		if ok && !e.IsDir() && damagedName.MatchString(rest) {
+			copies = append(copies, filepath.Join(filepath.Dir(path), e.Name()))
+		}
+	}
+	return copies, nil
 }
 
 func temporary(path string) string { return path + ".tmp" }
@@ -282,7 +317,7 @@ func replace(path string, secret, password, damaged []byte) error {
 	var kept string // the copy of damaged, removed again if path keeps it
 	if damaged != nil {
 		// A copy, not a rename: path is never without a file.
-		kept, err = freeName(path + ".damaged-" + time.Now().UTC().Format("20060102T150405Z"))
+		kept, err = freeName(damagedPrefix(path) + time.Now().UTC().Format("20060102T150405Z"))
 		if err != nil {
 			return err
 		}

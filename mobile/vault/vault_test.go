@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -544,5 +545,58 @@ func TestFailureAfterTheCheckLeavesNothingAside(t *testing.T) {
 	}
 	if got := names(t, filepath.Dir(path)); len(got) != 1 {
 		t.Fatalf("files left: %v", got)
+	}
+}
+
+func TestRemoveDeletesDamagedCopies(t *testing.T) {
+	for _, withVault := range []bool{true, false} {
+		// A folder name that a glob pattern would misread.
+		dir := filepath.Join(t.TempDir(), "users [old] {1}")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "phrase.vault")
+		// Two copies made by Seal itself.
+		for range 2 {
+			write(t, path, []byte("{"))
+			if err := Seal(path, secret(), password()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := names(t, dir); len(got) != 3 {
+			t.Fatalf("before: %v", got)
+		}
+		// The suffix for a second copy within one second, whatever the clock did above.
+		write(t, path+".damaged-20261225T101112Z-12", []byte("{"))
+		others := []string{
+			"other.vault",
+			"other.vault.damaged-20261225T101112Z",
+			"phrase.vault.damaged-",
+			"phrase.vault.damaged-notes.txt",
+			"phrase.vault.damaged-20261225T101112Z.bak",
+			"phrase.vault.damaged-20261225T101112Z-",
+			"phrase.vault.backup",
+		}
+		for _, name := range others {
+			write(t, filepath.Join(dir, name), []byte("mine"))
+		}
+		if !withVault {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(others)
+		if got := names(t, dir); !slices.Equal(got, others) {
+			t.Fatalf("vault present %v: left %v, want %v", withVault, got, others)
+		}
+	}
+}
+
+func TestRemoveWithoutFolder(t *testing.T) {
+	if err := Remove(filepath.Join(t.TempDir(), "never made", "phrase.vault")); err != nil {
+		t.Fatal(err)
 	}
 }
