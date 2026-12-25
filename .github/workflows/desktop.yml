@@ -177,7 +177,11 @@ jobs:
         run: |
           set -euo pipefail
           codesign --verify --deep --strict --verbose=2 QWIDChain.app
-          codesign -d --entitlements - QWIDChain.app
+          entitlements=$(codesign -d --entitlements - QWIDChain.app 2>/dev/null)
+          echo "$entitlements"
+          grep -q com.apple.security.app-sandbox <<<"$entitlements"
+          # A release that other programs may debug would show them the keys.
+          if grep -q get-task-allow <<<"$entitlements"; then echo "the release can be debugged" >&2; exit 1; fi
           # One program for Apple and Intel.
           for f in MacOS/QWIDChain Frameworks/libqwidcore.dylib; do
             lipo "QWIDChain.app/Contents/$f" -verify_arch arm64 x86_64
