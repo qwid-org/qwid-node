@@ -99,6 +99,7 @@
   "deleteAction": "Delete",
   "cancel": "Cancel",
   "close": "Close",
+  "closeWhileSending": "A payment is being sent. Wait until it finishes.",
   "alreadyOpen": "QWIDChain is already open.",
   "startFailed": "QWIDChain could not start.",
   "startNoCore": "A part of the program is missing or damaged. Install QWIDChain again; your wallet stays.",

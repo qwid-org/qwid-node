@@ -10,6 +10,7 @@ import '../api/network_guard.dart';
 import '../core/qwid_core.dart';
 import '../storage/app_store.dart';
 import '../storage/secret_store.dart';
+import 'elapsed.dart';
 import 'pending_store.dart';
 import 'send_planner.dart';
 import 'send_tracker.dart';
@@ -126,6 +127,9 @@ class RestoreCandidate {
   final int balance;
   final bool onChain;
 }
+
+/// The program ends after this long at most, whatever the core still does.
+const closeWait = Duration(seconds: 10);
 
 /// A desktop's vault file without a wallet record: the settings were lost, or
 /// the program ended between sealing the words and recording the wallet.
@@ -245,7 +249,10 @@ class Session extends ChangeNotifier {
   }
 
   void _sameStretch(int at) {
-    if (s.desktop && at != _stretch) throw const AppError('not_authenticated');
+    if (!s.desktop) return;
+    if (at != _stretch || _closed != null) {
+      throw const AppError('not_authenticated');
+    }
   }
 
   /// Starts an adoption, which ends the one before it.
@@ -429,7 +436,8 @@ class Session extends ChangeNotifier {
 
   /// Makes [words] this phone's wallet: checked, keys derived once for the
   /// address, the phrase stored in the device's secure store.
-  /// Whether the app is on screen; the app's lifecycle observer sets it.
+  /// Whether the app is on screen; the app's lifecycle observer sets it. A
+  /// desktop's always counts as such: its sends go on in a minimised window.
   bool inFront = true;
 
   /// The phone's clock against the server's, at the last network read.
@@ -730,9 +738,41 @@ class Session extends ChangeNotifier {
 
   void lock() {
     // A send in progress finishes first: its keys close when it ends.
-    if (stage != Stage.ready || _sending) return;
+    if (stage != Stage.ready || sending) return;
     s.core.closeWallet().catchError((_) {});
     _set(Stage.locked);
+  }
+
+  /// Ends what the user began and left, a wallet being created or restored
+  /// and every password asked for, without an open wallet to lock.
+  void abandon() {
+    _adoption++;
+    _endRequests();
+    cancelRestore();
+  }
+
+  Future<void>? _closed;
+
+  /// Before the program ends: nothing more is begun, what the vault's file is
+  /// doing is finished, and the core forgets the keys. Never fails, and takes
+  /// [closeWait] at most.
+  Future<void> close() =>
+      _closed ??= _close().timeout(closeWait).then((_) {}, onError: (_) {});
+
+  Future<void> _close() async {
+    _endRequests();
+    if (s.secrets case PasswordSecrets(:final working)) {
+      final idle = Completer<void>();
+      void look() {
+        if (!working.value && !idle.isCompleted) idle.complete();
+      }
+
+      working.addListener(look);
+      look();
+      await idle.future;
+      working.removeListener(look);
+    }
+    await s.core.closeWallet();
   }
 
   /// The balance less what unresolved sends may still take.
@@ -1021,8 +1061,22 @@ class Session extends ChangeNotifier {
 
   bool _sending = false;
 
-  /// A send is being signed or waits for its account's activation.
-  bool get sending => _sending;
+  /// The send waits for its password.
+  bool _asking = false;
+
+  /// A send is being signed or waits for its account's activation. On a
+  /// desktop one that still waits for the password does not count: a lock
+  /// ends it, and nothing is signed.
+  bool get sending => _sending && !(s.desktop && _asking);
+
+  Future<Uint8List> _readPhraseToSend(String reason, int at) async {
+    _asking = true;
+    try {
+      return await _readPhrase(reason, at);
+    } finally {
+      _asking = false;
+    }
+  }
 
   Future<PendingSend> _send(
     Quote q,
@@ -1050,7 +1104,7 @@ class Session extends ChangeNotifier {
         throw const AppError('fee_changed');
       }
 
-      phrase = await _readPhrase(reason, at);
+      phrase = await _readPhraseToSend(reason, at);
       // The plan above was made for the key ids the record gave; if this
       // phrase read learned others (a scheme was replaced), plan again.
       final planned = w.currentIds(n.primary.name, n.secondary.name);
@@ -1086,6 +1140,9 @@ class Session extends ChangeNotifier {
         }
         onStep?.call(SendStep.waitingActivation);
         final until = s.now().add(s.openingWait);
+        final waited = Elapsed(s.now);
+        bool over() =>
+            s.desktop ? waited.time >= s.openingWait : !s.now().isBefore(until);
         while (true) {
           await Future<void>.delayed(s.pollInterval);
           // Not in front: ask nothing and sign nothing until the user is
@@ -1093,9 +1150,7 @@ class Session extends ChangeNotifier {
           // Away past the wait: end it, so the keys do not stay in memory
           // and no payment is signed when the user comes back much later.
           if (!inFront) {
-            if (!s.now().isBefore(until)) {
-              throw const AppError('opening_pending');
-            }
+            if (over()) throw const AppError('opening_pending');
             continue;
           }
           n = await _network();
@@ -1118,7 +1173,7 @@ class Session extends ChangeNotifier {
           if (plan is CannotSend && plan.reason != 'insufficient') {
             throw AppError(plan.reason);
           }
-          if (!s.now().isBefore(until)) throw const AppError('opening_pending');
+          if (over()) throw const AppError('opening_pending');
         }
       }
 
@@ -1272,7 +1327,7 @@ class Session extends ChangeNotifier {
         OfferNewKey(:final slotPrimary) => slotPrimary,
         _ => false,
       };
-      phrase = await _readPhrase(reason, at);
+      phrase = await _readPhraseToSend(reason, at);
       final planned = w.currentIds(n.primary.name, n.secondary.name);
       final learned = await _learnKeys(phrase, n);
       if (!_same(

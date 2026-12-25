@@ -73,7 +73,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang cmake ninja-build pkg-config xvfb \
+            clang cmake ninja-build pkg-config xvfb openbox \
             libgtk-3-dev liblzma-dev libsecret-1-dev \
             libsnappy-dev liblz4-dev libzstd-dev libbz2-dev zlib1g-dev
 
@@ -152,6 +152,33 @@ jobs:
           set -euo pipefail
           flutter pub get --enforce-lockfile
           flutter test
+
+      # The real window with fake services: minimised, and its close button
+      # while a payment is sent and afterwards (integration_test/window_main.dart).
+      - name: The window, minimised and closed
+        shell: bash
+        timeout-minutes: 15
+        working-directory: mobile/app
+        run: |
+          set -euo pipefail
+          flutter build ${{ matrix.system }} --debug -t integration_test/window_main.dart
+          report="$RUNNER_TEMP/window"; run=()
+          case $RUNNER_OS in
+            Windows) program=build/windows/x64/runner/Debug/qwidchain.exe ;;
+            macOS)
+              program=build/macos/Build/Products/Debug/QWIDChain.app/Contents/MacOS/QWIDChain
+              report="$HOME/Library/Containers/org.qwid.qwidchain/Data/tmp/window" ;;
+            Linux)
+              # Without a window manager nothing is minimised.
+              program=build/linux/x64/debug/bundle/qwidchain
+              run=(xvfb-run -a bash -c 'openbox & sleep 2; "$0"; code=$?; kill %1; exit $code') ;;
+          esac
+          code=0
+          QWID_WINDOW_REPORT="$report" ${run[@]+"${run[@]}"} "$program" || code=$?
+          cat "$report" || true
+          echo "exit code $code"
+          [ "$code" = 0 ] || exit 1
+          [ "$(tail -n 1 "$report" | tr -d '\r')" = OK ] || exit 1
 
       - name: Release build
         shell: bash
