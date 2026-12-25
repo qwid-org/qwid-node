@@ -10,8 +10,6 @@ name: Desktop wallet
 on:
   workflow_dispatch:
   push:
-    # Until the branch is merged only.
-    branches: [feature/desktop-wallet]
     tags: ['desktop-v*']
 
 permissions:
