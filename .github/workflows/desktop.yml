@@ -75,7 +75,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang cmake ninja-build pkg-config xvfb openbox \
+            clang cmake ninja-build pkg-config xvfb openbox desktop-file-utils \
             libgtk-3-dev liblzma-dev libsecret-1-dev \
             libsnappy-dev liblz4-dev libzstd-dev libbz2-dev zlib1g-dev
 
