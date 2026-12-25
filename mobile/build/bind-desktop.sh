@@ -40,7 +40,8 @@ if [ "$os" = macos ]; then
   CC="clang -arch x86_64" build amd64 "$tmp/amd64.dylib"
   lipo -create "$tmp/arm64.dylib" "$tmp/amd64.dylib" -output "$out/$lib"
 else
-  build "$(go env GOHOSTARCH)" "$out/$lib"
+  arch=$(go env GOHOSTARCH)
+  build "$arch" "$out/$lib"
   rm -f "$out/${lib%.*}.h" # cgo's header: the app declares the two functions itself
 fi
 ls -l "$out/$lib"

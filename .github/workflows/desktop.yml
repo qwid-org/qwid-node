@@ -106,9 +106,11 @@ jobs:
           git clone -q --depth=1 --branch "$ROCKSDB_VERSION" https://github.com/facebook/rocksdb.git "$RUNNER_TEMP/rocksdb"
           export ROCKSDB_DISABLE_GFLAGS=1
           if [ "$RUNNER_OS" = macOS ]; then
-            export EXTRA_CXXFLAGS="-I$(brew --prefix)/include" EXTRA_LDFLAGS="-L$(brew --prefix)/lib"
+            brew=$(brew --prefix)
+            export EXTRA_CXXFLAGS="-I$brew/include" EXTRA_LDFLAGS="-L$brew/lib"
           fi
-          make -C "$RUNNER_TEMP/rocksdb" PORTABLE=1 DISABLE_WARNING_AS_ERROR=1 -j"$(getconf _NPROCESSORS_ONLN)" static_lib
+          jobs=$(getconf _NPROCESSORS_ONLN)
+          make -C "$RUNNER_TEMP/rocksdb" PORTABLE=1 DISABLE_WARNING_AS_ERROR=1 -j"$jobs" static_lib
           mkdir -p "$MOBILE_SDK/rocksdb/lib" "$MOBILE_SDK/rocksdb/include"
           cp "$RUNNER_TEMP/rocksdb/librocksdb.a" "$MOBILE_SDK/rocksdb/lib/"
           cp -r "$RUNNER_TEMP/rocksdb/include/rocksdb" "$MOBILE_SDK/rocksdb/include/"
@@ -122,12 +124,14 @@ jobs:
             echo "::notice::mobile/core is not compared with the node's packages here: they do not build on Windows"
           else
             # The node's package common reads this file when it is loaded.
-            mkdir -p "$HOME/.qwid" && cp .qwid/.env "$HOME/.qwid/.env"
+            mkdir -p "$HOME/.qwid"
+            cp .qwid/.env "$HOME/.qwid/.env"
             brew=""; if [ "$RUNNER_OS" = macOS ]; then brew="-L$(brew --prefix)/lib"; fi
             export CGO_CFLAGS="-isystem $sdk/rocksdb/include"
             export CGO_LDFLAGS="-L$sdk/rocksdb/lib $brew -lrocksdb -lstdc++ -lm -lz -lsnappy -llz4 -lzstd -lbz2 -lpthread -ldl"
           fi
-          export CGO_ENABLED=1 PKG_CONFIG_LIBDIR="$sdk/liboqs/desktop/${{ matrix.system }}-$(go env GOARCH)/lib/pkgconfig"
+          arch=$(go env GOARCH)
+          export CGO_ENABLED=1 PKG_CONFIG_LIBDIR="$sdk/liboqs/desktop/${{ matrix.system }}-$arch/lib/pkgconfig"
           # -count=1: Go's test cache does not see a changed liboqs.a.
           go test -count=1 ./internal/testhome ./mobile/...
 
@@ -166,8 +170,10 @@ jobs:
           ls -l
           report="$RUNNER_TEMP/selftest"; code=0
           QWID_SELFTEST="$report" ./qwidchain.exe || code=$?
-          echo "self-test: $(cat "$report") (exit code $code)"
-          [ "$code" = 0 ] && [ "$(cat "$report")" = OK ]
+          said=$(cat "$report") || said="no report"
+          echo "self-test: $said (exit code $code)"
+          [ "$code" = 0 ] || exit 1
+          [ "$said" = OK ] || exit 1
           # Its folder is the local one, never the roaming one.
           ls "$LOCALAPPDATA/QWIDChain/qwidchain.lock"
           [ ! -e "$APPDATA/org.qwid" ]
@@ -197,8 +203,10 @@ jobs:
             [ "$(arch -$cpu /usr/bin/uname -m)" = $cpu ] || { echo "this runner does not run $cpu programs" >&2; exit 1; }
             rm -f "$report"; code=0
             QWID_SELFTEST="$report" arch -$cpu ./QWIDChain.app/Contents/MacOS/QWIDChain || code=$?
-            echo "self-test ($cpu): $(cat "$report") (exit code $code)"
-            [ "$code" = 0 ] && [ "$(cat "$report")" = OK ]
+            said=$(cat "$report") || said="no report"
+            echo "self-test ($cpu): $said (exit code $code)"
+            [ "$code" = 0 ] || exit 1
+            [ "$said" = OK ] || exit 1
           done
 
       - name: Self-test of the packaged program (Linux)
@@ -211,26 +219,31 @@ jobs:
           # Libraries are looked for in the bundle and the system's folders
           # only: a build path would be a place to plant one.
           elfs=0
+          find . -type f -print0 > "$RUNNER_TEMP/files"
           while IFS= read -r -d '' f; do
-            [ "$(head -c4 "$f" | od -An -tx1 | tr -d ' ')" = 7f454c46 ] || continue
+            magic=$(head -c4 "$f" | od -An -tx1 | tr -d ' ')
+            [ "$magic" = 7f454c46 ] || continue
             elfs=$((elfs + 1))
             dynamic=$(readelf -dW "$f")
             paths=$(sed -nE 's/.*\((RPATH|RUNPATH)\).*\[(.*)\]$/\2/p' <<<"$dynamic")
             echo "$f: ${paths:-no library path}"
             if grep -qE '\((RPATH|RUNPATH)\)' <<<"$dynamic" && [ -z "$paths" ]; then echo "$f: unreadable library path" >&2; exit 1; fi
+            [ -n "$paths" ] || continue
             while IFS= read -r -d : p; do
               case $p in
                 *..*) ;;
                 '$ORIGIN' | '$ORIGIN/'*) continue ;;
               esac
               echo "$f looks for libraries in '$p'" >&2; exit 1
-            done < <(if [ -n "$paths" ]; then tr '\n' : <<<"$paths"; fi)
-          done < <(find . -type f -print0)
+            done <<<"${paths//$'\n'/:}:"
+          done < "$RUNNER_TEMP/files"
           [ "$elfs" -ge 5 ] || { echo "only $elfs programs and libraries found" >&2; exit 1; }
           report="$RUNNER_TEMP/selftest"; code=0
           QWID_SELFTEST="$report" xvfb-run -a ./qwidchain || code=$?
-          echo "self-test: $(cat "$report") (exit code $code)"
-          [ "$code" = 0 ] && [ "$(cat "$report")" = OK ]
+          said=$(cat "$report") || said="no report"
+          echo "self-test: $said (exit code $code)"
+          [ "$code" = 0 ] || exit 1
+          [ "$said" = OK ] || exit 1
 
       # The program's folder at the top of the upload.
       - name: Pack (Windows)
