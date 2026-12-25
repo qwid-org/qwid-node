@@ -71,7 +71,11 @@ set_target_properties(${BINARY_NAME}
 
 
 # Generated plugin build rules, which manage building the plugins and adding
-# them to the application.
+# them to the application. They are bundled as built, not installed as targets,
+# so they are linked with their final RUNPATH: the bundle's lib folder, where
+# they lie, and no folder of the computer that built them.
+set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
+set(CMAKE_INSTALL_RPATH "$ORIGIN")
 include(flutter/generated_plugins.cmake)
 
 
