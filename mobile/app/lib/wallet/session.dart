@@ -9,6 +9,7 @@ import '../api/models.dart';
 import '../api/network_guard.dart';
 import '../core/qwid_core.dart';
 import '../storage/app_store.dart';
+import '../storage/password_store.dart';
 import '../storage/secret_store.dart';
 import 'pending_store.dart';
 import 'send_planner.dart';
@@ -211,6 +212,7 @@ class Session extends ChangeNotifier {
     NotAuthenticated() => 'not_authenticated',
     NoDeviceLock() => 'no_device_lock',
     PhraseLost() => 'phrase_lost',
+    VaultNewer() => 'vault_newer',
     _ => 'internal',
   };
 
@@ -262,7 +264,13 @@ class Session extends ChangeNotifier {
       try {
         phraseLost =
             await s.secrets.phraseLost() || !await s.secrets.hasPhrase();
-      } catch (_) {
+      } catch (e) {
+        // The desktop's file is of a newer version, or the system refuses to
+        // read it: neither is a lost phrase.
+        final c = _code(e);
+        if (c == 'vault_newer' || c == 'vault_fault') {
+          return _set(Stage.blocked, c);
+        }
         phraseLost = false;
       }
     }
