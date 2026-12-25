@@ -136,6 +136,62 @@ abstract class QwidCore {
   Future<void> setSecure(bool on);
 }
 
+// What the two cores, the phone's and the desktop's, send and read alike.
+
+Map<String, Object> networkArgs(NetworkInfo n) => {
+  'chainTag': n.chainTag,
+  'chainId': n.chainId,
+  'primary': n.primary.name,
+  'secondary': n.secondary.name,
+  'primaryPaused': n.primary.paused,
+  'maxGasPrice': n.maxGasPrice,
+};
+
+String stakeMethod(StakeKind kind) => switch (kind) {
+  StakeKind.stake => 'buildStake',
+  StakeKind.unstake => 'buildUnstake',
+  StakeKind.withdraw => 'buildWithdraw',
+};
+
+/// The answer of wordsWithPrefix: comma-separated, '' for none.
+List<String> wordsOf(String v) => v.isEmpty ? const [] : v.split(',');
+
+/// The answer of findIdentitySchemes: "primary,secondary".
+(String, String) schemePairOf(String v) {
+  final i = v.indexOf(',');
+  return (v.substring(0, i), v.substring(i + 1));
+}
+
+/// The answer of a build call, with its bytes as the core at hand carries them.
+SignedTx signedTxOf(Map<Object?, Object?> m, Uint8List bytes) => SignedTx(
+  bytes: bytes,
+  hash: m['hash'] as String,
+  fee: m['fee'] as int,
+  gas: m['gas'] as int,
+  height: m['height'] as int,
+);
+
+/// The answer of openWallet.
+WalletInfo walletInfoOf(Map<Object?, Object?> m) {
+  final w = WalletInfo(
+    address: m['address'] as String,
+    primaryKeyId: m['primaryKeyId'] as String,
+    secondaryKeyId: m['secondaryKeyId'] as String,
+    primaryScheme: m['primaryScheme'] as String,
+    secondaryScheme: m['secondaryScheme'] as String,
+  );
+  final np = m['networkPrimary'] as String;
+  final ns = m['networkSecondary'] as String;
+  return np == w.primaryScheme && ns == w.secondaryScheme
+      ? w
+      : w.withCurrent(
+          np,
+          ns,
+          m['currentPrimaryKeyId'] as String,
+          m['currentSecondaryKeyId'] as String,
+        );
+}
+
 class ChannelQwidCore implements QwidCore {
   static const _ch = MethodChannel('qwidchain/core');
 
@@ -152,26 +208,15 @@ class ChannelQwidCore implements QwidCore {
     }
   }
 
-  SignedTx _tx(Map<Object?, Object?> m) => SignedTx(
-    bytes: m['bytes'] as Uint8List,
-    hash: m['hash'] as String,
-    fee: m['fee'] as int,
-    gas: m['gas'] as int,
-    height: m['height'] as int,
-  );
+  SignedTx _tx(Map<Object?, Object?> m) =>
+      signedTxOf(m, m['bytes'] as Uint8List);
 
   @override
   Future<void> selfTest() => _call<void>('selfTest');
 
   @override
-  Future<int> setNetwork(NetworkInfo n) => _call<int>('setNetwork', {
-    'chainTag': n.chainTag,
-    'chainId': n.chainId,
-    'primary': n.primary.name,
-    'secondary': n.secondary.name,
-    'primaryPaused': n.primary.paused,
-    'maxGasPrice': n.maxGasPrice,
-  });
+  Future<int> setNetwork(NetworkInfo n) =>
+      _call<int>('setNetwork', networkArgs(n));
 
   @override
   Future<Uint8List> newPhrase() => _call<Uint8List>('newPhrase');
@@ -181,10 +226,8 @@ class ChannelQwidCore implements QwidCore {
       _call<void>('checkPhrase', phrase);
 
   @override
-  Future<List<String>> wordsWithPrefix(String prefix) async {
-    final v = await _call<String>('wordsWithPrefix', prefix);
-    return v.isEmpty ? const [] : v.split(',');
-  }
+  Future<List<String>> wordsWithPrefix(String prefix) async =>
+      wordsOf(await _call<String>('wordsWithPrefix', prefix));
 
   @override
   Future<WalletInfo> openWallet(
@@ -197,23 +240,7 @@ class ChannelQwidCore implements QwidCore {
       'identityPrimary': identityPrimary ?? '',
       'identitySecondary': identitySecondary ?? '',
     });
-    final w = WalletInfo(
-      address: m['address'] as String,
-      primaryKeyId: m['primaryKeyId'] as String,
-      secondaryKeyId: m['secondaryKeyId'] as String,
-      primaryScheme: m['primaryScheme'] as String,
-      secondaryScheme: m['secondaryScheme'] as String,
-    );
-    final np = m['networkPrimary'] as String;
-    final ns = m['networkSecondary'] as String;
-    return np == w.primaryScheme && ns == w.secondaryScheme
-        ? w
-        : w.withCurrent(
-            np,
-            ns,
-            m['currentPrimaryKeyId'] as String,
-            m['currentSecondaryKeyId'] as String,
-          );
+    return walletInfoOf(m);
   }
 
   @override
@@ -222,13 +249,13 @@ class ChannelQwidCore implements QwidCore {
     String primaryKeyId,
     String secondaryKeyId,
   ) async {
-    final v = await _call<String>('findIdentitySchemes', {
-      'phrase': phrase,
-      'primaryKeyId': primaryKeyId,
-      'secondaryKeyId': secondaryKeyId,
-    });
-    final i = v.indexOf(',');
-    return (v.substring(0, i), v.substring(i + 1));
+    return schemePairOf(
+      await _call<String>('findIdentitySchemes', {
+        'phrase': phrase,
+        'primaryKeyId': primaryKeyId,
+        'secondaryKeyId': secondaryKeyId,
+      }),
+    );
   }
 
   @override
@@ -311,21 +338,14 @@ class ChannelQwidCore implements QwidCore {
     required int sendingTime,
     required int nonce,
   }) async => _tx(
-    await _call<Map<Object?, Object?>>(
-      switch (kind) {
-        StakeKind.stake => 'buildStake',
-        StakeKind.unstake => 'buildUnstake',
-        StakeKind.withdraw => 'buildWithdraw',
-      },
-      {
-        'account': account,
-        'amount': amount,
-        'gasPrice': gasPrice,
-        'height': height,
-        'sendingTime': sendingTime,
-        'nonce': nonce,
-      },
-    ),
+    await _call<Map<Object?, Object?>>(stakeMethod(kind), {
+      'account': account,
+      'amount': amount,
+      'gasPrice': gasPrice,
+      'height': height,
+      'sendingTime': sendingTime,
+      'nonce': nonce,
+    }),
   );
 
   @override

@@ -42,6 +42,7 @@ dependencies:
   mobile_scanner: ^7.5.1
   path_provider: ^2.1.6
   intl: ^0.20.3
+  ffi: ^2.2.0
   flutter_localizations:
     sdk: flutter
 
