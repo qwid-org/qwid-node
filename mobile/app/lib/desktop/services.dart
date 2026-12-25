@@ -30,6 +30,10 @@ Directory desktopDataDir(
   return Directory('$local\\QWIDChain');
 }
 
+/// The server a new wallet talks to unless the build names another
+/// (QWID_API); the user can change it in the settings.
+const publicApi = 'https://wallet.qwid.org';
+
 /// The services over the core library and the files of [dir], which exists
 /// and whose lock this copy holds. [library] is the bundled one unless a test
 /// names another.
@@ -50,7 +54,7 @@ Future<Services> desktopServices(
     secrets: PasswordSecretStore(NativeVault(native, vault), ask),
     store: FileAppStore(settings),
     apiFor: (u) => ApiClient(u, debug: kDebugMode),
-    defaultApi: defaultApi,
+    defaultApi: defaultApi.isEmpty ? publicApi : defaultApi,
     desktop: true,
   );
 }

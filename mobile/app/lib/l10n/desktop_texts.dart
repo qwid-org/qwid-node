@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../desktop/services.dart' show publicApi;
 import 'app_localizations.dart';
 import 'app_localizations_en.dart';
 
@@ -22,6 +23,9 @@ class DesktopTextsEn extends AppLocalizationsEn {
   @override
   String get protectPhraseReason =>
       'Choose a password to protect the recovery phrase';
+
+  @override
+  String get apiAddressHint => publicApi;
 
   @override
   String get scanQr => '';

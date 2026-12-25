@@ -13,6 +13,7 @@ import 'package:qwidchain/core/qwid_core.dart';
 import 'package:qwidchain/desktop/services.dart';
 import 'package:qwidchain/desktop/start.dart';
 import 'package:qwidchain/l10n/app_localizations_en.dart';
+import 'package:qwidchain/l10n/desktop_texts.dart';
 import 'package:qwidchain/main.dart';
 import 'package:qwidchain/storage/app_store.dart';
 import 'package:qwidchain/storage/password_store.dart';
@@ -253,6 +254,16 @@ void withLibrary(Directory Function() temp) {
       ['phrase.vault', 'qwidchain.json'],
     );
     expect(utf8.decode(await s.secrets.readPhrase('')), 'words');
+  });
+
+  test('a build that names no server has the public one', () async {
+    final s = await desktopServices(
+      (p) async => null,
+      temp(),
+      library: built.absolute.path,
+    );
+    expect(s.defaultApi, 'https://wallet.qwid.org');
+    expect(DesktopTextsEn().apiAddressHint, s.defaultApi);
   });
 
   test('packagedSelfTest writes OK', () async {
