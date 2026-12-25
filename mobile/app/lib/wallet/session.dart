@@ -9,7 +9,6 @@ import '../api/models.dart';
 import '../api/network_guard.dart';
 import '../core/qwid_core.dart';
 import '../storage/app_store.dart';
-import '../storage/password_store.dart';
 import '../storage/secret_store.dart';
 import 'pending_store.dart';
 import 'send_planner.dart';
@@ -34,6 +33,7 @@ class Services {
     required this.store,
     required this.apiFor,
     this.defaultApi = '',
+    this.desktop = false,
     DateTime Function()? now,
     Random? random,
     this.pollInterval = const Duration(seconds: 5),
@@ -48,6 +48,9 @@ class Services {
   /// Throws ApiException('insecure_address') for an address it may not use.
   final ApiClient Function(Uri base) apiFor;
   final String defaultApi;
+
+  /// The program runs on Windows, macOS or Linux.
+  final bool desktop;
   final DateTime Function() now;
   final Random random;
 

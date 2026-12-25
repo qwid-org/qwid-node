@@ -213,6 +213,9 @@ func (w *Wallet) Close() { w.w.Close() }
 // copied the environment before the app runs, and the container's root is
 // not writable, so the host calls this first with a directory of its own, as
 // does a desktop. Windows names the home directory USERPROFILE.
+// It changes them for the WHOLE process, not only for the core: the host
+// resolves every folder it needs (support folder, settings, vault, lock)
+// before this call, since a lookup afterwards would follow the new HOME.
 // An error text starts with internal.
 func SetHome(dir string) error {
 	if dir == "" {

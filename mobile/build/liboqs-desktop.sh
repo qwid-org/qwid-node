@@ -33,20 +33,24 @@ fi
 got=$(git -C "$src" rev-parse HEAD)
 [ "$got" = "$LIBOQS_COMMIT" ] || { echo "liboqs tag $LIBOQS_VERSION is commit $got, not the pinned $LIBOQS_COMMIT" >&2; exit 1; }
 
-# build <os>-<arch> <what else the stamp names> [cmake options]
+# quiet <command>...: its output is shown only when it fails - ninja prints
+# the compiler's errors on stdout.
+log=$(mktemp); trap 'rm -f "$log"' EXIT
+quiet() { "$@" >"$log" 2>&1 || { cat "$log" >&2; echo "liboqs-desktop: failed: $*" >&2; exit 1; }; }
+
+# build <os>-<arch> [cmake options]
 build() {
-  local name=$1 stamp="$LIBOQS_COMMIT $2 algs=$ALGS"
-  shift 2
+  local name=$1; shift
+  local options=(-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+    -DOQS_BUILD_ONLY_LIB=ON -DOQS_USE_OPENSSL=OFF -DOQS_DIST_BUILD=ON -DOQS_MINIMAL_BUILD="$ALGS" "$@")
+  local stamp="$LIBOQS_COMMIT ${options[*]}"
   if [ -f "$out/$name/lib/liboqs.a" ] && [ "$(cat "$out/$name/BUILD" 2>/dev/null)" = "$stamp" ]; then echo "== $name: built"; return; fi
   echo "== liboqs for $name"
   rm -rf "$src/build-desktop-$name" "$out/$name"
-  cmake -S "$src" -B "$src/build-desktop-$name" -GNinja \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$out/$name" -DCMAKE_INSTALL_LIBDIR=lib \
-    -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DOQS_BUILD_ONLY_LIB=ON -DOQS_USE_OPENSSL=OFF -DOQS_DIST_BUILD=ON \
-    -DOQS_MINIMAL_BUILD="$ALGS" "$@" >/dev/null
-  cmake --build "$src/build-desktop-$name" >/dev/null
-  cmake --install "$src/build-desktop-$name" >/dev/null
+  quiet cmake -S "$src" -B "$src/build-desktop-$name" -GNinja \
+    -DCMAKE_INSTALL_PREFIX="$out/$name" -DCMAKE_INSTALL_LIBDIR=lib "${options[@]}"
+  quiet cmake --build "$src/build-desktop-$name"
+  quiet cmake --install "$src/build-desktop-$name"
   echo "$stamp" > "$out/$name/BUILD"
 }
 
@@ -54,12 +58,12 @@ if [ "$os" = macos ]; then
   # Both kinds of Mac, whichever this one is: cmake is told it cross-builds.
   for target in arm64:arm64 amd64:x86_64; do
     arch=${target%%:*}; cpu=${target##*:}
-    build "$os-$arch" "min=$MACOS_MIN" \
+    build "$os-$arch" \
       -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR="$cpu" \
       -DCMAKE_OSX_ARCHITECTURES="$cpu" -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_MIN"
   done
 else
   arch=$(go env GOHOSTARCH)
-  build "$os-$arch" "host"
+  build "$os-$arch"
 fi
 ls -l "$out"/"$os"-*/lib/liboqs.a

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -295,11 +296,16 @@ func TestBadArguments(t *testing.T) {
 }
 
 func TestSetHome(t *testing.T) {
-	t.Setenv("HOME", os.Getenv("HOME"))
+	for _, name := range []string{"HOME", "USERPROFILE"} {
+		t.Setenv(name, os.Getenv(name)) // restored at the end
+	}
 	dir := filepath.Join(t.TempDir(), "home")
 	call(t, &Host{}, "setHome", map[string]string{"dir": dir}, "", nil)
 	if os.Getenv("HOME") != dir {
 		t.Fatal("HOME is", os.Getenv("HOME"))
+	}
+	if runtime.GOOS == "windows" && os.Getenv("USERPROFILE") != dir {
+		t.Fatal("USERPROFILE is", os.Getenv("USERPROFILE"))
 	}
 	fails(t, &Host{}, "setHome", []byte(`{"dir":""}`), "", "", "internal")
 }

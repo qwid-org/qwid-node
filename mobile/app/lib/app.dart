@@ -22,11 +22,15 @@ class QwidChainApp extends StatefulWidget {
   const QwidChainApp(
     this.session, {
     super.key,
+    this.navigator,
     this.locale,
     this.delegates,
     this.locales,
   });
   final Session session;
+
+  /// The navigator's key, for one who shows dialogs over the app's screens.
+  final GlobalKey<NavigatorState>? navigator;
 
   /// For tests: another locale and the delegate that serves it.
   final Locale? locale;
@@ -41,7 +45,7 @@ class _QwidChainAppState extends State<QwidChainApp>
     with WidgetsBindingObserver {
   DateTime? _leftAt;
   Timer? _timer;
-  final _nav = GlobalKey<NavigatorState>();
+  late final _nav = widget.navigator ?? GlobalKey<NavigatorState>();
   Stage? _shown;
 
   Session get s => widget.session;

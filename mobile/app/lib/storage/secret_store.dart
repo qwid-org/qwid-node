@@ -23,6 +23,11 @@ class PhraseLost implements Exception {
   const PhraseLost();
 }
 
+/// The vault was written by a newer version of this program.
+class VaultNewer implements Exception {
+  const VaultNewer();
+}
+
 /// The sealed store did not give back what was written to it.
 class VaultFault implements Exception {
   const VaultFault();

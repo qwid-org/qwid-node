@@ -1,0 +1,219 @@
+name: Desktop wallet
+
+# Builds the QWIDChain wallet (mobile/app) for Windows, macOS and Linux: the
+# signing core as a shared library, the Go and Flutter tests on each system,
+# the release build, and the packaged program's own self-test. Started by hand
+# or by a release tag.
+
+on:
+  workflow_dispatch:
+  push:
+    # Until the branch is merged only.
+    branches: [feature/desktop-wallet]
+    tags: ['desktop-v*']
+
+permissions:
+  contents: read
+
+env:
+  # In the workspace: the same place for MSYS2, which has a HOME of its own.
+  MOBILE_SDK: ${{ github.workspace }}/.sdk
+  # The commit of the tag 3.50.3; a tag can be moved.
+  FLUTTER_VERSION: "3.50.3"
+  FLUTTER_COMMIT: "493b58a7f990b9f69491a0116208c713946ece77"
+  ROCKSDB_VERSION: v10.4.2
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2022, system: windows }
+          - { runner: macos-15, system: macos }
+          # The oldest supported: the program runs there and on later systems.
+          - { runner: ubuntu-22.04, system: linux }
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        # MSYS2 for the Go core (its C compiler); Flutter's steps name bash.
+        shell: ${{ matrix.system == 'windows' && 'msys2 {0}' || 'bash' }}
+    steps:
+      - name: Keep line endings as committed
+        if: matrix.system == 'windows'
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache: true
+
+      - name: Compiler and tools (Windows)
+        if: matrix.system == 'windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          install: >-
+            git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-pkgconf
+
+      - name: Tools (macOS)
+        if: matrix.system == 'macos'
+        run: brew install ninja pkgconf snappy lz4 zstd
+
+      - name: Tools and libraries (Linux)
+        if: matrix.system == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config xvfb \
+            libgtk-3-dev liblzma-dev libsecret-1-dev \
+            libsnappy-dev liblz4-dev libzstd-dev libbz2-dev zlib1g-dev
+
+      - name: Cache liboqs
+        uses: actions/cache@v4
+        with:
+          path: .sdk/liboqs/desktop
+          key: liboqs-desktop-${{ matrix.runner }}-${{ hashFiles('mobile/build/liboqs-desktop.sh') }}
+
+      - name: liboqs (static, the protocol's schemes)
+        run: mobile/build/liboqs-desktop.sh
+
+      - name: The core as a shared library
+        run: mobile/build/bind-desktop.sh
+
+      # mobile/core's tests compare it with the node's own packages, which need
+      # RocksDB. They do not build on Windows (mobile/core/parity_windows_test.go).
+      - name: Cache RocksDB
+        if: matrix.system != 'windows'
+        id: rocksdb
+        uses: actions/cache@v4
+        with:
+          path: .sdk/rocksdb
+          key: rocksdb-desktop-${{ matrix.runner }}-${{ env.ROCKSDB_VERSION }}
+
+      - name: RocksDB (for the tests only)
+        if: matrix.system != 'windows' && steps.rocksdb.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone -q --depth=1 --branch "$ROCKSDB_VERSION" https://github.com/facebook/rocksdb.git "$RUNNER_TEMP/rocksdb"
+          export ROCKSDB_DISABLE_GFLAGS=1
+          if [ "$RUNNER_OS" = macOS ]; then
+            export EXTRA_CXXFLAGS="-I$(brew --prefix)/include" EXTRA_LDFLAGS="-L$(brew --prefix)/lib"
+          fi
+          make -C "$RUNNER_TEMP/rocksdb" PORTABLE=1 DISABLE_WARNING_AS_ERROR=1 -j"$(getconf _NPROCESSORS_ONLN)" static_lib
+          mkdir -p "$MOBILE_SDK/rocksdb/lib" "$MOBILE_SDK/rocksdb/include"
+          cp "$RUNNER_TEMP/rocksdb/librocksdb.a" "$MOBILE_SDK/rocksdb/lib/"
+          cp -r "$RUNNER_TEMP/rocksdb/include/rocksdb" "$MOBILE_SDK/rocksdb/include/"
+
+      - name: Go tests
+        run: |
+          set -euo pipefail
+          sdk=$MOBILE_SDK
+          if [ "$RUNNER_OS" = Windows ]; then
+            sdk=$(cygpath -m "$sdk"); export CC=gcc
+            echo "::notice::mobile/core is not compared with the node's packages here: they do not build on Windows"
+          else
+            # The node's package common reads this file when it is loaded.
+            mkdir -p "$HOME/.qwid" && cp .qwid/.env "$HOME/.qwid/.env"
+            brew=""; if [ "$RUNNER_OS" = macOS ]; then brew="-L$(brew --prefix)/lib"; fi
+            export CGO_CFLAGS="-isystem $sdk/rocksdb/include"
+            export CGO_LDFLAGS="-L$sdk/rocksdb/lib $brew -lrocksdb -lstdc++ -lm -lz -lsnappy -llz4 -lzstd -lbz2 -lpthread -ldl"
+          fi
+          export CGO_ENABLED=1 PKG_CONFIG_LIBDIR="$sdk/liboqs/desktop/${{ matrix.system }}-$(go env GOARCH)/lib/pkgconfig"
+          go test ./internal/testhome ./mobile/...
+
+      - name: Flutter
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone -q --depth=1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$MOBILE_SDK/flutter"
+          got=$(git -C "$MOBILE_SDK/flutter" rev-parse HEAD)
+          [ "$got" = "$FLUTTER_COMMIT" ] || { echo "flutter $FLUTTER_VERSION is commit $got, not the pinned $FLUTTER_COMMIT" >&2; exit 1; }
+          echo "$MOBILE_SDK/flutter/bin" >> "$GITHUB_PATH"
+          "$MOBILE_SDK/flutter/bin/flutter" config --no-analytics
+
+      - name: Flutter tests
+        shell: bash
+        working-directory: mobile/app
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter test
+
+      - name: Release build
+        shell: bash
+        working-directory: mobile/app
+        run: flutter build ${{ matrix.system }} --release
+
+      # The program as packaged: it takes its folder's lock, loads the bundled
+      # core and runs the core's self-test.
+      - name: Self-test of the packaged program (Windows)
+        if: matrix.system == 'windows'
+        shell: bash
+        timeout-minutes: 5
+        working-directory: mobile/app/build/windows/x64/runner/Release
+        run: |
+          set -euo pipefail
+          ls -l
+          report="$RUNNER_TEMP/selftest"; code=0
+          QWID_SELFTEST="$report" ./qwidchain.exe || code=$?
+          echo "self-test: $(cat "$report") (exit code $code)"
+          [ "$code" = 0 ] && [ "$(cat "$report")" = OK ]
+          # Its folder is the local one, never the roaming one.
+          ls "$LOCALAPPDATA/QWIDChain/qwidchain.lock"
+          [ ! -e "$APPDATA/org.qwid" ]
+
+      - name: Self-test of the packaged program (macOS)
+        if: matrix.system == 'macos'
+        timeout-minutes: 5
+        working-directory: mobile/app/build/macos/Build/Products/Release
+        run: |
+          set -euo pipefail
+          codesign --verify --deep --strict --verbose=2 QWIDChain.app
+          codesign -d --entitlements - QWIDChain.app
+          # One program for Apple and Intel.
+          for f in MacOS/QWIDChain Frameworks/libqwidcore.dylib; do
+            lipo "QWIDChain.app/Contents/$f" -verify_arch arm64 x86_64
+          done
+          # The sandbox lets the program write in its own container only.
+          report="$HOME/Library/Containers/org.qwid.qwidchain/Data/tmp/selftest"; code=0
+          QWID_SELFTEST="$report" ./QWIDChain.app/Contents/MacOS/QWIDChain || code=$?
+          echo "self-test: $(cat "$report") (exit code $code)"
+          [ "$code" = 0 ] && [ "$(cat "$report")" = OK ]
+
+      - name: Self-test of the packaged program (Linux)
+        if: matrix.system == 'linux'
+        timeout-minutes: 5
+        working-directory: mobile/app/build/linux/x64/release/bundle
+        run: |
+          set -euo pipefail
+          ls -l . lib
+          report="$RUNNER_TEMP/selftest"; code=0
+          QWID_SELFTEST="$report" xvfb-run -a ./qwidchain || code=$?
+          echo "self-test: $(cat "$report") (exit code $code)"
+          [ "$code" = 0 ] && [ "$(cat "$report")" = OK ]
+
+      # One archive on macOS and Linux: an upload loses links and file modes.
+      - name: Pack (macOS)
+        if: matrix.system == 'macos'
+        run: ditto -c -k --keepParent mobile/app/build/macos/Build/Products/Release/QWIDChain.app QWIDChain-macos.zip
+
+      - name: Pack (Linux)
+        if: matrix.system == 'linux'
+        run: tar czf QWIDChain-linux.tar.gz -C mobile/app/build/linux/x64/release/bundle .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QWIDChain-${{ matrix.system }}
+          if-no-files-found: error
+          path: |
+            QWIDChain-macos.zip
+            QWIDChain-linux.tar.gz
+            mobile/app/build/windows/x64/runner/Release/

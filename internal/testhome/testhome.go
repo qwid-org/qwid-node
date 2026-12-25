@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // Runner is *testing.M.
@@ -39,17 +40,27 @@ func Run(m Runner) int {
 		fmt.Fprintln(os.Stderr, "cannot write the temporary .env:", err)
 		return 1
 	}
-	before, had := os.LookupEnv("HOME")
-	if err := os.Setenv("HOME", home); err != nil {
-		fmt.Fprintln(os.Stderr, "cannot set HOME:", err)
-		return 1
-	}
-	defer func() {
-		if had {
-			os.Setenv("HOME", before)
-		} else {
-			os.Unsetenv("HOME")
+	for _, name := range homeNames() {
+		before, had := os.LookupEnv(name)
+		if err := os.Setenv(name, home); err != nil {
+			fmt.Fprintf(os.Stderr, "cannot set %s: %v\n", name, err)
+			return 1
 		}
-	}()
+		defer func() {
+			if had {
+				os.Setenv(name, before)
+			} else {
+				os.Unsetenv(name)
+			}
+		}()
+	}
 	return m.Run()
+}
+
+// homeNames is what os.UserHomeDir reads, and HOME.
+func homeNames() []string {
+	if runtime.GOOS == "windows" {
+		return []string{"HOME", "USERPROFILE"}
+	}
+	return []string{"HOME"}
 }

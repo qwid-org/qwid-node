@@ -225,8 +225,9 @@ func TestSelfTest(t *testing.T) {
 }
 
 func TestSetHome(t *testing.T) {
-	old := os.Getenv("HOME")
-	t.Cleanup(func() { os.Setenv("HOME", old) })
+	for _, name := range []string{"HOME", "USERPROFILE"} {
+		t.Setenv(name, os.Getenv(name)) // restored at the end
+	}
 	dir := t.TempDir() + "/app/Library/Application Support"
 	if err := SetHome(dir); err != nil {
 		t.Fatal(err)

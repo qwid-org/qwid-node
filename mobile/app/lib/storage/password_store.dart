@@ -40,11 +40,6 @@ abstract class VaultCalls {
   Future<void> clear();
 }
 
-/// The vault was written by a newer version of this program.
-class VaultNewer implements Exception {
-  const VaultNewer();
-}
-
 /// The desktop's [SecretStore]: the phrase in a file sealed with a password.
 /// The desktop has no lock check of its own, so opening the file is the check.
 class PasswordSecretStore implements SecretStore {
