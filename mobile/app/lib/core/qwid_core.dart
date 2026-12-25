@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show protected;
 import 'package:flutter/services.dart';
 
 import '../api/models.dart';
@@ -192,71 +193,28 @@ WalletInfo walletInfoOf(Map<Object?, Object?> m) {
         );
 }
 
-class ChannelQwidCore implements QwidCore {
-  static const _ch = MethodChannel('qwidchain/core');
+/// The calls both cores make alike: the phone's over its method channel, the
+/// desktop's into the shared library. Each core adds the calls that carry a
+/// phrase, which travels differently.
+abstract class CallingQwidCore implements QwidCore {
+  /// The answer of [method]; throws [CoreError].
+  @protected
+  Future<T> invoke<T>(String method, [Object? args]);
 
-  Future<T> _call<T>(String method, [Object? args]) async {
-    try {
-      return (await _ch.invokeMethod<T>(method, args)) as T;
-    } on PlatformException catch (e) {
-      throw CoreError(e.code, e.message ?? '');
-    } on MissingPluginException {
-      throw const CoreError(
-        'internal',
-        'the wallet core is not part of this build',
-      );
-    }
-  }
-
-  SignedTx _tx(Map<Object?, Object?> m) =>
-      signedTxOf(m, m['bytes'] as Uint8List);
+  /// A build method's answer, its bytes decoded as the transport carries them.
+  @protected
+  Future<SignedTx> invokeTx(String method, Map<String, Object> args);
 
   @override
-  Future<void> selfTest() => _call<void>('selfTest');
+  Future<void> selfTest() => invoke<void>('selfTest');
 
   @override
   Future<int> setNetwork(NetworkInfo n) =>
-      _call<int>('setNetwork', networkArgs(n));
-
-  @override
-  Future<Uint8List> newPhrase() => _call<Uint8List>('newPhrase');
-
-  @override
-  Future<void> checkPhrase(Uint8List phrase) =>
-      _call<void>('checkPhrase', phrase);
+      invoke<int>('setNetwork', networkArgs(n));
 
   @override
   Future<List<String>> wordsWithPrefix(String prefix) async =>
-      wordsOf(await _call<String>('wordsWithPrefix', prefix));
-
-  @override
-  Future<WalletInfo> openWallet(
-    Uint8List phrase, {
-    String? identityPrimary,
-    String? identitySecondary,
-  }) async {
-    final m = await _call<Map<Object?, Object?>>('openWallet', {
-      'phrase': phrase,
-      'identityPrimary': identityPrimary ?? '',
-      'identitySecondary': identitySecondary ?? '',
-    });
-    return walletInfoOf(m);
-  }
-
-  @override
-  Future<(String, String)> findIdentitySchemes(
-    Uint8List phrase,
-    String primaryKeyId,
-    String secondaryKeyId,
-  ) async {
-    return schemePairOf(
-      await _call<String>('findIdentitySchemes', {
-        'phrase': phrase,
-        'primaryKeyId': primaryKeyId,
-        'secondaryKeyId': secondaryKeyId,
-      }),
-    );
-  }
+      wordsOf(await invoke<String>('wordsWithPrefix', prefix));
 
   @override
   Future<SignedTx> buildRegistration({
@@ -266,18 +224,13 @@ class ChannelQwidCore implements QwidCore {
     required int height,
     required int sendingTime,
     required int nonce,
-  }) async => _tx(
-    await _call<Map<Object?, Object?>>(
-      vouched ? 'buildRegisterVouched' : 'buildRegisterSpare',
-      {
-        'slotPrimary': slotPrimary,
-        'gasPrice': gasPrice,
-        'height': height,
-        'sendingTime': sendingTime,
-        'nonce': nonce,
-      },
-    ),
-  );
+  }) => invokeTx(vouched ? 'buildRegisterVouched' : 'buildRegisterSpare', {
+    'slotPrimary': slotPrimary,
+    'gasPrice': gasPrice,
+    'height': height,
+    'sendingTime': sendingTime,
+    'nonce': nonce,
+  });
 
   @override
   Future<int> registrationFee({
@@ -286,7 +239,7 @@ class ChannelQwidCore implements QwidCore {
     required int gasPrice,
     String? identityPrimary,
     String? identitySecondary,
-  }) => _call<int>('registrationFee', {
+  }) => invoke<int>('registrationFee', {
     'vouched': vouched,
     'slotPrimary': slotPrimary,
     'gasPrice': gasPrice,
@@ -302,16 +255,14 @@ class ChannelQwidCore implements QwidCore {
     required int height,
     required int sendingTime,
     required int nonce,
-  }) async => _tx(
-    await _call<Map<Object?, Object?>>('buildTransfer', {
-      'to': to,
-      'amount': amount,
-      'gasPrice': gasPrice,
-      'height': height,
-      'sendingTime': sendingTime,
-      'nonce': nonce,
-    }),
-  );
+  }) => invokeTx('buildTransfer', {
+    'to': to,
+    'amount': amount,
+    'gasPrice': gasPrice,
+    'height': height,
+    'sendingTime': sendingTime,
+    'nonce': nonce,
+  });
 
   @override
   Future<SignedTx> buildOpening({
@@ -319,14 +270,12 @@ class ChannelQwidCore implements QwidCore {
     required int height,
     required int sendingTime,
     required int nonce,
-  }) async => _tx(
-    await _call<Map<Object?, Object?>>('buildOpening', {
-      'gasPrice': gasPrice,
-      'height': height,
-      'sendingTime': sendingTime,
-      'nonce': nonce,
-    }),
-  );
+  }) => invokeTx('buildOpening', {
+    'gasPrice': gasPrice,
+    'height': height,
+    'sendingTime': sendingTime,
+    'nonce': nonce,
+  });
 
   @override
   Future<SignedTx> buildStakeOp({
@@ -337,45 +286,103 @@ class ChannelQwidCore implements QwidCore {
     required int height,
     required int sendingTime,
     required int nonce,
-  }) async => _tx(
-    await _call<Map<Object?, Object?>>(stakeMethod(kind), {
-      'account': account,
-      'amount': amount,
-      'gasPrice': gasPrice,
-      'height': height,
-      'sendingTime': sendingTime,
-      'nonce': nonce,
-    }),
-  );
+  }) => invokeTx(stakeMethod(kind), {
+    'account': account,
+    'amount': amount,
+    'gasPrice': gasPrice,
+    'height': height,
+    'sendingTime': sendingTime,
+    'nonce': nonce,
+  });
 
   @override
-  Future<int> transferFee(int gasPrice) => _call<int>('transferFee', gasPrice);
+  Future<int> transferFee(int gasPrice) => invoke<int>('transferFee', gasPrice);
 
   @override
-  Future<int> openingFee(int gasPrice) => _call<int>('openingFee', gasPrice);
+  Future<int> openingFee(int gasPrice) => invoke<int>('openingFee', gasPrice);
 
   @override
-  Future<void> closeWallet() => _call<void>('closeWallet');
+  Future<void> closeWallet() => invoke<void>('closeWallet');
 
   @override
-  Future<int> parseAmount(String text) => _call<int>('parseAmount', text);
+  Future<int> parseAmount(String text) => invoke<int>('parseAmount', text);
 
   @override
   Future<String> validRecipient(String to, String from) =>
-      _call<String>('validRecipient', {'to': to, 'from': from});
+      invoke<String>('validRecipient', {'to': to, 'from': from});
 
   @override
-  Future<String> addressText(String hex) => _call<String>('addressText', hex);
+  Future<String> addressText(String hex) => invoke<String>('addressText', hex);
 
   @override
-  Future<String> keyIdText(String hex) => _call<String>('keyIdText', hex);
+  Future<String> keyIdText(String hex) => invoke<String>('keyIdText', hex);
 
   @override
   Future<String> parseAddress(String text) =>
-      _call<String>('parseAddress', text);
+      invoke<String>('parseAddress', text);
+}
+
+class ChannelQwidCore extends CallingQwidCore {
+  static const _ch = MethodChannel('qwidchain/core');
 
   @override
-  Future<void> setSecure(bool on) => _call<void>('setSecure', on);
+  Future<T> invoke<T>(String method, [Object? args]) async {
+    try {
+      return (await _ch.invokeMethod<T>(method, args)) as T;
+    } on PlatformException catch (e) {
+      throw CoreError(e.code, e.message ?? '');
+    } on MissingPluginException {
+      throw const CoreError(
+        'internal',
+        'the wallet core is not part of this build',
+      );
+    }
+  }
+
+  @override
+  Future<SignedTx> invokeTx(String method, Map<String, Object> args) async {
+    final m = await invoke<Map<Object?, Object?>>(method, args);
+    return signedTxOf(m, m['bytes'] as Uint8List);
+  }
+
+  @override
+  Future<Uint8List> newPhrase() => invoke<Uint8List>('newPhrase');
+
+  @override
+  Future<void> checkPhrase(Uint8List phrase) =>
+      invoke<void>('checkPhrase', phrase);
+
+  @override
+  Future<WalletInfo> openWallet(
+    Uint8List phrase, {
+    String? identityPrimary,
+    String? identitySecondary,
+  }) async {
+    final m = await invoke<Map<Object?, Object?>>('openWallet', {
+      'phrase': phrase,
+      'identityPrimary': identityPrimary ?? '',
+      'identitySecondary': identitySecondary ?? '',
+    });
+    return walletInfoOf(m);
+  }
+
+  @override
+  Future<(String, String)> findIdentitySchemes(
+    Uint8List phrase,
+    String primaryKeyId,
+    String secondaryKeyId,
+  ) async {
+    return schemePairOf(
+      await invoke<String>('findIdentitySchemes', {
+        'phrase': phrase,
+        'primaryKeyId': primaryKeyId,
+        'secondaryKeyId': secondaryKeyId,
+      }),
+    );
+  }
+
+  @override
+  Future<void> setSecure(bool on) => invoke<void>('setSecure', on);
 }
 
 /// Base units as QWD without trailing zeros (display only; the core parses).

@@ -116,7 +116,8 @@ void main() {
     if (!Platform.isWindows) temp.deleteSync(recursive: true);
   });
   setUp(() {
-    vaultDir = temp.createTempSync('vault');
+    // Beside the library: a space and Polish letters in the vault's path too.
+    vaultDir = Directory('${temp.path}/Żółta Łódź').createTempSync('vault');
     watched = Watched();
     lib = NativeLibrary(path, allocator: watched);
     core = FfiQwidCore(lib);
@@ -125,6 +126,7 @@ void main() {
   tearDown(() async {
     watched.failAt = null;
     await core.closeWallet();
+    vaultDir.deleteSync(recursive: true);
   });
 
   Future<WalletInfo> open() async {

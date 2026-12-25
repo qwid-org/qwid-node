@@ -157,9 +157,11 @@ Future<(String?, Uint8List)> _inBackground(
     outLen,
   );
   if (failure != nullptr) {
-    final text = failure.toDartString();
-    free(failure.cast());
-    return (text, Uint8List(0));
+    try {
+      return (failure.toDartString(), Uint8List(0));
+    } finally {
+      free(failure.cast());
+    }
   }
   return (null, takeResult(out.value, outLen.value, free));
 });
@@ -174,8 +176,10 @@ Uint8List takeResult(
 ) {
   if (data == nullptr) return Uint8List(0);
   final native = data.asTypedList(length);
-  final result = Uint8List.fromList(native);
-  native.fillRange(0, length, 0);
-  free(data.cast());
-  return result;
+  try {
+    return Uint8List.fromList(native);
+  } finally {
+    native.fillRange(0, length, 0);
+    free(data.cast());
+  }
 }
