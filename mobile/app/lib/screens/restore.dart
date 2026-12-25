@@ -199,49 +199,52 @@ class _ChooseWalletScreenState extends State<ChooseWalletScreen> {
   Widget build(BuildContext context) {
     final l = tr(context);
     final found = widget.session.candidates;
-    return Scaffold(
-      appBar: AppBar(title: Text(l.chooseWalletTitle)),
-      body: SafeArea(
-        child: ListView(
-          padding: pagePadding,
-          children: [
-            Text(l.chooseWalletBody),
-            gap,
-            for (final (i, c) in found.indexed)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: InkWell(
-                  key: Key('candidate-$i'),
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: _busy ? null : () => _choose(i),
-                  child: Panel(
-                    child: Column(
-                      children: [
-                        LabeledRow(
-                          l.balanceLabel,
-                          qwd(l, c.balance),
-                          selectable: false,
-                        ),
-                        LabeledRow(
-                          l.addressLabel,
-                          widget.session.textOf(c.wallet.address),
-                          selectable: false,
-                        ),
-                        LabeledRow(
-                          l.schemesLabel,
-                          l.candidateSchemes(
-                            c.wallet.primaryScheme ?? l.noValue,
-                            c.wallet.secondaryScheme ?? l.noValue,
+    return PopScope(
+      canPop: !(_busy && widget.session.s.desktop),
+      child: Scaffold(
+        appBar: AppBar(title: Text(l.chooseWalletTitle)),
+        body: SafeArea(
+          child: ListView(
+            padding: pagePadding,
+            children: [
+              Text(l.chooseWalletBody),
+              gap,
+              for (final (i, c) in found.indexed)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: InkWell(
+                    key: Key('candidate-$i'),
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: _busy ? null : () => _choose(i),
+                    child: Panel(
+                      child: Column(
+                        children: [
+                          LabeledRow(
+                            l.balanceLabel,
+                            qwd(l, c.balance),
+                            selectable: false,
                           ),
-                          selectable: false,
-                        ),
-                      ],
+                          LabeledRow(
+                            l.addressLabel,
+                            widget.session.textOf(c.wallet.address),
+                            selectable: false,
+                          ),
+                          LabeledRow(
+                            l.schemesLabel,
+                            l.candidateSchemes(
+                              c.wallet.primaryScheme ?? l.noValue,
+                              c.wallet.secondaryScheme ?? l.noValue,
+                            ),
+                            selectable: false,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ErrorLine(_error),
-          ],
+              ErrorLine(_error),
+            ],
+          ),
         ),
       ),
     );

@@ -60,6 +60,10 @@ abstract class PasswordSecrets implements SecretStore {
   /// Asks for the current password, then seals the phrase under a new one.
   Future<void> changePassword(String reason);
 
+  /// Ends every request made so far: it asks for no further password and is
+  /// answered as cancelled. What the file is already doing is finished.
+  void endRequests();
+
   /// True while the stored file is being read, opened or sealed.
   ValueListenable<bool> get working;
 }

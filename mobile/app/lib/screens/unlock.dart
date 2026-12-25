@@ -147,6 +147,12 @@ class _BlockedScreenState extends State<BlockedScreen> {
                   onPressed: _switch,
                   child: Text(l.switchNetwork),
                 ),
+                // Switching takes the password, which may be forgotten.
+                if (session.s.desktop)
+                  RemoveWalletButton(
+                    session,
+                    onError: (e) => setState(() => _error = e),
+                  ),
               ],
             ],
           ),

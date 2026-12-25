@@ -17,6 +17,7 @@ import 'package:qwidchain/screens/restore.dart';
 import 'package:qwidchain/storage/app_store.dart';
 import 'package:qwidchain/storage/password_store.dart';
 import 'package:qwidchain/wallet/pending_store.dart';
+import 'package:qwidchain/wallet/send_planner.dart' show WalletInfo;
 import 'package:qwidchain/wallet/session.dart';
 
 import '../fakes.dart';
@@ -48,6 +49,35 @@ class SlowVault extends FakeVault {
       calls.where((c) => c == 'seal' || c == 'change' || c == 'clear');
 }
 
+/// The server's answers, the network's held back while [gate] is set.
+class SlowApi extends FakeApi {
+  SlowApi(this._api);
+  final FakeApi _api;
+  Completer<void>? gate;
+
+  @override
+  Future<NetworkInfo> network() async {
+    await gate?.future;
+    return _api.network();
+  }
+
+  @override
+  Future<SubmitResult> submit(Uint8List bytes) => _api.submit(bytes);
+  @override
+  Future<TxInfo?> status(String hash) => _api.status(hash);
+  @override
+  Future<AccountInfo> account(String address) => _api.account(address);
+  @override
+  Future<KeyState?> keys(String address, List<String> keyIds) =>
+      _api.keys(address, keyIds);
+  @override
+  Future<HistoryPage> history(
+    String address, {
+    String? cursor,
+    int limit = 50,
+  }) => _api.history(address, cursor: cursor, limit: limit);
+}
+
 /// The program on a desktop over fakes.
 class Desk {
   Desk({
@@ -56,13 +86,14 @@ class Desk {
   }) {
     h = Harness(withWallet: withWallet);
     vault.st = vaultState;
+    api = SlowApi(h.api);
     ask = passwordDialog(navigator);
     session = Session(
       Services(
         core: h.core,
         secrets: PasswordSecretStore(vault, (p) => ask(p)),
         store: h.store,
-        apiFor: h.services.apiFor,
+        apiFor: (_) => api,
         defaultApi: 'https://api.example',
         desktop: true,
         now: () => h.now,
@@ -71,6 +102,7 @@ class Desk {
     );
   }
   late final Harness h;
+  late final SlowApi api;
   final vault = SlowVault();
   final navigator = GlobalKey<NavigatorState>();
   late final AskPassword ask;
@@ -111,6 +143,19 @@ Future<void> choose(WidgetTester t, String password) async {
   await tapKey(t, 'password-ok');
 }
 
+final otherWords = [for (var i = 1; i <= 24; i++) 'x$i'].join(' ');
+
+/// From the start screen to the created words typed back, not yet confirmed.
+Future<void> createAndConfirm(WidgetTester t) async {
+  await tapKey(t, 'create');
+  await tapKey(t, 'phrase-written');
+  for (var i = 1; i <= 24; i++) {
+    if (key('word-$i').evaluate().isNotEmpty) {
+      await t.enterText(key('word-$i'), 'w$i');
+    }
+  }
+}
+
 Future<void> typeWords(WidgetTester t, [String words = FakeCore.phrase]) async {
   await t.enterText(key('restore-field'), words);
   await t.pump();
@@ -122,6 +167,38 @@ Future<void> typeDelete(WidgetTester t) async {
   await t.enterText(key('delete-word'), l.deleteWord);
   await t.pump();
   await tapKey(t, 'delete-confirm');
+}
+
+/// The words give two wallets with something on chain.
+void twoWallets(Desk d) {
+  d.h.api.net = NetworkInfo(
+    chainTag: 'aa' * 32,
+    chainId: 23,
+    nodeHeight: 100,
+    indexedHeight: 100,
+    defaultGasPrice: 10,
+    maxGasPrice: 100000,
+    primary: const SchemeInfo('ML-DSA-44', false, 1312),
+    secondary: const SchemeInfo('MAYO-2', true, 4912),
+    blockInterval: 10,
+  );
+  for (final (a, b) in [
+    ('addr-ML-DSA-44-MAYO-2', 200000000),
+    (d.h.core.info.address, 700000000),
+  ]) {
+    d.h.api.keysByAddress[a] = unopened;
+    d.h.api.balanceByAddress[a] = b;
+  }
+}
+
+/// The code of the [AppError] [f] ends with, '' when it succeeds.
+Future<String> codeOf(Future<void> f) async {
+  try {
+    await f;
+    return '';
+  } on AppError catch (e) {
+    return e.code;
+  }
 }
 
 PendingSend pending() => PendingSend(
@@ -594,6 +671,8 @@ void main() {
       final d = Desk(withWallet: false);
       await d.pump(t);
       expect(find.text(l.foundTitle), findsOneWidget);
+      expect(l.foundBody, contains('forgot the password'));
+      expect(l.foundBody, contains('24 words'));
       closed(t);
       expect(key('found-restore'), findsNothing);
       await tapKey(t, 'found-open');
@@ -633,23 +712,8 @@ void main() {
 
     testWidgets('two wallets of the words: the user chooses', (t) async {
       final d = Desk(withWallet: false);
-      const cur = 'addr-ML-DSA-44-MAYO-2';
       final own = d.h.core.info.address;
-      d.h.api.net = NetworkInfo(
-        chainTag: 'aa' * 32,
-        chainId: 23,
-        nodeHeight: 100,
-        indexedHeight: 100,
-        defaultGasPrice: 10,
-        maxGasPrice: 100000,
-        primary: const SchemeInfo('ML-DSA-44', false, 1312),
-        secondary: const SchemeInfo('MAYO-2', true, 4912),
-        blockInterval: 10,
-      );
-      for (final (a, b) in [(cur, 200000000), (own, 700000000)]) {
-        d.h.api.keysByAddress[a] = unopened;
-        d.h.api.balanceByAddress[a] = b;
-      }
+      twoWallets(d);
       await d.pump(t);
       await tapKey(t, 'found-open');
       await enter(t, good);
@@ -745,6 +809,7 @@ void main() {
       await choose(t, fresh);
       expect(errorShown(t), l.errGeneric);
       expect(d.vault.writes, ['seal']);
+      expect(s.foundVault, FoundVault.sealed, reason: 'known at once');
       store.full = false;
       await tapKey(t, 'restore-action');
       expect(key('password'), findsNothing);
@@ -758,6 +823,328 @@ void main() {
       expect(s.stage, Stage.ready);
       await endApp(t);
     });
+  });
+
+  group('an act the user has left', () {
+    testWidgets('created words never replace a wallet restored meanwhile', (
+      t,
+    ) async {
+      final d = Desk(withWallet: false, vaultState: FileVaultState.empty);
+      await d.pump(t);
+      final slow = d.api.gate = Completer();
+      await createAndConfirm(t);
+      await t.tap(key('confirm-continue'));
+      await t.pumpAndSettle();
+      // pop() passes what keeps the user on the screen (below).
+      d.navigator.currentState!.pop();
+      await t.pumpAndSettle();
+      d.navigator.currentState!.pop();
+      await t.pumpAndSettle();
+      d.api.gate = null;
+      await tapKey(t, 'restore');
+      await typeWords(t, otherWords);
+      await choose(t, fresh);
+      expect(d.session.stage, Stage.ready);
+      final record = d.h.store.values[keyWallet];
+
+      slow.complete();
+      await t.pumpAndSettle();
+      expect(key('password'), findsNothing);
+      expect(d.vault.words, otherWords);
+      expect(d.vault.writes, ['seal']);
+      expect(d.h.store.values[keyWallet], record);
+      await endApp(t);
+    });
+
+    testWidgets('no way back while created words are being adopted', (t) async {
+      final d = Desk(withWallet: false, vaultState: FileVaultState.empty);
+      await d.pump(t);
+      d.api.gate = Completer();
+      await createAndConfirm(t);
+      await t.tap(key('confirm-continue'));
+      await t.pumpAndSettle();
+      await d.navigator.currentState!.maybePop();
+      await t.pumpAndSettle();
+      expect(key('confirm-continue'), findsOneWidget);
+      d.api.gate!.complete();
+      await t.pumpAndSettle();
+      await choose(t, fresh);
+      expect(d.vault.words, FakeCore.phrase);
+      expect(key('balance'), findsOneWidget);
+      await endApp(t);
+    });
+
+    testWidgets('no way back while a chosen wallet is being sealed', (t) async {
+      final d = Desk(withWallet: false, vaultState: FileVaultState.empty);
+      twoWallets(d);
+      await d.pump(t);
+      await tapKey(t, 'restore');
+      await typeWords(t);
+      d.vault.gate = Completer();
+      await tapKey(t, 'candidate-0');
+      await t.enterText(key('password'), fresh);
+      await t.enterText(key('password-again'), fresh);
+      await t.pump();
+      await t.tap(key('password-ok'));
+      await t.pump();
+      await d.navigator.currentState!.maybePop();
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(key('candidate-0'), findsOneWidget);
+      d.vault.gate!.complete();
+      await t.pumpAndSettle();
+      expect(d.vault.words, FakeCore.phrase);
+      expect(key('balance'), findsOneWidget);
+      await endApp(t);
+    });
+
+    // Session alone, its passwords answered by [answer].
+    late List<String> asked;
+    late Future<Uint8List?> Function(PasswordPrompt) answer;
+    Future<(Session, Desk)> alone({
+      bool withWallet = false,
+      FileVaultState vaultState = FileVaultState.empty,
+    }) async {
+      final d = Desk(withWallet: withWallet, vaultState: vaultState);
+      asked = [];
+      answer = (p) async =>
+          Uint8List.fromList(utf8.encode(p.choose ? fresh : good));
+      final s = Session(
+        Services(
+          core: d.h.core,
+          secrets: PasswordSecretStore(d.vault, (p) {
+            asked.add(p.choose ? 'new' : 'old');
+            return answer(p);
+          }),
+          store: d.h.store,
+          apiFor: (_) => d.api,
+          defaultApi: 'https://api.example',
+          desktop: true,
+        ),
+      );
+      await s.boot();
+      return (s, d);
+    }
+
+    test('Session: the later adoption stays, the earlier one stops', () async {
+      final (s, d) = await alone();
+      final slow = d.api.gate = Completer();
+      final first = codeOf(s.adoptPhrase(FakeCore.phrase));
+      await pumpEventQueue();
+      d.api.gate = null;
+      await s.adoptPhrase(otherWords);
+      final record = d.h.store.values[keyWallet];
+      d.h.core.info = WalletInfo(
+        address: 'ef' * 20,
+        primaryKeyId: 'p2',
+        secondaryKeyId: 's2',
+      );
+      slow.complete();
+      expect(await first, 'not_authenticated');
+      expect(asked, ['new']);
+      expect(d.vault.words, otherWords);
+      expect(d.vault.writes, ['seal']);
+      expect(d.h.store.values[keyWallet], record);
+      expect(s.wallet!.address, 'ab' * 20);
+      expect(s.stage, Stage.ready);
+    });
+
+    test('Session: nothing is adopted over a wallet', () async {
+      final (s, d) = await alone(
+        withWallet: true,
+        vaultState: FileVaultState.sealed,
+      );
+      expect(await codeOf(s.adoptPhrase(otherWords)), 'wallet_found');
+      expect(await codeOf(s.openFoundVault('r')), 'wallet_found');
+      expect(d.vault.writes, isEmpty);
+      expect(asked, isEmpty);
+      expect(s.stage, Stage.locked);
+    });
+
+    test('Session: left at its password, it seals nothing', () async {
+      final (s, d) = await alone();
+      final gate = Completer<Uint8List?>();
+      answer = (_) => gate.future;
+      final first = codeOf(s.adoptPhrase(FakeCore.phrase));
+      await pumpEventQueue();
+      expect(asked, ['new']);
+      await s.deleteWallet();
+      final typed = Uint8List.fromList(utf8.encode(fresh));
+      gate.complete(typed);
+      expect(await first, 'not_authenticated');
+      expect(typed, everyElement(0));
+      expect(d.vault.writes, ['clear']);
+      expect(d.h.store.values[keyWallet], isNull);
+      expect(s.stage, Stage.noWallet);
+    });
+
+    test('Session: sealed but left: found, not recorded', () async {
+      final (s, d) = await alone();
+      d.vault.gate = Completer();
+      final first = codeOf(s.adoptPhrase(FakeCore.phrase));
+      await pumpEventQueue();
+      final second = codeOf(s.adoptPhrase(otherWords));
+      await pumpEventQueue();
+      d.vault.gate!.complete();
+      expect(await first, 'not_authenticated');
+      expect(await second, 'wallet_found');
+      expect(d.vault.words, FakeCore.phrase);
+      expect(d.vault.writes, ['seal']);
+      expect(s.wallet, isNull);
+      expect(s.foundVault, FoundVault.sealed);
+    });
+
+    test(
+      'Session: a choice cancelled while it is made seals no zeros',
+      () async {
+        final (s, d) = await alone();
+        twoWallets(d);
+        await s.adoptPhrase(FakeCore.phrase);
+        expect(s.candidates, hasLength(2));
+        d.vault.gate = Completer();
+        final chosen = codeOf(s.chooseCandidate(0));
+        await pumpEventQueue();
+        s.cancelRestore();
+        d.vault.gate!.complete();
+        expect(await chosen, 'not_authenticated');
+        expect(d.vault.words, FakeCore.phrase);
+        expect(s.wallet, isNull);
+        expect(s.foundVault, FoundVault.sealed);
+      },
+    );
+
+    test(
+      'Session: a found vault removed while it opens stays removed',
+      () async {
+        final (s, d) = await alone(vaultState: FileVaultState.sealed);
+        final slow = d.api.gate = Completer();
+        final opened = codeOf(s.openFoundVault('r'));
+        await pumpEventQueue();
+        d.api.gate = null;
+        await s.deleteWallet();
+        slow.complete();
+        expect(await opened, 'not_authenticated');
+        expect(s.wallet, isNull);
+        expect(d.h.store.values[keyWallet], isNull);
+        expect(s.stage, Stage.noWallet);
+        expect(s.foundVault, FoundVault.none);
+      },
+    );
+
+    // What a slow server delays must not ask, or write, after a lock or a
+    // removal.
+    for (final remove in [false, true]) {
+      for (final (name, act) in [
+        (
+          'words entered again',
+          (Session s) => s.reenterPhrase(FakeCore.phrase),
+        ),
+        ('reading the keys', (Session s) => s.ensureKeys('r')),
+      ]) {
+        test('Session: $name, then ${remove ? 'removed' : 'locked'}', () async {
+          final (s, d) = await alone(
+            withWallet: true,
+            vaultState: FileVaultState.sealed,
+          );
+          await s.unlock('r');
+          asked.clear();
+          final slow = d.api.gate = Completer();
+          final done = codeOf(act(s));
+          await pumpEventQueue();
+          d.api.gate = null;
+          remove ? await s.deleteWallet() : s.lock();
+          slow.complete();
+          expect(await done, 'not_authenticated');
+          expect(asked, isEmpty);
+          expect(s.stage, remove ? Stage.noWallet : Stage.locked);
+          expect(d.h.store.values[keyWallet], remove ? isNull : isNotNull);
+          expect(d.vault.password, good);
+        });
+      }
+    }
+
+    test('Session: another network is not taken after a lock', () async {
+      final (s, d) = await alone(
+        withWallet: true,
+        vaultState: FileVaultState.sealed,
+      );
+      await s.unlock('r');
+      asked.clear();
+      final bound = d.h.store.values[keyChainTag];
+      d.h.api.net = netInfo(tag: 'bb');
+      final slow = d.api.gate = Completer();
+      final moved = codeOf(
+        s.setApiAddress('https://other.example', newNetwork: 'r'),
+      );
+      await pumpEventQueue();
+      s.lock();
+      slow.complete();
+      expect(await moved, 'not_authenticated');
+      expect(asked, isEmpty);
+      expect(d.h.store.values[keyChainTag], bound);
+    });
+
+    for (final wrong in [false, true]) {
+      testWidgets('locked while a password is checked (wrong: $wrong): '
+          'no further dialog', (t) async {
+        final d = Desk();
+        await d.pump(t);
+        await d.unlock(t);
+        await tapKey(t, 'settings');
+        await tapKey(t, 'change-password');
+        d.vault.gate = Completer();
+        await t.enterText(key('password'), wrong ? 'wrong password' : good);
+        await t.testTextInput.receiveAction(TextInputAction.done);
+        await t.pump();
+        d.session.lock();
+        d.vault.gate!.complete();
+        await t.pumpAndSettle();
+        expect(key('password'), findsNothing);
+        expect(key('unlock'), findsOneWidget);
+        expect(d.vault.password, good);
+        expect(d.vault.opened, everyElement(everyElement(0)));
+        // Unlocking is a request of its own.
+        d.vault.gate = null;
+        await tapKey(t, 'unlock');
+        await enter(t, good);
+        expect(key('balance'), findsOneWidget);
+        await endApp(t);
+      });
+    }
+  });
+
+  testWidgets('another network: removed without the password, then restored', (
+    t,
+  ) async {
+    final d = Desk();
+    await StoredPendingStore(
+      d.h.store,
+      d.h.core.info.address,
+    ).save([pending()]);
+    d.h.store.values[keyChainTag] = 'ff' * 32;
+    await d.pump(t);
+    expect(d.session.blockCode, 'other_network');
+    await tapKey(t, 'remove-wallet');
+    await typeDelete(t);
+    expect(d.session.stage, Stage.noWallet);
+    await tapKey(t, 'restore');
+    await typeWords(t);
+    await choose(t, fresh);
+    expect(d.session.stage, Stage.ready);
+    expect(d.h.store.values[keyChainTag], 'aa' * 32);
+    // As when the new network is accepted: signed for the old one, it can
+    // never be included here.
+    expect(d.session.tracker!.sends, isEmpty);
+    await endApp(t);
+  });
+
+  testWidgets('a phone on another network is offered no removal', (t) async {
+    final h = Harness();
+    h.store.values[keyChainTag] = 'ff' * 32;
+    await pumpApp(t, h);
+    expect(key('switch-network'), findsOneWidget);
+    expect(key('remove-wallet'), findsNothing);
+    await endApp(t);
   });
 
   group('Settings', () {

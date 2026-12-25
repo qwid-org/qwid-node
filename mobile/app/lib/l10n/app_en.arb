@@ -118,7 +118,7 @@
   "versionLabel": "Version",
   "releasesLabel": "New versions of the program",
   "foundTitle": "A wallet was found on this computer",
-  "foundBody": "Its settings are missing, but its encrypted recovery words are here. Open it with its password. To use another wallet, remove this one first.",
+  "foundBody": "Its settings are missing, but its encrypted recovery words are here. Open it with its password. If you forgot the password but have the 24 words, remove the wallet from this computer, then restore it from the words. To use another wallet, remove this one first.",
   "foundDamagedBody": "Its settings are missing and the file with its recovery words is damaged. Restore the wallet from your 24 words, or remove it.",
   "foundOpen": "Open this wallet",
   "foundOpenReason": "Open the wallet found on this computer",

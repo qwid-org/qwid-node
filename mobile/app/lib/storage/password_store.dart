@@ -51,6 +51,13 @@ class PasswordSecretStore implements PasswordSecrets {
   final _working = ValueNotifier(false);
   var _calls = 0;
 
+  /// Counts [endRequests]; a request works only under the number it began
+  /// with.
+  var _period = 0;
+
+  @override
+  void endRequests() => _period++;
+
   @override
   ValueListenable<bool> get working => _working;
 
@@ -67,9 +74,11 @@ class PasswordSecretStore implements PasswordSecrets {
 
   @override
   Future<void> savePhrase(Uint8List phrase, {String reason = ''}) async {
+    final period = _period;
     await _state();
     final password = await _prompt(
       PasswordPrompt(reason: reason, choose: true),
+      period,
     );
     try {
       // [phrase] stays as it is: the caller goes on using it.
@@ -81,7 +90,7 @@ class PasswordSecretStore implements PasswordSecrets {
 
   @override
   Future<Uint8List> readPhrase(String reason) async {
-    final (password, words) = await _unlock(reason);
+    final (password, words) = await _unlock(reason, _period);
     _wipe(password);
     return words;
   }
@@ -93,10 +102,14 @@ class PasswordSecretStore implements PasswordSecrets {
 
   @override
   Future<void> changePassword(String reason) async {
-    final (old, words) = await _unlock(reason);
+    final period = _period;
+    final (old, words) = await _unlock(reason, period);
     _wipe(words);
     try {
-      final next = await _prompt(PasswordPrompt(reason: reason, choose: true));
+      final next = await _prompt(
+        PasswordPrompt(reason: reason, choose: true),
+        period,
+      );
       try {
         await _guard(() => _vault.change(old, next));
       } finally {
@@ -115,16 +128,20 @@ class PasswordSecretStore implements PasswordSecrets {
 
   /// Asks until the password opens the vault: it, and the words. Both are the
   /// caller's to overwrite.
-  Future<(Uint8List, Uint8List)> _unlock(String reason) async {
+  Future<(Uint8List, Uint8List)> _unlock(String reason, int period) async {
     final st = await _state();
     if (st != FileVaultState.sealed) throw const PhraseLost();
     var wrong = false;
     while (true) {
       final password = await _prompt(
         PasswordPrompt(reason: reason, wrong: wrong),
+        period,
       );
       try {
-        return (password, await _guard(() => _vault.open(password)));
+        final words = await _guard(() => _vault.open(password));
+        if (period == _period) return (password, words);
+        _wipe(words);
+        throw const NotAuthenticated();
       } on CoreError catch (e) {
         _wipe(password);
         if (e.code != 'vault_password') rethrow;
@@ -136,8 +153,13 @@ class PasswordSecretStore implements PasswordSecrets {
     }
   }
 
-  Future<Uint8List> _prompt(PasswordPrompt p) async {
+  Future<Uint8List> _prompt(PasswordPrompt p, int period) async {
+    if (period != _period) throw const NotAuthenticated();
     final password = await _ask(p);
+    if (password != null && period != _period) {
+      _wipe(password);
+      throw const NotAuthenticated();
+    }
     if (password == null) throw const NotAuthenticated();
     return password;
   }

@@ -206,6 +206,7 @@ class Session extends ChangeNotifier {
   }
 
   void _set(Stage st, [String code = '']) {
+    if (st != stage) _endRequests();
     stage = st;
     blockCode = code;
     notifyListeners();
@@ -222,6 +223,42 @@ class Session extends ChangeNotifier {
     VaultNewer() => 'vault_newer',
     _ => 'internal',
   };
+
+  // Work that waits for the server or the user can outlive what it was begun
+  // for. Each such act keeps the number it began with and stops when that is
+  // no longer the current one.
+
+  /// The current adoption of a wallet ([_restore], [chooseCandidate]).
+  int _adoption = 0;
+
+  /// The current stretch of one [stage]. On a desktop nothing begun before
+  /// it asks for a password: the wallet was locked or removed since.
+  int _stretch = 0;
+
+  void _endRequests() {
+    _stretch++;
+    if (s.secrets case final PasswordSecrets p) p.endRequests();
+  }
+
+  void _sameStretch(int at) {
+    if (s.desktop && at != _stretch) throw const AppError('not_authenticated');
+  }
+
+  /// Starts an adoption, which ends the one before it.
+  int _beginAdoption() {
+    _refuseSecondWallet();
+    return ++_adoption;
+  }
+
+  void _sameAdoption(int mine) {
+    if (s.desktop && mine != _adoption) {
+      throw const AppError('not_authenticated');
+    }
+  }
+
+  void _refuseSecondWallet() {
+    if (s.desktop && wallet != null) throw const AppError('wallet_found');
+  }
 
   /// The words can take the place of a forgotten password ([reenterPhrase]).
   bool get canForgetPassword => s.desktop && wallet != null;
@@ -248,6 +285,7 @@ class Session extends ChangeNotifier {
   /// Self-test, server, network check - in that order, before anything can
   /// be signed. Any failure blocks the app with its reason.
   Future<void> boot() async {
+    _adoption++;
     _set(Stage.starting);
     try {
       await s.core.selfTest();
@@ -328,6 +366,7 @@ class Session extends ChangeNotifier {
   /// takes it: without it a phone with a bound wallet and no stored address
   /// had no way past the address screen.
   Future<void> setApiAddress(String text, {String? newNetwork}) async {
+    final at = _stretch;
     final u = Uri.tryParse(text.trim());
     if (u == null) throw const AppError('insecure_address');
     // Stored only when it answers, and with the network the wallet is bound
@@ -346,6 +385,7 @@ class Session extends ChangeNotifier {
       throw AppError(_code(e));
     }
     if (other) {
+      _sameStretch(at);
       try {
         await s.secrets.authenticate(newNetwork!);
       } catch (e) {
@@ -400,7 +440,9 @@ class Session extends ChangeNotifier {
   /// until the phrase is entered again ([reenterPhrase]).
   bool phraseLost = false;
 
-  Future<Uint8List> _readPhrase(String reason) async {
+  /// [at]: the [_stretch] the act began in.
+  Future<Uint8List> _readPhrase(String reason, int at) async {
+    _sameStretch(at);
     try {
       return await s.secrets.readPhrase(reason);
     } on PhraseLost {
@@ -420,13 +462,17 @@ class Session extends ChangeNotifier {
   /// words and chose a new password needs no other check.
   Future<void> reenterPhrase(String words, {String reason = ''}) async {
     final phrase = _normal(words);
+    final at = _stretch;
     final opens = canForgetPassword && stage == Stage.locked;
     try {
       if (!await s.secrets.deviceLockSet()) {
         throw const AppError('no_device_lock');
       }
       await s.core.checkPhrase(Uint8List.fromList(phrase));
-      await _learnKeys(phrase, await _network());
+      final n = await _network();
+      _sameStretch(at);
+      await _learnKeys(phrase, n);
+      _sameStretch(at);
       await s.secrets.savePhrase(phrase, reason: reason);
       phraseLost = false;
     } on AppError {
@@ -437,7 +483,7 @@ class Session extends ChangeNotifier {
       wipe(phrase);
       await s.core.closeWallet().catchError((_) {});
     }
-    if (opens) {
+    if (opens && at == _stretch) {
       _set(Stage.ready);
       return refresh();
     }
@@ -447,6 +493,7 @@ class Session extends ChangeNotifier {
   /// Makes the words of [foundVault] this computer's wallet, after their
   /// password. The file stays as it is.
   Future<void> openFoundVault(String reason) async {
+    final mine = _beginAdoption();
     final Uint8List phrase;
     try {
       phrase = await s.secrets.readPhrase(reason);
@@ -457,18 +504,19 @@ class Session extends ChangeNotifier {
       }
       throw AppError(_code(e));
     }
-    await _restore(phrase, reason, sealed: true);
+    await _restore(phrase, reason, mine, sealed: true);
   }
 
   /// [reason] is shown by the lock check that seals the phrase.
-  Future<void> adoptPhrase(String words, {String reason = ''}) =>
-      _restore(_normal(words), reason);
+  Future<void> adoptPhrase(String words, {String reason = ''}) async =>
+      _restore(_normal(words), reason, _beginAdoption());
 
   /// [sealed]: the phrase came from the store and is not written again.
   /// Overwrites [phrase].
   Future<void> _restore(
     Uint8List phrase,
-    String reason, {
+    String reason,
+    int mine, {
     bool sealed = false,
   }) async {
     try {
@@ -477,6 +525,7 @@ class Session extends ChangeNotifier {
       }
       await s.core.checkPhrase(Uint8List.fromList(phrase));
       final found = await _candidatesOf(phrase);
+      _sameAdoption(mine);
       final onChain = [
         for (final c in found)
           if (c.onChain) c,
@@ -497,6 +546,7 @@ class Session extends ChangeNotifier {
         phrase,
         onChain.isEmpty ? found.first.wallet : onChain.first.wallet,
         reason,
+        mine,
         sealed: sealed,
       );
     } on AppError {
@@ -509,6 +559,7 @@ class Session extends ChangeNotifier {
       wipe(phrase);
       await s.core.closeWallet().catchError((_) {});
     }
+    _sameAdoption(mine);
     _set(Stage.ready);
     await refresh();
   }
@@ -522,47 +573,85 @@ class Session extends ChangeNotifier {
 
   /// Restores candidate [i] of [candidates].
   Future<void> chooseCandidate(int i) async {
-    final phrase = _restoring;
-    if (phrase == null || i < 0 || i >= candidates.length) return;
+    final waiting = _restoring;
+    if (waiting == null || i < 0 || i >= candidates.length) return;
     final w = candidates[i].wallet;
+    final mine = _beginAdoption();
+    // [cancelRestore] overwrites the one that waits.
+    final phrase = Uint8List.fromList(waiting);
     try {
-      await _adopt(phrase, w, _restoreReason, sealed: _restoreSealed);
+      await _adopt(phrase, w, _restoreReason, mine, sealed: _restoreSealed);
     } catch (e) {
       throw AppError(_code(e));
+    } finally {
+      wipe(phrase);
     }
+    _sameAdoption(mine);
     cancelRestore();
     _set(Stage.ready);
     await refresh();
   }
 
-  /// Forgets a restore that waits for the user's choice.
+  /// Forgets a restore that waits for the user's choice, or for what follows
+  /// it.
   void cancelRestore() {
     wipe(_restoring);
     _restoring = null;
     if (candidates.isNotEmpty) {
+      _adoption++;
       candidates = const [];
       notifyListeners();
     }
   }
 
+  /// Set while an adoption's words are being sealed.
+  Future<void>? _sealing;
+
+  /// [mine]: the caller's [_adoption]. Nothing is stored once it has ended or
+  /// there is a wallet.
   Future<void> _adopt(
     Uint8List phrase,
     WalletInfo w,
-    String reason, {
+    String reason,
+    int mine, {
     required bool sealed,
   }) async {
     if (!sealed) {
+      // An ended adoption may still be sealing, and must not do so last.
+      while (_sealing != null) {
+        await _sealing;
+      }
       // Looked at again, as recording the wallet may have failed after an
       // earlier sealing.
-      foundVault = await _findVault();
-      if (foundVault == FoundVault.sealed) {
+      final found = await _findVault();
+      _sameAdoption(mine);
+      _refuseSecondWallet();
+      foundVault = found;
+      if (found == FoundVault.sealed) {
         notifyListeners();
         throw const AppError('wallet_found');
       }
-      await s.secrets.savePhrase(phrase, reason: reason);
+      final done = Completer<void>();
+      _sealing = done.future;
+      try {
+        await s.secrets.savePhrase(phrase, reason: reason);
+      } finally {
+        _sealing = null;
+        done.complete();
+      }
+    }
+    try {
+      _sameAdoption(mine);
+      _refuseSecondWallet();
+      await saveWalletInfo(s.store, w);
+      _sameAdoption(mine);
+    } catch (_) {
+      // The words are sealed and no wallet is recorded for them.
+      foundVault = await _findVault().catchError((_) => foundVault);
+      notifyListeners();
+      rethrow;
     }
     phraseLost = false;
-    await saveWalletInfo(s.store, w);
     foundVault = FoundVault.none;
     wallet = w;
     await resolveText(w.address);
@@ -925,6 +1014,7 @@ class Session extends ChangeNotifier {
     String reason,
     void Function(SendStep)? onStep,
   ) async {
+    final at = _stretch;
     final w = wallet!;
     Uint8List? phrase;
     try {
@@ -945,7 +1035,7 @@ class Session extends ChangeNotifier {
         throw const AppError('fee_changed');
       }
 
-      phrase = await _readPhrase(reason);
+      phrase = await _readPhrase(reason, at);
       // The plan above was made for the key ids the record gave; if this
       // phrase read learned others (a scheme was replaced), plan again.
       final planned = w.currentIds(n.primary.name, n.secondary.name);
@@ -1141,6 +1231,7 @@ class Session extends ChangeNotifier {
   }
 
   Future<PendingSend> _sendRegistration(Quote q, String reason) async {
+    final at = _stretch;
     final w = wallet!;
     Uint8List? phrase;
     try {
@@ -1166,7 +1257,7 @@ class Session extends ChangeNotifier {
         OfferNewKey(:final slotPrimary) => slotPrimary,
         _ => false,
       };
-      phrase = await _readPhrase(reason);
+      phrase = await _readPhrase(reason, at);
       final planned = w.currentIds(n.primary.name, n.secondary.name);
       final learned = await _learnKeys(phrase, n);
       if (!_same(
@@ -1235,10 +1326,11 @@ class Session extends ChangeNotifier {
   /// key ids of the network's schemes. The address never changes: a phrase
   /// that does not give it is wallet_mismatch and the record stays.
   Future<void> ensureKeys(String reason) async {
+    final at = _stretch;
     Uint8List? phrase;
     try {
       final n = await _network();
-      phrase = await _readPhrase(reason);
+      phrase = await _readPhrase(reason, at);
       await _learnKeys(phrase, n);
     } on AppError {
       rethrow;
@@ -1293,6 +1385,10 @@ class Session extends ChangeNotifier {
       secondaryScheme: o.secondaryScheme,
       current: {...w.current, ...o.current},
     );
+    // Removed meanwhile: its record must not come back.
+    if (s.desktop && wallet?.address != w.address) {
+      throw const AppError('not_authenticated');
+    }
     if (!w.hasSchemes || merged.current.length != w.current.length) {
       await saveWalletInfo(s.store, merged);
     }
@@ -1303,7 +1399,7 @@ class Session extends ChangeNotifier {
   /// The phrase's words, after the device's lock check.
   Future<String> revealPhrase(String reason) async {
     try {
-      final b = await _readPhrase(reason);
+      final b = await _readPhrase(reason, _stretch);
       final words = utf8.decode(b);
       wipe(b);
       return words;
@@ -1315,11 +1411,19 @@ class Session extends ChangeNotifier {
   /// Removes the phrase and the wallet from the phone and forgets the network
   /// it was bound to. Its unresolved sends stay recorded under its address.
   Future<void> deleteWallet() async {
+    _adoption++;
+    _endRequests();
     await s.core.closeWallet().catchError((_) {});
     try {
       await s.secrets.delete();
       await saveWalletInfo(s.store, null);
       await s.store.set(keyChainTag, null);
+      final w = wallet;
+      if (w != null && blockCode == 'other_network') {
+        // The wallet restored next is of the new network, as after
+        // [acceptNewNetwork]: what was signed for the old one is void there.
+        await s.store.set('$keyPending.${w.address}', null);
+      }
     } catch (e) {
       throw AppError(_code(e));
     }
