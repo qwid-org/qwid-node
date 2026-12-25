@@ -113,9 +113,10 @@ Write the date and who did it; an empty field was not done.
 | Install and start as a user whose name has Polish letters (ą, ł, ż) | | | |
 | Create a wallet, write the words down, type the asked ones back | | | |
 | Restore the same words on another system: same address | | | |
-| Receive | | | |
-| Send a small amount on mainnet | | | |
-| Stake, withdraw rewards, unstake | | | |
+| Receive | | | 2026-12-25, owner (1.0.0) |
+| Send a small amount on mainnet | | | 2026-12-25, owner (1.0.0) |
+| Stake | | | 2026-12-25, owner (1.0.0), 1,000 QWD |
+| Withdraw rewards, unstake | | | |
 | Wrong password; forgotten password; changed password | | | |
 | Screenshot while the words are shown: black (Linux: the note) | | | |
 | Lock by the button, after 5 minutes, 2 minutes after minimising | | | |
