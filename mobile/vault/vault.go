@@ -5,6 +5,9 @@
 // The words are real money, so the file is replaced only by one that was
 // written, synced, read back and opened, and a file that cannot be read is
 // never deleted by sealing over it. The callers' slices are never modified.
+//
+// The temporary file has a fixed name: one process at a time writes a vault. The
+// program sees to that with the lock on its data folder.
 package vault
 
 import (
@@ -349,15 +352,22 @@ func replace(path string, secret, password, damaged []byte) error {
 	return nil
 }
 
-// check reads the written file back and opens it.
+// check reads the written file back and opens it. Its errors wrap nothing: they
+// are no wrong password and no damaged wallet.
 func check(path string, content, secret, password []byte) error {
 	back, f, err := load(path)
-	if err != nil || !bytes.Equal(back, content) {
+	if err != nil {
+		return fmt.Errorf("the wallet file did not read back as written: %v", err)
+	}
+	if !bytes.Equal(back, content) {
 		return errors.New("the wallet file did not read back as written")
 	}
 	got, err := f.open(password)
 	defer clear(got)
-	if err != nil || !bytes.Equal(got, secret) {
+	if err != nil {
+		return fmt.Errorf("the written wallet file does not open: %v", err)
+	}
+	if !bytes.Equal(got, secret) {
 		return errors.New("the written wallet file does not open")
 	}
 	return nil
