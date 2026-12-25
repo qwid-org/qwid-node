@@ -168,7 +168,8 @@ void main() {
     );
     expect(code, 1);
     final said = report.readAsStringSync();
-    expect(said, isNot(contains('OK')));
+    // Not "contains": the report names the folder, whose random name may.
+    expect(said, isNot(startsWith('OK')));
     expect(said, contains('no-library'));
   });
 
