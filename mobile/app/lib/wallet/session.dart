@@ -231,6 +231,10 @@ class Session extends ChangeNotifier {
   /// The current adoption of a wallet ([_restore], [chooseCandidate]).
   int _adoption = 0;
 
+  /// The adoption that opened the core's wallet last; null when another act
+  /// did. The core holds one wallet, and an adoption closes only its own.
+  int? _openedBy;
+
   /// The current stretch of one [stage]. On a desktop nothing begun before
   /// it asks for a password: the wallet was locked or removed since.
   int _stretch = 0;
@@ -323,7 +327,7 @@ class Session extends ChangeNotifier {
       }
       net = null;
     }
-    await _bindTracker();
+    tracker = wallet == null ? null : await _trackerOf(wallet!);
     if (wallet != null) {
       // Also a wallet record with no stored phrase at all (a delete that was
       // interrupted, a sealing that never completed).
@@ -349,12 +353,15 @@ class Session extends ChangeNotifier {
     _set(wallet == null ? Stage.noWallet : Stage.locked);
   }
 
-  Future<void> _bindTracker() async {
-    final w = wallet;
-    tracker = w == null
-        ? null
-        : SendTracker(api!, StoredPendingStore(s.store, w.address), now: s.now);
-    await tracker?.load();
+  /// The sends recorded for [w].
+  Future<SendTracker> _trackerOf(WalletInfo w) async {
+    final t = SendTracker(
+      api!,
+      StoredPendingStore(s.store, w.address),
+      now: s.now,
+    );
+    await t.load();
+    return t;
   }
 
   /// Stores a server address after checking it may be used, then starts again.
@@ -523,7 +530,7 @@ class Session extends ChangeNotifier {
         throw const AppError('no_device_lock');
       }
       await s.core.checkPhrase(Uint8List.fromList(phrase));
-      final found = await _candidatesOf(phrase);
+      final found = await _candidatesOf(phrase, mine);
       _sameAdoption(mine);
       final onChain = [
         for (final c in found)
@@ -556,7 +563,7 @@ class Session extends ChangeNotifier {
       throw AppError(_code(e));
     } finally {
       wipe(phrase);
-      await s.core.closeWallet().catchError((_) {});
+      if (_openedBy == mine) await s.core.closeWallet().catchError((_) {});
     }
     _sameAdoption(mine);
     _set(Stage.ready);
@@ -639,7 +646,11 @@ class Session extends ChangeNotifier {
         done.complete();
       }
     }
+    final SendTracker sends;
     try {
+      // Before the wallet is recorded: whatever fails here can be tried again.
+      sends = await _trackerOf(w);
+      await resolveText(w.address);
       _sameAdoption(mine);
       _refuseSecondWallet();
       await saveWalletInfo(s.store, w);
@@ -653,20 +664,25 @@ class Session extends ChangeNotifier {
     phraseLost = false;
     foundVault = FoundVault.none;
     wallet = w;
-    await resolveText(w.address);
-    await _bindTracker();
+    tracker = sends;
   }
 
   /// The identities the phrase may be, each with what the chain holds for
   /// it. On a network of the default schemes there is one and the chain is
   /// not asked. A state that cannot be read restores nothing
   /// (keys_unavailable): a guess could hide the wallet that holds the coins.
-  Future<List<RestoreCandidate>> _candidatesOf(Uint8List phrase) async {
+  Future<List<RestoreCandidate>> _candidatesOf(
+    Uint8List phrase,
+    int mine,
+  ) async {
     final n = await _network();
+    _sameAdoption(mine);
     await s.core.setNetwork(n);
     final pairs = identityCandidates(n);
     final out = <RestoreCandidate>[];
     for (final (p, sec) in pairs) {
+      _sameAdoption(mine);
+      _openedBy = mine;
       final w = await s.core.openWallet(
         Uint8List.fromList(phrase),
         identityPrimary: p,
@@ -1346,6 +1362,7 @@ class Session extends ChangeNotifier {
   /// stores what that teaches. Leaves the core's wallet open.
   Future<WalletInfo> _learnKeys(Uint8List phrase, NetworkInfo n) async {
     final w = wallet!;
+    _openedBy = null;
     await s.core.setNetwork(n);
     WalletInfo o;
     if (w.hasSchemes) {
@@ -1418,7 +1435,7 @@ class Session extends ChangeNotifier {
       await saveWalletInfo(s.store, null);
       await s.store.set(keyChainTag, null);
       final w = wallet;
-      if (w != null && blockCode == 'other_network') {
+      if (s.desktop && w != null && blockCode == 'other_network') {
         // The wallet restored next is of the new network, as after
         // [acceptNewNetwork]: what was signed for the old one is void there.
         await s.store.set('$keyPending.${w.address}', null);

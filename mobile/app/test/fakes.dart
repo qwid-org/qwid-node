@@ -205,6 +205,7 @@ class FakeCore implements QwidCore {
   }) async {
     calls.add('open');
     open = true;
+    await onOpen?.call();
     final n = net ?? netInfo();
     final ip = identityPrimary ?? n.primary.name;
     final isec = identitySecondary ?? n.secondary.name;
@@ -369,10 +370,19 @@ class FakeCore implements QwidCore {
   Future<int> transferFee(int gasPrice) async => 30000 * gasPrice;
   @override
   Future<int> openingFee(int gasPrice) async => openingFee_;
+
+  /// Calls of [closeWallet], and what each does besides.
+  int closes = 0;
+  Future<void> Function()? onClose;
+
+  /// What an open does before it answers.
+  Future<void> Function()? onOpen;
   @override
   Future<void> closeWallet() async {
+    closes++;
     if (open) calls.add('close');
     open = false;
+    await onClose?.call();
   }
 
   @override
