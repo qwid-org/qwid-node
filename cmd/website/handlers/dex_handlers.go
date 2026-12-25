@@ -172,12 +172,11 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	wl := sess.Wallet
 
 	var req struct {
-		GasPrice             string             `json:"gasPrice"`
-		Quote                bool               `json:"quote"`
-		TokenAddress         string             `json:"tokenAddress"`
-		Action               string             `json:"action"`
-		Amount               common.DecimalText `json:"amount"`
-		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
+		GasPrice     string             `json:"gasPrice"`
+		Quote        bool               `json:"quote"`
+		TokenAddress string             `json:"tokenAddress"`
+		Action       string             `json:"action"`
+		Amount       common.DecimalText `json:"amount"`
 		// Limit (QWD, optional, S7-07): most to pay for a buy, least to
 		// receive for a sell. The order is not executed beyond it.
 		Limit common.DecimalText `json:"limit"`
@@ -331,14 +330,13 @@ func ExecuteDex(w http.ResponseWriter, r *http.Request) {
 	wl := sess.Wallet
 
 	var req struct {
-		GasPrice             string             `json:"gasPrice"`
-		Quote                bool               `json:"quote"`
-		TokenAddress         string             `json:"tokenAddress"`
-		Operation            string             `json:"operation"`
-		Shares               json.Number        `json:"shares"`
-		TokenAmount          common.DecimalText `json:"tokenAmount"`
-		QwdAmount            common.DecimalText `json:"qwdAmount"`
-		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
+		GasPrice     string             `json:"gasPrice"`
+		Quote        bool               `json:"quote"`
+		TokenAddress string             `json:"tokenAddress"`
+		Operation    string             `json:"operation"`
+		Shares       json.Number        `json:"shares"`
+		TokenAmount  common.DecimalText `json:"tokenAmount"`
+		QwdAmount    common.DecimalText `json:"qwdAmount"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
