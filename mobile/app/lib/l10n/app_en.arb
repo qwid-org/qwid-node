@@ -123,6 +123,7 @@
   "foundOpen": "Open this wallet",
   "foundOpenReason": "Open the wallet found on this computer",
   "errWalletFound": "There is already a wallet on this computer. Go back to open or remove it first.",
+  "errWalletExists": "There is already a wallet on this phone. To use another one, delete it in Settings first.",
   "retry": "Try again",
   "blockedTitle": "The wallet cannot start",
   "lockNow": "Lock",

@@ -170,8 +170,8 @@ Future<void> typeDelete(WidgetTester t) async {
 }
 
 /// The words give two wallets with something on chain.
-void twoWallets(Desk d) {
-  d.h.api.net = NetworkInfo(
+void twoWallets(Harness h) {
+  h.api.net = NetworkInfo(
     chainTag: 'aa' * 32,
     chainId: 23,
     nodeHeight: 100,
@@ -184,10 +184,10 @@ void twoWallets(Desk d) {
   );
   for (final (a, b) in [
     ('addr-ML-DSA-44-MAYO-2', 200000000),
-    (d.h.core.info.address, 700000000),
+    (h.core.info.address, 700000000),
   ]) {
-    d.h.api.keysByAddress[a] = unopened;
-    d.h.api.balanceByAddress[a] = b;
+    h.api.keysByAddress[a] = unopened;
+    h.api.balanceByAddress[a] = b;
   }
 }
 
@@ -713,7 +713,7 @@ void main() {
     testWidgets('two wallets of the words: the user chooses', (t) async {
       final d = Desk(withWallet: false);
       final own = d.h.core.info.address;
-      twoWallets(d);
+      twoWallets(d.h);
       await d.pump(t);
       await tapKey(t, 'found-open');
       await enter(t, good);
@@ -876,7 +876,7 @@ void main() {
 
     testWidgets('no way back while a chosen wallet is being sealed', (t) async {
       final d = Desk(withWallet: false, vaultState: FileVaultState.empty);
-      twoWallets(d);
+      twoWallets(d.h);
       await d.pump(t);
       await tapKey(t, 'restore');
       await typeWords(t);
@@ -998,7 +998,7 @@ void main() {
       'Session: a choice cancelled while it is made seals no zeros',
       () async {
         final (s, d) = await alone();
-        twoWallets(d);
+        twoWallets(d.h);
         await s.adoptPhrase(FakeCore.phrase);
         expect(s.candidates, hasLength(2));
         d.vault.gate = Completer();

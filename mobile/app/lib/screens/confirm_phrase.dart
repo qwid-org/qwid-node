@@ -65,8 +65,9 @@ class _ConfirmPhraseScreenState extends State<ConfirmPhraseScreen> {
   @override
   Widget build(BuildContext context) {
     final l = tr(context);
+    // Left now, these words could still become the wallet later.
     return PopScope(
-      canPop: !(_busy && widget.session.s.desktop),
+      canPop: !_busy,
       child: Scaffold(
         appBar: AppBar(title: Text(l.confirmTitle)),
         body: SafeArea(

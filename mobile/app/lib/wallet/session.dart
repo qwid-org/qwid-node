@@ -251,13 +251,12 @@ class Session extends ChangeNotifier {
   }
 
   void _sameAdoption(int mine) {
-    if (s.desktop && mine != _adoption) {
-      throw const AppError('not_authenticated');
-    }
+    if (mine != _adoption) throw const AppError('not_authenticated');
   }
 
   void _refuseSecondWallet() {
-    if (s.desktop && wallet != null) throw const AppError('wallet_found');
+    if (wallet == null) return;
+    throw AppError(s.desktop ? 'wallet_found' : 'wallet_exists');
   }
 
   /// The words can take the place of a forgotten password ([reenterPhrase]).

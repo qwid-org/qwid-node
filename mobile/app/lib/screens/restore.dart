@@ -105,10 +105,10 @@ class _RestoreScreenState extends State<RestoreScreen> {
     if (widget.session.candidates.isNotEmpty) {
       return ChooseWalletScreen(widget.session);
     }
-    // A desktop's words are stored only after a password, which must not be
-    // asked for once the user has gone elsewhere.
+    // Left now, these words could still become the wallet later; and a
+    // desktop would ask for a password once the user has gone elsewhere.
     return PopScope(
-      canPop: !(_busy && widget.session.s.desktop),
+      canPop: !(_busy && (!widget.reenter || widget.session.s.desktop)),
       child: Scaffold(
         appBar: AppBar(
           title: Text(widget.reenter ? l.reenterTitle : l.restoreTitle),
@@ -200,7 +200,7 @@ class _ChooseWalletScreenState extends State<ChooseWalletScreen> {
     final l = tr(context);
     final found = widget.session.candidates;
     return PopScope(
-      canPop: !(_busy && widget.session.s.desktop),
+      canPop: !_busy,
       child: Scaffold(
         appBar: AppBar(title: Text(l.chooseWalletTitle)),
         body: SafeArea(
