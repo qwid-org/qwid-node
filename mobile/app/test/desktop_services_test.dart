@@ -110,6 +110,20 @@ void main() {
     expect(await InstanceLock.take(temp), isNotNull);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a second take in this process is refused, the first kept', () async {
+    final taken = await Future.wait([
+      InstanceLock.take(temp),
+      InstanceLock.take(temp),
+    ]);
+    expect(taken.nonNulls, hasLength(1));
+    expect(await InstanceLock.take(Directory('${temp.path}/.')), isNull);
+    final (_, said) = await anotherCopy(temp);
+    expect(said, 'refused');
+
+    await taken.nonNulls.single.release();
+    expect(await InstanceLock.take(temp), isNotNull);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('a folder that cannot hold the lock is an error, not a copy', () async {
     final file = File('${temp.path}/file')..createSync();
     await expectLater(
