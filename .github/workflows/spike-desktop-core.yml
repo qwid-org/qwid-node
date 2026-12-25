@@ -1,0 +1,83 @@
+name: Spike - signing core on desktop systems
+
+# THROWAWAY SPIKE: does the phone wallet's signing core build and pass its
+# self-test on Windows, macOS and Linux? Runs only on this branch.
+on:
+  push:
+    branches: [spike/desktop-core]
+
+permissions:
+  contents: read
+
+env:
+  LIBOQS_VERSION: "0.13.0"
+  LIBOQS_COMMIT: 21b3f8b0fadbb19e2c6a5df0f165c953ead164e1
+  ALGS: "SIG_cross_rsdp_128_fast;SIG_cross_rsdp_128_small;SIG_cross_rsdp_192_fast;SIG_cross_rsdp_192_small;SIG_cross_rsdp_256_fast;SIG_cross_rsdp_256_small;SIG_cross_rsdpg_128_fast;SIG_cross_rsdpg_192_fast;SIG_cross_rsdpg_256_fast;SIG_dilithium_2;SIG_dilithium_3;SIG_dilithium_5;SIG_falcon_padded_1024;SIG_falcon_padded_512;SIG_mayo_1;SIG_mayo_2;SIG_mayo_3;SIG_mayo_5;SIG_ml_dsa_44;SIG_ml_dsa_65;SIG_ml_dsa_87;SIG_sphincs_sha2_128s_simple;SIG_sphincs_shake_128s_simple"
+
+jobs:
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, lib: libqwid.so }
+          - { os: windows-2022, lib: qwid.dll }
+          - { os: macos-15, lib: libqwid.dylib }
+          - { os: macos-15-intel, lib: libqwid.dylib }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'windows-2022' && 'msys2 {0}' || 'bash' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          install: >-
+            git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-pkgconf
+      - if: runner.os == 'macOS'
+        run: brew install ninja pkgconf || true
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build pkg-config
+      - name: Build liboqs (static, the phone's schemes)
+        run: |
+          set -euo pipefail
+          git clone -q --depth=1 --branch "$LIBOQS_VERSION" https://github.com/open-quantum-safe/liboqs.git oqs-src
+          got=$(git -C oqs-src rev-parse HEAD)
+          [ "$got" = "$LIBOQS_COMMIT" ] || { echo "liboqs tag is $got" >&2; exit 1; }
+          here=$(pwd); if [ "$RUNNER_OS" = Windows ]; then here=$(cygpath -m "$here"); fi
+          cmake -S oqs-src -B oqs-build -GNinja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$here/oqs" -DCMAKE_INSTALL_LIBDIR=lib \
+            -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DOQS_BUILD_ONLY_LIB=ON -DOQS_USE_OPENSSL=OFF -DOQS_DIST_BUILD=ON \
+            -DOQS_MINIMAL_BUILD="$ALGS"
+          cmake --build oqs-build
+          cmake --install oqs-build
+      - name: Command-line self-test
+        run: |
+          set -euo pipefail
+          here=$(pwd); if [ "$RUNNER_OS" = Windows ]; then here=$(cygpath -m "$here"); export CC=gcc; fi
+          export CGO_ENABLED=1 PKG_CONFIG_PATH="$here/oqs/lib/pkgconfig"
+          go version; go env GOOS GOARCH
+          go build -o qwidcore.exe ./mobile/cmd/qwidcore
+          ./qwidcore.exe selftest
+      - name: Shared library self-test (as an app would load it)
+        run: |
+          set -euo pipefail
+          here=$(pwd); ld=(); if [ "$RUNNER_OS" = Windows ]; then here=$(cygpath -m "$here"); export CC=gcc; ld=(-ldflags '-extldflags "-static"'); fi
+          export CGO_ENABLED=1 PKG_CONFIG_PATH="$here/oqs/lib/pkgconfig"
+          go build -buildmode=c-shared "${ld[@]}" -o "${{ matrix.lib }}" ./mobile/cmd/spikelib
+          ls -l "${{ matrix.lib }}"
+      - name: Load it from another program
+        shell: bash
+        run: |
+          py=python3; if [ "$RUNNER_OS" = Windows ]; then py=python; fi
+          $py mobile/cmd/spikelib/load.py "./${{ matrix.lib }}"
