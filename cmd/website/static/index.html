@@ -52,7 +52,6 @@
                 <div class="user-menu">
                     <button class="user-btn" onclick="toggleUserMenu()" id="user-btn">User</button>
                     <div class="user-dropdown" id="user-dropdown">
-                        <a onclick="showMnemonic()">Show Mnemonic</a>
                         <a onclick="showChangePassword()">Change Password</a>
                         <a onclick="logout()" class="danger">Logout</a>
                     </div>
@@ -68,7 +67,7 @@
             <button class="tab" onclick="showTab('dex')">DEX</button>
             <button class="tab" onclick="showTab('tokens')">Tokens</button>
             <button class="tab" onclick="showTab('explorer')">Explorer</button>
-            <button class="tab" id="tab-buy">Buy QWD</button>
+            <button class="tab" id="tab-buy"{{sale:tab}}>Buy QWD</button>
         </div>
 
         <div class="container">
@@ -145,7 +144,7 @@
                     <h3>Send QWD</h3>
                     <div id="send-alert"></div>
                     <div class="form-group">
-                        <label>Recipient Address (hex or delegated account number)</label>
+                        <label>Recipient Address (qwd2… or delegated account number)</label>
                         <input type="text" id="send-recipient" placeholder="Address (qwd2…) or account number">
                     </div>
                     <div class="form-group">
@@ -409,17 +408,6 @@
                     <div id="sale-purchases"></div>
                 </div>
             </div>
-        </div>
-    </div>
-
-    <!-- Mnemonic Modal -->
-    <div id="mnemonic-modal" class="hidden" style="position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.7);z-index:200;display:flex;align-items:center;justify-content:center;">
-        <div class="card" style="max-width:500px;width:90%;">
-            <h3>Recovery Mnemonic</h3>
-            <p style="color:var(--quiet);margin-bottom:15px;font-size:13px">Write these words down and keep them safe. They can restore your wallet.</p>
-            <div class="wallet-info" id="mnemonic-primary" style="margin-bottom:10px"></div>
-            <div class="wallet-info" id="mnemonic-secondary"></div>
-            <button class="btn-secondary" style="margin-top:15px" onclick="closeMnemonic()">Close</button>
         </div>
     </div>
 
@@ -1026,26 +1014,6 @@ function escapeHtml(str) {
 }
 
 // --- Settings ---
-async function showMnemonic() {
-    document.getElementById('user-dropdown').classList.remove('show');
-    try {
-        const data = await api('/api/wallet/mnemonic');
-        document.getElementById('mnemonic-primary').innerHTML = '<strong>Primary:</strong><br>' + escapeHtml(data.primaryMnemonic || data.primaryError || 'N/A');
-        document.getElementById('mnemonic-secondary').innerHTML = '<strong>Secondary:</strong><br>' + escapeHtml(data.secondaryMnemonic || data.secondaryError || 'N/A');
-        const modal = document.getElementById('mnemonic-modal');
-        modal.classList.remove('hidden');
-        modal.style.display = 'flex';
-    } catch(e) {
-        showMessage(e.message, true);
-    }
-}
-
-function closeMnemonic() {
-    const modal = document.getElementById('mnemonic-modal');
-    modal.classList.add('hidden');
-    modal.style.display = '';
-}
-
 function showChangePassword() {
     document.getElementById('user-dropdown').classList.remove('show');
     const modal = document.getElementById('password-modal');
