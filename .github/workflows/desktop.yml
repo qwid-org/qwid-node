@@ -41,21 +41,22 @@ jobs:
         # MSYS2 for the Go core (its C compiler); Flutter's steps name bash.
         shell: ${{ matrix.system == 'windows' && 'msys2 {0}' || 'bash' }}
     steps:
+      # Actions by commit: a tag can be moved, and these make the program.
       - name: Keep line endings as committed
         if: matrix.system == 'windows'
         shell: bash
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.26.12'
           cache: true
 
       - name: Compiler and tools (Windows)
         if: matrix.system == 'windows'
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         with:
           msystem: UCRT64
           path-type: inherit
@@ -77,7 +78,7 @@ jobs:
             libsnappy-dev liblz4-dev libzstd-dev libbz2-dev zlib1g-dev
 
       - name: Cache liboqs
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .sdk/liboqs/desktop
           key: liboqs-desktop-${{ matrix.runner }}-${{ hashFiles('mobile/build/liboqs-desktop.sh') }}
@@ -93,7 +94,7 @@ jobs:
       - name: Cache RocksDB
         if: matrix.system != 'windows'
         id: rocksdb
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .sdk/rocksdb
           key: rocksdb-desktop-${{ matrix.runner }}-${{ env.ROCKSDB_VERSION }}
@@ -127,7 +128,8 @@ jobs:
             export CGO_LDFLAGS="-L$sdk/rocksdb/lib $brew -lrocksdb -lstdc++ -lm -lz -lsnappy -llz4 -lzstd -lbz2 -lpthread -ldl"
           fi
           export CGO_ENABLED=1 PKG_CONFIG_LIBDIR="$sdk/liboqs/desktop/${{ matrix.system }}-$(go env GOARCH)/lib/pkgconfig"
-          go test ./internal/testhome ./mobile/...
+          # -count=1: Go's test cache does not see a changed liboqs.a.
+          go test -count=1 ./internal/testhome ./mobile/...
 
       - name: Flutter
         shell: bash
@@ -180,17 +182,24 @@ jobs:
           entitlements=$(codesign -d --entitlements - QWIDChain.app 2>/dev/null)
           echo "$entitlements"
           grep -q com.apple.security.app-sandbox <<<"$entitlements"
-          # A release that other programs may debug would show them the keys.
-          if grep -q get-task-allow <<<"$entitlements"; then echo "the release can be debugged" >&2; exit 1; fi
+          # get-task-allow opens a program's memory to any program of the same
+          # user. Without it a debugger needs the system's authorisation; only
+          # the hardened runtime, which this build does not have, refuses more.
+          if grep -q get-task-allow <<<"$entitlements"; then echo "the release has get-task-allow" >&2; exit 1; fi
           # One program for Apple and Intel.
-          for f in MacOS/QWIDChain Frameworks/libqwidcore.dylib; do
+          for f in MacOS/QWIDChain Frameworks/App.framework/App Frameworks/libqwidcore.dylib; do
             lipo "QWIDChain.app/Contents/$f" -verify_arch arm64 x86_64
           done
           # The sandbox lets the program write in its own container only.
-          report="$HOME/Library/Containers/org.qwid.qwidchain/Data/tmp/selftest"; code=0
-          QWID_SELFTEST="$report" ./QWIDChain.app/Contents/MacOS/QWIDChain || code=$?
-          echo "self-test: $(cat "$report") (exit code $code)"
-          [ "$code" = 0 ] && [ "$(cat "$report")" = OK ]
+          report="$HOME/Library/Containers/org.qwid.qwidchain/Data/tmp/selftest"
+          # Both halves run: the Intel one under Rosetta, which must be there.
+          for cpu in arm64 x86_64; do
+            [ "$(arch -$cpu /usr/bin/uname -m)" = $cpu ] || { echo "this runner does not run $cpu programs" >&2; exit 1; }
+            rm -f "$report"; code=0
+            QWID_SELFTEST="$report" arch -$cpu ./QWIDChain.app/Contents/MacOS/QWIDChain || code=$?
+            echo "self-test ($cpu): $(cat "$report") (exit code $code)"
+            [ "$code" = 0 ] && [ "$(cat "$report")" = OK ]
+          done
 
       - name: Self-test of the packaged program (Linux)
         if: matrix.system == 'linux'
@@ -199,10 +208,35 @@ jobs:
         run: |
           set -euo pipefail
           ls -l . lib
+          # Libraries are looked for in the bundle and the system's folders
+          # only: a build path would be a place to plant one.
+          elfs=0
+          while IFS= read -r -d '' f; do
+            [ "$(head -c4 "$f" | od -An -tx1 | tr -d ' ')" = 7f454c46 ] || continue
+            elfs=$((elfs + 1))
+            dynamic=$(readelf -dW "$f")
+            paths=$(sed -nE 's/.*\((RPATH|RUNPATH)\).*\[(.*)\]$/\2/p' <<<"$dynamic")
+            echo "$f: ${paths:-no library path}"
+            if grep -qE '\((RPATH|RUNPATH)\)' <<<"$dynamic" && [ -z "$paths" ]; then echo "$f: unreadable library path" >&2; exit 1; fi
+            while IFS= read -r -d : p; do
+              case $p in
+                *..*) ;;
+                '$ORIGIN' | '$ORIGIN/'*) continue ;;
+              esac
+              echo "$f looks for libraries in '$p'" >&2; exit 1
+            done < <(if [ -n "$paths" ]; then tr '\n' : <<<"$paths"; fi)
+          done < <(find . -type f -print0)
+          [ "$elfs" -ge 5 ] || { echo "only $elfs programs and libraries found" >&2; exit 1; }
           report="$RUNNER_TEMP/selftest"; code=0
           QWID_SELFTEST="$report" xvfb-run -a ./qwidchain || code=$?
           echo "self-test: $(cat "$report") (exit code $code)"
           [ "$code" = 0 ] && [ "$(cat "$report")" = OK ]
+
+      # The program's folder at the top of the upload.
+      - name: Pack (Windows)
+        if: matrix.system == 'windows'
+        shell: bash
+        run: cp -r mobile/app/build/windows/x64/runner/Release QWIDChain
 
       # One archive on macOS and Linux: an upload loses links and file modes.
       - name: Pack (macOS)
@@ -213,11 +247,11 @@ jobs:
         if: matrix.system == 'linux'
         run: tar czf QWIDChain-linux.tar.gz -C mobile/app/build/linux/x64/release/bundle .
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: QWIDChain-${{ matrix.system }}
           if-no-files-found: error
           path: |
             QWIDChain-macos.zip
             QWIDChain-linux.tar.gz
-            mobile/app/build/windows/x64/runner/Release/
+            QWIDChain/
