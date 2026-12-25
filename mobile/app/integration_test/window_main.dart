@@ -65,7 +65,7 @@ Future<void> run() async {
 
   final q = await s.quote(fakeAddressText('ef' * 20), '1');
   final sent = s.send(q, 'r');
-  await until('the activation', () => h.api.posted.length == 1);
+  await until('the activation', () => h.api.posted.isNotEmpty);
   final closes = h.core.closes;
   const said = 'A payment is being sent. Wait until it finishes.';
   for (var i = 1; i <= 2; i++) {
@@ -84,7 +84,9 @@ Future<void> run() async {
   h.api.statuses['open1'] = tx('open1', 'confirmed', confirmations: 1);
   h.api.keyState = opened;
   await sent.timeout(const Duration(seconds: 20));
-  check(h.api.posted.length == 2, 'the payment was not sent');
+  // The activation is posted again while the server does not know it.
+  final payments = h.core.calls.where((c) => c.startsWith('transfer'));
+  check(payments.length == 1, 'payments: ${h.core.calls}');
   check(!states.seen.contains('resumed'), 'the window came back by itself');
   say('the payment was sent from the minimised window');
   states.seen.clear();
