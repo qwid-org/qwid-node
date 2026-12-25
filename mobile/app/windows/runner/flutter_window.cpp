@@ -4,6 +4,11 @@
 
 #include "flutter/generated_plugin_registrant.h"
 
+namespace {
+// WDA_EXCLUDEFROMCAPTURE, which older SDKs do not name.
+constexpr DWORD kExcludeFromCapture = 0x11;
+}  // namespace
+
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
@@ -25,6 +30,27 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  // The recovery words stay out of screenshots and recordings. Before
+  // Windows 10 2004 the window can only be shown black in them.
+  window_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "qwidchain/window",
+          &flutter::StandardMethodCodec::GetInstance());
+  window_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
+    const auto* on = std::get_if<bool>(call.arguments());
+    if (call.method_name() != "setSecure" || !on) {
+      result->NotImplemented();
+      return;
+    }
+    HWND window = GetHandle();
+    if (!*on ? SetWindowDisplayAffinity(window, WDA_NONE)
+             : SetWindowDisplayAffinity(window, kExcludeFromCapture) ||
+                   SetWindowDisplayAffinity(window, WDA_MONITOR)) {
+      result->Success();
+    } else {
+      result->Error("window", "SetWindowDisplayAffinity failed");
+    }
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,6 +66,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  window_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

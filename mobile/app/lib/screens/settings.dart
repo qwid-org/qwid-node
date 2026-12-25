@@ -152,6 +152,7 @@ class _ShowPhraseScreenState extends State<ShowPhraseScreen> {
         padding: pagePadding,
         children: [
           Text(l.phraseWarning),
+          const ScreenshotNote(),
           gap,
           PhraseGrid(widget.words.split(' ')),
         ],

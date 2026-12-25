@@ -12,7 +12,7 @@ import 'package:qwidchain/api/models.dart';
 import 'package:qwidchain/app.dart';
 import 'package:qwidchain/desktop/about.dart';
 import 'package:qwidchain/desktop/password_dialog.dart';
-import 'package:qwidchain/l10n/app_localizations_en.dart';
+import 'package:qwidchain/l10n/desktop_texts.dart';
 import 'package:qwidchain/screens/restore.dart';
 import 'package:qwidchain/storage/app_store.dart';
 import 'package:qwidchain/storage/password_store.dart';
@@ -24,7 +24,7 @@ import '../fakes.dart';
 import '../password_store_test.dart' show FakeVault, good;
 import 'pump.dart';
 
-final l = AppLocalizationsEn();
+final l = DesktopTextsEn();
 final to = 'cd' * 20;
 const fresh = 'a new password';
 

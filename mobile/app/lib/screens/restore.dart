@@ -129,6 +129,7 @@ class _RestoreScreenState extends State<RestoreScreen> {
                 decoration: InputDecoration(hintText: l.restoreHint),
                 onChanged: (_) => _suggest(),
               ),
+              const ScreenshotNote(),
               if (_words.isNotEmpty)
                 Wrap(
                   spacing: 8,

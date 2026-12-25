@@ -12,6 +12,18 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 
+    // The recovery words stay out of screenshots and recordings.
+    FlutterMethodChannel(
+      name: "qwidchain/window",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    ).setMethodCallHandler { [weak self] call, result in
+      guard call.method == "setSecure", let on = call.arguments as? Bool else {
+        return result(FlutterMethodNotImplemented)
+      }
+      self?.sharingType = on ? .none : .readOnly
+      result(nil)
+    }
+
     super.awakeFromNib()
   }
 

@@ -7,6 +7,7 @@
   "restoreWallet": "Restore from a recovery phrase",
   "phraseTitle": "Your recovery phrase",
   "phraseWarning": "Write these 24 words down on paper, in order. Anyone who has them can spend your coins. If you lose this phone and the words, nobody can recover the wallet.",
+  "noScreenshotBlock": "This system cannot block screenshots. Make sure nobody and no program is recording your screen.",
   "phraseWritten": "I wrote it down",
   "confirmTitle": "Check your phrase",
   "confirmBody": "Type the words at these positions.",

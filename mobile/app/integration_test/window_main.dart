@@ -1,7 +1,7 @@
 // The program with fake services in its real window, for the desktop workflow:
 // what the system tells it when the window is minimised, and that the window's
 // close button is refused while a payment is sent and ends the program
-// afterwards. It writes what it saw to the file QWID_WINDOW_REPORT names;
+// afterwards; and that the window can be kept out of screenshots. It writes what it saw to the file QWID_WINDOW_REPORT names;
 // success is "OK" on the last line and the exit code 0.
 //
 //   flutter build linux --debug -t integration_test/window_main.dart
@@ -9,9 +9,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:qwidchain/app.dart';
 import 'package:qwidchain/storage/password_store.dart';
@@ -62,6 +62,12 @@ Future<void> run() async {
   await until('the locked screen', () => s.stage == Stage.locked);
   await Future<void>.delayed(const Duration(seconds: 3));
   await s.unlock('r');
+  if (!Platform.isLinux) {
+    const window = MethodChannel('qwidchain/window');
+    await window.invokeMethod<void>('setSecure', true);
+    await window.invokeMethod<void>('setSecure', false);
+    say('kept out of screenshots, and let in again');
+  }
 
   final q = await s.quote(fakeAddressText('ef' * 20), '1');
   final sent = s.send(q, 'r');

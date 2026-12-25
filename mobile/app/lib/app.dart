@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'desktop/vault_progress.dart';
 import 'l10n/app_localizations.dart';
+import 'l10n/desktop_texts.dart';
 import 'screens/found_wallet.dart';
 import 'screens/home.dart';
 import 'screens/restore.dart';
@@ -238,7 +239,8 @@ class _QwidChainAppState extends State<QwidChainApp>
     theme: qwidTheme(),
     locale: widget.locale,
     localizationsDelegates:
-        widget.delegates ?? AppLocalizations.localizationsDelegates,
+        widget.delegates ??
+        (s.s.desktop ? desktopTexts : AppLocalizations.localizationsDelegates),
     supportedLocales: widget.locales ?? AppLocalizations.supportedLocales,
     // Dark status and navigation icons on the paper ground, on every screen.
     builder: (context, child) => _watched(

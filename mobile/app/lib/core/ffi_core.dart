@@ -1,5 +1,7 @@
 import 'dart:convert';
-import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../wallet/send_planner.dart';
 import 'native_library.dart';
@@ -55,7 +57,16 @@ class FfiQwidCore extends CallingQwidCore {
     }, phrase),
   );
 
-  // Nothing yet: a desktop window has no such flag here.
+  static const _window = MethodChannel('qwidchain/window');
+
+  /// The window's own code does it (windows/runner, macos/Runner). Linux has
+  /// no such flag, and the screen says so ([ScreenshotNote]). A window that
+  /// cannot do it does not keep the user from the words.
   @override
-  Future<void> setSecure(bool on) async {}
+  Future<void> setSecure(bool on) async {
+    if (defaultTargetPlatform == TargetPlatform.linux) return;
+    try {
+      await _window.invokeMethod<void>('setSecure', on);
+    } catch (_) {}
+  }
 }
