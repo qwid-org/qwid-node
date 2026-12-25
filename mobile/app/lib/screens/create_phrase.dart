@@ -69,6 +69,7 @@ class _CreatePhraseScreenState extends State<CreatePhraseScreen> {
           padding: pagePadding,
           children: [
             Text(l.phraseWarning),
+            const ScreenshotNote(),
             gap,
             if (words != null)
               PhraseGrid(words.split(' '))

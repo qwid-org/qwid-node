@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../theme.dart';
 import '../wallet/session.dart';
 import 'common.dart';
+import 'remove_wallet.dart';
 
 class RestoreScreen extends StatefulWidget {
   const RestoreScreen(this.session, {super.key, this.reenter = false});
@@ -78,7 +79,10 @@ class _RestoreScreenState extends State<RestoreScreen> {
           _c.text,
           reason: l.protectPhraseReason,
         );
-        if (mounted) Navigator.of(context).pop();
+        if (!mounted) return;
+        // Unless this is the first screen, or the app already closed it.
+        final route = ModalRoute.of(context)!;
+        if (route.isCurrent && !route.isFirst) Navigator.of(context).pop();
         return;
       }
       await widget.session.adoptPhrase(_c.text, reason: l.protectPhraseReason);
@@ -94,6 +98,85 @@ class _RestoreScreenState extends State<RestoreScreen> {
       }
     }
   }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = tr(context);
+    if (widget.session.candidates.isNotEmpty) {
+      return ChooseWalletScreen(widget.session);
+    }
+    // Left now, these words could still become the wallet later; and a
+    // desktop would ask for a password once the user has gone elsewhere.
+    return PopScope(
+      canPop: !(_busy && (!widget.reenter || widget.session.s.desktop)),
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(widget.reenter ? l.reenterTitle : l.restoreTitle),
+        ),
+        body: SafeArea(
+          child: ListView(
+            padding: pagePadding,
+            children: [
+              if (widget.reenter) ...[Text(l.reenterBody), gap],
+              TextField(
+                key: const Key('restore-field'),
+                controller: _c,
+                minLines: 4,
+                maxLines: 6,
+                autocorrect: false,
+                enableSuggestions: false,
+                keyboardType: TextInputType.visiblePassword,
+                decoration: InputDecoration(hintText: l.restoreHint),
+                onChanged: (_) => _suggest(),
+              ),
+              const ScreenshotNote(),
+              if (_words.isNotEmpty)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final w in _words)
+                      ActionChip(
+                        key: Key('word-$w'),
+                        label: Text(w),
+                        onPressed: () => _complete(w),
+                      ),
+                  ],
+                ),
+              ErrorLine(_error),
+              gap,
+              FilledButton(
+                key: const Key('restore-action'),
+                onPressed: _busy ? null : _restore,
+                child: Text(l.restoreAction),
+              ),
+              if (widget.reenter && widget.session.canForgetPassword) ...[
+                gap,
+                RemoveWalletButton(
+                  widget.session,
+                  enabled: !_busy,
+                  onError: (e) => setState(() => _error = e),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Which of the wallets a phrase gives, when more than one is on chain
+/// ([Session.candidates]). Left without a choice, none is restored.
+class ChooseWalletScreen extends StatefulWidget {
+  const ChooseWalletScreen(this.session, {super.key});
+  final Session session;
+  @override
+  State<ChooseWalletScreen> createState() => _ChooseWalletScreenState();
+}
+
+class _ChooseWalletScreenState extends State<ChooseWalletScreen> {
+  String _error = '';
+  bool _busy = false;
 
   Future<void> _choose(int i) async {
     final l = tr(context);
@@ -117,8 +200,9 @@ class _RestoreScreenState extends State<RestoreScreen> {
   Widget build(BuildContext context) {
     final l = tr(context);
     final found = widget.session.candidates;
-    if (found.isNotEmpty) {
-      return Scaffold(
+    return PopScope(
+      canPop: !_busy,
+      child: Scaffold(
         appBar: AppBar(title: Text(l.chooseWalletTitle)),
         body: SafeArea(
           child: ListView(
@@ -162,49 +246,6 @@ class _RestoreScreenState extends State<RestoreScreen> {
               ErrorLine(_error),
             ],
           ),
-        ),
-      );
-    }
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.reenter ? l.reenterTitle : l.restoreTitle),
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: pagePadding,
-          children: [
-            if (widget.reenter) ...[Text(l.reenterBody), gap],
-            TextField(
-              key: const Key('restore-field'),
-              controller: _c,
-              minLines: 4,
-              maxLines: 6,
-              autocorrect: false,
-              enableSuggestions: false,
-              keyboardType: TextInputType.visiblePassword,
-              decoration: InputDecoration(hintText: l.restoreHint),
-              onChanged: (_) => _suggest(),
-            ),
-            if (_words.isNotEmpty)
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final w in _words)
-                    ActionChip(
-                      key: Key('word-$w'),
-                      label: Text(w),
-                      onPressed: () => _complete(w),
-                    ),
-                ],
-              ),
-            ErrorLine(_error),
-            gap,
-            FilledButton(
-              key: const Key('restore-action'),
-              onPressed: _busy ? null : _restore,
-              child: Text(l.restoreAction),
-            ),
-          ],
         ),
       ),
     );

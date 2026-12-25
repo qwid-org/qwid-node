@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/qwid-org/qwid-node/mobile/core"
@@ -210,7 +211,11 @@ func (w *Wallet) Close() { w.w.Close() }
 // (dir/.qwid/logs, should liboqs ever log). Android sets HOME before the
 // library loads; on iOS the core is linked into the app and its runtime has
 // copied the environment before the app runs, and the container's root is
-// not writable, so the host calls this first with a directory of its own.
+// not writable, so the host calls this first with a directory of its own, as
+// does a desktop. Windows names the home directory USERPROFILE.
+// It changes them for the WHOLE process, not only for the core: the host
+// resolves every folder it needs (support folder, settings, vault, lock)
+// before this call, since a lookup afterwards would follow the new HOME.
 // An error text starts with internal.
 func SetHome(dir string) error {
 	if dir == "" {
@@ -219,8 +224,14 @@ func SetHome(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return &core.Error{Code: core.CodeInternal, Detail: "home directory: " + err.Error()}
 	}
-	if err := os.Setenv("HOME", dir); err != nil {
-		return &core.Error{Code: core.CodeInternal, Detail: "home directory: " + err.Error()}
+	names := []string{"HOME"}
+	if runtime.GOOS == "windows" {
+		names = append(names, "USERPROFILE")
+	}
+	for _, name := range names {
+		if err := os.Setenv(name, dir); err != nil {
+			return &core.Error{Code: core.CodeInternal, Detail: "home directory: " + err.Error()}
+		}
 	}
 	return nil
 }

@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'api/api_client.dart';
 import 'app.dart';
 import 'core/qwid_core.dart';
+import 'desktop/start.dart';
 import 'storage/app_store.dart';
 import 'storage/secret_store.dart';
 import 'wallet/session.dart';
@@ -28,5 +29,8 @@ Future<Services> deviceServices() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+    return startDesktop(defaultApi);
+  }
   runApp(QwidChainApp(Session(await deviceServices())));
 }

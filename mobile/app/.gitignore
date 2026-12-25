@@ -50,6 +50,8 @@ app.*.map.json
 # Built by mobile/build/bind-android.sh and bind-ios.sh
 /android/app/libs/
 /ios/Frameworks/
+# Built by mobile/build/bind-desktop.sh
+/native/
 
 # flutter gen-l10n output
 /lib/l10n/app_localizations*.dart

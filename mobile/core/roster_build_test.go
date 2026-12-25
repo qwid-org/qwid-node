@@ -14,14 +14,20 @@ import (
 // (mobile/build/liboqs-android.sh, ALGS). A scheme the chain can vote in but
 // the phone's library lacks would lock every wallet out after that vote: the
 // list must be exactly oqs.ProtocolSchemes.
-func TestRosterBuiltForPhones(t *testing.T) {
-	b, err := os.ReadFile("../build/liboqs-android.sh")
+func TestRosterBuiltForPhones(t *testing.T) { rosterBuiltBy(t, "liboqs-android.sh") }
+
+// The same for the library of the desktop wallet.
+func TestRosterBuiltForDesktop(t *testing.T) { rosterBuiltBy(t, "liboqs-desktop.sh") }
+
+func rosterBuiltBy(t *testing.T, script string) {
+	t.Helper()
+	b, err := os.ReadFile("../build/" + script)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := regexp.MustCompile(`(?m)^ALGS="([^"]+)"`).FindSubmatch(b)
 	if m == nil {
-		t.Fatal("no ALGS list in liboqs-android.sh")
+		t.Fatal("no ALGS list in " + script)
 	}
 	var built []string
 	for _, a := range strings.Split(string(m[1]), ";") {
@@ -34,6 +40,6 @@ func TestRosterBuiltForPhones(t *testing.T) {
 	sort.Strings(built)
 	sort.Strings(want)
 	if strings.Join(built, ";") != strings.Join(want, ";") {
-		t.Fatalf("phone build list\n %v\nprotocol roster\n %v", built, want)
+		t.Fatalf("build list of %s\n %v\nprotocol roster\n %v", script, built, want)
 	}
 }

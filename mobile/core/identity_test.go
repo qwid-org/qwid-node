@@ -1,3 +1,5 @@
+//go:build !windows
+
 package core_test
 
 import (

@@ -65,31 +65,35 @@ class _ConfirmPhraseScreenState extends State<ConfirmPhraseScreen> {
   @override
   Widget build(BuildContext context) {
     final l = tr(context);
-    return Scaffold(
-      appBar: AppBar(title: Text(l.confirmTitle)),
-      body: SafeArea(
-        child: ListView(
-          padding: pagePadding,
-          children: [
-            Text(l.confirmBody),
-            gap,
-            for (final p in _positions) ...[
-              TextField(
-                key: Key('word-${p + 1}'),
-                controller: _fields[p],
-                autocorrect: false,
-                enableSuggestions: false,
-                decoration: InputDecoration(labelText: l.wordNumber(p + 1)),
-              ),
+    // Left now, these words could still become the wallet later.
+    return PopScope(
+      canPop: !_busy,
+      child: Scaffold(
+        appBar: AppBar(title: Text(l.confirmTitle)),
+        body: SafeArea(
+          child: ListView(
+            padding: pagePadding,
+            children: [
+              Text(l.confirmBody),
               gap,
+              for (final p in _positions) ...[
+                TextField(
+                  key: Key('word-${p + 1}'),
+                  controller: _fields[p],
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: InputDecoration(labelText: l.wordNumber(p + 1)),
+                ),
+                gap,
+              ],
+              ErrorLine(_error),
+              FilledButton(
+                key: const Key('confirm-continue'),
+                onPressed: _busy ? null : _continue,
+                child: Text(l.continueLabel),
+              ),
             ],
-            ErrorLine(_error),
-            FilledButton(
-              key: const Key('confirm-continue'),
-              onPressed: _busy ? null : _continue,
-              child: Text(l.continueLabel),
-            ),
-          ],
+          ),
         ),
       ),
     );
