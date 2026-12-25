@@ -33,10 +33,10 @@ import (
 type State string
 
 const (
-	stateEmpty      State = "empty"      // no file
-	stateSealed     State = "sealed"     // a file whose header can be used
-	stateUnreadable State = "unreadable" // a file whose header cannot be used
-	stateNewer      State = "newer"      // written by a later version; left alone
+	StateEmpty      State = "empty"      // no file
+	StateSealed     State = "sealed"     // a file whose header can be used
+	StateUnreadable State = "unreadable" // a file whose header cannot be used
+	StateNewer      State = "newer"      // written by a later version; left alone
 )
 
 var (
@@ -46,7 +46,7 @@ var (
 	ErrMissing  = errors.New("there is no wallet file")
 	ErrShort    = errors.New("the password needs at least 10 characters")
 
-	errUnreadable = errors.New("the wallet file cannot be read: it is damaged")
+	ErrUnreadable = errors.New("the wallet file cannot be read: it is damaged")
 )
 
 const (
@@ -86,14 +86,14 @@ type vaultFile struct {
 	Data  []byte `json:"data"`
 }
 
-// parse returns ErrNewer or errUnreadable for a file that cannot be opened by
+// parse returns ErrNewer or ErrUnreadable for a file that cannot be opened by
 // any password. The version is read first: a later one may change the rest.
 func parse(content []byte) (vaultFile, error) {
 	var head struct {
 		Version uint32 `json:"version"`
 	}
 	if json.Unmarshal(content, &head) != nil {
-		return vaultFile{}, errUnreadable
+		return vaultFile{}, ErrUnreadable
 	}
 	if head.Version > fileVersion {
 		return vaultFile{}, ErrNewer
@@ -102,7 +102,7 @@ func parse(content []byte) (vaultFile, error) {
 	if json.Unmarshal(content, &f) != nil ||
 		f.Version != fileVersion || f.KDF != kdfName || !f.valid() ||
 		len(f.Salt) != saltLen || len(f.Nonce) != nonceLen || len(f.Data) < tagLen {
-		return vaultFile{}, errUnreadable
+		return vaultFile{}, ErrUnreadable
 	}
 	return f, nil
 }
@@ -173,7 +173,7 @@ func newPassword(password []byte) ([]byte, error) {
 	return p, nil
 }
 
-// load reads and parses the file. content is returned with errUnreadable too.
+// load reads and parses the file. content is returned with ErrUnreadable too.
 func load(path string) (content []byte, f vaultFile, err error) {
 	content, err = os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -192,20 +192,24 @@ func StateOf(path string) (State, error) {
 	_, _, err := load(path)
 	switch {
 	case err == nil:
-		return stateSealed, nil
+		return StateSealed, nil
 	case errors.Is(err, ErrMissing):
-		return stateEmpty, nil
+		return StateEmpty, nil
 	case errors.Is(err, ErrNewer):
-		return stateNewer, nil
-	case errors.Is(err, errUnreadable):
-		return stateUnreadable, nil
+		return StateNewer, nil
+	case errors.Is(err, ErrUnreadable):
+		return StateUnreadable, nil
 	}
 	return "", err
 }
 
 // Seal writes secret under password, replacing what is at path. An unreadable
-// file there is kept as <path>.damaged-<UTC time>; a newer one is refused.
+// file there is kept as <path>.damaged-<UTC time>; a newer one is refused, and
+// so is an empty secret, which would replace the words with nothing.
 func Seal(path string, secret, password []byte) error {
+	if len(secret) == 0 {
+		return errors.New("there is nothing to seal")
+	}
 	p, err := newPassword(password)
 	if err != nil {
 		return err
@@ -215,7 +219,7 @@ func Seal(path string, secret, password []byte) error {
 	var damaged []byte
 	switch {
 	case err == nil, errors.Is(err, ErrMissing):
-	case errors.Is(err, errUnreadable):
+	case errors.Is(err, ErrUnreadable):
 		damaged = content
 	default:
 		return err
@@ -252,7 +256,15 @@ func Change(path string, old, new []byte) error {
 // Remove deletes the vault, the copies of damaged files that Seal made of it
 // and a temporary file a crash may have left: each may hold the encrypted
 // words. A vault that is not there is no error.
+//
+// A vault of a newer version may hold the only copy of the words, so it is left
+// alone: Remove returns ErrNewer and deletes nothing. The same holds for one
+// that cannot be read at all, whose version is unknown.
 func Remove(path string) error {
+	_, _, err := load(path)
+	if err != nil && !errors.Is(err, ErrMissing) && !errors.Is(err, ErrUnreadable) {
+		return err
+	}
 	doomed, err := damagedCopiesOf(path)
 	if err != nil {
 		return err

@@ -301,7 +301,7 @@ func wantState(t *testing.T, path string, want State) {
 
 func TestStateOf(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "phrase.vault")
-	wantState(t, path, "empty")
+	wantState(t, path, StateEmpty)
 	if _, err := Open(path, password()); !errors.Is(err, ErrMissing) {
 		t.Fatalf("Open of no file: %v", err)
 	}
@@ -312,16 +312,18 @@ func TestStateOf(t *testing.T) {
 	for name, content := range unreadableFiles(t) {
 		write(t, path, content)
 		t.Run(name, func(t *testing.T) {
-			wantState(t, path, "unreadable")
-			_, err := Open(path, password())
-			if err == nil || errors.Is(err, ErrPassword) || errors.Is(err, ErrNewer) || errors.Is(err, ErrMissing) {
+			wantState(t, path, StateUnreadable)
+			if _, err := Open(path, password()); !errors.Is(err, ErrUnreadable) {
 				t.Fatalf("Open: %v", err)
+			}
+			if err := Change(path, password(), password()); !errors.Is(err, ErrUnreadable) {
+				t.Fatalf("Change: %v", err)
 			}
 		})
 	}
 
 	write(t, path, []byte(`{"version":2,"something":"else"}`))
-	wantState(t, path, "newer")
+	wantState(t, path, StateNewer)
 	if _, err := Open(path, password()); !errors.Is(err, ErrNewer) {
 		t.Fatalf("Open of a newer file: %v", err)
 	}
@@ -329,7 +331,7 @@ func TestStateOf(t *testing.T) {
 		t.Fatalf("Change of a newer file: %v", err)
 	}
 
-	wantState(t, sealed(t), "sealed")
+	wantState(t, sealed(t), StateSealed)
 
 	// A path that cannot be read is none of the four states.
 	if state, err := StateOf(t.TempDir()); err == nil {
@@ -479,7 +481,7 @@ func TestRemove(t *testing.T) {
 	if got := names(t, filepath.Dir(path)); len(got) != 0 {
 		t.Fatalf("files left: %v", got)
 	}
-	wantState(t, path, "empty")
+	wantState(t, path, StateEmpty)
 	if err := Remove(path); err != nil {
 		t.Fatalf("Remove of no file: %v", err)
 	}
@@ -494,7 +496,7 @@ func TestPathWithSpacesAndLetters(t *testing.T) {
 	if err := Seal(path, secret(), password()); err != nil {
 		t.Fatal(err)
 	}
-	wantState(t, path, "sealed")
+	wantState(t, path, StateSealed)
 	if err := Change(path, password(), []byte("another password")); err != nil {
 		t.Fatal(err)
 	}
@@ -599,4 +601,52 @@ func TestRemoveWithoutFolder(t *testing.T) {
 	if err := Remove(filepath.Join(t.TempDir(), "never made", "phrase.vault")); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRemoveLeavesNewerVault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "phrase.vault")
+	files := map[string]string{
+		path:                               `{"version":2}`,
+		path + ".tmp":                      "left by a crash",
+		path + ".damaged-20261225T101112Z": "{",
+	}
+	for name, content := range files {
+		write(t, name, []byte(content))
+	}
+	if err := Remove(path); !errors.Is(err, ErrNewer) {
+		t.Fatalf("Remove of a newer file: %v", err)
+	}
+	if got := names(t, filepath.Dir(path)); len(got) != len(files) {
+		t.Fatalf("files left: %v", got)
+	}
+	for name, content := range files {
+		if string(read(t, name)) != content {
+			t.Fatalf("%s changed", name)
+		}
+	}
+}
+
+func TestRemoveUnreadableVault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "phrase.vault")
+	write(t, path, []byte("{"))
+	if err := Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, filepath.Dir(path)); len(got) != 0 {
+		t.Fatalf("files left: %v", got)
+	}
+}
+
+func TestSealRefusesEmptySecret(t *testing.T) {
+	path := sealed(t)
+	before := read(t, path)
+	for _, empty := range [][]byte{nil, {}} {
+		if err := Seal(path, empty, password()); err == nil {
+			t.Fatal("Seal of nothing succeeded")
+		}
+	}
+	if !bytes.Equal(before, read(t, path)) {
+		t.Fatal("file changed")
+	}
+	wantOpens(t, path, password(), secret())
 }
