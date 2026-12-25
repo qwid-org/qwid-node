@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Falcon vs ML-DSA vs MAYO: Post-Quantum Signatures for Blockchains</title>
+<meta content="Falcon-512, ML-DSA-44, MAYO-2 and SPHINCS+ compared for blockchain use: key and signature sizes, measured speed, standardization and known attacks." name="description"/>
+<link href="https://qwid.org/falcon-ml-dsa-mayo.html" rel="canonical"/>
+<meta content="Falcon vs ML-DSA vs MAYO: Post-Quantum Signatures for Blockchains" property="og:title"/>
+<meta content="Falcon-512, ML-DSA-44, MAYO-2 and SPHINCS+ compared for blockchain use: key and signature sizes, measured speed, standardization and known attacks." property="og:description"/>
+<meta content="https://qwid.org/og-1200x630.png" property="og:image"/>
+<meta content="https://qwid.org/falcon-ml-dsa-mayo.html" property="og:url"/>
+<meta content="article" property="og:type"/>
+<meta content="summary_large_image" name="twitter:card"/>
+<meta content="@QWID_org" name="twitter:site"/>
+<script type="application/ld+json">
+{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Falcon vs ML-DSA vs MAYO: Post-Quantum Signatures for Blockchains", "description": "Falcon-512, ML-DSA-44, MAYO-2 and SPHINCS+ compared for blockchain use: key and signature sizes, measured speed, standardization and known attacks.", "url": "https://qwid.org/falcon-ml-dsa-mayo.html", "image": "https://qwid.org/og-1200x630.png", "datePublished": "2026-12-25", "dateModified": "2026-12-25", "author": {"@type": "Organization", "name": "QWID Chain", "url": "https://qwid.org"}, "publisher": {"@type": "Organization", "name": "QWID Chain", "url": "https://qwid.org"}}
+</script>
+<link href="design.css" rel="stylesheet"/><link href="favicon.ico" rel="icon"/>
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --void:#efe6d6;
+  --deep:#f6efdf;
+  --surface:#faf5e9;
+  --elevated:#e9deca;
+  --cyan:#98472f;
+  --blue:#946139;
+  --gold:#89551b;
+  --green:#36673e;
+  --red:#ff4757;
+  --text:#42392f;
+  --muted:#695d50;
+  --card-border:rgba(152,75,49,0.12);
+  --radius:10px;
+}
+html{scroll-behavior:smooth;font-size:16px}
+body{
+  font-family:'Inter',sans-serif;
+  background:var(--void);
+  color:var(--text);
+  line-height:1.7;
+  min-height:100vh;
+}
+body::after{
+  content:'';position:fixed;inset:0;pointer-events:none;z-index:9999;opacity:0.03;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+}
+a{color:var(--cyan);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* Header */
+.site-header{
+  background:rgba(240,231,214,0.95);
+  backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--card-border);
+  padding:0 2rem;
+  height:64px;
+  display:flex;align-items:center;justify-content:space-between;
+  position:sticky;top:0;z-index:100;
+}
+.site-logo{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:900;font-size:1.2rem;color:#27231f;letter-spacing:.05em;
+  text-decoration:none;
+}
+.site-logo span{color:var(--cyan)}
+.back-link{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-size:.75rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--muted);border:1px solid rgba(152,75,49,.15);
+  padding:.35rem .9rem;border-radius:6px;
+  transition:all .3s;
+}
+.back-link:hover{color:var(--cyan);border-color:var(--cyan);text-decoration:none;background:rgba(152,75,49,.06)}
+
+/* Score banner */
+.audit-banner{
+  background:var(--surface);
+  border-bottom:1px solid var(--card-border);
+  padding:1.5rem 2rem;
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:1rem;
+}
+.audit-title{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:800;font-size:1.4rem;color:#27231f;letter-spacing:.02em;
+}
+.audit-meta{font-size:.82rem;color:var(--muted);margin-top:.25rem}
+.audit-score{
+  display:flex;align-items:center;gap:1rem;flex-wrap:wrap;
+}
+.score-badge{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:700;font-size:1.6rem;
+  color:var(--cyan);
+}
+.status-badge{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:700;font-size:.85rem;letter-spacing:.1em;text-transform:uppercase;
+  background:rgba(240,180,41,.12);border:1px solid rgba(240,180,41,.35);
+  color:var(--gold);padding:.35rem .9rem;border-radius:20px;
+}
+.audit-stats{
+  display:flex;gap:1.5rem;flex-wrap:wrap;
+}
+.audit-stat{text-align:center}
+.audit-stat-val{
+  font-family:'JetBrains Mono',monospace;font-size:1.4rem;font-weight:500;
+  display:block;
+}
+.audit-stat-val.good{color:var(--green)}
+.audit-stat-val.warn{color:var(--gold)}
+.audit-stat-lbl{font-size:.7rem;color:var(--muted);font-family:'Bricolage Grotesque',sans-serif;letter-spacing:.08em;text-transform:uppercase}
+
+/* Layout */
+.page-body{
+  max-width:860px;margin:0 auto;padding:2.5rem 2rem 5rem;overflow-wrap:anywhere;
+}
+
+/* Markdown rendered content */
+.md-content h1{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:800;
+  font-size:2rem;line-height:1.2;letter-spacing:-.025em;color:var(--ink);margin:2.5rem 0 1rem;
+  padding-bottom:.6rem;border-bottom:1px solid var(--card-border);
+}
+.md-content h1:first-child{margin-top:0}
+.md-content h2{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:1.35rem;color:var(--cyan);letter-spacing:.04em;
+  margin:2rem 0 .75rem;
+  border-inline-start:3px solid var(--cyan);padding-inline-start:.65rem;line-height:1.35;
+}
+.md-content h3{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:1.14rem;color:var(--ink);line-height:1.4;letter-spacing:0;
+  margin:1.5rem 0 .5rem;
+}
+.md-content h4{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:.95rem;color:var(--text);letter-spacing:.05em;text-transform:uppercase;
+  margin:1.2rem 0 .4rem;color:var(--muted);
+}
+.md-content p{
+  margin-bottom:.9rem;font-size:1rem;color:var(--text);
+}
+.md-content strong{color:var(--ink)}
+.md-content em{color:var(--gold);font-style:normal}
+.md-content a{color:var(--cyan);text-decoration:underline;text-underline-offset:.15em}
+
+/* Tables */
+.md-content table{
+  width:100%;border-collapse:collapse;margin:1.25rem 0;
+  font-size:.875rem;
+  overflow-wrap:normal;
+}
+.md-content thead tr{background:rgba(152,75,49,.06)}
+.md-content th{
+  text-align:left;padding:.6rem .9rem;
+  border-bottom:1px solid rgba(152,75,49,.2);
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:.75rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+  overflow-wrap:anywhere;
+}
+.md-content td{
+  padding:.55rem .9rem;border-bottom:1px solid var(--line);
+  color:var(--text);vertical-align:top;
+}
+.md-content tr:hover td{background:rgba(152,75,49,.03)}
+
+/* Code blocks */
+.md-content pre{
+  background:var(--elevated);border:1px solid var(--card-border);
+  border-radius:var(--radius);padding:1.1rem 1.25rem;
+  overflow-x:auto;margin:1rem 0;
+  border-left:3px solid var(--cyan);
+}
+.md-content pre code{
+  font-family:'JetBrains Mono',monospace;font-size:.82rem;
+  color:var(--text);background:none;padding:0;border:none;border-radius:0;
+}
+.md-content code{
+  font-family:'JetBrains Mono',monospace;font-size:.85rem;
+  background:rgba(152,75,49,.08);color:var(--cyan);
+  padding:.15rem .4rem;border-radius:4px;
+}
+
+/* Lists */
+.md-content ul,.md-content ol{
+  padding-left:1.5rem;margin:.5rem 0 .9rem;
+
+}
+.md-content li{margin:.3rem 0;font-size:1rem;color:var(--text)}
+.md-content ul li::marker{color:var(--cyan)}
+
+/* Blockquotes / HR */
+.md-content blockquote{
+  border-left:3px solid var(--gold);
+  padding:.75rem 1rem;
+  background:rgba(240,180,41,.06);
+  border-radius:0 6px 6px 0;
+  margin:1rem 0;
+  font-style:italic;color:var(--text);
+}
+.md-content hr{
+  border:none;border-top:1px solid var(--card-border);
+  margin:2rem 0;
+}
+
+/* Checkmarks coloring */
+.md-content p:has(> strong),
+.md-content td,
+.md-content li{
+  /* ✅ green, ❌ red */
+}
+
+/* Loading / error */
+.state-msg{
+  text-align:center;padding:4rem;color:var(--muted);
+  font-family:'Bricolage Grotesque',sans-serif;font-size:.9rem;letter-spacing:.1em;text-transform:uppercase;
+}
+
+@media(max-width:600px){
+  .site-header{padding-inline:1rem}
+  .audit-banner{flex-direction:column;align-items:flex-start;padding:1.25rem 1rem}
+  .audit-stats{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
+  .audit-stat{text-align:left}
+  .md-content th,.md-content td{padding:.45rem .55rem}
+  .table-scroll{overflow-x:auto;max-width:100%}
+  .page-body{padding:1.5rem 1rem 4rem}
+  .md-content h1{font-size:1.5rem}
+  .md-content h2{font-size:1.15rem}
+}
+/* Wide tables scroll on a phone instead of breaking words. */
+.table-scroll{overflow-x:auto}
+.table-scroll table{min-width:640px}
+.table-scroll th,.table-scroll td{overflow-wrap:normal}
+</style>
+</head>
+<body>
+<header class="site-header">
+<a class="site-logo" href="index.html">QW<span>ID</span></a>
+<a class="back-link" href="index.html">← Back to qwid.org</a>
+</header>
+<main class="page-body">
+<div class="md-content">
+<h1>Falcon vs ML-DSA vs MAYO: post-quantum signatures for blockchains</h1>
+<p>Published December 25, 2026 by QWID Chain. QWID signs with Falcon and keeps MAYO-2 as its spare scheme, so we are not a neutral party. The measurements and sources are below.</p>
+
+<h2>The short answer</h2>
+<ul>
+<li><strong>Falcon-512</strong> has the smallest public key and signature together. It suits a chain that stores every signature forever. Signing is delicate to implement, and its NIST standard is not published yet.</li>
+<li><strong>ML-DSA-44</strong> is a finished NIST standard, simple to implement and fast to verify. Its signature is almost four times the size of Falcon’s.</li>
+<li><strong>MAYO-2</strong> has very small signatures and fast verification, but a large public key. It is the youngest of the three, and attacks have lowered its estimated security.</li>
+</ul>
+
+<h2>Why blockchains need new signatures</h2>
+<p>Most blockchains sign transactions with elliptic curves. A large enough quantum computer running Shor’s algorithm could compute a private key from a public key and spend the funds behind it. No such machine is publicly known today, but public keys already on a chain stay there. Hash functions are much less affected.</p>
+<p>The replacements exist, and they cost space. An elliptic-curve signature takes about 64 bytes. The ones below take from 186 to 7,856.</p>
+
+<h2>Sizes</h2>
+<div class="table-scroll"><table>
+<thead><tr><th>Scheme</th><th>Mathematical basis</th><th>Public key</th><th>Signature</th><th>Key + signature</th><th>5,000 signatures</th></tr></thead>
+<tbody>
+<tr><td>Falcon-padded-512</td><td>Lattices (NTRU)</td><td>897 B</td><td>666 B</td><td>1,563 B</td><td>3.3 MB</td></tr>
+<tr><td>ML-DSA-44</td><td>Lattices (module)</td><td>1,312 B</td><td>2,420 B</td><td>3,732 B</td><td>12.1 MB</td></tr>
+<tr><td>MAYO-2 (round 2)</td><td>Multivariate equations</td><td>4,912 B</td><td>186 B</td><td>5,098 B</td><td>0.9 MB</td></tr>
+<tr><td>SPHINCS+-SHA2-128s</td><td>Hash functions</td><td>32 B</td><td>7,856 B</td><td>7,888 B</td><td>39.3 MB</td></tr>
+</tbody></table></div>
+<p>The last column is a full QWID block of 5,000 transactions, signatures only. Which column matters depends on the design. If every transaction carries its public key, compare key and signature together. If the key is registered once and then looked up, as on QWID, the signature dominates.</p>
+<p>ML-DSA-44 targets NIST security category 2. The other three target category 1.</p>
+
+<h2>Speed, measured</h2>
+<div class="table-scroll"><table>
+<thead><tr><th>Scheme</th><th>Sign</th><th>Verify</th><th>Verifications per second, one thread</th></tr></thead>
+<tbody>
+<tr><td>Falcon-padded-512</td><td>136 µs</td><td>23.8 µs</td><td>about 42,000</td></tr>
+<tr><td>ML-DSA-44</td><td>33 µs</td><td>15.3 µs</td><td>about 65,000</td></tr>
+<tr><td>MAYO-2 (round 2)</td><td>49 µs</td><td>13.2 µs</td><td>about 76,000</td></tr>
+<tr><td>SPHINCS+-SHA2-128s</td><td>87,000 µs</td><td>about 120 µs</td><td>about 8,500</td></tr>
+</tbody></table></div>
+<p>We measured this on December 25, 2026 on an AMD Ryzen 9 7900X, with the signature code of the QWID node and a liboqs 0.13.0 development build. Each figure is a median over 2,001 operations on a 32-byte message (101 for SPHINCS+), repeated three times. Other processors and builds will give other numbers.</p>
+<p>Verification matters most, because every node verifies every transaction. Even at Falcon’s speed, 5,000 signatures take about 0.12 seconds on one thread, so for the first three schemes size is the tighter limit.</p>
+
+<h2>Falcon: compact, but hard to sign safely</h2>
+<p>Falcon gives the smallest key and signature pair in this comparison. The price is complexity: signing uses floating-point arithmetic, which is hard to protect against side channels. Verification uses integers only, so nodes that only verify are not exposed to that problem.</p>
+<p>Ordinary Falcon signatures vary in length. The padded form always takes 666 bytes, which lets a chain accept exactly one length. NIST selected Falcon for standardization, and its <a href="https://csrc.nist.gov/projects/post-quantum-cryptography" rel="noopener" target="_blank">project page</a> said on December 14, 2026 that the process was still under way. The final standard, FN-DSA, may differ from today’s Falcon.</p>
+
+<h2>ML-DSA: the safe default</h2>
+<p>ML-DSA, formerly CRYSTALS-Dilithium, has been a NIST standard (<a href="https://csrc.nist.gov/pubs/fips/204/final" rel="noopener" target="_blank">FIPS 204</a>) since August 2024. It needs no floating-point arithmetic and has wide library support. If you need a published standard today, this is the natural choice.</p>
+<p>For a blockchain the drawback is size: 2,420 bytes per signature, stored by every node. It is also a lattice scheme like Falcon, so pairing the two gives less protection against a breakthrough in lattice attacks than pairing schemes from different families.</p>
+
+<h2>MAYO: small signatures, younger mathematics</h2>
+<p>MAYO comes from the multivariate family and does not depend on lattices. In May 2026 NIST moved it to the third round of its process for additional signatures. It is a candidate, not a standard.</p>
+<p>The 4,912-byte and 186-byte sizes above belong to the round-2 version of MAYO-2. During that round, a “wedge” attack cut its estimated security. <a href="https://csrc.nist.gov/pubs/ir/8610/final" rel="noopener" target="_blank">NIST IR 8610</a> describes a shortfall of roughly 30 bits against category 1. The MAYO team puts the attack at 2<sup>112</sup> bit operations against a target of 2<sup>143</sup>, and argues that it is much less threatening than the number suggests, because the work is hard to run in parallel and needs a lot of memory.</p>
+<p>The <a href="https://csrc.nist.gov/csrc/media/Projects/pqc-dig-sig/documents/mayo_specification.pdf" rel="noopener" target="_blank">round-3 specification</a> changes MAYO-2 to a 2,928-byte key and a 239-byte signature, so that this attack no longer applies. A <a href="https://eprint.iacr.org/2026/2247" rel="noopener" target="_blank">September 2026 preprint</a> estimates that the new set still falls about 3 bits short of its target.</p>
+
+<h2>What QWID does</h2>
+<ul>
+<li><strong>Falcon-padded-512 signs today.</strong> Accounts, blocks and validator messages use it.</li>
+<li><strong>MAYO-2 is the spare.</strong> It comes from another mathematical family and takes over if validators vote to pause Falcon. QWID runs the round-2 version, so the reduced security estimate above applies to it. We know of no practical attack on it.</li>
+<li><strong>Either scheme can be replaced.</strong> The node has 23 schemes built in, including ML-DSA and the hash-based SPHINCS+. Validators holding two thirds of the eligible stake can vote for another one, without a hard fork.</li>
+</ul>
+<p>We think the last point matters more than the choice itself. Estimates for young schemes change, as MAYO-2 shows, and a chain should be able to change with them.</p>
+
+<h2>Which one should you choose?</h2>
+<ul>
+<li><strong>You need a published standard:</strong> ML-DSA.</li>
+<li><strong>Storage is your main cost:</strong> Falcon, with a carefully reviewed signer.</li>
+<li><strong>You want the most conservative assumption:</strong> a hash-based scheme such as SPHINCS+, standardized as SLH-DSA in <a href="https://csrc.nist.gov/pubs/fips/205/final" rel="noopener" target="_blank">FIPS 205</a>, if you can afford its size and slow signing.</li>
+<li><strong>You want a second mathematical family:</strong> a hash-based scheme, or a multivariate one such as MAYO if you accept that its parameters may still change.</li>
+</ul>
+<p>Whichever you pick, plan how you will replace it.</p>
+<hr>
+<p>More: <a href="index.html">QWID, a post-quantum blockchain</a> · <a href="WhitePaper_1.1.pdf">WhitePaper</a> · <a href="https://github.com/qwid-org/qwid-node" rel="noopener" target="_blank">source code</a>. Found a mistake? Write to <a href="mailto:support@qwid.org">support@qwid.org</a>.</p>
+</div>
+</main>
+
+</body>
+</html>

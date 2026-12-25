@@ -308,6 +308,7 @@ a:hover{text-decoration:underline}
 <li><strong>Few validators at the start:</strong> until stake is spread over many independent operators, the network depends on a small number of them.</li>
 <li><strong>Slow connections:</strong> a node on a slow or lossy link may fail to keep up with the chain.</li>
 <li><strong>Changes of signature scheme:</strong> an account that registers no key of the new scheme in time, and has no recovery set up, can permanently lose access to its funds.</li>
+<li><strong>Spare signature scheme:</strong> QWID uses the round-2 parameters of MAYO-2. A published attack lowers their estimated strength to about 2<sup>112</sup> operations, against a target of 2<sup>143</sup>. We know of no practical attack. Falcon signs transactions and blocks, and validators can replace the spare by vote. <a href="falcon-ml-dsa-mayo.html">Details</a>.</li>
 <li><strong>Key recovery:</strong> someone who copies a published recovery request can delay the owner and, in rare cases such as a network split, compete with them.</li>
 <li><strong>Hosted wallet:</strong> wallet.qwid.org keeps the keys of its users, who must trust its operator.</li>
 <li><strong>Price oracle:</strong> nodes currently report a fixed 0.10 USD per QWD, not a market price. Contracts should not treat it as one.</li>
