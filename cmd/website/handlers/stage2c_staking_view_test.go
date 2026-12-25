@@ -45,6 +45,8 @@ func TestWebsiteStakingViewShowsLocksAndOperatorChange(t *testing.T) {
 	var resp struct {
 		LockedAmount   float64 `json:"lockedAmount"`
 		StakingDetails []struct {
+			DelegatedAccount    int     `json:"delegatedAccount"`
+			DelegatedAddress    string  `json:"delegatedAddress"`
 			Locked              float64 `json:"locked"`
 			PendingOperatorFrom int64   `json:"pendingOperatorFrom"`
 			OperatorNote        string  `json:"operatorNote"`
@@ -62,6 +64,9 @@ func TestWebsiteStakingViewShowsLocksAndOperatorChange(t *testing.T) {
 		t.Fatalf("account %s", rec.Body.String())
 	}
 	d := resp.StakingDetails[0]
+	if d.DelegatedAccount < 1 || d.DelegatedAddress != common.AddressText(common.GetDelegatedAccountAddress(int16(d.DelegatedAccount)).ByteValue) {
+		t.Fatalf("the position does not name its delegated account by number: %+v", d)
+	}
 	if d.PendingOperatorFrom != 700 || !strings.Contains(d.OperatorNote, "no operator from block 700") {
 		t.Fatalf("operator change %+v", d)
 	}

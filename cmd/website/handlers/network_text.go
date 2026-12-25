@@ -63,11 +63,17 @@ func NetworkTexts() NetworkText {
 }
 
 // RenderPage fills the page's network markers ({{net:coin}}, {{net:notice}},
-// {{net:register}}, {{net:move}}).
+// {{net:register}}, {{net:move}}) and hides the Buy QWD tab while no usable
+// sale is configured ({{sale:tab}}): every sale route would answer 503.
 func RenderPage(src []byte) []byte {
 	n := NetworkTexts()
+	saleTab := ""
+	if _, err := loadSaleConfig(); err != nil {
+		saleTab = ` style="display:none"`
+	}
 	for marker, text := range map[string]string{
 		"{{net:coin}}": n.Coin, "{{net:notice}}": n.Notice, "{{net:register}}": n.RegisterNote, "{{net:move}}": n.MoveNote,
+		"{{sale:tab}}": saleTab,
 	} {
 		src = bytes.ReplaceAll(src, []byte(marker), []byte(text))
 	}

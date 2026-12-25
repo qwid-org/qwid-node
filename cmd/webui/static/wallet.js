@@ -567,7 +567,7 @@
                         let html = '';
                         res.stakingDetails.forEach(s => {
                             html += '<div class="staking-row">';
-                            html += '<span>Delegated: ' + escapeHtml(s.delegatedAddress.substring(0, 16)) + '...</span>';
+                            html += '<span>Delegated account ' + escapeHtml(s.delegatedAccount) + ' (' + escapeHtml(s.delegatedAddress.substring(0, 16)) + '…)</span>';
                             html += '<span>Staked: ' + escapeHtml(s.staked.toFixed(4)) + ' | ' + escapeHtml(s.rewardsLine) + '</span>';
                             html += '</div>';
                             // Stage 2C: the operator and a recorded change, and whose each lock is.

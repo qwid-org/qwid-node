@@ -9,18 +9,18 @@
      tool and update privacy.html to match. -->
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-<title>QWID Chain — Blockchain Beyond Quantum</title>
-<meta content="QWID is a quantum-resistant blockchain running two independent post-quantum signature families side by side — Falcon-padded-512 (lattice) and MAYO-2 (multivariate) — with EVM compatibility, Proof-of-Synergy consensus, and built-in DEX and oracles." name="description"/>
+<title>QWID — Post-Quantum Blockchain with EVM Smart Contracts</title>
+<meta content="QWID is a quantum-resistant Layer 1 blockchain with EVM smart contracts, staking and a DEX, secured by post-quantum signatures. Mainnet is live." name="description"/>
 <link href="https://qwid.org/" rel="canonical"/>
 <!-- Open Graph -->
-<meta content="QWID — Blockchain Beyond Quantum" property="og:title"/>
+<meta content="QWID — Post-Quantum Blockchain with EVM Smart Contracts" property="og:title"/>
 <meta content="Two independent post-quantum signature families in production: Falcon-padded-512 (lattice) and MAYO-2 (multivariate). EVM smart contracts, Proof-of-Synergy consensus. Mainnet live." property="og:description"/>
 <meta content="https://qwid.org/og-1200x630.png" property="og:image"/>
 <meta content="https://qwid.org" property="og:url"/>
 <meta content="website" property="og:type"/>
 <meta content="summary_large_image" name="twitter:card"/>
 <meta content="@QWID_org" name="twitter:site"/>
-<meta content="QWID — Blockchain Beyond Quantum" name="twitter:title"/>
+<meta content="QWID — Post-Quantum Blockchain with EVM Smart Contracts" name="twitter:title"/>
 <meta content="Two independent post-quantum signature families in production: Falcon-padded-512 (lattice) and MAYO-2 (multivariate). EVM smart contracts, Proof-of-Synergy consensus. Mainnet live." name="twitter:description"/>
 <meta content="https://qwid.org/og-1200x630.png" name="twitter:image"/>
 <!-- Schema.org -->
@@ -62,7 +62,7 @@
 </section>
 
 <!-- ===================== HERO ===================== -->
-<section class="hero" id="hero"><div class="hero-layout"><div class="hero-copy"><div class="network-state"><i></i> Mainnet <span>Chain ID 1</span></div><h1>Blockchain<br/>beyond<br/><em>quantum.</em></h1><p class="hero-sub">QWID is not tied to any single post-quantum scheme: today Falcon-padded-512 (lattice) signs with MAYO-2 (multivariate) standing by, and on-chain governance can swap in any scheme the network votes for — no hard fork.</p><div class="hero-actions">
+<section class="hero" id="hero"><div class="hero-layout"><div class="hero-copy"><div class="network-state"><i></i> Mainnet <span>Chain ID 1</span></div><h1>Blockchain<br/>beyond<br/><em>quantum.</em></h1><p class="hero-sub">QWID is a post-quantum Layer 1 blockchain with EVM smart contracts. It is not tied to any single signature scheme: today Falcon-padded-512 (lattice) signs with MAYO-2 (multivariate) standing by, and on-chain governance can replace either with another of the 23 schemes built into the node — no hard fork.</p><div class="hero-actions">
 <a class="btn btn-primary" href="#get-started">Get Started</a>
 <a class="btn btn-outline" href="WhitePaper_1.1.pdf" rel="noopener" target="_blank">Read WhitePaper</a>
 
@@ -122,10 +122,10 @@
 <li>Two <strong style="color:#98472f">independent</strong> post-quantum schemes, each from a different mathematical family:
             <span style="display:block;margin-top:.5rem;display:flex;flex-direction:column;gap:.3rem">
 <span><strong style="color:#27231f">Falcon-padded-512</strong> — lattice · NIST security level 1 · sig 666 B</span>
-<span><strong style="color:#80522e">MAYO-2</strong> — multivariate · NIST security level 1 · sig 186 B</span>
+<span><strong style="color:#80522e">MAYO-2</strong> — multivariate · sig 186 B</span>
 </span>
 </li>
-<li>The second scheme is a <strong style="color:#89551b">safety net</strong>: if one scheme is ever found to be broken, the network continues operating on the other while the community votes to replace the compromised one with a new, vetted algorithm.</li>
+<li>The second scheme is a <strong style="color:#89551b">safety net</strong>: if one scheme is ever found to be broken, the network continues operating on the other while the community votes to replace the compromised one with another post-quantum scheme built into the node.</li>
 <li>Falcon-padded-512 is the primary signing scheme; MAYO-2 stands by as an independent spare that takes over by on-chain vote if the primary is ever paused.</li>
 <li>The result: up to 5,000 transactions per 10-second block with quantum-resistant signatures, secured by Proof-of-Synergy consensus.</li>
 </ul>
@@ -174,7 +174,7 @@
 </div>
 <div class="arch-enc-legend">
 <div class="enc-item"><span class="enc-dot enc-dot--cyan"></span><span>Falcon‑padded‑512 — NIST L1 · sig 666 B</span></div>
-<div class="enc-item"><span class="enc-dot enc-dot--blue"></span><span>MAYO‑2 — multivariate · NIST L1 · sig 186 B</span></div>
+<div class="enc-item"><span class="enc-dot enc-dot--blue"></span><span>MAYO‑2 — multivariate · sig 186 B</span></div>
 <div class="enc-item"><span class="enc-dot enc-dot--dim"></span><span>+ pubkey — included only in a key registration (account opening)</span></div>
 <div class="enc-item enc-item--full"><span class="enc-sig">✓ Automatic signing scheme selection</span></div>
 </div>
@@ -196,7 +196,7 @@
 <polyline points="9 12 11 14 15 10"></polyline>
 </svg>
 <h3>Cutting-Edge PQC Security</h3>
-<p>Two post-quantum schemes from <strong>different mathematical families</strong>: <strong>Falcon-padded-512</strong> (lattice-based, NIST security level 1, sig 666 B) and <strong>MAYO-2</strong> (multivariate, NIST security level 1, sig 186 B). Wallets use the primary scheme to sign transactions and switch to the backup scheme if the network pauses the primary.</p>
+<p>Two post-quantum schemes from <strong>different mathematical families</strong>: <strong>Falcon-padded-512</strong> (lattice-based, NIST security level 1, sig 666 B) and <strong>MAYO-2</strong> (multivariate, sig 186 B). Wallets use the primary scheme to sign transactions and switch to the backup scheme if the network pauses the primary.</p>
 </div>
 <!-- 2 Consensus -->
 <div class="feature-card">
@@ -269,9 +269,9 @@
 <line x1="7" x2="12" y1="16" y2="16"></line>
 </svg>
 <h3>Governance Voting</h3>
-<p>Validators vote on signature schemes in the nonces they sign, and every block counts the votes it carries: a third of the eligible stake pauses the primary scheme, two thirds replace either scheme with a new PQC standard — without halting the network.</p>
+<p>Validators vote on signature schemes in the nonces they sign, and every block counts the votes it carries: a third of the eligible stake pauses the primary scheme, two thirds replace either scheme with another post-quantum scheme built into the node — without halting the network.</p>
 </div>
-<!-- 8 Deflationary -->
+<!-- 8 Disinflationary -->
 <div class="feature-card">
 <svg class="feature-icon" fill="none" stroke="var(--cyan)" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" viewbox="0 0 24 24">
 <circle cx="12" cy="12" r="9"></circle>
@@ -280,8 +280,8 @@
 <path d="M9 15h2"></path>
 <path d="M16 15l-2-3 2-3"></path>
 </svg>
-<h3>Deflationary &amp; Scarce</h3>
-<p>Fixed maximum supply of 2,300,000,000 QWD. Block rewards decrease continuously as coins are mined — no fixed halving schedule, just natural perpetual deflation baked into the protocol.</p>
+<h3>Disinflationary &amp; Scarce</h3>
+<p>Fixed maximum supply of 2,300,000,000 QWD. Block rewards decrease continuously as coins are mined — no fixed halving schedule, just issuance that slows with every block.</p>
 </div>
 <div class="feature-card">
 <svg aria-hidden="true" class="feature-icon" fill="none" stroke="var(--cyan)" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" viewBox="0 0 24 24">
@@ -574,7 +574,7 @@
 <article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 0</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>Research &amp; foundations</h3><p>Survey of the NIST post-quantum signature candidates. Selection of Falcon-padded-512 (lattice) and MAYO-2 (multivariate) as two schemes from independent mathematical families. Architecture design for optional in-transaction pubkey registration to address PQC key-size constraints.</p><a class="source-link" href="https://github.com/qwid-org/qwid-node/blob/main/common/types.go" rel="noopener" style="text-decoration:none" target="_blank">Source ↗</a></div></article>
 <article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 1</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>Core protocol</h3><p>Implementation of the single-chain architecture with key registration transactions. Proof-of-Synergy consensus engine. RocksDB-based state management with prefixed key schema. P2P networking layer with custom TCP/IP stack.</p><a class="source-link" href="https://github.com/qwid-org/qwid-node/tree/main/blocks" rel="noopener" style="text-decoration:none" target="_blank">Source ↗</a></div></article>
 <article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 2</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>EVM &amp; smart contracts</h3><p>Integration of the Ethereum Virtual Machine. EVM compatibility layer enabling Solidity contract deployment. Block gas limit of 150 million. Contract state persistence via RocksDB state trie.</p><a class="source-link" href="https://github.com/qwid-org/qwid-node/tree/main/core/evm" rel="noopener" style="text-decoration:none" target="_blank">Source ↗</a></div></article>
-<article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 3</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>DeFi primitives</h3><p>Protocol-level DEX with constant-product AMM. PRICE Oracle providing decentralized USD price rates. RAND Oracle for verifiable on-chain randomness. Staking system with 256 delegated accounts and 128 active validators.</p><a class="source-link" href="https://explorer.qwid.org" rel="noopener" style="text-decoration:none" target="_blank">Live ↗</a></div></article>
+<article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 3</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>DeFi primitives</h3><p>Protocol-level DEX with constant-product AMM. PRICE Oracle providing decentralized USD price rates. RAND Oracle for verifiable on-chain randomness. Staking system with 255 delegated accounts and up to 128 active validators.</p><a class="source-link" href="https://explorer.qwid.org" rel="noopener" style="text-decoration:none" target="_blank">Live ↗</a></div></article>
 <article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 4</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>Security &amp; governance</h3><p>On-chain governance voting system enabling cryptographic scheme upgrades without network downtime. Escrow account mechanism for delayed transactions. Multi-signature account support at the protocol level. No-slashing Proof-of-Synergy finalization.</p><a class="source-link" href="https://github.com/qwid-org/qwid-node/tree/main/voting" rel="noopener" style="text-decoration:none" target="_blank">Source ↗</a></div></article>
 <article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">PHASE 5</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>Tooling &amp; developer experience</h3><p>Web UI wallet, Qt desktop wallet, and open-source blockchain explorer. JSON-RPC interface for wallet-node communication. Public repository released at github.com/qwid-org/qwid-node. WhitePaper v1.0 published.</p><a class="source-link" href="https://github.com/qwid-org/qwid-node/tree/main/cmd" rel="noopener" style="text-decoration:none" target="_blank">Source ↗</a></div></article>
 <article class="milestone done"><div aria-hidden="true" class="timeline-node">✓</div><div class="timeline-meta"><span class="mono">Q2–Q4 2026</span><span class="timeline-tag">Delivered</span></div><div class="timeline-content"><h3>Public testnet</h3><p>Public testnet open to all validators and developers. Network stress testing, security audits, and community feedback integration. Faucet for testnet QWD distribution.</p></div></article>
@@ -598,6 +598,13 @@
             <span class="faq-arrow">⌄</span>
 </button>
 <div class="faq-a">QWID is a quantum-resistant blockchain that does not bet on a single mathematical assumption. It runs two post-quantum signature schemes from different mathematical families side by side — <strong>Falcon-padded-512</strong> (lattice-based) and <strong>MAYO-2</strong> (multivariate) — on a Proof-of-Synergy consensus. If one family is ever broken, the chain keeps running on the other while on-chain governance retires the compromised scheme.</div>
+</div>
+<div class="faq-item">
+<button class="faq-q">
+            Is QWID a quantum-proof blockchain?
+            <span class="faq-arrow">⌄</span>
+</button>
+<div class="faq-a">“Quantum-proof” is the everyday word. Cryptographers say <strong>post-quantum</strong> or <strong>quantum-resistant</strong>, because no one can prove that a scheme will never be broken. QWID accounts, blocks and validator messages are signed with post-quantum schemes instead of the elliptic-curve signatures that Shor’s algorithm would break, and the network can vote to replace a scheme. We compare the options in <a href="falcon-ml-dsa-mayo.html">Falcon vs ML-DSA vs MAYO</a>.</div>
 </div>
 <div class="faq-item">
 <button class="faq-q">
@@ -632,14 +639,14 @@
             What is an Escrow Account?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">An Escrow Account delays outgoing transactions by a user-defined number of blocks, giving account owners time to review and cancel suspicious activity before it is finalized. This adds a powerful fraud-prevention layer for custody of large amounts and institutional use cases — built directly into the QWID protocol at no extra cost.</div>
+<div class="faq-a">An Escrow Account delays outgoing transactions by a user-defined number of blocks, giving account owners time to review and cancel suspicious activity before it is finalized. This adds a powerful fraud-prevention layer for custody of large amounts and institutional use cases — built directly into the QWID protocol. A delayed transaction pays a holding fee on top of the network fee: 1 QWD per week of delay, charged pro rata.</div>
 </div>
 <div class="faq-item">
 <button class="faq-q">
             What is a Multi-Signature Account?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">A Multi-Signature Account requires a threshold of authorized co-signers to approve a transaction before it can be executed — similar to Gnosis Safe on Ethereum but implemented at the protocol level. This eliminates smart contract risk and fees, while providing trustless, verifiable shared custody of funds.</div>
+<div class="faq-a">A Multi-Signature Account requires a threshold of authorized co-signers to approve a transaction before it can be executed — similar to Gnosis Safe on Ethereum but implemented at the protocol level. No smart contract is involved, so there is no contract code to exploit. A payment can wait about a week for its approvals. It pays a holding fee for that week upfront (1 QWD, multiplied by one plus the number of signers), and the unused part is refunded once the payment is approved.</div>
 </div>
 <div class="faq-category" style="margin-top:2rem">Quantum Computing &amp; PQC</div>
 <div class="faq-item">
@@ -661,7 +668,7 @@
             What encryption standard does QWID use?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">QWID supports two post-quantum signature schemes drawn from <strong>different mathematical families</strong>, so that a break in one does not compromise the other.<br/><br/><strong>Falcon-padded-512</strong> — lattice-based (NTRU). NIST security level 1, comparable to 128-bit AES; public key 897 B, signature 666 B, always that length (the padded form of Falcon-512). Falcon was selected by NIST for standardisation as FN-DSA (FIPS 206), which is still in draft.<br/><br/><strong>MAYO-2</strong> — multivariate (Oil-and-Vinegar). NIST security level 1, comparable to 128-bit AES; public key 4,912 B, signature 186 B. A round-3 candidate in the NIST Additional Signatures process, which NIST opened in 2022 precisely to reduce reliance on lattice assumptions — two of its three selected signature schemes are lattice-based.<br/><br/>Neither scheme is a finalised standard yet, and parameter sets in the multivariate family are under active cryptanalysis. That is the argument for running two families rather than one: an account is bound to a key of each family, and QWID’s on-chain governance can pause the primary scheme or replace either scheme without a hard fork.</div>
+<div class="faq-a">QWID supports two post-quantum signature schemes drawn from <strong>different mathematical families</strong>, so that a break in one does not compromise the other.<br/><br/><strong>Falcon-padded-512</strong> — lattice-based (NTRU). NIST security level 1, comparable to 128-bit AES; public key 897 B, signature 666 B, always that length (the padded form of Falcon-512). Falcon was selected by NIST for standardisation as FN-DSA (FIPS 206), which is not published yet.<br/><br/><strong>MAYO-2</strong> — multivariate (Oil-and-Vinegar); public key 4,912 B, signature 186 B. Designed for NIST security level 1; an attack published during round 2 puts the parameters QWID uses about 30 bits below it, though still far beyond practical reach (<a href="falcon-ml-dsa-mayo.html">details</a>). A round-3 candidate in the NIST Additional Signatures process, which NIST opened in 2022 precisely to reduce reliance on lattice assumptions — two of its three selected signature schemes are lattice-based.<br/><br/>Neither scheme is a finalised standard yet, and parameter sets in the multivariate family are under active cryptanalysis. That is the argument for running two families rather than one: an account is bound to a key of each family, and QWID’s on-chain governance can pause the primary scheme or replace either scheme without a hard fork.</div>
 </div>
 </div>
 <!-- RIGHT COLUMN -->
@@ -672,7 +679,7 @@
             What is the maximum supply of QWD?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">The total supply of QWD coin is 2,300,000,000 QWD (2.3 BLN). It is deflationary with a fixed maximum supply. Block rewards decrease naturally and continuously as more coins are mined, since each reward equals the remaining mineable supply × 2×10⁻⁸.</div>
+<div class="faq-a">The total supply of QWD coin is 2,300,000,000 QWD (2.3 BLN). The maximum is fixed, and new issuance slows over time (disinflationary). Block rewards decrease naturally and continuously as more coins are mined, since each reward equals the remaining mineable supply × 2×10⁻⁸.</div>
 </div>
 <div class="faq-item">
 <button class="faq-q">
@@ -701,14 +708,14 @@
             What are delegated accounts?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">256 delegate accounts are created when the blockchain is initiated. Those interested in staking deposit QWD to these accounts. The top 128 delegate accounts in terms of QWD holding act as nodes and validators.</div>
+<div class="faq-a">The network has 255 delegated accounts, numbered 1 to 255. Those interested in staking deposit QWD to these accounts. The top 128 by stake that hold at least 1,000,000 QWD act as validators.</div>
 </div>
 <div class="faq-item">
 <button class="faq-q">
             What is the minimum stake I can delegate?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">Users can deposit QWD in any of the 256 delegated accounts, as long as they deposit a minimum of 1,000 QWD. Withdrawals can occur anytime without fixed deposit periods.</div>
+<div class="faq-a">Users can deposit QWD in any of the 255 delegated accounts, as long as they deposit a minimum of 1,000 QWD. There is no fixed deposit period: you can withdraw 36 blocks (about 6 minutes) after your last staking operation on that account. Coins you staked with a lock become available as the lock releases them.</div>
 </div>
 <div class="faq-item">
 <button class="faq-q">
@@ -722,7 +729,7 @@
             Are validators rewarded for validating blocks?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">Only users staking coins to delegated accounts (nodes) that create valid blocks receive rewards, proportional to their staked amounts. The maximum number of reward-receiving nodes is limited to 128.</div>
+<div class="faq-a">Yes. Each block reward goes to the delegated account that produced the block and to the accounts whose attestations it includes. Within an account, the operator takes the agreed fee and the rest is shared among its stakers in proportion to their stake. At most 128 delegated accounts can produce blocks; other eligible accounts can earn through attestation.</div>
 </div>
 <div class="faq-item">
 <button class="faq-q">
@@ -758,7 +765,7 @@
             What is Decentralized Cryptographic Governance?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">QWID integrates an on-chain voting mechanism allowing the community to pause a compromised cryptographic scheme or upgrade it to a newly vetted post-quantum alternative — all without stopping the network. Because QWID supports two <em>independent</em> schemes, if one is ever found to be broken the network continues operating on the other while the community votes to replace the compromised one. The second scheme is a live safety net: no emergency hard fork is needed. This future-proofs the blockchain against vulnerabilities that may be discovered in Falcon-padded-512 or MAYO-2 in the future.</div>
+<div class="faq-a">QWID integrates an on-chain voting mechanism allowing the community to pause a compromised cryptographic scheme or replace it with another post-quantum scheme built into the node — all without stopping the network. Because QWID supports two <em>independent</em> schemes, if one is ever found to be broken the network continues operating on the other while the community votes to replace the compromised one. The second scheme is a live safety net: no emergency hard fork is needed. This future-proofs the blockchain against vulnerabilities that may be discovered in Falcon-padded-512 or MAYO-2 in the future.</div>
 </div>
 </div>
 </div>
@@ -905,6 +912,7 @@
 <h4>Developers</h4>
 <ul>
 <li><a href="WhitePaper_1.1.pdf" rel="noopener" target="_blank">Documentation</a></li>
+<li><a href="falcon-ml-dsa-mayo.html">Falcon vs ML-DSA vs MAYO</a></li>
 <li><a href="https://explorer.qwid.org" rel="noopener" target="_blank">Explorer API ↗</a></li>
 <li><a href="https://github.com/qwid-org/qwid-node" rel="noopener" target="_blank">Source Code ↗</a></li>
 </ul>

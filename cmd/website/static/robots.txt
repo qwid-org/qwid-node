@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+# Account data and the one-time links of confirmation mails.
+Disallow: /api/
+
+Sitemap: https://wallet.qwid.org/sitemap.xml

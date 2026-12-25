@@ -47,6 +47,7 @@ type StakingDetail struct {
 	Accrued          float64 `json:"accrued"`
 	Withdrawable     float64 `json:"withdrawable"`
 	RewardsLine      string  `json:"rewardsLine"`
+	DelegatedAccount int     `json:"delegatedAccount"` // its number, 1..255
 	DelegatedAddress string  `json:"delegatedAddress"`
 	Staked           float64 `json:"staked"`
 	Rewards          float64 `json:"rewards"`
@@ -140,6 +141,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		rewards += account.Int64toFloat64(p.Rewards)
 		locks += account.Int64toFloat64(p.Locked)
 		stakingDetails = append(stakingDetails, StakingDetail{
+			DelegatedAccount:    p.DelegatedAccount,
 			DelegatedAddress:    p.DelegatedAddress,
 			Staked:              account.Int64toFloat64(p.Staked),
 			Rewards:             account.Int64toFloat64(p.Rewards),

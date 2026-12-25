@@ -282,7 +282,7 @@ func TestSendCarriesNoKey(t *testing.T) {
 	node.mu.Lock()
 	node.acct = account.Account{Address: wl.MainAddress.ByteValue, Balance: 1e12}.ReplyBytes()
 	node.mu.Unlock()
-	body := `{"recipient":"0x` + strings.Repeat("ab", common.AddressLength) + `","amount":1,"includePubKey":true,"usePrimaryEncryption":true}`
+	body := `{"recipient":"0x` + strings.Repeat("ab", common.AddressLength) + `","amount":1,"includePubKey":true}`
 	rec := postAs(wl, "/api/send", body, SendTransaction)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())

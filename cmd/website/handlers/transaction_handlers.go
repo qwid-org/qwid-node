@@ -232,11 +232,10 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	wl := sess.Wallet
 
 	var req struct {
-		GasPrice             string             `json:"gasPrice"`
-		Quote                bool               `json:"quote"`
-		Recipient            string             `json:"recipient"`
-		Amount               common.DecimalText `json:"amount"`
-		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
+		GasPrice  string             `json:"gasPrice"`
+		Quote     bool               `json:"quote"`
+		Recipient string             `json:"recipient"`
+		Amount    common.DecimalText `json:"amount"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -280,7 +279,10 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pk := common.PubKey{}
-	primary := req.UsePrimaryEncryption
+	// The live scheme signs: the node's, read now, as the chain may have
+	// paused the primary since the last read.
+	SetCurrentEncryptions()
+	primary := !common.IsPaused()
 
 	txd := transactionsDefinition.TxData{
 		Recipient:                  ar,

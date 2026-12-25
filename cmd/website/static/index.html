@@ -3,7 +3,18 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>QWID Wallet</title>
+    <title>QWID Wallet — Blockchain Beyond Quantum</title>
+    <meta name="description" content="The web wallet of QWID, a post-quantum blockchain: create an account to send and receive QWD, stake, trade on the DEX and create tokens.">
+    <link rel="canonical" href="https://wallet.qwid.org/">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="QWID">
+    <meta property="og:title" content="QWID Wallet — Blockchain Beyond Quantum">
+    <meta property="og:description" content="The web wallet of QWID, a post-quantum blockchain: create an account to send and receive QWD, stake, trade on the DEX and create tokens.">
+    <meta property="og:url" content="https://wallet.qwid.org/">
+    <meta property="og:image" content="https://qwid.org/og-1200x630.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta name="twitter:card" content="summary_large_image">
     <link rel="stylesheet" href="wallet.css">
     <link rel="stylesheet" href="brand.css">
     <link rel="icon" href="favicon.ico" sizes="any">
@@ -52,7 +63,6 @@
                 <div class="user-menu">
                     <button class="user-btn" onclick="toggleUserMenu()" id="user-btn">User</button>
                     <div class="user-dropdown" id="user-dropdown">
-                        <a onclick="showMnemonic()">Show Mnemonic</a>
                         <a onclick="showChangePassword()">Change Password</a>
                         <a onclick="logout()" class="danger">Logout</a>
                     </div>
@@ -68,7 +78,7 @@
             <button class="tab" onclick="showTab('dex')">DEX</button>
             <button class="tab" onclick="showTab('tokens')">Tokens</button>
             <button class="tab" onclick="showTab('explorer')">Explorer</button>
-            <button class="tab" id="tab-buy">Buy QWD</button>
+            <button class="tab" id="tab-buy"{{sale:tab}}>Buy QWD</button>
         </div>
 
         <div class="container">
@@ -145,16 +155,12 @@
                     <h3>Send QWD</h3>
                     <div id="send-alert"></div>
                     <div class="form-group">
-                        <label>Recipient Address (hex or delegated account number)</label>
+                        <label>Recipient Address (qwd2… or delegated account number)</label>
                         <input type="text" id="send-recipient" placeholder="Address (qwd2…) or account number">
                     </div>
                     <div class="form-group">
                         <label>Amount (QWD)</label>
                         <input type="number" id="send-amount" placeholder="0.00" step="0.00000001" min="0">
-                    </div>
-                    <div class="checkbox-group">
-                        <input type="checkbox" id="send-primary" checked>
-                        <label for="send-primary">Use primary encryption</label>
                     </div>
                     <div class="form-group">
                         <label for="send-gasprice">Gas price (empty: 10; 1 to 100000) - the fee is shown before signing</label>
@@ -205,10 +211,6 @@
                     <div class="form-group">
                         <label>Amount (QWD)</label>
                         <input type="number" id="stk-amount" placeholder="0.00" step="0.00000001" min="0">
-                    </div>
-                    <div class="checkbox-group">
-                        <input type="checkbox" id="stk-primary" checked>
-                        <label for="stk-primary">Use primary encryption</label>
                     </div>
                     <div class="form-group">
                         <label for="stk-gasprice">Gas price (empty: 10; 1 to 100000) - the fee is shown before signing</label>
@@ -409,17 +411,6 @@
                     <div id="sale-purchases"></div>
                 </div>
             </div>
-        </div>
-    </div>
-
-    <!-- Mnemonic Modal -->
-    <div id="mnemonic-modal" class="hidden" style="position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.7);z-index:200;display:flex;align-items:center;justify-content:center;">
-        <div class="card" style="max-width:500px;width:90%;">
-            <h3>Recovery Mnemonic</h3>
-            <p style="color:var(--quiet);margin-bottom:15px;font-size:13px">Write these words down and keep them safe. They can restore your wallet.</p>
-            <div class="wallet-info" id="mnemonic-primary" style="margin-bottom:10px"></div>
-            <div class="wallet-info" id="mnemonic-secondary"></div>
-            <button class="btn-secondary" style="margin-top:15px" onclick="closeMnemonic()">Close</button>
         </div>
     </div>
 
@@ -722,7 +713,7 @@ async function loadAccount() {
         details.innerHTML = '';
         if (data.stakingDetails && data.stakingDetails.length > 0) {
             data.stakingDetails.forEach(d => {
-                details.innerHTML += `<div class="staking-row"><span>${escapeHtml(truncAddr(d.delegatedAddress))}</span><span>Staked: ${d.staked.toFixed(8)}</span><span>${escapeHtml(d.rewardsLine)}</span></div>`;
+                details.innerHTML += `<div class="staking-row"><span>Delegated account ${escapeHtml(d.delegatedAccount)} (${escapeHtml(truncAddr(d.delegatedAddress))})</span><span>Staked: ${d.staked.toFixed(8)}</span><span>${escapeHtml(d.rewardsLine)}</span></div>`;
                 // Stage 2C: the operator with a recorded change, and whose each lock is.
                 if (d.operatorNote) {
                     details.innerHTML += `<div style="font-size:11px;color:var(--quiet);margin:0 0 5px 10px;word-break:break-all">${escapeHtml(d.operatorNote)}</div>`;
@@ -749,14 +740,13 @@ function copyAddress() {
 async function sendTransaction() {
     const recipient = document.getElementById('send-recipient').value.trim();
     const amount = document.getElementById('send-amount').value.trim(); // the typed text (R2-WEB-05)
-    const usePrimary = document.getElementById('send-primary').checked;
 
     if (!recipient) { setAlert('send-alert', 'Enter recipient', true); return; }
     if (!amount || !(Number(amount) > 0)) { setAlert('send-alert', 'Enter valid amount', true); return; }
     setAlert('send-alert', '');
 
     try {
-        const data = await sendSigned('/api/send', {recipient, amount, usePrimaryEncryption: usePrimary}, 'send-gasprice');
+        const data = await sendSigned('/api/send', {recipient, amount}, 'send-gasprice');
         setAlert('send-alert', (data.message || 'Transaction sent!') + ' Hash: ' + data.txHash, false);
         document.getElementById('send-amount').value = '';
         loadAccount();
@@ -781,13 +771,12 @@ async function executeStaking() {
     const action = document.getElementById('stk-action').value;
     const delegatedAccount = document.getElementById('stk-delegated').value.trim();
     const amount = document.getElementById('stk-amount').value.trim();
-    const usePrimary = document.getElementById('stk-primary').checked;
 
     if (!amount || !(Number(amount) > 0)) { setAlert('staking-alert', 'Enter valid amount', true); return; }
     setAlert('staking-alert', '');
 
     try {
-        const data = await sendSigned('/api/staking/execute', {action, delegatedAccount, amount, usePrimaryEncryption: usePrimary}, 'stk-gasprice');
+        const data = await sendSigned('/api/staking/execute', {action, delegatedAccount, amount}, 'stk-gasprice');
         setAlert('staking-alert', 'Staking tx sent! Hash: ' + data.txHash, false);
         loadAccount();
     } catch(e) {
@@ -916,7 +905,7 @@ async function tradeDex() {
     if (!amount || !(Number(amount) > 0)) { setAlert('dex-alert', 'Enter valid amount', true); return; }
     setAlert('dex-alert', '');
     try {
-        const data = await sendSigned('/api/dex/trade', {tokenAddress, action, amount, limit, usePrimaryEncryption: true}, 'dex-gasprice');
+        const data = await sendSigned('/api/dex/trade', {tokenAddress, action, amount, limit}, 'dex-gasprice');
         setAlert('dex-alert', 'Trade executed! Hash: ' + data.txHash, false);
     } catch(e) {
         setAlert('dex-alert', e.message, true);
@@ -946,7 +935,7 @@ async function executeDex() {
     setAlert('dex-liq-alert', '');
     try {
         const args = operation === 'withdrawShares' ? {shares: await liquidityShares(tokenAddress, document.getElementById('dex-shares').value)} : {tokenAmount, qwdAmount};
-        const data = await sendSigned('/api/dex/execute', {tokenAddress, operation, ...args, usePrimaryEncryption: true}, 'dex-liq-gasprice');
+        const data = await sendSigned('/api/dex/execute', {tokenAddress, operation, ...args}, 'dex-liq-gasprice');
         setAlert('dex-liq-alert', 'DEX operation completed! Hash: ' + data.txHash, false);
     } catch(e) {
         setAlert('dex-liq-alert', e.message, true);
@@ -1026,26 +1015,6 @@ function escapeHtml(str) {
 }
 
 // --- Settings ---
-async function showMnemonic() {
-    document.getElementById('user-dropdown').classList.remove('show');
-    try {
-        const data = await api('/api/wallet/mnemonic');
-        document.getElementById('mnemonic-primary').innerHTML = '<strong>Primary:</strong><br>' + escapeHtml(data.primaryMnemonic || data.primaryError || 'N/A');
-        document.getElementById('mnemonic-secondary').innerHTML = '<strong>Secondary:</strong><br>' + escapeHtml(data.secondaryMnemonic || data.secondaryError || 'N/A');
-        const modal = document.getElementById('mnemonic-modal');
-        modal.classList.remove('hidden');
-        modal.style.display = 'flex';
-    } catch(e) {
-        showMessage(e.message, true);
-    }
-}
-
-function closeMnemonic() {
-    const modal = document.getElementById('mnemonic-modal');
-    modal.classList.add('hidden');
-    modal.style.display = '';
-}
-
 function showChangePassword() {
     document.getElementById('user-dropdown').classList.remove('show');
     const modal = document.getElementById('password-modal');

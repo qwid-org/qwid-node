@@ -16,6 +16,7 @@ type StakingDetail struct {
 	Accrued             float64 `json:"accrued"`
 	Withdrawable        float64 `json:"withdrawable"`
 	RewardsLine         string  `json:"rewardsLine"`
+	DelegatedAccount    int     `json:"delegatedAccount"` // its number, 1..255
 	DelegatedAddress    string  `json:"delegatedAddress"` // text, qwd2…
 	DelegatedAddressHex string  `json:"delegatedAddressHex"`
 	Staked              float64 `json:"staked"`
@@ -156,7 +157,7 @@ func stakingFromACCS(re []byte) (stake, rewards, locks float64, details []Stakin
 		rewards += rew
 		locks += account.Int64toFloat64(p.Locked)
 		da := common.GetDelegatedAccountAddress(int16(p.ID))
-		details = append(details, StakingDetail{DelegatedAddress: da.Text(), DelegatedAddressHex: da.GetHex(), Staked: staked, Rewards: rew,
+		details = append(details, StakingDetail{DelegatedAccount: int(p.ID), DelegatedAddress: da.Text(), DelegatedAddressHex: da.GetHex(), Staked: staked, Rewards: rew,
 			Withdrawable: rew,
 			Settled:      account.Int64toFloat64(p.Entry.Rewards),
 			Accrued:      account.Int64toFloat64(p.Accrued),

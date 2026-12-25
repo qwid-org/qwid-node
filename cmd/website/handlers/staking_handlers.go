@@ -29,14 +29,13 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	wl := sess.Wallet
 
 	var req struct {
-		GasPrice             string             `json:"gasPrice"`
-		Quote                bool               `json:"quote"`
-		Action               string             `json:"action"`
-		DelegatedAccount     string             `json:"delegatedAccount"`
-		Amount               common.DecimalText `json:"amount"`
-		IntendOperator       bool               `json:"intendOperator"`
-		UsePrimaryEncryption bool               `json:"usePrimaryEncryption"`
-		TargetOperator       string             `json:"targetOperator"`
+		GasPrice         string             `json:"gasPrice"`
+		Quote            bool               `json:"quote"`
+		Action           string             `json:"action"`
+		DelegatedAccount string             `json:"delegatedAccount"`
+		Amount           common.DecimalText `json:"amount"`
+		IntendOperator   bool               `json:"intendOperator"`
+		TargetOperator   string             `json:"targetOperator"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		JsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -86,7 +85,10 @@ func ExecuteStaking(w http.ResponseWriter, r *http.Request) {
 	// A key travels only in a registration (KEYS-09): requireOpenAccount
 	// opens the account, "Register key" adds a key; a stake carries none.
 	pk := common.PubKey{}
-	primary := req.UsePrimaryEncryption
+	// The live scheme signs: the node's, read now, as the chain may have
+	// paused the primary since the last read.
+	SetCurrentEncryptions()
+	primary := !common.IsPaused()
 
 	var recipient common.Address
 	var lockedAmount int64
