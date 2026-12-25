@@ -3,11 +3,15 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'desktop/vault_progress.dart';
 import 'l10n/app_localizations.dart';
+import 'screens/found_wallet.dart';
 import 'screens/home.dart';
+import 'screens/restore.dart';
 import 'screens/settings.dart';
 import 'screens/unlock.dart';
 import 'screens/welcome.dart';
+import 'storage/secret_store.dart';
 import 'theme.dart';
 import 'wallet/session.dart';
 
@@ -114,7 +118,13 @@ class _QwidChainAppState extends State<QwidChainApp>
         systemNavigationBarColor: paper,
         systemNavigationBarIconBrightness: Brightness.dark,
       ),
-      child: child!,
+      child: switch (s.s.secrets) {
+        PasswordSecrets(:final working) => VaultProgress(
+          working,
+          child: child!,
+        ),
+        _ => child!,
+      },
     ),
     home: ListenableBuilder(
       listenable: s,
@@ -124,8 +134,15 @@ class _QwidChainAppState extends State<QwidChainApp>
         ),
         Stage.needsApi => ApiAddressScreen(s),
         Stage.blocked => BlockedScreen(s),
-        Stage.noWallet => WelcomeScreen(s),
-        Stage.locked => UnlockScreen(s),
+        Stage.noWallet =>
+          s.foundVault == FoundVault.none
+              ? WelcomeScreen(s)
+              : FoundWalletScreen(s),
+        // No password opens a vault that is not there: the words at once.
+        Stage.locked =>
+          s.canForgetPassword && s.phraseLost
+              ? RestoreScreen(s, reenter: true)
+              : UnlockScreen(s),
         Stage.ready => HomeScreen(s),
       },
     ),

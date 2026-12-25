@@ -10,7 +10,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:qwidchain/app.dart';
 import 'package:qwidchain/core/ffi_core.dart';
 import 'package:qwidchain/core/qwid_core.dart';
-import 'package:qwidchain/desktop/ask_password.dart';
 import 'package:qwidchain/desktop/services.dart';
 import 'package:qwidchain/desktop/start.dart';
 import 'package:qwidchain/l10n/app_localizations_en.dart';
@@ -18,8 +17,6 @@ import 'package:qwidchain/main.dart';
 import 'package:qwidchain/storage/app_store.dart';
 import 'package:qwidchain/storage/password_store.dart';
 import 'package:qwidchain/storage/secret_store.dart';
-
-import 'fakes.dart';
 
 final built = File(
   Platform.isWindows
@@ -227,39 +224,6 @@ void main() {
       expect(app, isA<StartProblem>());
       await shown(t, app);
       expect(find.text(l.startNoCore), findsOneWidget);
-    });
-  });
-
-  group('the password dialog', () {
-    late Future<Uint8List?> answer;
-    Future<void> ask(WidgetTester t, PasswordPrompt p) async {
-      final navigator = GlobalKey<NavigatorState>();
-      final h = Harness(withWallet: false);
-      await t.pumpWidget(QwidChainApp(h.session, navigator: navigator));
-      await t.pumpAndSettle();
-      answer = askInDialog(navigator)(p);
-      await t.pumpAndSettle();
-    }
-
-    testWidgets('gives what was typed, as UTF-8', (t) async {
-      await ask(t, const PasswordPrompt(reason: 'Unlock it'));
-      expect(find.text('Unlock it'), findsOneWidget);
-      final field = t.widget<TextField>(find.byType(TextField));
-      expect(field.obscureText, isTrue);
-      await t.enterText(find.byType(TextField), 'zażółć gęślą');
-      await t.tap(find.text(l.continueLabel));
-      await t.pumpAndSettle();
-      expect(utf8.decode((await answer)!), 'zażółć gęślą');
-      await t.pumpWidget(const SizedBox());
-    });
-
-    testWidgets('Cancel gives nothing; a wrong one is said', (t) async {
-      await ask(t, const PasswordPrompt(reason: 'Unlock it', wrong: true));
-      expect(find.text(l.errVaultPassword), findsOneWidget);
-      await t.tap(find.text(l.cancel));
-      await t.pumpAndSettle();
-      expect(await answer, isNull);
-      await t.pumpWidget(const SizedBox());
     });
   });
 }

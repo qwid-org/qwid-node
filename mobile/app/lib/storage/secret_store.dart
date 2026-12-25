@@ -54,6 +54,16 @@ abstract class SecretStore {
   Future<void> delete();
 }
 
+/// A [SecretStore] that protects the phrase with a password (the desktop's,
+/// password_store.dart).
+abstract class PasswordSecrets implements SecretStore {
+  /// Asks for the current password, then seals the phrase under a new one.
+  Future<void> changePassword(String reason);
+
+  /// True while the stored file is being read, opened or sealed.
+  ValueListenable<bool> get working;
+}
+
 enum VaultState { empty, sealed, lost }
 
 /// The phrase sealed by a key of the phone's keystore that works only after

@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+
 import '../core/native_library.dart';
 import '../core/qwid_core.dart';
 import 'secret_store.dart';
@@ -42,10 +44,15 @@ abstract class VaultCalls {
 
 /// The desktop's [SecretStore]: the phrase in a file sealed with a password.
 /// The desktop has no lock check of its own, so opening the file is the check.
-class PasswordSecretStore implements SecretStore {
+class PasswordSecretStore implements PasswordSecrets {
   PasswordSecretStore(this._vault, this._ask);
   final VaultCalls _vault;
   final AskPassword _ask;
+  final _working = ValueNotifier(false);
+  var _calls = 0;
+
+  @override
+  ValueListenable<bool> get working => _working;
 
   @override
   Future<bool> hasPhrase() async => await _state() != FileVaultState.empty;
@@ -84,7 +91,7 @@ class PasswordSecretStore implements SecretStore {
     _wipe(await readPhrase(reason));
   }
 
-  /// Seals the phrase under a new password, after the current one.
+  @override
   Future<void> changePassword(String reason) async {
     final (old, words) = await _unlock(reason);
     _wipe(words);
@@ -144,13 +151,17 @@ class PasswordSecretStore implements SecretStore {
 
   /// The vault's errors as the wallet knows them. The others, a file the
   /// system refuses to read among them, stay what they are.
-  static Future<T> _guard<T>(Future<T> Function() call) async {
+  Future<T> _guard<T>(Future<T> Function() call) async {
+    _calls++;
+    _working.value = true;
     try {
       return await call();
     } on CoreError catch (e) {
       if (e.code == 'vault_newer') throw const VaultNewer();
       if (e.code == 'vault_missing') throw const PhraseLost();
       rethrow;
+    } finally {
+      _working.value = --_calls > 0;
     }
   }
 

@@ -10,7 +10,7 @@ import '../screens/common.dart';
 import '../storage/password_store.dart';
 import '../theme.dart';
 import '../wallet/session.dart';
-import 'ask_password.dart';
+import 'password_dialog.dart';
 import 'services.dart';
 
 /// Starts the program on Windows, macOS and Linux. With QWID_SELFTEST
@@ -69,7 +69,7 @@ Future<Widget> desktopApp(
   final navigator = GlobalKey<NavigatorState>();
   try {
     final services = await _open(
-      askInDialog(navigator),
+      passwordDialog(navigator),
       dir,
       library: library,
       defaultApi: defaultApi,

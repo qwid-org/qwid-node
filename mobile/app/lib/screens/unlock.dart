@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../theme.dart';
 import '../wallet/session.dart';
 import 'common.dart';
+import 'remove_wallet.dart';
+import 'restore.dart';
 import 'settings.dart';
 
 class UnlockScreen extends StatefulWidget {
@@ -45,6 +47,23 @@ class _UnlockScreenState extends State<UnlockScreen> {
                 onPressed: _unlock,
                 child: Text(l.unlockAction),
               ),
+              if (widget.session.canForgetPassword) ...[
+                gap,
+                TextButton(
+                  key: const Key('forgot-password'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          RestoreScreen(widget.session, reenter: true),
+                    ),
+                  ),
+                  child: Text(l.forgotPassword),
+                ),
+                RemoveWalletButton(
+                  widget.session,
+                  onError: (e) => setState(() => _error = e),
+                ),
+              ],
             ],
           ),
         ),
