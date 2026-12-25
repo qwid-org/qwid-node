@@ -40,6 +40,7 @@
   },
   "receive": "Receive",
   "send": "Send",
+  "home": "Home",
   "history": "History",
   "settings": "Settings",
   "refresh": "Refresh",

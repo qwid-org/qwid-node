@@ -453,7 +453,7 @@ void main() {
       expect(key('balance'), findsOneWidget);
       expect(d.session.tracker!.sends.single.hash, 'tx1');
       // The app is whole: it locks and opens with the new password.
-      await tapKey(t, 'lock');
+      await tapKey(t, 'nav-lock');
       await tapKey(t, 'unlock');
       await enter(t, fresh);
       expect(key('balance'), findsOneWidget);
@@ -1090,7 +1090,7 @@ void main() {
         final d = Desk();
         await d.pump(t);
         await d.unlock(t);
-        await tapKey(t, 'settings');
+        await tapKey(t, 'nav-settings');
         await tapKey(t, 'change-password');
         d.vault.gate = Completer();
         await t.enterText(key('password'), wrong ? 'wrong password' : good);
@@ -1152,7 +1152,7 @@ void main() {
       final d = Desk();
       await d.pump(t);
       await d.unlock(t);
-      await tapKey(t, 'settings');
+      await tapKey(t, 'nav-settings');
       await tapKey(t, 'change-password');
       expect(key('password-again'), findsNothing);
       await enter(t, good);
@@ -1172,7 +1172,7 @@ void main() {
       final d = Desk();
       await d.pump(t);
       await d.unlock(t);
-      await tapKey(t, 'settings');
+      await tapKey(t, 'nav-settings');
       expect(find.text(appVersion), findsOneWidget);
       expect(
         find.text('https://github.com/qwid-org/qwid-node/releases'),
@@ -1212,7 +1212,7 @@ void main() {
       final d = Desk();
       await d.pump(t);
       await d.unlock(t);
-      await tapKey(t, 'settings');
+      await tapKey(t, 'nav-settings');
       d.vault.errors['clear'] = 'vault_fault';
       await tapKey(t, 'delete-wallet');
       await typeDelete(t);

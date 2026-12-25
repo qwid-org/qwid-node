@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'desktop/shell.dart';
 import 'desktop/vault_progress.dart';
 import 'l10n/app_localizations.dart';
 import 'l10n/desktop_texts.dart';
@@ -236,7 +237,7 @@ class _QwidChainAppState extends State<QwidChainApp>
     navigatorKey: _nav,
     scaffoldMessengerKey: _messages,
     onGenerateTitle: (c) => AppLocalizations.of(c)!.appTitle,
-    theme: qwidTheme(),
+    theme: s.s.desktop ? desktopTheme() : qwidTheme(),
     locale: widget.locale,
     localizationsDelegates:
         widget.delegates ??
@@ -263,7 +264,7 @@ class _QwidChainAppState extends State<QwidChainApp>
     ),
     home: ListenableBuilder(
       listenable: s,
-      builder: (context, _) => switch (s.stage) {
+      builder: (context, _) => _placed(s, switch (s.stage) {
         _ when _blank => const Scaffold(),
         Stage.starting => const Scaffold(
           body: Center(child: CircularProgressIndicator()),
@@ -279,8 +280,14 @@ class _QwidChainAppState extends State<QwidChainApp>
           s.canForgetPassword && s.phraseLost
               ? RestoreScreen(s, reenter: true)
               : UnlockScreen(s),
-        Stage.ready => HomeScreen(s),
-      },
+        Stage.ready => s.s.desktop ? DesktopShell(s) : HomeScreen(s),
+      }),
     ),
   );
 }
+
+/// On a desktop every screen but the open wallet's stands in one column.
+Widget _placed(Session s, Widget screen) =>
+    s.s.desktop && screen is! DesktopShell
+    ? ContentColumn(child: screen)
+    : screen;

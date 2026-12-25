@@ -137,7 +137,7 @@ void main() {
         final p = await mouse(t);
         for (final open in [
           () async {},
-          () => tapKey(t, 'settings'),
+          () => tapKey(t, 'nav-settings'),
           () => tapKey(t, 'change-password'), // a dialog
         ]) {
           await open();
@@ -185,7 +185,7 @@ void main() {
           'and does nothing else', (t) async {
         final d = await unlocked(t);
         if (byKey) {
-          await tapKey(t, 'settings');
+          await tapKey(t, 'nav-settings');
           Focus.of(t.element(find.text(l.keyStatusTitle))).requestFocus();
           await t.pump();
         }
@@ -216,7 +216,7 @@ void main() {
 
     testWidgets('typing a password is input; an idle dialog closes', (t) async {
       final d = await unlocked(t);
-      await tapKey(t, 'settings');
+      await tapKey(t, 'nav-settings');
       await tapKey(t, 'change-password');
       await later(t, d.h, minute * 4);
       await t.sendKeyEvent(LogicalKeyboardKey.keyA);
@@ -231,7 +231,7 @@ void main() {
 
     testWidgets('the words shown from Settings disappear', (t) async {
       final d = await unlocked(t);
-      await tapKey(t, 'settings');
+      await tapKey(t, 'nav-settings');
       await tapKey(t, 'show-phrase');
       await enter(t, good);
       expect(key('phrase-word-1'), findsOneWidget);
@@ -627,7 +627,7 @@ void main() {
 
     testWidgets('waits for what the vault is doing', (t) async {
       final d = await unlocked(t);
-      await tapKey(t, 'settings');
+      await tapKey(t, 'nav-settings');
       await tapKey(t, 'change-password');
       d.vault.gate = Completer();
       await t.enterText(key('password'), good);
