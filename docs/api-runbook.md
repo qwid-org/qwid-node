@@ -33,6 +33,14 @@ go run ./cmd/api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/ind
 - The node and the API upgrade together: the API needs the node's `TIPS`,
   `BHAT` and `CRED` commands.
 
+`docs/systemd/qwid-api.service` runs it under systemd as a user of its own; its
+head lists the steps. The program stops without a `~/.qwid/.env` in its user's
+home (`Error loading .env file`): one with `DELEGATED_ACCOUNT=1`,
+`REWARD_PERCENTAGE=0` and `HEIGHT_OF_NETWORK=0` is enough, and the API uses none
+of them. Its log goes to the journal and to `~/.qwid/logs`. On mainnet on its
+second day (8,653 blocks) the first indexing took under 10 seconds and the
+program 35 MB of memory.
+
 ## Start-up refusals
 
 Each is one `FATAL:` line and exit status 1.
