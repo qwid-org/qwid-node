@@ -190,14 +190,16 @@ class _Cocoa implements _Window {
       .lookupFunction<_Obj Function(_Obj, _Obj), _Obj Function(_Obj, _Obj)>(
         'objc_msgSend',
       );
-  late final _do = _lib
+  late final _perform = _lib
       .lookupFunction<
-        Void Function(_Obj, _Obj, _Obj),
-        void Function(_Obj, _Obj, _Obj)
+        Void Function(_Obj, _Obj, _Obj, _Obj, Bool),
+        void Function(_Obj, _Obj, _Obj, _Obj, bool)
       >('objc_msgSend');
 
   _Obj _ask(_Obj o, String name) => _get(o, _sel(name.toNativeUtf8()));
 
+  // Left to the event loop, where a click comes from: performClose: runs a loop
+  // of its own, and the program must not end in it with Dart code beneath.
   void _tell(String name) {
     final app = _ask(
       _class('NSApplication'.toNativeUtf8()),
@@ -205,7 +207,10 @@ class _Cocoa implements _Window {
     );
     final w = _ask(_ask(app, 'windows'), 'firstObject');
     check(w != nullptr, 'no window');
-    _do(w, _sel(name.toNativeUtf8()), nullptr);
+    final perform = _sel(
+      'performSelectorOnMainThread:withObject:waitUntilDone:'.toNativeUtf8(),
+    );
+    _perform(w, perform, _sel(name.toNativeUtf8()), nullptr, false);
   }
 
   @override
