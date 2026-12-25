@@ -2,8 +2,10 @@ name: Desktop wallet
 
 # Builds the QWIDChain wallet (mobile/app) for Windows, macOS and Linux: the
 # signing core as a shared library, the Go and Flutter tests on each system,
-# the release build, and the packaged program's own self-test. Started by hand
-# or by a release tag.
+# the release build, the installers (mobile/build/package), and the installed
+# program's own self-test. Started by hand or by a release tag, desktop-v and
+# the version of mobile/app/pubspec.yaml, which also makes a DRAFT release:
+# publishing it is done by hand.
 
 on:
   workflow_dispatch:
@@ -185,16 +187,77 @@ jobs:
         working-directory: mobile/app
         run: flutter build ${{ matrix.system }} --release
 
-      # The program as packaged: it takes its folder's lock, loads the bundled
+      - name: Setup program (Windows)
+        if: matrix.system == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path mobile/app/pubspec.yaml -Pattern '^version: ([0-9.]+)').Matches[0].Groups[1].Value
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
+          if (-not $crt) { throw 'no Visual C++ runtime' }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" "/DCrt=$($crt.FullName)" mobile\build\package\windows.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC: $LASTEXITCODE" }
+
+      - name: Install (Windows)
+        if: matrix.system == 'windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-Item mobile/app/build/package/*-setup.exe
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',"/LOG=$env:RUNNER_TEMP\setup.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log"; throw "setup: $($p.ExitCode)" }
+          if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\QWIDChain.lnk")) { throw 'no Start menu entry' }
+
+      - name: Disk image and install (macOS)
+        if: matrix.system == 'macos'
+        run: |
+          set -euo pipefail
+          mobile/build/package/macos.sh
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/disk" mobile/app/build/package/*.dmg
+          [ "$(readlink "$RUNNER_TEMP/disk/Applications")" = /Applications ]
+          ditto "$RUNNER_TEMP/disk/QWIDChain.app" /Applications/QWIDChain.app
+          hdiutil detach "$RUNNER_TEMP/disk"
+
+      - name: Packages and install (Linux)
+        if: matrix.system == 'linux'
+        run: |
+          set -euo pipefail
+          mobile/build/package/linux.sh
+          sudo apt-get install -y "$PWD"/mobile/app/build/package/*.deb
+          desktop-file-validate /usr/share/applications/org.qwid.qwidchain.desktop
+          [ ! -e /opt/qwidchain/lib/libdartjni.so ]
+          # The archive has the same program.
+          mkdir "$RUNNER_TEMP/tar"; tar xzf mobile/app/build/package/*.tar.gz --strip-components=1 -C "$RUNNER_TEMP/tar"
+          rm "$RUNNER_TEMP/tar/README.txt"; diff -r "$RUNNER_TEMP/tar" /opt/qwidchain
+
+      # The program as installed: it takes its folder's lock, loads the bundled
       # core and runs the core's self-test.
-      - name: Self-test of the packaged program (Windows)
+      - name: Self-test of the installed program (Windows)
         if: matrix.system == 'windows'
         shell: bash
         timeout-minutes: 5
-        working-directory: mobile/app/build/windows/x64/runner/Release
         run: |
           set -euo pipefail
+          cd "$LOCALAPPDATA/Programs/QWIDChain"
           ls -l
+          [ ! -e dartjni.dll ]
+          # Every library a file asks for lies beside it or belongs to every
+          # Windows: a missing Visual C++ runtime would stop the program.
+          for f in *.exe *.dll; do
+            case $f in unins*) continue ;; esac
+            /c/msys64/ucrt64/bin/objdump -p "$f" 2>/dev/null || "$RUNNER_TEMP/msys64/ucrt64/bin/objdump" -p "$f"
+          done | sed -nE 's/.*DLL Name: (.*)/\1/p' | tr -d '\r' | sort -fu > "$RUNNER_TEMP/imports"
+          [ -s "$RUNNER_TEMP/imports" ]
+          while IFS= read -r dll; do
+            if [ -e "$dll" ]; then echo "$dll: beside the program"; continue; fi
+            case ${dll,,} in
+              msvcp* | vcruntime* | concrt*) echo "$dll is not beside the program" >&2; exit 1 ;;
+              api-ms-win-*) ;;
+              *) [ -e "$SYSTEMROOT/System32/$dll" ] || { echo "$dll is not there" >&2; exit 1; } ;;
+            esac
+          done < "$RUNNER_TEMP/imports"
           report="$RUNNER_TEMP/selftest"; code=0
           QWID_SELFTEST="$report" ./qwidchain.exe || code=$?
           said=$(cat "$report") || said="no report"
@@ -205,10 +268,10 @@ jobs:
           ls "$LOCALAPPDATA/QWIDChain/qwidchain.lock"
           [ ! -e "$APPDATA/org.qwid" ]
 
-      - name: Self-test of the packaged program (macOS)
+      - name: Self-test of the installed program (macOS)
         if: matrix.system == 'macos'
         timeout-minutes: 5
-        working-directory: mobile/app/build/macos/Build/Products/Release
+        working-directory: /Applications
         run: |
           set -euo pipefail
           codesign --verify --deep --strict --verbose=2 QWIDChain.app
@@ -216,9 +279,10 @@ jobs:
           echo "$entitlements"
           grep -q com.apple.security.app-sandbox <<<"$entitlements"
           # get-task-allow opens a program's memory to any program of the same
-          # user. Without it a debugger needs the system's authorisation; only
-          # the hardened runtime, which this build does not have, refuses more.
+          # user.
           if grep -q get-task-allow <<<"$entitlements"; then echo "the release has get-task-allow" >&2; exit 1; fi
+          # The hardened runtime.
+          codesign -dv QWIDChain.app 2>&1 | grep -E 'flags=0x[0-9a-f]+\(.*runtime.*\)'
           # One program for Apple and Intel.
           for f in MacOS/QWIDChain Frameworks/App.framework/App Frameworks/libqwidcore.dylib; do
             lipo "QWIDChain.app/Contents/$f" -verify_arch arm64 x86_64
@@ -236,10 +300,10 @@ jobs:
             [ "$said" = OK ] || exit 1
           done
 
-      - name: Self-test of the packaged program (Linux)
+      - name: Self-test of the installed program (Linux)
         if: matrix.system == 'linux'
         timeout-minutes: 5
-        working-directory: mobile/app/build/linux/x64/release/bundle
+        working-directory: /opt/qwidchain
         run: |
           set -euo pipefail
           ls -l . lib
@@ -266,32 +330,80 @@ jobs:
           done < "$RUNNER_TEMP/files"
           [ "$elfs" -ge 5 ] || { echo "only $elfs programs and libraries found" >&2; exit 1; }
           report="$RUNNER_TEMP/selftest"; code=0
-          QWID_SELFTEST="$report" xvfb-run -a ./qwidchain || code=$?
+          QWID_SELFTEST="$report" xvfb-run -a qwidchain || code=$?
           said=$(cat "$report") || said="no report"
           echo "self-test: $said (exit code $code)"
           [ "$code" = 0 ] || exit 1
           [ "$said" = OK ] || exit 1
 
-      # The program's folder at the top of the upload.
-      - name: Pack (Windows)
+      # Removing the program leaves the wallet's folder as it is.
+      - name: Uninstall (Windows)
         if: matrix.system == 'windows'
-        shell: bash
-        run: cp -r mobile/app/build/windows/x64/runner/Release QWIDChain
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $data = "$env:LOCALAPPDATA\QWIDChain"; $app = "$env:LOCALAPPDATA\Programs\QWIDChain"
+          Set-Content "$data\kept" 'kept'
+          $p = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall: $($p.ExitCode)" }
+          # The uninstaller goes on in a copy of itself.
+          for ($i = 0; (Test-Path $app) -and $i -lt 30; $i++) { Start-Sleep 1 }
+          if (Test-Path $app) { Get-ChildItem $app; throw 'the program is still there' }
+          if ((Get-Content "$data\kept") -ne 'kept') { throw 'the data folder was changed' }
 
-      # One archive on macOS and Linux: an upload loses links and file modes.
-      - name: Pack (macOS)
+      - name: Uninstall (macOS)
         if: matrix.system == 'macos'
-        run: ditto -c -k --keepParent mobile/app/build/macos/Build/Products/Release/QWIDChain.app QWIDChain-macos.zip
+        run: |
+          set -euo pipefail
+          data="$HOME/Library/Containers/org.qwid.qwidchain/Data/Library/Application Support/org.qwid.qwidchain"
+          ls "$data/qwidchain.lock"
+          rm -r /Applications/QWIDChain.app
+          ls "$data/qwidchain.lock"
 
-      - name: Pack (Linux)
+      - name: Uninstall (Linux)
         if: matrix.system == 'linux'
-        run: tar czf QWIDChain-linux.tar.gz -C mobile/app/build/linux/x64/release/bundle .
+        run: |
+          set -euo pipefail
+          data="$HOME/.local/share/org.qwid.qwidchain"
+          ls "$data/qwidchain.lock"; echo kept > "$data/kept"
+          sudo apt-get purge -y qwidchain
+          [ ! -e /opt/qwidchain ]; [ ! -e /usr/bin/qwidchain ]
+          [ "$(cat "$data/kept")" = kept ]
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: QWIDChain-${{ matrix.system }}
           if-no-files-found: error
-          path: |
-            QWIDChain-macos.zip
-            QWIDChain-linux.tar.gz
-            QWIDChain/
+          path: mobile/app/build/package/
+
+  release:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Draft release
+        working-directory: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          v=${TAG#desktop-v}
+          files=("QWIDChain-$v-windows-x64-setup.exe" "QWIDChain-$v-macos.dmg"
+            "QWIDChain-$v-linux-x64.deb" "QWIDChain-$v-linux-x64.tar.gz")
+          # A tag that is not the version of mobile/app/pubspec.yaml ends here.
+          sha256sum "${files[@]}" | tee SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "QWIDChain wallet $v for Windows, macOS and Linux" \
+            --notes "Compare a downloaded file with SHA256SUMS before you start it." \
+            "${files[@]}" SHA256SUMS
