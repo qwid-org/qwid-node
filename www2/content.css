@@ -769,9 +769,10 @@ img{max-width:100%}
   font-size:2.2rem;color:#27231f;line-height:1;
   position:relative;z-index:1;
 }
-.audit-score-ring--clear .ring-bg{stroke:rgba(47,107,60,.15)}
-.audit-score-ring--clear .ring-val{stroke:#2f6b3c;filter:none}
-.audit-callout .audit-score-ring--clear .audit-score-num{color:#2f6b3c}
+.audit-score-ring--clear{width:200px;height:200px}
+.audit-score-ring--clear svg{width:100%;height:100%;transform:none}
+.audit-score-ring--clear circle{stroke:#2f6b3c;stroke-width:9;fill:rgba(47,107,60,.08)}
+.audit-score-ring--clear path{fill:none;stroke:#2f6b3c;stroke-width:15;stroke-linecap:round;stroke-linejoin:round}
 .audit-score-denom{font-family:'Bricolage Grotesque',sans-serif;font-size:.75rem;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;position:relative;z-index:1}
 .audit-ready{
   font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
