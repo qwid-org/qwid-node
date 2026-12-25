@@ -111,6 +111,8 @@ func TestWebUIAccountShowsPendingPolicyLocksAndOperatorChange(t *testing.T) {
 			Note         string `json:"note"`
 		} `json:"pendingPolicy"`
 		StakingDetails []struct {
+			DelegatedAccount    int     `json:"delegatedAccount"`
+			DelegatedAddress    string  `json:"delegatedAddress"`
 			Locked              float64 `json:"locked"`
 			PendingOperator     string  `json:"pendingOperator"`
 			PendingOperatorFrom int64   `json:"pendingOperatorFrom"`
@@ -133,6 +135,9 @@ func TestWebUIAccountShowsPendingPolicyLocksAndOperatorChange(t *testing.T) {
 		t.Fatalf("staking details %s", rec.Body.String())
 	}
 	d := resp.StakingDetails[0]
+	if d.DelegatedAccount < 1 || d.DelegatedAddress != common.AddressText(common.GetDelegatedAccountAddress(int16(d.DelegatedAccount)).ByteValue) {
+		t.Fatalf("the position does not name its delegated account by number: %+v", d)
+	}
 	if d.PendingOperator != pend || d.PendingOperatorFrom != 9000 || d.Locked != account.Int64toFloat64(595) ||
 		!strings.Contains(d.OperatorNote, "block 9000") {
 		t.Fatalf("staking detail %+v", d)

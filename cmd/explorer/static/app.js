@@ -303,7 +303,7 @@ async function renderAccount(addr) {
                         <tr><th>Delegated Account</th><th>Staked</th><th>Rewards</th></tr>
                         ${acc.stakingDetails.map(s => `
                             <tr>
-                                <td class="mono"><a href="#/account/${esc(s.delegatedAddress)}">${esc(truncHash(s.delegatedAddress, 8))}</a></td>
+                                <td>${esc(s.delegatedAccount)} <span class="mono">(<a href="#/account/${esc(s.delegatedAddress)}">${esc(truncHash(s.delegatedAddress, 8))}</a>)</span></td>
                                 <td>${formatAmount(s.staked)} QWD</td>
                                 <td>${esc(s.rewardsLine)}</td>
                             </tr>

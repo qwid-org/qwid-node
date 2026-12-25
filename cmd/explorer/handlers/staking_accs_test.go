@@ -31,7 +31,7 @@ func TestStakingFromACCSCoversHighDelegatedAccounts(t *testing.T) {
 		t.Fatalf("want 2 staking details, got %d", len(details))
 	}
 	da200 := common.GetDelegatedAccountAddress(200)
-	if details[1].DelegatedAddress != da200.Text() || details[1].DelegatedAddressHex != da200.GetHex() {
+	if details[1].DelegatedAccount != 200 || details[1].DelegatedAddress != da200.Text() || details[1].DelegatedAddressHex != da200.GetHex() {
 		t.Fatalf("second detail is %s, want delegated account 200", details[1].DelegatedAddress)
 	}
 }

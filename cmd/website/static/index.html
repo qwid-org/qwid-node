@@ -713,7 +713,7 @@ async function loadAccount() {
         details.innerHTML = '';
         if (data.stakingDetails && data.stakingDetails.length > 0) {
             data.stakingDetails.forEach(d => {
-                details.innerHTML += `<div class="staking-row"><span>${escapeHtml(truncAddr(d.delegatedAddress))}</span><span>Staked: ${d.staked.toFixed(8)}</span><span>${escapeHtml(d.rewardsLine)}</span></div>`;
+                details.innerHTML += `<div class="staking-row"><span>Delegated account ${escapeHtml(d.delegatedAccount)} (${escapeHtml(truncAddr(d.delegatedAddress))})</span><span>Staked: ${d.staked.toFixed(8)}</span><span>${escapeHtml(d.rewardsLine)}</span></div>`;
                 // Stage 2C: the operator with a recorded change, and whose each lock is.
                 if (d.operatorNote) {
                     details.innerHTML += `<div style="font-size:11px;color:var(--quiet);margin:0 0 5px 10px;word-break:break-all">${escapeHtml(d.operatorNote)}</div>`;
