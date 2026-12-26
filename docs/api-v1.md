@@ -4,6 +4,10 @@
 chain and relays transactions a client signed. It holds no key, signs nothing
 and builds no transaction for a client. Operation: `docs/api-runbook.md`.
 
+The same interface as an OpenAPI 3.1 description, for tools and AI agents:
+`GET /v1/openapi.json` (`cmd/api/httpapi/openapi.json`). It is the one reply
+without a top-level `chainId`; any origin may read it.
+
 ## Conventions
 
 - Every path starts with `/v1`. Every JSON response has a numeric top-level

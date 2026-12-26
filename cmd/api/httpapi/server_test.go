@@ -106,6 +106,7 @@ func (e *env) do(method, path string, body any, hdr ...string) reply {
 		(out.Code != http.StatusNoContent && out.Body["chainId"] != float64(id)) {
 		e.t.Fatalf("%s %s: missing or wrong chain ID for %d: %v %s", method, path, id, out.Header, out.Raw)
 	}
+	checkDescribed(e.t, out, method, path)
 	return out
 }
 

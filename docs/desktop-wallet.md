@@ -112,7 +112,7 @@ Write the date and who did it; an empty field was not done.
 | Install; the warning of the first start is as described above | | | |
 | Install and start as a user whose name has Polish letters (ą, ł, ż) | | | |
 | Create a wallet, write the words down, type the asked ones back | | | |
-| Restore the same words on another system: same address | | | |
+| Restore the same words on another system: same address | | 2026-12-26, owner | |
 | Receive | | | 2026-12-25, owner (1.0.0) |
 | Send a small amount on mainnet | | | 2026-12-25, owner (1.0.0) |
 | Stake | | | 2026-12-25, owner (1.0.0), 1,000 QWD |

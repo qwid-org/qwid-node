@@ -1,0 +1,50 @@
+# QWID
+
+> QWID is an open-source Layer 1 blockchain with post-quantum signatures. Mainnet has run since 24 December 2026 (chain id 1). The coin is QWD, with 8 decimals.
+
+Facts to rely on:
+
+- Signatures: Falcon-padded-512 (lattice) is the active scheme and MAYO-2 (multivariate) is the spare. A stake-weighted vote on the chain can pause or replace either one. A paused spare is the normal state.
+- Consensus: Proof-of-Synergy, a proof-of-stake design with a target of 10 seconds between blocks. The chain has no finality: nodes do not follow a fork that removes more than 128 blocks (about 21 minutes).
+- Smart contracts: the EVM runs Solidity code. ECRECOVER always fails, because ECDSA authorises nothing here. Unused gas is not refunded.
+- Built into the protocol: staking, coin locks with gradual release, escrow (a delay in which the sender can cancel a transfer), multi-signature accounts, a DEX, price and randomness oracles.
+- Roles: following the chain needs no stake, attesting blocks needs 1,000 QWD and producing blocks 1,000,000 QWD on a delegated account.
+- Addresses look like `qwd2` and 38 more characters. The last 6 are a checksum. Never shorten or correct one.
+
+## For software and AI agents
+
+- [OpenAPI description](https://wallet.qwid.org/v1/openapi.json): every route, field and error of the public API
+- [API guide](https://raw.githubusercontent.com/qwid-org/qwid-node/main/docs/api-v1.md): confirmations, deposits, transaction states, limits
+- [Network state](https://wallet.qwid.org/v1/network): chain id, chain tag, height, default gas price
+
+Base URL: `https://wallet.qwid.org`. No account or key is needed. Per source address and minute: 120 reads, 10 submissions, 60 deposit queries.
+
+Rules for sending QWD:
+
+1. The API never signs. Build and sign the transaction locally; the [wallet core](https://github.com/qwid-org/qwid-node/tree/main/mobile/core) in Go does this. Never send a recovery phrase or a private key to any service.
+2. Amounts are whole base units in strings: 1 QWD is `"100000000"`. Do not use floats.
+3. Compare the chain tag with `67b2bae4ecf71ee43360c152cab5456e391f746604e003fb601cb47b1d2dd2a5` before you sign for mainnet.
+4. Submit once. After `outcome_unknown`, or when no reply arrives, read the transaction's status before you sign another. There is no replacement by fee, and a second transaction pays twice.
+5. A payment cannot be reversed. Ask the person before you spend, unless they set a limit for you.
+
+## For people
+
+- [Download the wallet](https://qwid.org/#download): self-custody wallet for Windows, macOS and Linux
+- [Wallet guide](https://raw.githubusercontent.com/qwid-org/qwid-node/main/docs/desktop-wallet.md): installing, password, backup
+- [Web wallet](https://wallet.qwid.org): custodial, QWID holds the keys
+- [Block explorer](https://explorer.qwid.org)
+- [Telegram](https://t.me/QWIDChain)
+
+## Run a node
+
+- [Steps and requirements](https://qwid.org/#run-a-node)
+- [Node guide](https://raw.githubusercontent.com/qwid-org/qwid-node/main/docs/run-a-node.md): from an empty Ubuntu 24.04 server to a running node
+- [README](https://raw.githubusercontent.com/qwid-org/qwid-node/main/README.md): building, settings, operation
+- [Terminal wallet](https://raw.githubusercontent.com/qwid-org/qwid-node/main/docs/cli-wallet.md): register keys, stake, vote
+
+## Background
+
+- [White paper](https://qwid.org/WhitePaper_1.1.pdf)
+- [Falcon, ML-DSA and MAYO compared](https://qwid.org/falcon-ml-dsa-mayo.html)
+- [Security reviews](https://qwid.org/audit.html)
+- [Source code](https://github.com/qwid-org/qwid-node), MIT license

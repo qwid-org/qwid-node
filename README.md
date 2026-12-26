@@ -64,27 +64,26 @@ Reference measurements from the public test network reset on 2026-11-27:
   every restart must differ in the config (e.g. its `date` field). Test vectors
   for other implementations: `docs/chain-tag-vectors.md`.
 
+**Joining the mainnet?** [docs/run-a-node.md](docs/run-a-node.md) goes from an
+empty Ubuntu 24.04 server to a running node, step by step. The rest of this
+section is the same build with its reasons.
+
 Install prerequisites
 
     sudo apt update
-    sudo apt install librocksdb-dev
-    sudo apt install libpulse-dev
-    sudo apt install libzmq3-dev
-    sudo apt install pkg-config
-    sudo apt install build-essential
-    sudo apt install qtbase5-dev qtchooser qt5-qmake qtbase5-dev-tools qtwebengine5-dev
-    sudo apt install astyle cmake gcc ninja-build libssl-dev python3-pytest python3-pytest-xdist unzip xsltproc doxygen graphviz python3-yaml valgrind
-    sudo apt install nano git
-    git config --global credential.helper store
+    sudo apt install -y git wget build-essential cmake ninja-build pkg-config \
+      libssl-dev libsnappy-dev liblz4-dev libzstd-dev libbz2-dev zlib1g-dev
 
-Install RocksDB:
+Only for the Qt desktop window (`cmd/gui`):
 
-    git clone https://github.com/facebook/rocksdb.git
-    cd rocksdb
-    git checkout v10.4.2
-    make static_lib
-    sudo make install-static
-    sudo ldconfig
+    sudo apt install -y qtbase5-dev qtchooser qt5-qmake qtbase5-dev-tools qtwebengine5-dev
+
+Install RocksDB v10.4.2 from source (Ubuntu's `librocksdb-dev` is older; do not
+install it beside this one):
+
+    git clone --depth 1 --branch v10.4.2 https://github.com/facebook/rocksdb.git
+    make -C rocksdb -j$(nproc) static_lib
+    sudo make -C rocksdb install-static
 
 Install OQS library - exactly the 0.13.0 release (the tag, not a commit of
 `main`): every node of a network must verify signatures the same way. Every
@@ -99,64 +98,24 @@ liboqs 0.13.0 and restart". The node, genesisTool, recoverKey and saleBot then
 stop; the web UI and the Qt wallet stay up but sign nothing; the website stays
 up for its open pages without its paying wallet (no login or registration).
 
-    git clone https://github.com/open-quantum-safe/liboqs.git
-    cd liboqs/
-    git checkout 0.13.0
-    git rev-parse HEAD    # must print 21b3f8b0fadbb19e2c6a5df0f165c953ead164e1
-    
-Compile OQS with `-DBUILD_SHARED_LIBS=ON` and install
-    
-    mkdir build && cd build
-    cmake -S liboqs -GNinja -DOQS_BUILD_ONLY_LIB=ON -DBUILD_SHARED_LIBS=ON ..    
-    ninja
-    sudo ninja install
-    cd ~/
+    git clone --depth 1 --branch 0.13.0 https://github.com/open-quantum-safe/liboqs.git
+    git -C liboqs rev-parse HEAD    # must print 21b3f8b0fadbb19e2c6a5df0f165c953ead164e1
+    cmake -S liboqs -B liboqs/build -GNinja -DOQS_BUILD_ONLY_LIB=ON -DBUILD_SHARED_LIBS=ON
+    ninja -C liboqs/build
+    sudo ninja -C liboqs/build install
+    sudo ldconfig
 
 Install Go 1.26.12 if not installed (the minimum `go.mod` requires):
 
     wget https://go.dev/dl/go1.26.12.linux-amd64.tar.gz
     sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.26.12.linux-amd64.tar.gz
-
-Add on the end of ~/.bashrc
-
-    export PATH=$PATH:/usr/local/go/bin
-
-reload shell:
-
-    bash
-
-check instalation of go
-
+    echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.profile && . ~/.profile
     go version
 
-Follow instruction from https://github.com/open-quantum-safe/liboqs-go.git in order to install go wrapper to oqs. Finally
+Tell Go which libraries RocksDB needs. Without this every build ends with
+`undefined reference to BZ2_...`. The setting is kept for later builds:
 
-    git clone --depth=1 https://github.com/open-quantum-safe/liboqs-go
-
-Edit: liboqs-go/.config/liboqs-go.pc
-
-and should be like this:
-
-    LIBOQS_INCLUDE_DIR=/usr/local/include
-    LIBOQS_LIB_DIR=/usr/local/lib
-    
-    Name: liboqs-go
-    Description: Go bindings for liboqs, a C library for quantum resistant cryptography
-    Version: 0.13.0-dev
-    Cflags: -I${LIBOQS_INCLUDE_DIR}
-    Ldflags: '-extldflags "-Wl,-stack_size -Wl,0x1000000"'
-    Libs: -L${LIBOQS_LIB_DIR} -loqs
-
-On the end of ~/.bashrc write this line:
-
-    export PKG_CONFIG_PATH=$PKG_CONFIG_PATH:$HOME/liboqs-go/.config
-    
-
-Reload shell and dynamic libraries
-
-    bash
-    go clean -cache
-    sudo ldconfig -v | grep oqs
+    go env -w CGO_LDFLAGS="-lrocksdb -lstdc++ -lm -lz -lsnappy -llz4 -lzstd -lbz2"
 
 Clone project source code
 

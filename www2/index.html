@@ -29,8 +29,11 @@
 </script>
 
 
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"QWIDChain wallet","description":"Self-custody wallet for the QWID post-quantum blockchain: send, receive and stake QWD without running a node.","applicationCategory":"FinanceApplication","operatingSystem":"Windows 10, Windows 11, macOS 12, Linux","softwareVersion":"1.0.1","downloadUrl":"https://qwid.org/#download","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://opensource.org/license/mit"}
+</script>
 <script defer="" src="app.js"></script>
-<link href="content.css?v=20261225" rel="stylesheet"/><link href="design.css" rel="stylesheet"/><link href="favicon.ico" rel="icon"/><link rel="stylesheet" href="brand.css">
+<link href="content.css?v=20261226b" rel="stylesheet"/><link href="design.css" rel="stylesheet"/><link href="favicon.ico" rel="icon"/><link rel="stylesheet" href="brand.css">
 </head>
 <body class="dot-page">
 <canvas id="page-dots" aria-hidden="true"></canvas>
@@ -38,12 +41,14 @@
 <nav class="nav" id="mainNav">
 <a class="nav-logo" href="#hero"><span aria-hidden="true" class="brand-mark"><i></i><i></i><i></i><i></i></span><span class="nav-logo-text">QW<span>ID</span></span></a>
 <ul class="nav-links" id="navLinks">
+<li><a href="#download">Download</a></li>
+<li><a href="#run-a-node">Run a node</a></li>
 <li><a href="#features">Features</a></li>
-<li><a href="#architecture">Architecture</a></li>
-<li><a href="#tokenomics">Tokenomics</a></li>
+<li class="nav-extra"><a href="#architecture">Architecture</a></li>
+<li class="nav-extra"><a href="#tokenomics">Tokenomics</a></li>
 <li><a href="#roadmap">Roadmap</a></li>
 <li><a href="#faq">FAQ</a></li>
-<li><a href="#team">Team</a></li>
+<li class="nav-extra"><a href="#team">Team</a></li>
 <li><a href="#contact">Contact</a></li>
 <li><a class="external" href="https://wallet.qwid.org" rel="noopener" target="_blank">Wallet</a></li>
 <li><a class="external" href="https://explorer.qwid.org" rel="noopener" target="_blank">Explorer</a></li>
@@ -474,7 +479,7 @@
 </svg>
 </div>
 <h3>Generate Wallet</h3>
-<p>Create quantum-resistant keypairs for both Falcon-padded-512 and MAYO-2. The CLI generator derives them from a 24-word BIP-39 recovery phrase, shown once at creation, so the wallet can be restored on any machine. Or open a wallet in your browser at <a href="https://wallet.qwid.org" rel="noopener" target="_blank">wallet.qwid.org</a> — register with your email and receive 15 QWD once you confirm it, while the welcome budget lasts. QWD on mainnet are real funds and this wallet is custodial: we hold its keys. Use Send to move your welcome funds to a QWID wallet whose keys you control. Leave enough in the web wallet for the network fee.</p>
+<p>Create quantum-resistant keypairs for both Falcon-padded-512 and MAYO-2. The CLI generator derives them from a 24-word BIP-39 recovery phrase, shown once at creation, so the wallet can be restored on any machine. Or open a wallet in your browser at <a href="https://wallet.qwid.org" rel="noopener" target="_blank">wallet.qwid.org</a> — register with your email and receive 15 QWD once you confirm it, while the welcome budget lasts. QWD on mainnet are real funds and this wallet is custodial: we hold its keys. Use Send to move your welcome funds to a wallet whose keys you control, such as the <a href="#download">QWIDChain wallet</a>. Leave enough in the web wallet for the network fee.</p>
 </div>
 <div class="step-card">
 <div class="step-num">02</div>
@@ -504,6 +509,111 @@
 </div>
 </div>
 </section>
+<!-- ===================== DOWNLOAD ===================== -->
+<section class="section section--deep reveal" id="download">
+<div class="container">
+<div class="section-eyebrow">Download</div>
+<h2 class="section-title">QWIDChain Wallet for Your Computer</h2>
+<p class="section-lead">Send, receive and stake QWD without running a node. Your keys are made on your computer and stay there, and 24 words restore the wallet on another one. Version 1.0.1, free and open source.</p>
+<div class="dl-grid">
+<article class="dl-card">
+<h3>Windows</h3>
+<p class="dl-req">Windows 10 or 11, 64-bit</p>
+<div class="dl-links">
+<a class="btn btn-primary" href="https://github.com/qwid-org/qwid-node/releases/download/desktop-v1.0.1/QWIDChain-1.0.1-windows-x64-setup.exe">Download for Windows</a>
+</div>
+<p>At the first start Windows shows “Windows protected your PC”. Choose <b>More info</b>, then <b>Run anyway</b>.</p>
+</article>
+<article class="dl-card">
+<h3>macOS</h3>
+<p class="dl-req">macOS 12 or later, Apple and Intel</p>
+<div class="dl-links">
+<a class="btn btn-primary" href="https://github.com/qwid-org/qwid-node/releases/download/desktop-v1.0.1/QWIDChain-1.0.1-macos.dmg">Download for macOS</a>
+</div>
+<p>Drag QWIDChain to Applications and open it. macOS blocks the first start: go to <b>System Settings</b>, <b>Privacy &amp; Security</b>, and choose <b>Open Anyway</b>.</p>
+</article>
+<article class="dl-card">
+<h3>Linux</h3>
+<p class="dl-req">Ubuntu 22.04, Debian 12 or later, 64-bit</p>
+<div class="dl-links">
+<a class="btn btn-primary" href="https://github.com/qwid-org/qwid-node/releases/download/desktop-v1.0.1/QWIDChain-1.0.1-linux-x64.deb">Download .deb</a>
+<a class="btn btn-outline" href="https://github.com/qwid-org/qwid-node/releases/download/desktop-v1.0.1/QWIDChain-1.0.1-linux-x64.tar.gz">.tar.gz</a>
+</div>
+<p>Install it with <code>sudo apt install ./QWIDChain-1.0.1-linux-x64.deb</code>. The .tar.gz is for other distributions.</p>
+</article>
+</div>
+<p class="dl-note">Windows and macOS ask because the installers do not carry a paid publisher certificate yet. Download only from the links on this page, and compare the file’s SHA-256 before you allow it:</p>
+<details class="dl-sums">
+<summary>SHA-256 checksums and how to compare them</summary>
+<dl>
+<dt>Windows</dt><dd><code>560e6fcec5543181d8c4397f1f8384bf7746014dc7fe9d15823e79f4d0ab5cb0</code></dd>
+<dt>macOS</dt><dd><code>f38721b1053999ca2969aa05a55bd60bae43c987dc4481136e84d673d5987acf</code></dd>
+<dt>Linux .deb</dt><dd><code>5e6a7d479c0f1e8bda17830e72aab7c3f5e85926ecfb53b431f32d3f3af1713c</code></dd>
+<dt>Linux .tar.gz</dt><dd><code>efa706ebe62295e4b3e6713bb3be738aef8866e3ef1c34cc98d30fed9e5df839</code></dd>
+</dl>
+<p>Windows PowerShell: <code>Get-FileHash .\QWIDChain-1.0.1-windows-x64-setup.exe</code><br/>macOS: <code>shasum -a 256 QWIDChain-1.0.1-macos.dmg</code><br/>Linux: <code>sha256sum QWIDChain-1.0.1-linux-x64.deb</code></p>
+</details>
+<p class="dl-note"><b>Write down the 24 words on paper.</b> They are the only way to restore the wallet, and nobody from QWID will ever ask for them. <a href="https://github.com/qwid-org/qwid-node/blob/main/docs/desktop-wallet.md" rel="noopener" target="_blank">Wallet guide ↗</a></p>
+</div>
+</section>
+
+<!-- ===================== RUN A NODE ===================== -->
+<section class="section section--void reveal" id="run-a-node">
+<div class="container">
+<div class="section-eyebrow">Run a Node</div>
+<h2 class="section-title">Help Run the Network</h2>
+<p class="section-lead">Anyone can run a QWID node and check every block for themselves. With QWD staked, the node also earns rewards.</p>
+<div class="node-grid">
+<div>
+<h3>What a node can do</h3>
+<dl class="node-roles">
+<div><dt>Follow the chain</dt><dd><b>No stake.</b> Your own copy of the chain, and your own wallet connection.</dd></div>
+<div><dt>Attest blocks</dt><dd><b>1,000 QWD.</b> Confirm blocks and share the attestation reward by stake.</dd></div>
+<div><dt>Produce blocks</dt><dd><b>1,000,000 QWD</b> on one delegated account, your own and your delegators’ together. The 128 accounts with the most stake take part.</dd></div>
+</dl>
+<h3>What you need</h3>
+<ul class="node-needs">
+<li>Ubuntu 24.04, x86-64</li>
+<li>4 CPU cores and 8 GB of RAM (at least 2 cores and 4 GB)</li>
+<li>250 GB of NVMe disk (at least 100 GB SSD)</li>
+<li>A public IPv4 address with TCP ports 16023, 18023 and 19023 open</li>
+<li>Port 19009 closed to the internet: it is the node’s own wallet connection</li>
+</ul>
+</div>
+<div>
+<h3>Start in four steps</h3>
+<ol class="node-steps">
+<li><p><b>Install the tools and libraries</b> on an empty Ubuntu 24.04 server. The <a href="https://github.com/qwid-org/qwid-node/blob/main/docs/run-a-node.md" rel="noopener" target="_blank">node guide</a> has the block of commands to copy.</p></li>
+<li><p><b>Build the node and check the network.</b></p>
+<pre tabindex="0"><code>go env -w CGO_LDFLAGS="-lrocksdb -lstdc++ -lm \
+  -lz -lsnappy -llz4 -lzstd -lbz2"
+git clone --branch mainnet-v1.0.0 \
+  https://github.com/qwid-org/qwid-node.git
+cd qwid-node &amp;&amp; mkdir -p ~/qwid ~/.qwid/genesis/config
+go build -o ~/qwid/ ./cmd/mining ./cmd/qwid \
+  ./cmd/generateNewWallet ./cmd/genesisTool
+cp genesis/config/genesis.json ~/.qwid/genesis/config/
+cp .qwid/.env ~/.qwid/.env
+~/qwid/genesisTool tag -genesis genesis/config/genesis.json</code></pre>
+<p>The chain tag must be <code>67b2bae4ecf71ee43360c152cab5456e391f746604e003fb601cb47b1d2dd2a5</code>.</p></li>
+<li><p><b>Fill in <code>~/.qwid/.env</code> and create a wallet.</b> Set <code>NODE_IP</code> to your public address, <code>DELEGATED_ACCOUNT</code> to a number from 1 to 255 that nobody operates yet, and <code>HEIGHT_OF_NETWORK</code> to the height the <a href="https://explorer.qwid.org" rel="noopener" target="_blank">explorer</a> shows. Clear <code>STATS_URL</code> if you do not want your node on the explorer’s network map.</p>
+<pre tabindex="0"><code>~/qwid/generateNewWallet</code></pre>
+<p>Choose wallet number 0 and write down the 24 words.</p></li>
+<li><p><b>Start it in tmux</b>, so that it goes on after you log out. Use one wallet on one node only.</p>
+<pre tabindex="0"><code>tmux new -s node
+~/qwid/mining 3.224.122.58 18.158.175.188</code></pre></li>
+</ol>
+<p class="dl-note">The <a href="https://github.com/qwid-org/qwid-node/blob/main/docs/run-a-node.md" rel="noopener" target="_blank">node guide ↗</a> also covers checking the node, staking to earn rewards, and what to do when a step fails.</p>
+</div>
+</div>
+<div class="node-help">
+<p>Planning to run a validator, or stuck on a step? Write to us.</p>
+<a class="btn btn-primary" href="https://t.me/QWIDChain" rel="noopener" target="_blank">Ask on Telegram ↗</a>
+<a class="btn btn-outline" href="#contact">Send a message</a>
+</div>
+</div>
+</section>
+
 <!-- ===================== TOKENOMICS ===================== -->
 <section class="section section--deep reveal" id="tokenomics">
 <div class="container">
@@ -838,7 +948,8 @@
 <svg fill="currentColor" height="18" viewbox="0 0 24 24" width="18"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"></path></svg>
         View on GitHub
       </a>
-<a class="btn btn-outline" href="https://wallet.qwid.org" rel="noopener" target="_blank">Open Wallet ↗</a>
+<a class="btn btn-outline" href="#download">Download Wallet</a>
+<a class="btn btn-outline" href="#run-a-node">Run a Node</a>
 <a class="btn btn-outline" href="https://explorer.qwid.org" rel="noopener" target="_blank">Open Explorer ↗</a>
 <a class="btn btn-ghost" href="#faq">View FAQs</a>
 </div>
@@ -901,6 +1012,8 @@
 <div class="footer-col">
 <h4>Explore</h4>
 <ul>
+<li><a href="#download">Wallet Download</a></li>
+<li><a href="#run-a-node">Run a Node</a></li>
 <li><a href="https://wallet.qwid.org" rel="noopener" target="_blank">Web Wallet ↗</a></li>
 <li><a href="https://explorer.qwid.org" rel="noopener" target="_blank">Block Explorer ↗</a></li>
 <li><a href="https://github.com/qwid-org/qwid-node" rel="noopener" target="_blank">GitHub ↗</a></li>
@@ -912,6 +1025,8 @@
 <h4>Developers</h4>
 <ul>
 <li><a href="WhitePaper_1.1.pdf" rel="noopener" target="_blank">Documentation</a></li>
+<li><a href="https://github.com/qwid-org/qwid-node/blob/main/docs/api-v1.md" rel="noopener" target="_blank">Public API ↗</a></li>
+<li><a href="https://wallet.qwid.org/v1/openapi.json" rel="noopener" target="_blank">OpenAPI ↗</a></li>
 <li><a href="falcon-ml-dsa-mayo.html">Falcon vs ML-DSA vs MAYO</a></li>
 <li><a href="https://explorer.qwid.org" rel="noopener" target="_blank">Explorer API ↗</a></li>
 <li><a href="https://github.com/qwid-org/qwid-node" rel="noopener" target="_blank">Source Code ↗</a></li>

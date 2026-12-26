@@ -62,6 +62,7 @@ func New(n node.Node, s index.Store, ix *index.Indexer, cfg Config) http.Handler
 	sv.route("GET", "/v1/health", classRead, sv.health)
 	sv.route("GET", "/v1/network", classRead, sv.network)
 	sv.route("GET", "/v1/blocks/{height}", classRead, sv.block)
+	sv.route("GET", "/v1/openapi.json", classRead, sv.openAPI)
 	sv.routes()
 	sv.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if sv.admit(w, r, classRead) {
