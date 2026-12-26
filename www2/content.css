@@ -184,17 +184,17 @@ img{max-width:100%}
   display:flex;flex-direction:column;gap:0.9rem;
 }
 .arch-points li{
-  display:flex;align-items:flex-start;gap:0.75rem;
   font-size:0.95rem;
   color:var(--text);
   line-height:1.5;
+  position:relative;padding-left:1.25rem;
 }
 .arch-points li::before{
   content:'▸';
   color:var(--cyan);
-  flex-shrink:0;
   margin-top:0.1rem;
   font-size:0.85rem;
+  position:absolute;left:0;
 }
 /* Chain visualization */
 .chain-viz{
