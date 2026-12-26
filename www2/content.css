@@ -1124,3 +1124,8 @@ a.htrust-item:hover{color:var(--cyan)}
 .nav-links a{white-space:nowrap}
 /* Between the phone menu and a wide window the bar has no room for every link. */
 @media(min-width:981px) and (max-width:1200px){.nav-links .nav-extra{display:none}}
+
+/* Mainnet launch banner at the top of the page; a taller image on a phone. */
+.live-banner{padding-block:clamp(14px,2vw,24px) 0}
+.live-banner a{display:block;border-radius:var(--radius-lg)}
+.live-banner img{display:block;width:100%;height:auto;border-radius:var(--radius-lg)}
