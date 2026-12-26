@@ -583,23 +583,27 @@
 <div>
 <h3>Start in four steps</h3>
 <ol class="node-steps">
-<li><p><b>Prepare the server.</b> Install Go 1.26.12, RocksDB 10.4.2 and liboqs 0.13.0 as the <a href="https://github.com/qwid-org/qwid-node#readme" rel="noopener" target="_blank">README</a> describes.</p></li>
-<li><p><b>Get the node and the mainnet genesis file.</b></p>
-<pre tabindex="0"><code>git clone --branch mainnet-v1.0.0 \
+<li><p><b>Install the tools and libraries</b> on an empty Ubuntu 24.04 server. The <a href="https://github.com/qwid-org/qwid-node/blob/main/docs/run-a-node.md" rel="noopener" target="_blank">node guide</a> has the block of commands to copy.</p></li>
+<li><p><b>Build the node and check the network.</b></p>
+<pre tabindex="0"><code>go env -w CGO_LDFLAGS="-lrocksdb -lstdc++ -lm \
+  -lz -lsnappy -llz4 -lzstd -lbz2"
+git clone --branch mainnet-v1.0.0 \
   https://github.com/qwid-org/qwid-node.git
-cd qwid-node
-mkdir -p ~/.qwid/genesis/config
+cd qwid-node &amp;&amp; mkdir -p ~/qwid ~/.qwid/genesis/config
+go build -o ~/qwid/ ./cmd/mining ./cmd/qwid \
+  ./cmd/generateNewWallet ./cmd/genesisTool
 cp genesis/config/genesis.json ~/.qwid/genesis/config/
 cp .qwid/.env ~/.qwid/.env
-go run ./cmd/genesisTool tag -genesis genesis/config/genesis.json</code></pre>
+~/qwid/genesisTool tag -genesis genesis/config/genesis.json</code></pre>
 <p>The chain tag must be <code>67b2bae4ecf71ee43360c152cab5456e391f746604e003fb601cb47b1d2dd2a5</code>.</p></li>
 <li><p><b>Fill in <code>~/.qwid/.env</code> and create a wallet.</b> Set <code>NODE_IP</code> to your public address, <code>DELEGATED_ACCOUNT</code> to a number from 1 to 255 that nobody operates yet, and <code>HEIGHT_OF_NETWORK</code> to the height the <a href="https://explorer.qwid.org" rel="noopener" target="_blank">explorer</a> shows. Clear <code>STATS_URL</code> if you do not want your node on the explorer’s network map.</p>
-<pre tabindex="0"><code>go run ./cmd/generateNewWallet</code></pre>
+<pre tabindex="0"><code>~/qwid/generateNewWallet</code></pre>
 <p>Choose wallet number 0 and write down the 24 words.</p></li>
-<li><p><b>Start.</b> Use one wallet on one node only.</p>
-<pre tabindex="0"><code>go run ./cmd/mining 3.224.122.58 18.158.175.188</code></pre></li>
+<li><p><b>Start it in tmux</b>, so that it goes on after you log out. Use one wallet on one node only.</p>
+<pre tabindex="0"><code>tmux new -s node
+~/qwid/mining 3.224.122.58 18.158.175.188</code></pre></li>
 </ol>
-<p class="dl-note">To earn rewards, register both keys of the wallet and stake on your delegated account as its operator. The <a href="https://github.com/qwid-org/qwid-node/blob/main/docs/cli-wallet.md" rel="noopener" target="_blank">terminal wallet</a> does both.</p>
+<p class="dl-note">The <a href="https://github.com/qwid-org/qwid-node/blob/main/docs/run-a-node.md" rel="noopener" target="_blank">node guide ↗</a> also covers checking the node, staking to earn rewards, and what to do when a step fails.</p>
 </div>
 </div>
 <div class="node-help">
