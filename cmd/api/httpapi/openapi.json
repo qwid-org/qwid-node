@@ -1,0 +1,1973 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "QWID public API",
+  "version": "1",
+  "summary": "Read the QWID chain and relay signed transactions.",
+  "description": "QWID is a Layer 1 blockchain with post-quantum signatures. This API reads the chain through one node and relays transactions a client signed. It holds no key, needs no account and builds no transaction.\n\nLimits per source address and minute: 120 reads, 10 submissions, 60 deposit queries. A key issued by the operator raises them tenfold.\n\nFull documentation: https://github.com/qwid-org/qwid-node/blob/main/docs/api-v1.md",
+  "license": {
+   "name": "MIT",
+   "identifier": "MIT"
+  }
+ },
+ "servers": [
+  {
+   "url": "https://wallet.qwid.org",
+   "description": "QWID mainnet, chain id 1"
+  }
+ ],
+ "security": [
+  {},
+  {
+   "apiKey": []
+  }
+ ],
+ "tags": [
+  {
+   "name": "Network"
+  },
+  {
+   "name": "Blocks"
+  },
+  {
+   "name": "Accounts"
+  },
+  {
+   "name": "Transactions"
+  },
+  {
+   "name": "Staking"
+  }
+ ],
+ "paths": {
+  "/v1/health": {
+   "get": {
+    "operationId": "getHealth",
+    "tags": [
+     "Network"
+    ],
+    "summary": "State of the service",
+    "description": "200 also while the node does not answer: read node and stopped.",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Health"
+        }
+       }
+      }
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "500": {
+      "$ref": "#/components/responses/Internal"
+     }
+    }
+   }
+  },
+  "/v1/network": {
+   "get": {
+    "operationId": "getNetwork",
+    "tags": [
+     "Network"
+    ],
+    "summary": "Chain id, chain tag, height and signature schemes",
+    "description": "Read this before you build a transaction. Cached for one second.",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Network"
+        }
+       }
+      }
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "500": {
+      "$ref": "#/components/responses/Internal"
+     },
+     "503": {
+      "$ref": "#/components/responses/NodeUnavailable"
+     }
+    }
+   }
+  },
+  "/v1/validators": {
+   "get": {
+    "operationId": "listValidators",
+    "tags": [
+     "Staking"
+    ],
+    "summary": "Delegated accounts that hold stake",
+    "description": "Ascending by id. Built at most once a block interval.",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Validators"
+        }
+       }
+      }
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "500": {
+      "$ref": "#/components/responses/Internal"
+     },
+     "503": {
+      "$ref": "#/components/responses/NodeUnavailable"
+     }
+    }
+   }
+  },
+  "/v1/blocks/{height}": {
+   "get": {
+    "operationId": "getBlock",
+    "tags": [
+     "Blocks"
+    ],
+    "summary": "One block",
+    "description": "latest is the highest indexed block.",
+    "parameters": [
+     {
+      "name": "height",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^(latest|[0-9]+)$",
+       "description": "A block height or latest."
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Block"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "500": {
+      "$ref": "#/components/responses/Internal"
+     }
+    }
+   }
+  },
+  "/v1/accounts/{address}": {
+   "get": {
+    "operationId": "getAccount",
+    "tags": [
+     "Accounts"
+    ],
+    "summary": "Balance and policy",
+    "description": "An address the chain never saw answers a balance of 0.",
+    "parameters": [
+     {
+      "name": "address",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "$ref": "#/components/schemas/AddressInput"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Account"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "503": {
+      "$ref": "#/components/responses/NodeUnavailable"
+     }
+    }
+   }
+  },
+  "/v1/accounts/{address}/keys": {
+   "get": {
+    "operationId": "getAccountKeys",
+    "tags": [
+     "Accounts"
+    ],
+    "summary": "Registered keys and commitments",
+    "description": "What a wallet needs before it opens an account or registers a key.",
+    "parameters": [
+     {
+      "name": "address",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "$ref": "#/components/schemas/AddressInput"
+      }
+     },
+     {
+      "name": "keyId",
+      "in": "query",
+      "description": "Key ids to check for another owner: qwdkey2… or 0x and 40 hexadecimal digits.",
+      "style": "form",
+      "explode": true,
+      "schema": {
+       "type": "array",
+       "maxItems": 32,
+       "items": {
+        "type": "string"
+       }
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Keys"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "503": {
+      "$ref": "#/components/responses/NodeUnavailable"
+     }
+    }
+   }
+  },
+  "/v1/accounts/{address}/transactions": {
+   "get": {
+    "operationId": "listAccountTransactions",
+    "tags": [
+     "Accounts"
+    ],
+    "summary": "History, newest first",
+    "description": "Pending transactions are not in the history: read them by hash.",
+    "parameters": [
+     {
+      "name": "address",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "$ref": "#/components/schemas/AddressInput"
+      }
+     },
+     {
+      "name": "cursor",
+      "in": "query",
+      "description": "next of an earlier page.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100,
+       "default": 50
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/History"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "500": {
+      "$ref": "#/components/responses/Internal"
+     }
+    }
+   }
+  },
+  "/v1/accounts/{address}/staking": {
+   "get": {
+    "operationId": "getAccountStaking",
+    "tags": [
+     "Staking"
+    ],
+    "summary": "Staking positions",
+    "description": "Ascending by delegated account.",
+    "parameters": [
+     {
+      "name": "address",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "$ref": "#/components/schemas/AddressInput"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Staking"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "503": {
+      "$ref": "#/components/responses/NodeUnavailable"
+     }
+    }
+   }
+  },
+  "/v1/transactions": {
+   "post": {
+    "operationId": "submitTransaction",
+    "tags": [
+     "Transactions"
+    ],
+    "summary": "Relay one signed transaction",
+    "description": "The transaction is built and signed by the client; no key is ever sent. The service submits it once and never retries. After 504, or when no reply arrives, read the status before you sign another: there is no replacement by fee and a second transaction pays twice.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SubmitRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "The node took it, or already had it.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Submitted"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/Rejected"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "504": {
+      "$ref": "#/components/responses/OutcomeUnknown"
+     }
+    }
+   }
+  },
+  "/v1/transactions/{hash}": {
+   "get": {
+    "operationId": "getTransaction",
+    "tags": [
+     "Transactions"
+    ],
+    "summary": "Status of a transaction",
+    "description": "404 when neither the index nor the node knows it.",
+    "parameters": [
+     {
+      "name": "hash",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-fA-F]{64}$",
+       "description": "Transaction hash."
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Transaction"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "500": {
+      "$ref": "#/components/responses/Internal"
+     },
+     "503": {
+      "$ref": "#/components/responses/NodeUnavailable"
+     }
+    }
+   }
+  },
+  "/v1/deposits/query": {
+   "post": {
+    "operationId": "queryDeposits",
+    "tags": [
+     "Transactions"
+    ],
+    "summary": "Deposit feed for a list of addresses",
+    "description": "Append-only events ordered by seq. It changes nothing on the server. QWD moved by a contract is not in it.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DepositQuery"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Deposits"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "409": {
+      "$ref": "#/components/responses/OtherIndex"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "500": {
+      "$ref": "#/components/responses/Internal"
+     }
+    }
+   }
+  },
+  "/v1/openapi.json": {
+   "get": {
+    "operationId": "getOpenAPI",
+    "tags": [
+     "Network"
+    ],
+    "summary": "This description",
+    "description": "The one reply without a top-level chainId.",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "securitySchemes": {
+   "apiKey": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "X-API-Key",
+    "description": "Optional: higher limits."
+   }
+  },
+  "responses": {
+   "BadRequest": {
+    "description": "The request is malformed.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "NotFound": {
+    "description": "No such block or transaction.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "OtherIndex": {
+    "description": "The cursor is of another index. Start from an empty cursor and reconcile.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "TooLarge": {
+    "description": "The body or the transaction is too large.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "Rejected": {
+    "description": "The node refused the transaction and did not take it.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "RateLimited": {
+    "description": "Too many requests. Wait Retry-After seconds.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    },
+    "headers": {
+     "Retry-After": {
+      "description": "Seconds to wait.",
+      "schema": {
+       "type": "integer"
+      }
+     }
+    }
+   },
+   "Internal": {
+    "description": "The service could not read its index.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "NodeUnavailable": {
+    "description": "The node did not answer. Try again; never read this as an empty result.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "OutcomeUnknown": {
+    "description": "The node did not confirm the submission. It may be pending: read its status, do not sign another.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   }
+  },
+  "schemas": {
+   "ChainId": {
+    "type": "integer",
+    "description": "Numeric chain id of the network this service follows. 1 is QWID mainnet.",
+    "examples": [
+     1
+    ]
+   },
+   "Address": {
+    "type": "string",
+    "pattern": "^qwd2[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{38}$",
+    "description": "QWID address in text form: qwd2, 32 characters and a 6-character checksum.",
+    "examples": [
+     "qwd249pq976v6d3g589cqmc04aezqjmxla9xxzcwq4"
+    ]
+   },
+   "AddressHex": {
+    "type": "string",
+    "pattern": "^[0-9a-f]{40}$",
+    "description": "The same 20 bytes as hexadecimal without a prefix. Store and compare this value; show the text form."
+   },
+   "AddressInput": {
+    "type": "string",
+    "pattern": "^(qwd2[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{38}|QWD2[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{38}|0[xX][0-9a-fA-F]{40})$",
+    "description": "An address as qwd2… or 0x and 40 hexadecimal digits. Bare hexadecimal digits are refused, because they carry no checksum."
+   },
+   "KeyId": {
+    "type": "string",
+    "pattern": "^qwdkey2[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{38}$",
+    "description": "Id of a public key in text form. It is not an address."
+   },
+   "KeyIdHex": {
+    "type": "string",
+    "pattern": "^[0-9a-f]{40}$",
+    "description": "The same key id as hexadecimal without a prefix."
+   },
+   "Hash": {
+    "type": "string",
+    "pattern": "^[0-9a-f]{64}$",
+    "description": "32-byte hash, lowercase hexadecimal without a prefix."
+   },
+   "Amount": {
+    "type": "string",
+    "pattern": "^-?[0-9]+$",
+    "description": "Whole number of base units as a decimal string. 1 QWD = 100000000 base units. Never a float. Negative for an unstake or a reward withdrawal.",
+    "examples": [
+     "1500000000"
+    ]
+   },
+   "State": {
+    "type": "string",
+    "enum": [
+     "pending",
+     "held",
+     "confirmed",
+     "cancelled",
+     "expired"
+    ],
+    "description": "pending: no indexed block includes it. held: included, but the value waits in escrow or for multisig approvals. confirmed: included and any hold has cleared. cancelled and expired: the value never moved."
+   },
+   "ExecutionStatus": {
+    "type": "string",
+    "enum": [
+     "completed",
+     "failed",
+     "unknown"
+    ],
+    "description": "Recorded outcome of a contract deployment, call or DEX operation. unknown for ordinary transfers. Check it even when state is confirmed."
+   },
+   "Kind": {
+    "type": "string",
+    "enum": [
+     "transfer",
+     "contract",
+     "staking",
+     "registration",
+     "recovery",
+     "approval",
+     "other"
+    ]
+   },
+   "Error": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "error": {
+      "type": "object",
+      "properties": {
+       "code": {
+        "type": "string",
+        "enum": [
+         "bad_request",
+         "too_many_addresses",
+         "not_found",
+         "cursor_from_another_index",
+         "body_too_large",
+         "tx_rejected",
+         "rate_limited",
+         "internal_error",
+         "node_unavailable",
+         "outcome_unknown"
+        ],
+        "description": "Use this in software."
+       },
+       "message": {
+        "type": "string",
+        "description": "For people."
+       },
+       "resend": {
+        "type": "boolean",
+        "description": "Only for a refused or unconfirmed submission. false: do not sign another transaction, it could pay twice."
+       },
+       "reason": {
+        "type": "string",
+        "enum": [
+         "pool_full",
+         "insufficient_funds",
+         "height_window",
+         "not_verified",
+         "banned",
+         "hold_fee",
+         "stake_rule",
+         "busy",
+         "refused"
+        ],
+        "description": "Only with tx_rejected."
+       }
+      },
+      "required": [
+       "code",
+       "message"
+      ]
+     }
+    },
+    "required": [
+     "chainId",
+     "error"
+    ]
+   },
+   "Health": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "node": {
+      "type": "boolean",
+      "description": "The node answers."
+     },
+     "indexed": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Highest indexed block."
+     },
+     "nodeHeight": {
+      "type": "integer",
+      "format": "int64",
+      "description": "The node's height."
+     },
+     "lag": {
+      "type": "integer",
+      "format": "int64",
+      "description": "nodeHeight - indexed."
+     },
+     "stopped": {
+      "type": "string",
+      "description": "Not empty: the indexer stopped for good."
+     }
+    },
+    "required": [
+     "chainId",
+     "node",
+     "indexed",
+     "nodeHeight",
+     "lag",
+     "stopped"
+    ]
+   },
+   "Scheme": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "Signature scheme name, as liboqs spells it."
+     },
+     "publicKeyBytes": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Public key length."
+     },
+     "signatureBytes": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Signature length, without the slot byte."
+     },
+     "paused": {
+      "type": "boolean",
+      "description": "Sign with the scheme that is not paused. A paused secondary is the normal state: it is the spare."
+     }
+    },
+    "required": [
+     "name",
+     "publicKeyBytes",
+     "signatureBytes",
+     "paused"
+    ]
+   },
+   "Network": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "chainTag": {
+      "$ref": "#/components/schemas/Hash",
+      "description": "Hash that binds every signature to this network. Compare it with a value from a source you trust before you sign."
+     },
+     "nodeHeight": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Height to stamp a new transaction with."
+     },
+     "indexedHeight": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Highest indexed block."
+     },
+     "tipHash": {
+      "$ref": "#/components/schemas/Hash"
+     },
+     "finalityDepth": {
+      "type": "integer",
+      "format": "int64",
+      "description": "The node never rewinds more blocks than this."
+     },
+     "defaultGasPrice": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Gas price wallets use by default."
+     },
+     "schemes": {
+      "type": "object",
+      "properties": {
+       "primary": {
+        "$ref": "#/components/schemas/Scheme"
+       },
+       "secondary": {
+        "$ref": "#/components/schemas/Scheme"
+       }
+      },
+      "required": [
+       "primary",
+       "secondary"
+      ]
+     },
+     "blockInterval": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Target seconds between blocks."
+     },
+     "maxGasPrice": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Highest gas price the network accepts."
+     }
+    },
+    "required": [
+     "chainId",
+     "chainTag",
+     "nodeHeight",
+     "indexedHeight",
+     "tipHash",
+     "finalityDepth",
+     "defaultGasPrice",
+     "schemes"
+    ]
+   },
+   "Block": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "height": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Block height."
+     },
+     "hash": {
+      "$ref": "#/components/schemas/Hash"
+     },
+     "parentHash": {
+      "$ref": "#/components/schemas/Hash"
+     },
+     "time": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Unix seconds."
+     },
+     "producer": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Address"
+       },
+       {
+        "type": "string",
+        "const": ""
+       }
+      ],
+      "description": "Empty when there is none."
+     },
+     "producerHex": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/AddressHex"
+       },
+       {
+        "type": "string",
+        "const": ""
+       }
+      ],
+      "description": "Empty when there is none."
+     },
+     "transactions": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Hash"
+      }
+     },
+     "confirmations": {
+      "type": "integer",
+      "format": "int64",
+      "description": "indexedHeight - height + 1; 0 when undecided or reverted."
+     },
+     "final": {
+      "type": "boolean",
+      "description": "More than 128 confirmations: this node will not rewind below it. It is not finality of the chain."
+     }
+    },
+    "required": [
+     "chainId",
+     "height",
+     "hash",
+     "parentHash",
+     "time",
+     "producer",
+     "producerHex",
+     "transactions",
+     "confirmations",
+     "final"
+    ]
+   },
+   "Policy": {
+    "type": "object",
+    "properties": {
+     "escrowDelay": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Blocks an outgoing transfer waits before it settles; 0 for none."
+     },
+     "multisigThreshold": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Approvals an outgoing transfer needs; 0 for none."
+     },
+     "multisigSigners": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Address"
+      }
+     },
+     "multisigSignersHex": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/AddressHex"
+      }
+     }
+    },
+    "required": [
+     "escrowDelay",
+     "multisigThreshold",
+     "multisigSigners",
+     "multisigSignersHex"
+    ]
+   },
+   "PendingPolicy": {
+    "type": "object",
+    "properties": {
+     "escrowDelay": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Blocks an outgoing transfer waits before it settles; 0 for none."
+     },
+     "multisigThreshold": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Approvals an outgoing transfer needs; 0 for none."
+     },
+     "multisigSigners": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Address"
+      }
+     },
+     "multisigSignersHex": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/AddressHex"
+      }
+     },
+     "takesForceAt": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Block height at which it takes force."
+     }
+    },
+    "required": [
+     "escrowDelay",
+     "multisigThreshold",
+     "multisigSigners",
+     "multisigSignersHex",
+     "takesForceAt"
+    ]
+   },
+   "Account": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "address": {
+      "$ref": "#/components/schemas/Address"
+     },
+     "addressHex": {
+      "$ref": "#/components/schemas/AddressHex"
+     },
+     "balance": {
+      "$ref": "#/components/schemas/Amount",
+      "description": "Liquid balance in base units. Staked and locked coins are not in it."
+     },
+     "sentCount": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Sent transactions."
+     },
+     "receivedCount": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Received transactions."
+     },
+     "height": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Height the values are of."
+     },
+     "policy": {
+      "$ref": "#/components/schemas/Policy"
+     },
+     "pendingPolicy": {
+      "$ref": "#/components/schemas/PendingPolicy"
+     }
+    },
+    "required": [
+     "chainId",
+     "address",
+     "addressHex",
+     "balance",
+     "sentCount",
+     "receivedCount",
+     "height",
+     "policy"
+    ]
+   },
+   "Keys": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "address": {
+      "$ref": "#/components/schemas/Address"
+     },
+     "addressHex": {
+      "$ref": "#/components/schemas/AddressHex"
+     },
+     "hasPrimary": {
+      "type": "boolean",
+      "description": "Holds a primary key in force."
+     },
+     "hasSecondary": {
+      "type": "boolean",
+      "description": "Holds a secondary key in force."
+     },
+     "anyPrimary": {
+      "type": "boolean",
+      "description": "A primary key was ever registered."
+     },
+     "anySecondary": {
+      "type": "boolean",
+      "description": "A secondary key was ever registered."
+     },
+     "recoveryCommit": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^[0-9a-f]{40}$",
+        "description": "Commitment hash."
+       },
+       {
+        "type": "string",
+        "const": ""
+       }
+      ],
+      "description": "Commitment hash, not an address. Empty when there is none."
+     },
+     "recoveryPending": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^[0-9a-f]{40}$",
+        "description": "Commitment hash."
+       },
+       {
+        "type": "string",
+        "const": ""
+       }
+      ],
+      "description": "Commitment hash, not an address. Empty when there is none."
+     },
+     "spareCommit": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/KeyId"
+       },
+       {
+        "type": "string",
+        "const": ""
+       }
+      ],
+      "description": "Empty when there is none."
+     },
+     "spareCommitHex": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/KeyIdHex"
+       },
+       {
+        "type": "string",
+        "const": ""
+       }
+      ],
+      "description": "Empty when there is none."
+     },
+     "sparePending": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/KeyId"
+       },
+       {
+        "type": "string",
+        "const": ""
+       }
+      ],
+      "description": "Empty when there is none."
+     },
+     "sparePendingHex": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/KeyIdHex"
+       },
+       {
+        "type": "string",
+        "const": ""
+       }
+      ],
+      "description": "Empty when there is none."
+     },
+     "keys": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "keyId": {
+         "$ref": "#/components/schemas/KeyId"
+        },
+        "keyIdHex": {
+         "$ref": "#/components/schemas/KeyIdHex"
+        },
+        "primary": {
+         "type": "boolean",
+         "description": "true: primary slot."
+        },
+        "scheme": {
+         "type": "string",
+         "description": "The key's signature scheme."
+        }
+       },
+       "required": [
+        "keyId",
+        "keyIdHex",
+        "primary",
+        "scheme"
+       ]
+      },
+      "description": "Keys in force, in registration order. Empty for an account that was never opened."
+     },
+     "boundElsewhere": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/KeyId"
+      },
+      "description": "Asked key ids that belong to another identity."
+     },
+     "boundElsewhereHex": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/KeyIdHex"
+      }
+     }
+    },
+    "required": [
+     "chainId",
+     "address",
+     "addressHex",
+     "hasPrimary",
+     "hasSecondary",
+     "anyPrimary",
+     "anySecondary",
+     "recoveryCommit",
+     "recoveryPending",
+     "spareCommit",
+     "spareCommitHex",
+     "sparePending",
+     "sparePendingHex",
+     "keys",
+     "boundElsewhere",
+     "boundElsewhereHex"
+    ]
+   },
+   "Transaction": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "hash": {
+      "$ref": "#/components/schemas/Hash"
+     },
+     "kind": {
+      "$ref": "#/components/schemas/Kind"
+     },
+     "state": {
+      "$ref": "#/components/schemas/State"
+     },
+     "executionStatus": {
+      "$ref": "#/components/schemas/ExecutionStatus"
+     },
+     "sender": {
+      "$ref": "#/components/schemas/Address"
+     },
+     "senderHex": {
+      "$ref": "#/components/schemas/AddressHex"
+     },
+     "recipient": {
+      "$ref": "#/components/schemas/Address"
+     },
+     "recipientHex": {
+      "$ref": "#/components/schemas/AddressHex"
+     },
+     "amount": {
+      "$ref": "#/components/schemas/Amount"
+     },
+     "fee": {
+      "$ref": "#/components/schemas/Amount"
+     },
+     "height": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Block that includes it. Absent while pending."
+     },
+     "creditHeight": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Block at which the value reached the recipient. Absent while there is no credit."
+     },
+     "refersTo": {
+      "$ref": "#/components/schemas/Hash",
+      "description": "The transaction an approval or cancellation names."
+     },
+     "indexing": {
+      "type": "boolean",
+      "description": "A block includes it and the index has not reached that block yet."
+     },
+     "confirmations": {
+      "type": "integer",
+      "format": "int64",
+      "description": "indexedHeight - height + 1; 0 when undecided or reverted."
+     },
+     "final": {
+      "type": "boolean",
+      "description": "More than 128 confirmations: this node will not rewind below it. It is not finality of the chain."
+     }
+    },
+    "required": [
+     "chainId",
+     "hash",
+     "kind",
+     "state",
+     "executionStatus",
+     "sender",
+     "senderHex",
+     "recipient",
+     "recipientHex",
+     "amount",
+     "fee",
+     "confirmations",
+     "final"
+    ]
+   },
+   "HistoryItem": {
+    "type": "object",
+    "properties": {
+     "hash": {
+      "$ref": "#/components/schemas/Hash"
+     },
+     "kind": {
+      "$ref": "#/components/schemas/Kind"
+     },
+     "state": {
+      "$ref": "#/components/schemas/State"
+     },
+     "executionStatus": {
+      "$ref": "#/components/schemas/ExecutionStatus"
+     },
+     "sender": {
+      "$ref": "#/components/schemas/Address"
+     },
+     "senderHex": {
+      "$ref": "#/components/schemas/AddressHex"
+     },
+     "recipient": {
+      "$ref": "#/components/schemas/Address"
+     },
+     "recipientHex": {
+      "$ref": "#/components/schemas/AddressHex"
+     },
+     "amount": {
+      "$ref": "#/components/schemas/Amount"
+     },
+     "fee": {
+      "$ref": "#/components/schemas/Amount"
+     },
+     "height": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Block that includes it. Absent while pending."
+     },
+     "creditHeight": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Block at which the value reached the recipient. Absent while there is no credit."
+     },
+     "refersTo": {
+      "$ref": "#/components/schemas/Hash",
+      "description": "The transaction an approval or cancellation names."
+     },
+     "confirmations": {
+      "type": "integer",
+      "format": "int64",
+      "description": "indexedHeight - height + 1; 0 when undecided or reverted."
+     },
+     "final": {
+      "type": "boolean",
+      "description": "More than 128 confirmations: this node will not rewind below it. It is not finality of the chain."
+     },
+     "direction": {
+      "type": "string",
+      "enum": [
+       "sent",
+       "received",
+       "self"
+      ]
+     },
+     "counterparty": {
+      "$ref": "#/components/schemas/Address"
+     },
+     "counterpartyHex": {
+      "$ref": "#/components/schemas/AddressHex"
+     }
+    },
+    "required": [
+     "hash",
+     "kind",
+     "state",
+     "executionStatus",
+     "sender",
+     "senderHex",
+     "recipient",
+     "recipientHex",
+     "amount",
+     "fee",
+     "height",
+     "confirmations",
+     "final",
+     "direction",
+     "counterparty",
+     "counterpartyHex"
+    ]
+   },
+   "History": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "transactions": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/HistoryItem"
+      },
+      "description": "Newest first."
+     },
+     "next": {
+      "type": "string",
+      "description": "Pass as cursor for the following page. Empty at the end."
+     },
+     "indexedHeight": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Highest indexed block."
+     }
+    },
+    "required": [
+     "chainId",
+     "transactions",
+     "next",
+     "indexedHeight"
+    ]
+   },
+   "StakingPosition": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 255,
+      "description": "Delegated account."
+     },
+     "address": {
+      "$ref": "#/components/schemas/Address"
+     },
+     "addressHex": {
+      "$ref": "#/components/schemas/AddressHex"
+     },
+     "staked": {
+      "$ref": "#/components/schemas/Amount"
+     },
+     "withdrawable": {
+      "$ref": "#/components/schemas/Amount",
+      "description": "Rewards that can be withdrawn now."
+     },
+     "locked": {
+      "$ref": "#/components/schemas/Amount",
+      "description": "Part of the stake that cannot be unstaked now."
+     },
+     "lastStakeHeight": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Block of the last own stake change."
+     },
+     "nextChangeAt": {
+      "type": "integer",
+      "format": "int64",
+      "description": "First height at which an own stake or unstake is accepted; 0 when nothing paces it."
+     },
+     "operational": {
+      "type": "boolean",
+      "description": "Staked with the intention to operate the account."
+     },
+     "locks": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "amount": {
+         "$ref": "#/components/schemas/Amount"
+        },
+        "releasePerBlock": {
+         "$ref": "#/components/schemas/Amount"
+        },
+        "height": {
+         "type": "integer",
+         "format": "int64",
+         "description": "Block that made the lock."
+        },
+        "sender": {
+         "$ref": "#/components/schemas/Address"
+        },
+        "senderHex": {
+         "$ref": "#/components/schemas/AddressHex"
+        }
+       },
+       "required": [
+        "amount",
+        "releasePerBlock",
+        "height",
+        "sender",
+        "senderHex"
+       ]
+      }
+     }
+    },
+    "required": [
+     "id",
+     "address",
+     "addressHex",
+     "staked",
+     "withdrawable",
+     "locked",
+     "lastStakeHeight",
+     "nextChangeAt",
+     "operational",
+     "locks"
+    ]
+   },
+   "Staking": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "height": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Height the values are of."
+     },
+     "pacingBlocks": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Blocks between two own stake changes of a position."
+     },
+     "minStake": {
+      "$ref": "#/components/schemas/Amount",
+      "description": "Smallest stake of a user."
+     },
+     "positions": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/StakingPosition"
+      }
+     }
+    },
+    "required": [
+     "chainId",
+     "height",
+     "pacingBlocks",
+     "positions"
+    ]
+   },
+   "Validator": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 255
+     },
+     "address": {
+      "$ref": "#/components/schemas/Address"
+     },
+     "addressHex": {
+      "$ref": "#/components/schemas/AddressHex"
+     },
+     "operator": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Address"
+       },
+       {
+        "type": "string",
+        "const": ""
+       }
+      ],
+      "description": "Empty when there is none."
+     },
+     "operatorHex": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/AddressHex"
+       },
+       {
+        "type": "string",
+        "const": ""
+       }
+      ],
+      "description": "Empty when there is none."
+     },
+     "hasOperator": {
+      "type": "boolean",
+      "description": "The account has an operator."
+     },
+     "pendingOperator": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Address"
+       },
+       {
+        "type": "string",
+        "const": ""
+       }
+      ],
+      "description": "Empty when there is none."
+     },
+     "pendingOperatorHex": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/AddressHex"
+       },
+       {
+        "type": "string",
+        "const": ""
+       }
+      ],
+      "description": "Empty when there is none."
+     },
+     "pendingOperatorFrom": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Height at which the pending operator takes over."
+     },
+     "totalStaked": {
+      "$ref": "#/components/schemas/Amount"
+     },
+     "totalStakedApproximate": {
+      "type": "boolean",
+      "description": "true: a rounded figure of the node."
+     },
+     "stakerCount": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Stakers of the account."
+     },
+     "stats": {
+      "type": "object",
+      "properties": {
+       "blocksProduced": {
+        "type": "integer",
+        "format": "int64",
+        "description": "Blocks of the window it produced."
+       },
+       "lastBlockHeight": {
+        "type": "integer",
+        "format": "int64",
+        "description": "Its last block in the window, or 0."
+       },
+       "lastBlockTime": {
+        "type": "integer",
+        "format": "int64",
+        "description": "Unix seconds of that block, or 0."
+       },
+       "attestations": {
+        "type": "integer",
+        "format": "int64",
+        "description": "Blocks of the window that embed its attestation."
+       },
+       "lastAttestationHeight": {
+        "type": "integer",
+        "format": "int64",
+        "description": "The last such block, or 0."
+       },
+       "rewardShare": {
+        "type": "object",
+        "properties": {
+         "blocks": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Blocks looked at."
+         },
+         "last": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Per mille."
+         },
+         "min": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Per mille."
+         },
+         "max": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Per mille."
+         }
+        },
+        "required": [
+         "blocks",
+         "last",
+         "min",
+         "max"
+        ],
+        "description": "Operator's share the producer wrote into its recent blocks. History, not a promise."
+       }
+      },
+      "required": [
+       "blocksProduced",
+       "lastBlockHeight",
+       "lastBlockTime",
+       "attestations",
+       "lastAttestationHeight"
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "address",
+     "addressHex",
+     "operator",
+     "operatorHex",
+     "hasOperator",
+     "totalStaked",
+     "totalStakedApproximate",
+     "stakerCount",
+     "stats"
+    ]
+   },
+   "Validators": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "height": {
+      "type": "integer",
+      "format": "int64",
+      "description": "The node's height."
+     },
+     "indexedHeight": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Highest indexed block."
+     },
+     "window": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Blocks the stats cover."
+     },
+     "validators": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Validator"
+      }
+     }
+    },
+    "required": [
+     "chainId",
+     "height",
+     "indexedHeight",
+     "window",
+     "validators"
+    ]
+   },
+   "SubmitRequest": {
+    "type": "object",
+    "properties": {
+     "raw": {
+      "type": "string",
+      "pattern": "^([0-9a-fA-F]{2})+$",
+      "description": "Hexadecimal bytes of exactly one signed transaction."
+     }
+    },
+    "required": [
+     "raw"
+    ]
+   },
+   "Submitted": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "hash": {
+      "$ref": "#/components/schemas/Hash"
+     },
+     "state": {
+      "type": "string",
+      "const": "pending"
+     },
+     "executionStatus": {
+      "type": "string",
+      "const": "unknown"
+     }
+    },
+    "required": [
+     "chainId",
+     "hash",
+     "state",
+     "executionStatus"
+    ]
+   },
+   "DepositQuery": {
+    "type": "object",
+    "properties": {
+     "addresses": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/AddressInput"
+      },
+      "minItems": 1,
+      "maxItems": 1000
+     },
+     "cursor": {
+      "type": "string",
+      "description": "The cursor of the last reply. Empty or absent to start."
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+     }
+    },
+    "required": [
+     "addresses"
+    ]
+   },
+   "DepositEvent": {
+    "type": "object",
+    "properties": {
+     "seq": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Order of the event."
+     },
+     "type": {
+      "type": "string",
+      "enum": [
+       "credit",
+       "revert"
+      ],
+      "description": "revert undoes an earlier credit with the same txHash."
+     },
+     "address": {
+      "$ref": "#/components/schemas/Address"
+     },
+     "addressHex": {
+      "$ref": "#/components/schemas/AddressHex"
+     },
+     "txHash": {
+      "$ref": "#/components/schemas/Hash"
+     },
+     "amount": {
+      "$ref": "#/components/schemas/Amount"
+     },
+     "creditHeight": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Block that credited it."
+     },
+     "reverted": {
+      "type": "boolean",
+      "description": "true: a fork undid this credit. Never count it."
+     },
+     "confirmations": {
+      "type": "integer",
+      "format": "int64",
+      "description": "indexedHeight - height + 1; 0 when undecided or reverted."
+     },
+     "final": {
+      "type": "boolean",
+      "description": "More than 128 confirmations: this node will not rewind below it. It is not finality of the chain."
+     }
+    },
+    "required": [
+     "seq",
+     "type",
+     "address",
+     "addressHex",
+     "txHash",
+     "amount",
+     "creditHeight",
+     "reverted",
+     "confirmations",
+     "final"
+    ]
+   },
+   "Deposits": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "events": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/DepositEvent"
+      }
+     },
+     "cursor": {
+      "type": "string",
+      "description": "Store it together with what you did for the events."
+     },
+     "indexedHeight": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Highest indexed block."
+     },
+     "nodeHeight": {
+      "type": "integer",
+      "format": "int64",
+      "description": "The node's height."
+     }
+    },
+    "required": [
+     "chainId",
+     "events",
+     "cursor",
+     "indexedHeight",
+     "nodeHeight"
+    ]
+   }
+  }
+ }
+}
