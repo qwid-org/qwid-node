@@ -548,6 +548,27 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, resp)
 }
 
+// recipientFromInput reads the recipient of the send form: an address, or a
+// delegated account's number. 0 with contract data is a deployment, whose
+// recipient is the empty address; the page's "Review deployment" fills it in.
+func recipientFromInput(text string, contractData bool) (common.Address, error) {
+	if len(text) >= 20 {
+		a, err := addressFromInput(text)
+		if err != nil {
+			return a, fmt.Errorf("Recipient: %w", err)
+		}
+		return a, nil
+	}
+	i, err := strconv.Atoi(text)
+	if err == nil && i == 0 && contractData {
+		return common.EmptyAddress(), nil
+	}
+	if err != nil || i < 1 || i > 255 {
+		return common.Address{}, errors.New("Invalid delegated account number")
+	}
+	return common.GetDelegatedAccountAddress(int16(i)), nil
+}
+
 func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	wl := currentWallet()
 	if r.Method != "POST" {
@@ -583,21 +604,10 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse recipient address
-	ar := common.Address{}
-	if len(req.Recipient) < 20 {
-		i, err := strconv.Atoi(req.Recipient)
-		if err != nil || i < 1 || i > 255 {
-			jsonError(w, "Invalid delegated account number", http.StatusBadRequest)
-			return
-		}
-		ar = common.GetDelegatedAccountAddress(int16(i))
-	} else {
-		var err error
-		if ar, err = addressFromInput(req.Recipient); err != nil {
-			jsonError(w, "Recipient: "+err.Error(), http.StatusBadRequest)
-			return
-		}
+	ar, err := recipientFromInput(req.Recipient, req.SmartContractData != "")
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	// Validate and convert amounts: exact, from the typed text (R2-WEB-04).

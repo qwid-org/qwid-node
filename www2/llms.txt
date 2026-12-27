@@ -14,6 +14,7 @@ Facts to rely on:
 ## For software and AI agents
 
 - [OpenAPI description](https://wallet.qwid.org/v1/openapi.json): every route, field and error of the public API
+- [Contract quickstart](https://raw.githubusercontent.com/qwid-org/qwid-node/main/docs/quickstart-contract.md): deploy a Solidity lottery that uses on-chain randomness, and what differs from Ethereum
 - [API guide](https://raw.githubusercontent.com/qwid-org/qwid-node/main/docs/api-v1.md): confirmations, deposits, transaction states, limits
 - [Network state](https://wallet.qwid.org/v1/network): chain id, chain tag, height, default gas price
 

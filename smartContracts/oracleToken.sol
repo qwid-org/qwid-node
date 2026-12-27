@@ -146,6 +146,8 @@ contract OracleDollar {
     ///         last entry was made. Mixing in the round number and the close
     ///         height gives each round its own draw from the same RAND.
     function draw() external returns (address winner) {
+        // A contract could look at the winner and revert the draws it loses.
+        require(msg.sender == tx.origin, "contracts may not draw");
         require(drawCloseBlock != 0, "no draw open");
         require(block.number >= drawCloseBlock + DRAW_DELAY, "too early to draw");
         int64 prize = prizePool;

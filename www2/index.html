@@ -231,7 +231,7 @@
 <polyline points="15 13 17 15 15 17"></polyline>
 </svg>
 <h3>EVM Smart Contracts</h3>
-<p>QWID supports the Ethereum Virtual Machine (EVM) with a block gas limit of 150 million and a per-transaction limit of 13.7 million. Existing Solidity contracts can migrate to QWID’s quantum-resistant environment unchanged unless they rely on ecrecover (it always fails here), Ethereum’s CREATE addresses, or receive() and fallback() running on a plain transfer transaction (see <a href="https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md" rel="noopener" target="_blank">CLAUDE.md</a>).</p>
+<p>QWID supports the Ethereum Virtual Machine (EVM) with a block gas limit of 150 million and a per-transaction limit of 13.7 million. Existing Solidity contracts can migrate to QWID’s quantum-resistant environment unchanged unless they rely on ecrecover (it always fails here), Ethereum’s CREATE addresses, or receive() and fallback() running on a plain transfer transaction. <a href="quickstart.html">Deploy your first contract</a>.</p>
 </div>
 <!-- 4 Scalability -->
 <div class="feature-card">
@@ -732,7 +732,7 @@ cp .qwid/.env ~/.qwid/.env
             Does QWID support smart contracts?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">Yes. QWID hosts a quantum-resistant decentralized virtual machine supporting smart contracts. QWID’s virtual machine is EVM-compatible with Ethereum technology, enabling developer migration and new contract development.</div>
+<div class="faq-a">Yes. QWID hosts a quantum-resistant decentralized virtual machine supporting smart contracts. QWID’s virtual machine is EVM-compatible with Ethereum technology, enabling developer migration and new contract development. The <a href="quickstart.html">quickstart</a> deploys a small lottery step by step.</div>
 </div>
 <div class="faq-item">
 <button class="faq-q">
@@ -1028,6 +1028,7 @@ cp .qwid/.env ~/.qwid/.env
 <div class="footer-col">
 <h4>Developers</h4>
 <ul>
+<li><a href="quickstart.html">First Contract</a></li>
 <li><a href="WhitePaper_1.1.pdf" rel="noopener" target="_blank">Documentation</a></li>
 <li><a href="https://github.com/qwid-org/qwid-node/blob/main/docs/api-v1.md" rel="noopener" target="_blank">Public API ↗</a></li>
 <li><a href="https://wallet.qwid.org/v1/openapi.json" rel="noopener" target="_blank">OpenAPI ↗</a></li>

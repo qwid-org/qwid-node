@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Deploy a Smart Contract on QWID: a Lottery with On-Chain Randomness</title>
+<meta content="Quickstart: compile a Solidity contract, deploy it on the QWID mainnet and draw a lottery winner with the random value every block carries. Full code and steps." name="description"/>
+<link href="https://qwid.org/quickstart.html" rel="canonical"/>
+<meta content="Deploy a Smart Contract on QWID: a Lottery with On-Chain Randomness" property="og:title"/>
+<meta content="Quickstart: compile a Solidity contract, deploy it on the QWID mainnet and draw a lottery winner with the random value every block carries. Full code and steps." property="og:description"/>
+<meta content="https://qwid.org/og-1200x630.png" property="og:image"/>
+<meta content="https://qwid.org/quickstart.html" property="og:url"/>
+<meta content="website" property="og:type"/>
+<meta content="summary_large_image" name="twitter:card"/>
+<meta content="@QWID_org" name="twitter:site"/>
+<link href="design.css" rel="stylesheet"/><link href="favicon.ico" rel="icon"/>
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --void:#efe6d6;
+  --deep:#f6efdf;
+  --surface:#faf5e9;
+  --elevated:#e9deca;
+  --cyan:#98472f;
+  --blue:#946139;
+  --gold:#89551b;
+  --green:#36673e;
+  --red:#ff4757;
+  --text:#42392f;
+  --muted:#695d50;
+  --card-border:rgba(152,75,49,0.12);
+  --radius:10px;
+}
+html{scroll-behavior:smooth;font-size:16px}
+body{
+  font-family:'Inter',sans-serif;
+  background:var(--void);
+  color:var(--text);
+  line-height:1.7;
+  min-height:100vh;
+}
+body::after{
+  content:'';position:fixed;inset:0;pointer-events:none;z-index:9999;opacity:0.03;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+}
+a{color:var(--cyan);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* Header */
+.site-header{
+  background:rgba(240,231,214,0.95);
+  backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--card-border);
+  padding:0 2rem;
+  height:64px;
+  display:flex;align-items:center;justify-content:space-between;
+  position:sticky;top:0;z-index:100;
+}
+.site-logo{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:900;font-size:1.2rem;color:#27231f;letter-spacing:.05em;
+  text-decoration:none;
+}
+.site-logo span{color:var(--cyan)}
+.back-link{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-size:.75rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--muted);border:1px solid rgba(152,75,49,.15);
+  padding:.35rem .9rem;border-radius:6px;
+  transition:all .3s;
+}
+.back-link:hover{color:var(--cyan);border-color:var(--cyan);text-decoration:none;background:rgba(152,75,49,.06)}
+
+/* Score banner */
+.audit-banner{
+  background:var(--surface);
+  border-bottom:1px solid var(--card-border);
+  padding:1.5rem 2rem;
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:1rem;
+}
+.audit-title{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:800;font-size:1.4rem;color:#27231f;letter-spacing:.02em;
+}
+.audit-meta{font-size:.82rem;color:var(--muted);margin-top:.25rem}
+.audit-score{
+  display:flex;align-items:center;gap:1rem;flex-wrap:wrap;
+}
+.score-badge{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:700;font-size:1.6rem;
+  color:var(--cyan);
+}
+.status-badge{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:700;font-size:.85rem;letter-spacing:.1em;text-transform:uppercase;
+  background:rgba(240,180,41,.12);border:1px solid rgba(240,180,41,.35);
+  color:var(--gold);padding:.35rem .9rem;border-radius:20px;
+}
+.audit-stats{
+  display:flex;gap:1.5rem;flex-wrap:wrap;
+}
+.audit-stat{text-align:center}
+.audit-stat-val{
+  font-family:'JetBrains Mono',monospace;font-size:1.4rem;font-weight:500;
+  display:block;
+}
+.audit-stat-val.good{color:var(--green)}
+.audit-stat-val.warn{color:var(--gold)}
+.audit-stat-lbl{font-size:.7rem;color:var(--muted);font-family:'Bricolage Grotesque',sans-serif;letter-spacing:.08em;text-transform:uppercase}
+
+/* Layout */
+.page-body{
+  max-width:860px;margin:0 auto;padding:2.5rem 2rem 5rem;overflow-wrap:anywhere;
+}
+
+/* Markdown rendered content */
+.md-content h1{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:800;
+  font-size:2rem;line-height:1.2;letter-spacing:-.025em;color:var(--ink);margin:2.5rem 0 1rem;
+  padding-bottom:.6rem;border-bottom:1px solid var(--card-border);
+}
+.md-content h1:first-child{margin-top:0}
+.md-content h2{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:1.35rem;color:var(--cyan);letter-spacing:.04em;
+  margin:2rem 0 .75rem;
+  border-inline-start:3px solid var(--cyan);padding-inline-start:.65rem;line-height:1.35;
+}
+.md-content h3{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:1.14rem;color:var(--ink);line-height:1.4;letter-spacing:0;
+  margin:1.5rem 0 .5rem;
+}
+.md-content h4{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:.95rem;color:var(--text);letter-spacing:.05em;text-transform:uppercase;
+  margin:1.2rem 0 .4rem;color:var(--muted);
+}
+.md-content p{
+  margin-bottom:.9rem;font-size:1rem;color:var(--text);
+}
+.md-content strong{color:var(--ink)}
+.md-content em{color:var(--gold);font-style:normal}
+.md-content a{color:var(--cyan);text-decoration:underline;text-underline-offset:.15em}
+
+/* Tables */
+.md-content table{
+  width:100%;border-collapse:collapse;margin:1.25rem 0;
+  font-size:.875rem;
+  overflow-wrap:normal;
+}
+.md-content thead tr{background:rgba(152,75,49,.06)}
+.md-content th{
+  text-align:left;padding:.6rem .9rem;
+  border-bottom:1px solid rgba(152,75,49,.2);
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:.75rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+  overflow-wrap:anywhere;
+}
+.md-content td{
+  padding:.55rem .9rem;border-bottom:1px solid var(--line);
+  color:var(--text);vertical-align:top;
+}
+.md-content tr:hover td{background:rgba(152,75,49,.03)}
+
+/* Code blocks */
+.md-content pre{
+  background:var(--elevated);border:1px solid var(--card-border);
+  border-radius:var(--radius);padding:1.1rem 1.25rem;
+  overflow-x:auto;margin:1rem 0;
+  border-left:3px solid var(--cyan);
+}
+.md-content pre code{
+  font-family:'JetBrains Mono',monospace;font-size:.82rem;
+  color:var(--text);background:none;padding:0;border:none;border-radius:0;
+}
+.md-content code{
+  font-family:'JetBrains Mono',monospace;font-size:.85rem;
+  background:rgba(152,75,49,.08);color:var(--cyan);
+  padding:.15rem .4rem;border-radius:4px;
+}
+
+/* Lists */
+.md-content ul,.md-content ol{
+  padding-left:1.5rem;margin:.5rem 0 .9rem;
+
+}
+.md-content li{margin:.3rem 0;font-size:1rem;color:var(--text)}
+.md-content ul li::marker{color:var(--cyan)}
+
+/* Blockquotes / HR */
+.md-content blockquote{
+  border-left:3px solid var(--gold);
+  padding:.75rem 1rem;
+  background:rgba(240,180,41,.06);
+  border-radius:0 6px 6px 0;
+  margin:1rem 0;
+  font-style:italic;color:var(--text);
+}
+.md-content hr{
+  border:none;border-top:1px solid var(--card-border);
+  margin:2rem 0;
+}
+
+/* Checkmarks coloring */
+.md-content p:has(> strong),
+.md-content td,
+.md-content li{
+  /* ✅ green, ❌ red */
+}
+
+/* Loading / error */
+.state-msg{
+  text-align:center;padding:4rem;color:var(--muted);
+  font-family:'Bricolage Grotesque',sans-serif;font-size:.9rem;letter-spacing:.1em;text-transform:uppercase;
+}
+
+@media(max-width:600px){
+  .site-header{padding-inline:1rem}
+  .audit-banner{flex-direction:column;align-items:flex-start;padding:1.25rem 1rem}
+  .audit-stats{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
+  .audit-stat{text-align:left}
+  .md-content th,.md-content td{padding:.45rem .55rem}
+  .table-scroll{overflow-x:auto;max-width:100%}
+  .page-body{padding:1.5rem 1rem 4rem}
+  .md-content h1{font-size:1.5rem}
+  .md-content h2{font-size:1.15rem}
+}
+/* Wide tables scroll on a phone instead of breaking words. */
+.table-scroll{overflow-x:auto}
+.table-scroll table{min-width:640px}
+.table-scroll th,.table-scroll td{overflow-wrap:normal}
+.md-content pre{margin:.75rem 0 1.25rem;padding:1rem 1.1rem;overflow-x:auto;background:#29231e;border-radius:12px}
+.md-content pre code{background:none;border:0;padding:0;color:#fff7eb;font-size:13px;line-height:1.7;white-space:pre}
+.md-content ol{padding-left:1.4rem}.md-content ol>li{margin-bottom:1rem}
+</style>
+</head>
+<body>
+<header class="site-header">
+<a class="site-logo" href="index.html">QW<span>ID</span></a>
+<a class="back-link" href="index.html">← Back to qwid.org</a>
+</header>
+<main class="page-body">
+<div class="md-content">
+<h1>Deploy your first contract: a lottery with on-chain randomness</h1>
+<p>You will compile a Solidity contract, deploy it on QWID, sell tickets and draw a winner with the chain's own random number. No oracle service, no extra keys: the random value is part of every block.</p>
+<p>The contract is <a href="https://github.com/qwid-org/qwid-node/blob/main/smartContracts/lottery.sol" rel="noopener" target="_blank"><code>smartContracts/lottery.sol</code></a>. A ticket costs 1 QWD. Tickets sell for 30 blocks, about 5 minutes. Two blocks later anyone can draw, and the winner collects the whole pot.</p>
+<p><strong>You need</strong></p>
+<ul>
+<li>a running node that has caught up: <a href="index.html#run-a-node">node guide</a>,</li>
+<li>about 2 QWD in its wallet: deploying costs 0.46 QWD, every call 0.03 QWD, and a ticket 1 QWD.</li>
+</ul>
+<p>This runs on the mainnet, with real QWD. A lottery open to the public may need a licence where you live. Treat this one as an example.</p>
+<h2>1. Install the compiler and the web wallet</h2>
+<p>On the machine that runs the node:</p>
+<pre tabindex="0"><code>wget -O solc https://github.com/ethereum/solidity/releases/download/v0.8.24/solc-static-linux
+sha256sum solc
+sudo install -m 755 solc /usr/local/bin/solc
+
+cd ~/qwid-node
+git fetch origin &amp;&amp; git checkout origin/main
+go build -o ~/qwid/ ./cmd/webui
+~/qwid/webui</code></pre>
+<p><code>sha256sum</code> must print <code>fb03a29a517452b9f12bcf459ef37d0a543765bb3bbc911e70a87d6a37c30d5f</code>.</p>
+<p>The wallet listens on this machine only. If the node is on a server, open a tunnel from your own computer and leave it running:</p>
+<pre tabindex="0"><code>ssh -L 8080:127.0.0.1:8080 &lt;user&gt;@&lt;server&gt;</code></pre>
+<p>Open <code>http://localhost:8080</code> and unlock wallet <code>0</code> in the <strong>Wallet</strong> tab.</p>
+<p>A new wallet can send nothing until its account is open. If you have not run <code>~/qwid/qwid register</code> before, press <strong>Register key</strong> in the <strong>Send</strong> tab and wait for the next block.</p>
+<h2>2. Compile and deploy</h2>
+<ol>
+<li>Open the <strong>Smart Contract</strong> tab. Replace the sample source with the <a href="#the-contract">contract below</a> and press <strong>Compile Solidity</strong>.</li>
+<li>Press <strong>Review deployment</strong>. The wallet fills in the <strong>Send</strong> form: recipient <code>0</code> and the compiled code. Press the send button and accept the fee.</li>
+<li>Find the transaction in the <a href="https://explorer.qwid.org" rel="noopener" target="_blank">explorer</a>. Copy its <strong>Contract Address</strong>.</li>
+</ol>
+<h2>3. Buy a ticket</h2>
+<ol>
+<li>Back in <strong>Smart Contract</strong>, paste the contract address. The ABI is already there from the compilation; after a restart paste it and press <strong>Load ABI</strong>.</li>
+<li>Choose <code>enter()</code>, press <strong>Encode Input</strong>, then <strong>Review write transaction</strong>.</li>
+<li>In the <strong>Send</strong> form change the amount to <code>1</code> and send.</li>
+</ol>
+<p>The first ticket starts the clock. Buy more from this wallet or another one: every ticket is one chance. To read the state, choose <code>ticketsSold()</code> or <code>closeBlock()</code>, press <strong>Encode Input</strong> and <strong>Read contract</strong>. Reading is free. The answer is a hexadecimal number.</p>
+<h2>4. Draw and claim</h2>
+<p>Wait until the chain is two blocks past <code>closeBlock()</code>. Then send two more transactions the same way, with amount <code>0</code>:</p>
+<ol>
+<li><code>draw()</code> picks the winner. <code>lastWinner()</code> shows who it is.</li>
+<li><code>claim()</code>, sent by the winner, pays out the pot.</li>
+</ol>
+<p>A call that comes too early fails with <code>execution reverted</code> and still costs its fee.</p>
+<h2 id="the-contract">The contract</h2>
+<pre tabindex="0"><code>// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.4;
+
+/// A lottery that draws its winner with the chain's own randomness.
+///
+/// A ticket costs 1 QWD. The first ticket of a round opens it, and it sells
+/// tickets for OPEN_BLOCKS blocks. DRAW_DELAY blocks after that anyone may call
+/// draw(): one ticket wins the whole pot, and its owner takes it with claim().
+///
+/// The RAND oracle is the precompile at 0x101. It returns the random value of
+/// the block that includes the transaction, so three rules keep the draw fair:
+///  1. Tickets and draw never share a block: the value does not exist yet when
+///     the last ticket is sold.
+///  2. Only an account may draw, not a contract. A contract could look at the
+///     winner and revert until it likes the result.
+///  3. Whoever sees draw() is open should call it at once. The producer of a
+///     block knows the block's value before anyone else and can leave a draw
+///     out of it. Keep the pots small compared with a block reward.
+contract Lottery {
+    address constant RAND_ORACLE = address(0x101);
+
+    uint256 public constant TICKET = 1e8; // 1 QWD: the coin has 8 decimals
+    uint256 public constant OPEN_BLOCKS = 30; // about 5 minutes
+    uint256 public constant DRAW_DELAY = 2;
+
+    uint256 public round = 1;
+    uint256 public closeBlock; // last block that sells tickets; 0: no round is open
+    address public lastWinner;
+    mapping(uint256 =&gt; address[]) private tickets; // round =&gt; owner of each ticket
+    mapping(address =&gt; uint256) public prizes; // won and not yet claimed
+
+    event Ticket(uint256 indexed round, address indexed player);
+    event Winner(uint256 indexed round, address indexed winner, uint256 prize);
+
+    function enter() external payable {
+        require(msg.value == TICKET, "a ticket costs exactly 1 QWD");
+        if (closeBlock == 0) closeBlock = block.number + OPEN_BLOCKS;
+        require(block.number &lt;= closeBlock, "closed: call draw() first");
+        tickets[round].push(msg.sender);
+        emit Ticket(round, msg.sender);
+    }
+
+    function draw() external {
+        require(msg.sender == tx.origin, "contracts may not draw");
+        require(closeBlock != 0, "no tickets sold");
+        require(block.number &gt;= closeBlock + DRAW_DELAY, "too early");
+
+        (bool ok, bytes memory out) = RAND_ORACLE.staticcall("");
+        require(ok &amp;&amp; out.length == 32, "RAND oracle unavailable");
+        uint256 rand = abi.decode(out, (uint256));
+        require(rand != 0, "RAND oracle not established");
+
+        address[] storage sold = tickets[round];
+        address winner = sold[uint256(keccak256(abi.encode(rand, address(this), round))) % sold.length];
+        uint256 prize = sold.length * TICKET;
+
+        prizes[winner] += prize;
+        lastWinner = winner;
+        emit Winner(round, winner, prize);
+        round++;
+        closeBlock = 0;
+    }
+
+    function claim() external {
+        uint256 prize = prizes[msg.sender];
+        require(prize &gt; 0, "nothing to claim");
+        prizes[msg.sender] = 0; // before the transfer, so claim() cannot be re-entered
+        (bool ok, ) = msg.sender.call{value: prize}("");
+        require(ok, "transfer failed");
+    }
+
+    function ticketsSold() external view returns (uint256) {
+        return tickets[round].length;
+    }
+}</code></pre>
+
+<h2>How the draw works</h2>
+<pre tabindex="0"><code>(bool ok, bytes memory out) = address(0x101).staticcall("");
+uint256 rand = abi.decode(out, (uint256));</code></pre>
+<p>The address <code>0x101</code> returns the random value of the block that includes your transaction. Every block producer adds a secret that it committed to earlier, so it cannot choose the result. Keep three rules in your own contracts:</p>
+<ul>
+<li><strong>Close first, draw later.</strong> Never take a bet and settle it in the same block.</li>
+<li><strong>Let accounts draw, not contracts.</strong> A contract can call <code>draw()</code>, look at the winner and cancel the call if it lost. <code>require(msg.sender == tx.origin)</code> stops that.</li>
+<li><strong>Keep the pot small next to a block reward.</strong> The producer of a block sees its value first. It can leave a draw out of its block or give the block up, and then the next block draws. More in <a href="https://github.com/qwid-org/qwid-node/blob/main/docs/oracle-randomness-limitation.md" rel="noopener" target="_blank">oracle-randomness-limitation.md</a>.</li>
+</ul>
+<h2>What differs from Ethereum</h2>
+<ul>
+<li>QWD has 8 decimals: 1 QWD is <code>1e8</code> in <code>msg.value</code>, not <code>1 ether</code>.</li>
+<li>A plain transfer without data does not run the contract's code, <code>receive()</code> included. Take payments in a function such as <code>enter()</code>.</li>
+<li><code>ecrecover</code> always fails: accounts here sign with post-quantum keys, not ECDSA.</li>
+<li>Unused gas is not refunded. The wallet declares ten times the minimum, and you pay for what is declared.</li>
+<li>There is no Ethereum JSON-RPC, so MetaMask, Hardhat and Foundry cannot send transactions here. Test your logic with them, then deploy with this wallet.</li>
+<li>Compile with <code>--evm-version paris</code>, as the wallet does.</li>
+</ul>
+<p>Two larger examples are in <a href="https://github.com/qwid-org/qwid-node/tree/main/smartContracts" rel="noopener" target="_blank"><code>smartContracts/</code></a>: a token with its own prize draw and a game that also reads the price oracle. Questions: <a href="https://t.me/QWIDChain" rel="noopener" target="_blank">Telegram</a>.</p>
+<hr>
+<p>More: <a href="index.html">QWID</a> · <a href="operator.html">become an operator</a> · <a href="https://explorer.qwid.org/" rel="noopener" target="_blank">explorer</a> · <a href="https://t.me/QWIDChain" rel="noopener" target="_blank">Telegram</a></p>
+</div>
+</main>
+
+</body>
+</html>

@@ -123,6 +123,8 @@ contract BtcUpDown {
     /// @notice Settle a round. Only callable DRAW_DELAY blocks after close, so
     /// the randomness used for the bonus draw did not exist when bets closed.
     function settle(uint256 id) external {
+        // A contract could look at the winner and revert the draws it loses.
+        require(msg.sender == tx.origin, "contracts may not settle");
         Round storage r = rounds[id];
         require(r.openPrice != 0, "no such round");
         require(!r.settled, "already settled");
