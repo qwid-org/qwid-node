@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Become a QWID Operator: 1,000 QWD for the First 50</title>
+<meta content="Run a QWID node, attest blocks and earn QWD. The QWID foundation gives each of the first 50 operators the 1,000 QWD stake. Requirements and steps." name="description"/>
+<link href="https://qwid.org/operator.html" rel="canonical"/>
+<meta content="Become a QWID Operator: 1,000 QWD for the First 50" property="og:title"/>
+<meta content="Run a QWID node, attest blocks and earn QWD. The QWID foundation gives each of the first 50 operators the 1,000 QWD stake. Requirements and steps." property="og:description"/>
+<meta content="https://qwid.org/og-1200x630.png" property="og:image"/>
+<meta content="https://qwid.org/operator.html" property="og:url"/>
+<meta content="website" property="og:type"/>
+<meta content="summary_large_image" name="twitter:card"/>
+<meta content="@QWID_org" name="twitter:site"/>
+<link href="design.css" rel="stylesheet"/><link href="favicon.ico" rel="icon"/>
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --void:#efe6d6;
+  --deep:#f6efdf;
+  --surface:#faf5e9;
+  --elevated:#e9deca;
+  --cyan:#98472f;
+  --blue:#946139;
+  --gold:#89551b;
+  --green:#36673e;
+  --red:#ff4757;
+  --text:#42392f;
+  --muted:#695d50;
+  --card-border:rgba(152,75,49,0.12);
+  --radius:10px;
+}
+html{scroll-behavior:smooth;font-size:16px}
+body{
+  font-family:'Inter',sans-serif;
+  background:var(--void);
+  color:var(--text);
+  line-height:1.7;
+  min-height:100vh;
+}
+body::after{
+  content:'';position:fixed;inset:0;pointer-events:none;z-index:9999;opacity:0.03;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+}
+a{color:var(--cyan);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* Header */
+.site-header{
+  background:rgba(240,231,214,0.95);
+  backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--card-border);
+  padding:0 2rem;
+  height:64px;
+  display:flex;align-items:center;justify-content:space-between;
+  position:sticky;top:0;z-index:100;
+}
+.site-logo{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:900;font-size:1.2rem;color:#27231f;letter-spacing:.05em;
+  text-decoration:none;
+}
+.site-logo span{color:var(--cyan)}
+.back-link{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-size:.75rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--muted);border:1px solid rgba(152,75,49,.15);
+  padding:.35rem .9rem;border-radius:6px;
+  transition:all .3s;
+}
+.back-link:hover{color:var(--cyan);border-color:var(--cyan);text-decoration:none;background:rgba(152,75,49,.06)}
+
+/* Score banner */
+.audit-banner{
+  background:var(--surface);
+  border-bottom:1px solid var(--card-border);
+  padding:1.5rem 2rem;
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:1rem;
+}
+.audit-title{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:800;font-size:1.4rem;color:#27231f;letter-spacing:.02em;
+}
+.audit-meta{font-size:.82rem;color:var(--muted);margin-top:.25rem}
+.audit-score{
+  display:flex;align-items:center;gap:1rem;flex-wrap:wrap;
+}
+.score-badge{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:700;font-size:1.6rem;
+  color:var(--cyan);
+}
+.status-badge{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:700;font-size:.85rem;letter-spacing:.1em;text-transform:uppercase;
+  background:rgba(240,180,41,.12);border:1px solid rgba(240,180,41,.35);
+  color:var(--gold);padding:.35rem .9rem;border-radius:20px;
+}
+.audit-stats{
+  display:flex;gap:1.5rem;flex-wrap:wrap;
+}
+.audit-stat{text-align:center}
+.audit-stat-val{
+  font-family:'JetBrains Mono',monospace;font-size:1.4rem;font-weight:500;
+  display:block;
+}
+.audit-stat-val.good{color:var(--green)}
+.audit-stat-val.warn{color:var(--gold)}
+.audit-stat-lbl{font-size:.7rem;color:var(--muted);font-family:'Bricolage Grotesque',sans-serif;letter-spacing:.08em;text-transform:uppercase}
+
+/* Layout */
+.page-body{
+  max-width:860px;margin:0 auto;padding:2.5rem 2rem 5rem;overflow-wrap:anywhere;
+}
+
+/* Markdown rendered content */
+.md-content h1{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:800;
+  font-size:2rem;line-height:1.2;letter-spacing:-.025em;color:var(--ink);margin:2.5rem 0 1rem;
+  padding-bottom:.6rem;border-bottom:1px solid var(--card-border);
+}
+.md-content h1:first-child{margin-top:0}
+.md-content h2{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:1.35rem;color:var(--cyan);letter-spacing:.04em;
+  margin:2rem 0 .75rem;
+  border-inline-start:3px solid var(--cyan);padding-inline-start:.65rem;line-height:1.35;
+}
+.md-content h3{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:1.14rem;color:var(--ink);line-height:1.4;letter-spacing:0;
+  margin:1.5rem 0 .5rem;
+}
+.md-content h4{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:.95rem;color:var(--text);letter-spacing:.05em;text-transform:uppercase;
+  margin:1.2rem 0 .4rem;color:var(--muted);
+}
+.md-content p{
+  margin-bottom:.9rem;font-size:1rem;color:var(--text);
+}
+.md-content strong{color:var(--ink)}
+.md-content em{color:var(--gold);font-style:normal}
+.md-content a{color:var(--cyan);text-decoration:underline;text-underline-offset:.15em}
+
+/* Tables */
+.md-content table{
+  width:100%;border-collapse:collapse;margin:1.25rem 0;
+  font-size:.875rem;
+  overflow-wrap:normal;
+}
+.md-content thead tr{background:rgba(152,75,49,.06)}
+.md-content th{
+  text-align:left;padding:.6rem .9rem;
+  border-bottom:1px solid rgba(152,75,49,.2);
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:.75rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+  overflow-wrap:anywhere;
+}
+.md-content td{
+  padding:.55rem .9rem;border-bottom:1px solid var(--line);
+  color:var(--text);vertical-align:top;
+}
+.md-content tr:hover td{background:rgba(152,75,49,.03)}
+
+/* Code blocks */
+.md-content pre{
+  background:var(--elevated);border:1px solid var(--card-border);
+  border-radius:var(--radius);padding:1.1rem 1.25rem;
+  overflow-x:auto;margin:1rem 0;
+  border-left:3px solid var(--cyan);
+}
+.md-content pre code{
+  font-family:'JetBrains Mono',monospace;font-size:.82rem;
+  color:var(--text);background:none;padding:0;border:none;border-radius:0;
+}
+.md-content code{
+  font-family:'JetBrains Mono',monospace;font-size:.85rem;
+  background:rgba(152,75,49,.08);color:var(--cyan);
+  padding:.15rem .4rem;border-radius:4px;
+}
+
+/* Lists */
+.md-content ul,.md-content ol{
+  padding-left:1.5rem;margin:.5rem 0 .9rem;
+
+}
+.md-content li{margin:.3rem 0;font-size:1rem;color:var(--text)}
+.md-content ul li::marker{color:var(--cyan)}
+
+/* Blockquotes / HR */
+.md-content blockquote{
+  border-left:3px solid var(--gold);
+  padding:.75rem 1rem;
+  background:rgba(240,180,41,.06);
+  border-radius:0 6px 6px 0;
+  margin:1rem 0;
+  font-style:italic;color:var(--text);
+}
+.md-content hr{
+  border:none;border-top:1px solid var(--card-border);
+  margin:2rem 0;
+}
+
+/* Checkmarks coloring */
+.md-content p:has(> strong),
+.md-content td,
+.md-content li{
+  /* ✅ green, ❌ red */
+}
+
+/* Loading / error */
+.state-msg{
+  text-align:center;padding:4rem;color:var(--muted);
+  font-family:'Bricolage Grotesque',sans-serif;font-size:.9rem;letter-spacing:.1em;text-transform:uppercase;
+}
+
+@media(max-width:600px){
+  .site-header{padding-inline:1rem}
+  .audit-banner{flex-direction:column;align-items:flex-start;padding:1.25rem 1rem}
+  .audit-stats{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
+  .audit-stat{text-align:left}
+  .md-content th,.md-content td{padding:.45rem .55rem}
+  .table-scroll{overflow-x:auto;max-width:100%}
+  .page-body{padding:1.5rem 1rem 4rem}
+  .md-content h1{font-size:1.5rem}
+  .md-content h2{font-size:1.15rem}
+}
+/* Wide tables scroll on a phone instead of breaking words. */
+.table-scroll{overflow-x:auto}
+.table-scroll table{min-width:640px}
+.table-scroll th,.table-scroll td{overflow-wrap:normal}
+.md-content pre{margin:.75rem 0 1.25rem;padding:1rem 1.1rem;overflow-x:auto;background:#29231e;border-radius:12px}
+.md-content pre code{background:none;border:0;padding:0;color:#fff7eb;font-size:13px;line-height:1.7;white-space:pre}
+.md-content ol{padding-left:1.4rem}.md-content ol>li{margin-bottom:1rem}
+</style>
+</head>
+<body>
+<header class="site-header">
+<a class="site-logo" href="index.html">QW<span>ID</span></a>
+<a class="back-link" href="index.html">← Back to qwid.org</a>
+</header>
+<main class="page-body">
+<div class="md-content">
+<h1>Become a QWID operator</h1>
+<p>An operator runs a QWID node and confirms new blocks. Each confirmation earns a share of the block reward. It takes a server and 1,000 QWD of stake, and <strong>the QWID foundation gives that stake to the first 50 operators</strong>.</p>
+<p><a href="https://t.me/QWIDChain" rel="noopener" target="_blank"><strong>Apply on Telegram ↗</strong></a> or write to <a href="mailto:support@qwid.org?subject=Operator">support@qwid.org</a>.</p>
+
+<h2>What you get</h2>
+<ul>
+<li><strong>1,001 QWD:</strong> 1,000 to stake and 1 for transaction fees.</li>
+<li><strong>Rewards in every block you help confirm.</strong> A tenth of the block reward is set aside for operators who confirm blocks. At today’s supply that is about 4.14 QWD per block, up to 35,000 QWD a day for all of them together, divided by stake. A confirmation that does not reach a block in time earns nothing there. Your part gets smaller as others join.</li>
+<li><strong>Your place in the <a href="https://explorer.qwid.org/#/network" rel="noopener" target="_blank">explorer</a></strong>, in the ranking of attesters.</li>
+</ul>
+
+<h2>What you need</h2>
+<ul>
+<li>A server with Ubuntu 24.04 (x86-64), 4 CPU cores, 8 GB of RAM and 250 GB of NVMe disk. The minimum is 2 cores, 4 GB and 100 GB of SSD.</li>
+<li>A public IPv4 address with TCP ports 16023, 18023 and 19023 open.</li>
+<li>Basic use of a Linux terminal.</li>
+</ul>
+
+<h2>Step by step</h2>
+<ol>
+<li><p><strong>Apply.</strong> Tell us where your server will run. We reply with your account number, from 1 to 255. It is yours alone, so please do not choose one yourself.</p></li>
+<li><p><strong>Install and start the node</strong> with the <a href="https://github.com/qwid-org/qwid-node/blob/main/docs/run-a-node.md" rel="noopener" target="_blank">node guide</a>, steps 1 to 6. Put your number in <code>DELEGATED_ACCOUNT</code>. Write the 24 recovery words on paper and show them to nobody: we never ask for them.</p></li>
+<li><p><strong>Send us your address.</strong> When the node has caught up with the explorer, run this and send us the address that starts with <code>qwd2</code>:</p>
+<pre tabindex="0"><code>~/qwid/qwid balance</code></pre></li>
+<li><p><strong>Register your keys</strong> once the QWD has arrived. Run the command, wait a minute, and repeat it until it says there is nothing to register:</p>
+<pre tabindex="0"><code>~/qwid/qwid register</code></pre></li>
+<li><p><strong>Stake.</strong> Put your number in place of <code>N</code>:</p>
+<pre tabindex="0"><code>~/qwid/qwid stake -account N -amount 1000 -operator</code></pre></li>
+<li><p><strong>Watch it work.</strong> The stake counts after 36 blocks, about six minutes. Then your account appears among the <a href="https://explorer.qwid.org/#/network" rel="noopener" target="_blank">attesters</a>, and <code>qwid balance</code> shows your rewards. To move them to your balance:</p>
+<pre tabindex="0"><code>~/qwid/qwid withdraw -account N -amount 10</code></pre></li>
+</ol>
+
+<h2>Good to know</h2>
+<ul>
+<li>The offer is one per person, for a node that is running and up to date.</li>
+<li>The node must stay online to earn. When it is off, it earns nothing, and the stake stays yours.</li>
+<li>Run one wallet on one node only.</li>
+<li>Others can stake on your account too. You keep the share of their rewards that you set in <code>REWARD_PERCENTAGE</code>, at most 50%.</li>
+<li>QWD is not traded on an exchange yet, and nobody can promise you its price.</li>
+</ul>
+<hr>
+<p>More: <a href="index.html">QWID</a> · <a href="https://github.com/qwid-org/qwid-node/blob/main/docs/run-a-node.md" rel="noopener" target="_blank">node guide</a> · <a href="https://explorer.qwid.org" rel="noopener" target="_blank">explorer</a> · <a href="https://t.me/QWIDChain" rel="noopener" target="_blank">Telegram</a></p>
+</div>
+</main>
+
+</body>
+</html>

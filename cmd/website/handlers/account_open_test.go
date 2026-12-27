@@ -106,6 +106,10 @@ func startKeyNode(t *testing.T, puba string) *keyNode {
 					n.mu.Lock()
 					reply = n.shis
 					n.mu.Unlock()
+				case "ADEX":
+					reply = account.EncodeDexView(account.DexView{CoinPool: 100_000_000_000, TokenPool: 1_000_000, TotalShares: 1})
+				case "GTBL":
+					reply = common.LeftPadBytes(common.GetInt64ToBytesSC(500_000), 32)
 				case "STAT":
 					reply = statBytes
 				case "TIPS":

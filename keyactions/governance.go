@@ -466,3 +466,6 @@ func StakingHistoryPage(addr [20]byte, before int64, call func([]byte) []byte) (
 	}
 	return rows, next, nil
 }
+
+// DisplayUnits writes base units as whole units of an asset, exactly.
+func DisplayUnits(v int64, decimals uint8) string { return displayUnits(v, decimals) }

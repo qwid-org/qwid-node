@@ -11,6 +11,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/internal/attested"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
 )
@@ -40,6 +41,7 @@ type blockPoint struct {
 	Delegated    int
 	Operator     common.Address
 	Attestations int
+	Attesters    []int // delegated accounts whose attestation the block embeds
 	Proofs       int
 	Bytes        int
 	Supply       int64
@@ -135,6 +137,18 @@ type networkProducer struct {
 	Node *networkNode `json:"node,omitempty"`
 }
 
+// networkAttester is one delegated account that attested blocks of the window.
+type networkAttester struct {
+	ID          int     `json:"id"`
+	Operator    string  `json:"operator"`
+	OperatorHex string  `json:"operatorHex"`
+	Attested    int     `json:"attested"`
+	LastHeight  int64   `json:"lastHeight"`
+	LastTime    int64   `json:"lastTime"`
+	TotalStaked float64 `json:"totalStaked"`
+	StakerCount int     `json:"stakerCount"`
+}
+
 type networkBest struct {
 	Height     int64  `json:"height"`
 	Hash       string `json:"hash"`
@@ -147,6 +161,7 @@ type networkSummary struct {
 	Best            networkBest       `json:"best"`
 	Blocks          []networkBlock    `json:"blocks"`
 	Producers       []networkProducer `json:"producers"`
+	Attesters       []networkAttester `json:"attesters"`
 	AvgBlockTime    float64           `json:"avgBlockTime"`
 	Tps             float64           `json:"tps"`
 	Transactions    int               `json:"transactions"`
@@ -166,13 +181,14 @@ type networkSummary struct {
 // ascending height. A block's time is its distance to its parent; block 1's is
 // left out, since block 0 carries the genesis config's date.
 func summarizeNetwork(pts []blockPoint) networkSummary {
-	s := networkSummary{Blocks: []networkBlock{}, Producers: []networkProducer{}}
+	s := networkSummary{Blocks: []networkBlock{}, Producers: []networkProducer{}, Attesters: []networkAttester{}}
 	if len(pts) == 0 {
 		return s
 	}
 	var span, spanTx int64
 	intervals, attestations := 0, 0
 	byID := map[int]*networkProducer{}
+	attesters := map[int]*networkAttester{}
 	for i, p := range pts {
 		b := networkBlock{Height: p.Height, Timestamp: p.Timestamp, Difficulty: p.Difficulty, TxCount: p.TxCount,
 			Fee: account.Int64toFloat64(p.Fee), Attestations: p.Attestations, Proofs: p.Proofs, Bytes: p.Bytes, Producer: p.Delegated}
@@ -187,6 +203,15 @@ func summarizeNetwork(pts []blockPoint) networkSummary {
 		attestations += p.Attestations
 		if p.Height == 0 {
 			continue // nobody produced block 0
+		}
+		for _, id := range p.Attesters {
+			a := attesters[id]
+			if a == nil {
+				a = &networkAttester{ID: id}
+				attesters[id] = a
+			}
+			a.Attested++
+			a.LastHeight, a.LastTime = p.Height, p.Timestamp
 		}
 		pr := byID[p.Delegated]
 		if pr == nil {
@@ -211,11 +236,29 @@ func summarizeNetwork(pts []blockPoint) networkSummary {
 		}
 		return s.Producers[i].ID < s.Producers[j].ID
 	})
+	for _, a := range attesters {
+		s.Attesters = append(s.Attesters, *a)
+	}
+	sortAttesters(s.Attesters)
 	last := pts[len(pts)-1]
 	s.Best = networkBest{Height: last.Height, Hash: last.Hash.GetHex(), Timestamp: last.Timestamp, Difficulty: last.Difficulty, TxCount: last.TxCount}
 	s.Supply = account.Int64toFloat64(last.Supply)
 	s.Price = account.Int64toFloat64(last.Price)
 	return s
+}
+
+// sortAttesters ranks by blocks attested, then stake, then account.
+func sortAttesters(list []networkAttester) {
+	sort.Slice(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		if a.Attested != b.Attested {
+			return a.Attested > b.Attested
+		}
+		if a.TotalStaked != b.TotalStaked {
+			return a.TotalStaked > b.TotalStaked
+		}
+		return a.ID < b.ID
+	})
 }
 
 // withValidators adds the stake figures of the node's validator list to the
@@ -235,6 +278,14 @@ func withValidators(s *networkSummary, vals ValidatorsResponse) {
 			p.TotalStaked, p.StakerCount, p.IsOperational = v.TotalStaked, v.StakerCount, v.IsOperational
 		}
 	}
+	for i := range s.Attesters {
+		a := &s.Attesters[i]
+		if v, ok := byID[a.ID]; ok {
+			a.TotalStaked, a.StakerCount = v.TotalStaked, v.StakerCount
+			a.Operator, a.OperatorHex = textOfHex(v.OperatorAddress), v.OperatorAddress
+		}
+	}
+	sortAttesters(s.Attesters)
 	idle := []networkProducer{}
 	for _, v := range vals.Validators {
 		if seen[v.ID] || v.TotalStaked <= 0 {
@@ -287,7 +338,7 @@ func pointOfBlock(bb blocks.Block, size int) blockPoint {
 	return blockPoint{
 		Height: h.Height, Timestamp: bb.BaseBlock.BlockTimeStamp, Difficulty: h.Difficulty,
 		TxCount: len(bb.TransactionsHashes), Fee: bb.BlockFee, Delegated: int(id), Operator: op,
-		Attestations: len(bb.BaseBlock.Attestations), Proofs: len(bb.BaseBlock.OracleProofs), Bytes: size,
+		Attestations: len(bb.BaseBlock.Attestations), Attesters: attested.IDs(bb.BaseBlock.Attestations, h.Height), Proofs: len(bb.BaseBlock.OracleProofs), Bytes: size,
 		Supply: bb.BaseBlock.Supply, Price: bb.BaseBlock.PriceOracle, Hash: bb.BlockHash, Prev: h.PreviousHash,
 	}
 }

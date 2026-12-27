@@ -188,6 +188,9 @@ func TestDexSignsWithLiveKey(t *testing.T) {
 				t.Fatalf("%s: %d %s", order.path, rec.Code, rec.Body.String())
 			}
 			tx := sent[before]
+			if order.path == "/api/dex/trade" && tx.TxData.Amount != 0 {
+				t.Fatalf("a trade commits %d coins", tx.TxData.Amount)
+			}
 			hash := tx.Hash
 			if err := tx.CalcHashAndSet(); err != nil || tx.Hash != hash {
 				t.Fatal("wire transaction hash mismatch")

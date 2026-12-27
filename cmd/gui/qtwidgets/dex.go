@@ -9,6 +9,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/keyactions"
+	"github.com/qwid-org/qwid-node/keyactions/dextrade"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -599,15 +600,17 @@ func MakeTransaction(sender, coinAddr common.Address, primary bool) {
 		}
 		tmm := msg.GetBytes()
 		clientrpc.InRPC <- SignMessage(append([]byte("TRAN"), tmm...))
-		<-clientrpc.OutRPC
-		v = string(reply)
-		info = &v
+		// It used to show the reply of the STAT request above.
+		if err := clientrpc.TransactionAccepted(<-clientrpc.OutRPC); err != nil {
+			v, _ = keyactions.SubmitFailure(err)
+			return
+		}
+		v = "Tx Hash: " + tx.Hash.GetHex()
 
 	}
 }
 
 func MakeTrade(sender, coinAddr common.Address, isBuy bool, primary bool) {
-	balance, balanceErr := GetBalance(sender, coinAddr)
 	ti, ok := TokenList[coinAddr.GetHex()]
 	if ok {
 		var info *string
@@ -621,43 +624,16 @@ func MakeTrade(sender, coinAddr common.Address, isBuy bool, primary bool) {
 			info = &v
 			return
 		}
-		af, err := strconv.ParseFloat(amountTokens.Text(), 64)
+		_, optData, err := transactionsDefinition.DexOrderFromInput(common.DecimalText(strings.TrimSpace(amountTokens.Text())), "", ti.Decimals)
 		if err != nil {
-			v = fmt.Sprint(err)
-			info = &v
+			v = err.Error()
 			return
 		}
-		am := int64(af * math.Pow10(int(ti.Decimals)))
-		if float64(am) != af*math.Pow10(int(ti.Decimals)) {
-			v = fmt.Sprint("Precision needs to be not larger than", ti.Decimals, " digits")
-			info = &v
-			return
-		}
-		var operation int
-		operation = 3
+		operation := dextrade.Buy
 		if !isBuy {
-			operation = 4
+			operation = dextrade.Sell
 		}
-		if af < 0 && balanceErr != nil {
-			v = fmt.Sprint("Cannot read the token balance: ", balanceErr)
-			info = &v
-			return
-		}
-		if -af > float64(balance) {
-			v = fmt.Sprint("Not enough balance at account")
-			info = &v
-			return
-		}
-		ar := common.GetDelegatedAccountAddress(int16(512 + operation))
-		txd := transactionsDefinition.TxData{
-			Recipient:                  ar,
-			Amount:                     am,
-			OptData:                    common.GetByteInt64(am),
-			Pubkey:                     common.PubKey{},
-			LockedAmount:               0,
-			ReleasePerBlock:            0,
-			DelegatedAccountForLocking: common.GetDelegatedAccountAddress(1),
-		}
+		txd := dextrade.Data(operation, optData)
 
 		if err := clientrpc.EnsureChainTag(); err != nil {
 			v = err.Error()
@@ -694,6 +670,14 @@ func MakeTrade(sender, coinAddr common.Address, isBuy bool, primary bool) {
 		}
 		tx.Height = st.Height
 		tx.GasUsage = tx.GasUsageEstimate()
+		// A trade that cannot execute still pays its fee: refuse it here.
+		if _, err = (dextrade.Trade{
+			Operation: operation, Token: coinAddr, Owner: MainWallet.MainAddress, OptData: optData,
+			MaxFee: tx.GasPrice * tx.GasUsage, Symbol: strings.Trim(ti.Symbols, "\x00"), TokenDecimals: ti.Decimals,
+		}).Preview(nodeCall); err != nil {
+			v = err.Error()
+			return
+		}
 		err = tx.CalcHashAndSet()
 		if err != nil {
 			v = fmt.Sprint("Can not calculate hash", err)
@@ -714,9 +698,12 @@ func MakeTrade(sender, coinAddr common.Address, isBuy bool, primary bool) {
 		}
 		tmm := msg.GetBytes()
 		clientrpc.InRPC <- SignMessage(append([]byte("TRAN"), tmm...))
-		<-clientrpc.OutRPC
-		v = string(reply)
-		info = &v
+		// It used to show the reply of the STAT request above.
+		if err := clientrpc.TransactionAccepted(<-clientrpc.OutRPC); err != nil {
+			v, _ = keyactions.SubmitFailure(err)
+			return
+		}
+		v = "Tx Hash: " + tx.Hash.GetHex()
 
 	}
 }

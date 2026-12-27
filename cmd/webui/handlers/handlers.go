@@ -22,6 +22,7 @@ import (
 	"github.com/qwid-org/qwid-node/crypto"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/keyactions"
+	"github.com/qwid-org/qwid-node/keyactions/dextrade"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
@@ -2590,9 +2591,9 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 
 	var operation int
 	if req.Action == "buy" {
-		operation = 3
+		operation = dextrade.Buy
 	} else if req.Action == "sell" {
-		operation = 4
+		operation = dextrade.Sell
 	} else {
 		jsonError(w, "Invalid action: use 'buy' or 'sell'", http.StatusBadRequest)
 		return
@@ -2605,12 +2606,12 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	decimals, _, err := tokenDisplayFunc(wl, coinAddr)
+	decimals, symbol, err := tokenDisplayFunc(wl, coinAddr)
 	if err != nil {
 		jsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	am, optData, err := transactionsDefinition.DexOrderFromInput(req.Amount, req.Limit, decimals)
+	_, optData, err := transactionsDefinition.DexOrderFromInput(req.Amount, req.Limit, decimals)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
@@ -2621,16 +2622,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ar := common.GetDelegatedAccountAddress(int16(512 + operation))
-	txd := transactionsDefinition.TxData{
-		Recipient:                  ar,
-		Amount:                     am,
-		OptData:                    optData,
-		Pubkey:                     common.PubKey{},
-		LockedAmount:               0,
-		ReleasePerBlock:            0,
-		DelegatedAccountForLocking: common.GetDelegatedAccountAddress(1),
-	}
+	txd := dextrade.Data(operation, optData)
 
 	par := transactionsDefinition.TxParam{
 		ChainID:     common.GetChainID(),
@@ -2662,13 +2654,26 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	tx.Height = st.Height
 	tx.GasUsage = tx.GasUsageEstimate()
 
+	// An order that cannot execute is skipped by the block and still pays its
+	// fee: the pool and both balances are checked before anything is signed.
+	note, err := dextrade.Trade{
+		Operation: operation, Token: coinAddr, Owner: wl.MainAddress, OptData: optData,
+		MaxFee: tx.GasPrice * tx.GasUsage, Symbol: symbol, TokenDecimals: decimals,
+	}.Preview(func(b []byte) []byte { return clientrpc.Call(SignMessage(wl, b)) })
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	if err := tx.CalcHashAndSet(); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to calculate hash: %v", err), http.StatusInternalServerError)
 		return
 	}
 
 	if req.Quote {
-		jsonResponse(w, keyactions.Quote(tx))
+		quote := keyactions.Quote(tx)
+		quote["note"] = note
+		jsonResponse(w, quote)
 		return
 	}
 	if err := tx.SignTx(wl, signPrimary); err != nil {

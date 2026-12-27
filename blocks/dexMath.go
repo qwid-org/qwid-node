@@ -283,3 +283,18 @@ func DexViewOf(token common.Address, provider *[20]byte) (account.DexView, error
 	}
 	return v, nil
 }
+
+// DexTradeCoins is what a buy (3) or a sell (4) of tokens base units moves in
+// coins at the given pool, as block application prices it: what a buy pays,
+// what a sell receives. Wallets show it and check it against the balance
+// before they sign; the block's own pool decides.
+func DexTradeCoins(operation int, tokens int64, p account.Pool) (int64, error) {
+	if tokens <= 0 {
+		return 0, fmt.Errorf("dex trade: no tokens")
+	}
+	coins, _, _, err := dexOrderAmounts(operation, 0, tokens, p.CoinPool, p.TokenPool, 0)
+	if coins < 0 {
+		coins = -coins
+	}
+	return coins, err
+}

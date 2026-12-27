@@ -116,8 +116,10 @@ The node now follows and checks the chain. That needs no QWD.
 ## 7. Earn rewards
 
 Attesting needs 1,000 QWD staked, producing blocks 1,000,000 QWD on your
-delegated account, your own and your delegators' together. Send QWD to the
-address `qwid balance` prints, with some to spare for fees, and then:
+delegated account, your own and your delegators' together. The foundation gives
+the attesting stake to the [first 50 operators](https://qwid.org/operator.html).
+Send QWD to the address `qwid balance` prints, 1,001 for a stake of 1,000: the
+keys and the stake cost about 0.1 QWD in fees. Then:
 
 ```bash
 ~/qwid/qwid register                                # opens the account

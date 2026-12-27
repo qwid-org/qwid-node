@@ -590,6 +590,7 @@ async function renderNetwork(first) {
     const producers = n.producers || [];
     const active = producers.filter(p => p.blocks > 0).length;
     const counted = blocks.filter(b => b.height > 0).length;
+    const attesters = n.attesters || [];
     netClockSkew = (Number(n.serverTime) || Date.now() / 1000) - Date.now() / 1000;
     netBestTime = Number(n.best && n.best.timestamp) || 0;
     const last = blocks.length ? blocks[blocks.length - 1] : {};
@@ -662,6 +663,24 @@ async function renderNetwork(first) {
             </table>
             </div>
             <div class="net-note">Taken from the blocks this explorer's node stores: an account's blocks and share among the last blocks, and when its last block was made.</div>
+        </div>
+        <div class="card">
+            <h3>Attesters</h3>
+            ${attesters.length ? `<div class="table-scroll">
+            <table class="net-table">
+                <tr><th>#</th><th>Account</th><th>Operator</th><th>Stake</th><th>Stakers</th><th>Blocks attested</th><th>Last</th></tr>
+                ${attesters.map((a, i) => `<tr>
+                        <td>${esc(i + 1)}</td>
+                        <td><a href="#/validators/${esc(a.id)}">${esc(a.id)}</a></td>
+                        <td class="mono">${a.operatorHex && !/^0+$/.test(a.operatorHex) ? `<a class="truncate" href="#/account/${esc(a.operatorHex)}">${esc(truncHash(a.operator, 8))}</a>` : '-'}</td>
+                        <td>${a.totalStaked ? formatAmount(a.totalStaked) : '-'}</td>
+                        <td>${esc(a.stakerCount || 0)}</td>
+                        <td><progress class="share" max="${esc(Math.max(1, counted))}" value="${esc(a.attested || 0)}"></progress> ${esc(a.attested || 0)} of ${esc(counted)}</td>
+                        <td><a href="#/block/${esc(a.lastHeight)}">${esc(a.lastHeight)}</a></td>
+                    </tr>`).join('')}
+            </table>
+            </div>` : '<div class="net-note">No attestations in the last blocks yet.</div>'}
+            <div class="net-note">Accounts that confirmed blocks among the last ${esc(counted)}, most first. An operator needs 1,000 QWD staked: <a href="https://qwid.org/operator.html" target="_blank" rel="noopener">become an operator</a>.</div>
         </div>
     `;
     tickAge();

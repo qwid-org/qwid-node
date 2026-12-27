@@ -329,3 +329,10 @@ func (f *Fake) Submit(raw []byte) error {
 
 // ClearCredit forgets a credit (a rewind removed the settlement).
 func (f *Fake) ClearCredit(hash [32]byte) { f.mu.Lock(); delete(f.credits, hash); f.mu.Unlock() }
+
+// SetSupply sets the coin supply of the block at height.
+func (f *Fake) SetSupply(height, supply int64) {
+	f.mu.Lock()
+	f.blocks[height].BaseBlock.Supply = supply
+	f.mu.Unlock()
+}

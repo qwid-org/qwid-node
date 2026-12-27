@@ -198,3 +198,26 @@ func TestNetworkProducersWithNodes(t *testing.T) {
 		t.Fatalf("a reporting node without a row was not listed: %+v", p)
 	}
 }
+
+// The attesters are ranked by blocks attested, then stake; the producers' rows
+// are not touched by them.
+func TestNetworkAttestersRanking(t *testing.T) {
+	s := summarizeNetwork([]blockPoint{
+		{Height: 0, Attesters: []int{99}},
+		{Height: 1, Timestamp: 10, Delegated: 1, Attesters: []int{5, 7}},
+		{Height: 2, Timestamp: 20, Delegated: 1, Attesters: []int{5, 6}},
+	})
+	withValidators(&s, ValidatorsResponse{Validators: []ValidatorInfo{
+		{ID: 5, TotalStaked: 1000, StakerCount: 1, OperatorAddress: "00000000000000000000000000000000000000aa"},
+		{ID: 6, TotalStaked: 1000}, {ID: 7, TotalStaked: 3000},
+	}})
+	if len(s.Attesters) != 3 || s.Attesters[0].ID != 5 || s.Attesters[1].ID != 7 || s.Attesters[2].ID != 6 {
+		t.Fatalf("ranking %+v, want 5 (two blocks), 7 (more stake), 6", s.Attesters)
+	}
+	if a := s.Attesters[0]; a.Attested != 2 || a.LastHeight != 2 || a.LastTime != 20 || a.TotalStaked != 1000 || a.Operator == "" {
+		t.Errorf("attester 5: %+v", a)
+	}
+	if s.Producers[0].ID != 1 || s.Producers[0].Blocks != 2 {
+		t.Errorf("producers %+v", s.Producers)
+	}
+}

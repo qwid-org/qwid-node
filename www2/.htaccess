@@ -64,6 +64,7 @@ RewriteRule ^author/ https://qwid.org/#team [R=301,NE,L]
 
 # The Green Paper was superseded by the WhitePaper. Point every uploaded copy
 # at the current document rather than 404ing.
+RewriteRule ^(GreenPaper.*|WhitePaper_1\.0)\.pdf$ https://qwid.org/WhitePaper_1.1.pdf [R=301,NC,L]
 RewriteRule ^wp-content/uploads/.*(GreenPaper|WhitePaper).*\.pdf$ https://qwid.org/WhitePaper_1.1.pdf [R=301,NC,L]
 RewriteRule ^wp-content/ https://qwid.org/ [R=301,L]
 

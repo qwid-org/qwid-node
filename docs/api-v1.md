@@ -5,8 +5,8 @@ chain and relays transactions a client signed. It holds no key, signs nothing
 and builds no transaction for a client. Operation: `docs/api-runbook.md`.
 
 The same interface as an OpenAPI 3.1 description, for tools and AI agents:
-`GET /v1/openapi.json` (`cmd/api/httpapi/openapi.json`). It is the one reply
-without a top-level `chainId`; any origin may read it.
+`GET /v1/openapi.json` (`cmd/api/httpapi/openapi.json`). It has no top-level
+`chainId`, like the plain-text supply figures; any origin may read it.
 
 ## Conventions
 
@@ -20,7 +20,7 @@ without a top-level `chainId`; any origin may read it.
 - Hashes are lowercase hexadecimal without a prefix, 64 characters. Addresses
   and key ids have a checksummed text form: see "Addresses" below.
 - **Amounts are decimal strings of base units** (1 QWD = 100,000,000 base
-  units), never floats. Heights and counts are numbers.
+  units), never floats. The one exception is `/v1/supply/{figure}`. Heights and counts are numbers.
 - An error is `{"chainId":23,"error":{"code":"...","message":"..."}}`.
   Use `code` in software and show the message to the user.
 
@@ -152,6 +152,29 @@ reserve while the primary is live; sign transactions with the scheme that is
 not paused. `blockInterval` and `maxGasPrice` appear only when the operator started
 the service with the network's genesis file. Cached for one second.
 `nodeHeight` is the height to stamp a new transaction with.
+
+### GET /v1/supply
+
+```json
+{"chainId":1,"height":17831,"decimals":8,"total":"23066503420113152","circulating":"1066503420113152",
+ "max":"230000000000000000",
+ "nonCirculating":[{"address":"qwd2…","addressHex":"…","label":"Treasury","balance":"21800000000000000","staked":"200000000000000"}]}
+```
+
+`total` is the supply recorded in the block at `height`. `circulating` is `total`
+less what the accounts in `nonCirculating` hold: `balance`, and `staked`, which
+includes rewards not yet withdrawn. The operator of the service names these
+accounts (`-non-circulating`). If none is named, `circulating` is absent and the
+list is empty. `max` is a genesis value and appears only when the service runs
+with `-genesis`. All figures are of one block, read at most once a block
+interval. If one of them cannot be read, the answer is 503, never a partial sum.
+
+### GET /v1/supply/total, /v1/supply/circulating and /v1/supply/max
+
+One figure as plain text and **in QWD, not in base units**, for example
+`230665034.20113152`: the form coin listing sites read. `circulating` and `max`
+answer 404 when the service does not know them. Any origin may read the supply
+routes.
 
 ### GET /v1/blocks/{height} and /v1/blocks/latest
 
