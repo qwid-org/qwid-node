@@ -590,7 +590,7 @@
 <li><p><b>Build the node and check the network.</b></p>
 <pre tabindex="0"><code>go env -w CGO_LDFLAGS="-lrocksdb -lstdc++ -lm \
   -lz -lsnappy -llz4 -lzstd -lbz2"
-git clone --branch mainnet-v1.0.0 \
+git clone --branch mainnet-v1.0.1 \
   https://github.com/qwid-org/qwid-node.git
 cd qwid-node &amp;&amp; mkdir -p ~/qwid ~/.qwid/genesis/config
 go build -o ~/qwid/ ./cmd/mining ./cmd/qwid \
