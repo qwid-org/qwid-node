@@ -2,8 +2,14 @@
 
 ## Reporting a vulnerability
 
-Write to **support@qwid.org** with the subject `SECURITY`. Please do not open a
-public issue, and do not post the details anywhere, until the fix is released.
+Report privately in one of two ways:
+
+- on GitHub: [Report a vulnerability](https://github.com/qwid-org/qwid-node/security/advisories/new)
+  (needs a GitHub account)
+- by e-mail to **support@qwid.org**, with the subject `SECURITY`
+
+Please do not open a public issue, and keep the details private for as long as
+"What happens next" below asks.
 
 A useful report has:
 
