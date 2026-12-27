@@ -3,6 +3,7 @@ package qtwidgets
 import (
 	"encoding/hex"
 	"fmt"
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
@@ -356,33 +357,40 @@ func ShowSendPage() *widgets.QTabWidget {
 
 	buttonCancel := widgets.NewQPushButton2("Cancel tx with Hash", nil)
 	buttonCancel.ConnectClicked(func(bool) {
-		var info *string
-		v := "Transaction sent"
-		info = &v
-		defer func(nfo *string) {
-			infoBox("Info", *nfo)
-		}(info)
-
+		v := "Not sent"
+		defer func() {
+			infoBox("Info", v)
+		}()
 		if !MainWallet.Check() {
-			v = fmt.Sprint("Load wallet first")
-			info = &v
+			v = "Load wallet first"
 			return
 		}
-
-		tmm, err := hex.DecodeString(hashTx.Text())
+		tx, reply, err := cancelTransaction(MainWallet, nodeCall, hashTx.Text())
 		if err != nil {
-			v = fmt.Sprint(err.Error())
-			info = &v
+			v = "Not sent: " + err.Error()
 			return
 		}
-
-		// Name the account being cancelled for; without it the node checks
-		// ownership against the wallet it mines with.
-		cancel := append([]byte("CNCL"), MainWallet.MainAddress.GetBytes()...)
-		clientrpc.InRPC <- SignMessage(append(cancel, tmm...))
-		reply := <-clientrpc.OutRPC
-		v = string(reply)
-		info = &v
+		if tx == nil {
+			v = reply
+			return
+		}
+		// The live scheme may have changed since the wallet was loaded.
+		if _, _, err := SetCurrentEncryptions(); err != nil {
+			v = fmt.Sprint("Cannot read the chain's signature schemes: ", err)
+			return
+		}
+		primary := !common.IsPaused()
+		if refusal := sendRefusalGUI(tx, primary); refusal != "" {
+			v = refusal
+			return
+		}
+		fee, err := tx.CalcFee()
+		if err != nil {
+			v = "Not sent: " + err.Error()
+			return
+		}
+		v = submitSignedGUI(tx, primary, fmt.Sprintf("Cancellation sent, fee %.8f QWD. The payment is taken back once the cancellation "+
+			"is in a block, if its delay has not ended before.", account.Int64toFloat64(fee)))
 	})
 	widget.Layout().AddWidget(buttonCancel)
 

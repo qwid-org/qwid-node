@@ -181,6 +181,32 @@ func PolicyCancel(sender common.Address, height, price int64) (transactionsDefin
 	return tx, nil
 }
 
+// EscrowCancel is the hashed, unsigned transaction with which sender takes
+// back its held escrow transfer target (transactionsDefinition.
+// CancellationTarget), for a block after height, at gas price price (0:
+// DefaultGasPrice). It works only in a block before the transfer's delay ends.
+func EscrowCancel(sender common.Address, target common.Hash, height, price int64) (transactionsDefinition.Transaction, error) {
+	tx := transactionsDefinition.Transaction{
+		TxData: transactionsDefinition.TxData{
+			Recipient: sender,
+			OptData:   transactionsDefinition.CancellationOptData(target),
+		},
+		TxParam: transactionsDefinition.TxParam{
+			ChainID:     common.GetChainID(),
+			Sender:      sender,
+			SendingTime: common.GetCurrentTimeStampInSecond(),
+			Nonce:       common.RandomNonce(),
+		},
+		GasPrice: priceOrDefault(price),
+		Height:   height,
+	}
+	tx.GasUsage = tx.GasUsageEstimate()
+	if err := tx.CalcHashAndSet(); err != nil {
+		return transactionsDefinition.Transaction{}, fmt.Errorf("failed to calculate hash: %w", err)
+	}
+	return tx, nil
+}
+
 // OperatorInfo is RPC VALS's word on one delegated account: its operator for
 // the next block ("" when none) and a recorded change (PendingFrom 0 when
 // none; PendingOperator all zeros: the change is to no operator).

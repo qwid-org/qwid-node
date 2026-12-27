@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Payments You Can Take Back: Escrow on QWID Without a Smart Contract</title>
+<meta content="A QWID account can delay all its payments, and the sender can cancel each one until the delay ends. How to set it up, cancel, and watch a payment from a shop." name="description"/>
+<link href="https://qwid.org/escrow.html" rel="canonical"/>
+<meta content="Payments You Can Take Back: Escrow on QWID Without a Smart Contract" property="og:title"/>
+<meta content="A QWID account can delay all its payments, and the sender can cancel each one until the delay ends. How to set it up, cancel, and watch a payment from a shop." property="og:description"/>
+<meta content="https://qwid.org/og-1200x630.png" property="og:image"/>
+<meta content="https://qwid.org/escrow.html" property="og:url"/>
+<meta content="website" property="og:type"/>
+<meta content="summary_large_image" name="twitter:card"/>
+<meta content="@QWID_org" name="twitter:site"/>
+<link href="design.css" rel="stylesheet"/><link href="favicon.ico" rel="icon"/>
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --void:#efe6d6;
+  --deep:#f6efdf;
+  --surface:#faf5e9;
+  --elevated:#e9deca;
+  --cyan:#98472f;
+  --blue:#946139;
+  --gold:#89551b;
+  --green:#36673e;
+  --red:#ff4757;
+  --text:#42392f;
+  --muted:#695d50;
+  --card-border:rgba(152,75,49,0.12);
+  --radius:10px;
+}
+html{scroll-behavior:smooth;font-size:16px}
+body{
+  font-family:'Inter',sans-serif;
+  background:var(--void);
+  color:var(--text);
+  line-height:1.7;
+  min-height:100vh;
+}
+body::after{
+  content:'';position:fixed;inset:0;pointer-events:none;z-index:9999;opacity:0.03;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+}
+a{color:var(--cyan);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* Header */
+.site-header{
+  background:rgba(240,231,214,0.95);
+  backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--card-border);
+  padding:0 2rem;
+  height:64px;
+  display:flex;align-items:center;justify-content:space-between;
+  position:sticky;top:0;z-index:100;
+}
+.site-logo{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:900;font-size:1.2rem;color:#27231f;letter-spacing:.05em;
+  text-decoration:none;
+}
+.site-logo span{color:var(--cyan)}
+.back-link{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-size:.75rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--muted);border:1px solid rgba(152,75,49,.15);
+  padding:.35rem .9rem;border-radius:6px;
+  transition:all .3s;
+}
+.back-link:hover{color:var(--cyan);border-color:var(--cyan);text-decoration:none;background:rgba(152,75,49,.06)}
+
+/* Score banner */
+.audit-banner{
+  background:var(--surface);
+  border-bottom:1px solid var(--card-border);
+  padding:1.5rem 2rem;
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:1rem;
+}
+.audit-title{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:800;font-size:1.4rem;color:#27231f;letter-spacing:.02em;
+}
+.audit-meta{font-size:.82rem;color:var(--muted);margin-top:.25rem}
+.audit-score{
+  display:flex;align-items:center;gap:1rem;flex-wrap:wrap;
+}
+.score-badge{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:700;font-size:1.6rem;
+  color:var(--cyan);
+}
+.status-badge{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:700;font-size:.85rem;letter-spacing:.1em;text-transform:uppercase;
+  background:rgba(240,180,41,.12);border:1px solid rgba(240,180,41,.35);
+  color:var(--gold);padding:.35rem .9rem;border-radius:20px;
+}
+.audit-stats{
+  display:flex;gap:1.5rem;flex-wrap:wrap;
+}
+.audit-stat{text-align:center}
+.audit-stat-val{
+  font-family:'JetBrains Mono',monospace;font-size:1.4rem;font-weight:500;
+  display:block;
+}
+.audit-stat-val.good{color:var(--green)}
+.audit-stat-val.warn{color:var(--gold)}
+.audit-stat-lbl{font-size:.7rem;color:var(--muted);font-family:'Bricolage Grotesque',sans-serif;letter-spacing:.08em;text-transform:uppercase}
+
+/* Layout */
+.page-body{
+  max-width:860px;margin:0 auto;padding:2.5rem 2rem 5rem;overflow-wrap:anywhere;
+}
+
+/* Markdown rendered content */
+.md-content h1{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:800;
+  font-size:2rem;line-height:1.2;letter-spacing:-.025em;color:var(--ink);margin:2.5rem 0 1rem;
+  padding-bottom:.6rem;border-bottom:1px solid var(--card-border);
+}
+.md-content h1:first-child{margin-top:0}
+.md-content h2{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:1.35rem;color:var(--cyan);letter-spacing:.04em;
+  margin:2rem 0 .75rem;
+  border-inline-start:3px solid var(--cyan);padding-inline-start:.65rem;line-height:1.35;
+}
+.md-content h3{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:1.14rem;color:var(--ink);line-height:1.4;letter-spacing:0;
+  margin:1.5rem 0 .5rem;
+}
+.md-content h4{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:.95rem;color:var(--text);letter-spacing:.05em;text-transform:uppercase;
+  margin:1.2rem 0 .4rem;color:var(--muted);
+}
+.md-content p{
+  margin-bottom:.9rem;font-size:1rem;color:var(--text);
+}
+.md-content strong{color:var(--ink)}
+.md-content em{color:var(--gold);font-style:normal}
+.md-content a{color:var(--cyan);text-decoration:underline;text-underline-offset:.15em}
+
+/* Tables */
+.md-content table{
+  width:100%;border-collapse:collapse;margin:1.25rem 0;
+  font-size:.875rem;
+  overflow-wrap:normal;
+}
+.md-content thead tr{background:rgba(152,75,49,.06)}
+.md-content th{
+  text-align:left;padding:.6rem .9rem;
+  border-bottom:1px solid rgba(152,75,49,.2);
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:.75rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+  overflow-wrap:anywhere;
+}
+.md-content td{
+  padding:.55rem .9rem;border-bottom:1px solid var(--line);
+  color:var(--text);vertical-align:top;
+}
+.md-content tr:hover td{background:rgba(152,75,49,.03)}
+
+/* Code blocks */
+.md-content pre{
+  background:var(--elevated);border:1px solid var(--card-border);
+  border-radius:var(--radius);padding:1.1rem 1.25rem;
+  overflow-x:auto;margin:1rem 0;
+  border-left:3px solid var(--cyan);
+}
+.md-content pre code{
+  font-family:'JetBrains Mono',monospace;font-size:.82rem;
+  color:var(--text);background:none;padding:0;border:none;border-radius:0;
+}
+.md-content code{
+  font-family:'JetBrains Mono',monospace;font-size:.85rem;
+  background:rgba(152,75,49,.08);color:var(--cyan);
+  padding:.15rem .4rem;border-radius:4px;
+}
+
+/* Lists */
+.md-content ul,.md-content ol{
+  padding-left:1.5rem;margin:.5rem 0 .9rem;
+
+}
+.md-content li{margin:.3rem 0;font-size:1rem;color:var(--text)}
+.md-content ul li::marker{color:var(--cyan)}
+
+/* Blockquotes / HR */
+.md-content blockquote{
+  border-left:3px solid var(--gold);
+  padding:.75rem 1rem;
+  background:rgba(240,180,41,.06);
+  border-radius:0 6px 6px 0;
+  margin:1rem 0;
+  font-style:italic;color:var(--text);
+}
+.md-content hr{
+  border:none;border-top:1px solid var(--card-border);
+  margin:2rem 0;
+}
+
+/* Checkmarks coloring */
+.md-content p:has(> strong),
+.md-content td,
+.md-content li{
+  /* ✅ green, ❌ red */
+}
+
+/* Loading / error */
+.state-msg{
+  text-align:center;padding:4rem;color:var(--muted);
+  font-family:'Bricolage Grotesque',sans-serif;font-size:.9rem;letter-spacing:.1em;text-transform:uppercase;
+}
+
+@media(max-width:600px){
+  .site-header{padding-inline:1rem}
+  .audit-banner{flex-direction:column;align-items:flex-start;padding:1.25rem 1rem}
+  .audit-stats{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
+  .audit-stat{text-align:left}
+  .md-content th,.md-content td{padding:.45rem .55rem}
+  .table-scroll{overflow-x:auto;max-width:100%}
+  .page-body{padding:1.5rem 1rem 4rem}
+  .md-content h1{font-size:1.5rem}
+  .md-content h2{font-size:1.15rem}
+}
+/* Wide tables scroll on a phone instead of breaking words. */
+.table-scroll{overflow-x:auto}
+.table-scroll table{min-width:640px}
+.table-scroll th,.table-scroll td{overflow-wrap:normal}
+.md-content pre{margin:.75rem 0 1.25rem;padding:1rem 1.1rem;overflow-x:auto;background:#29231e;border-radius:12px}
+.md-content pre code{background:none;border:0;padding:0;color:#fff7eb;font-size:13px;line-height:1.7;white-space:pre}
+.md-content ol{padding-left:1.4rem}.md-content ol>li{margin-bottom:1rem}
+</style>
+</head>
+<body>
+<header class="site-header">
+<a class="site-logo" href="index.html">QW<span>ID</span></a>
+<a class="back-link" href="index.html">← Back to qwid.org</a>
+</header>
+<main class="page-body">
+<div class="md-content">
+<h1>Payments you can take back: escrow without a contract</h1>
+<p>On most chains a payment is final once it is sent, and a delay needs a smart contract. On QWID the delay is a setting of the account. Every payment from an escrow account waits for the time you chose, and until then you can cancel it.</p>
+<p>Use it for</p>
+<ul>
+<li><strong>a savings or company account</strong>: a wrong address or a stolen password shows up as a waiting payment, and you have hours to stop it;</li>
+<li><strong>orders</strong>: the shop sees the payment at once and gets the coins when the delay ends.</li>
+</ul>
+<p>This guide sets up such an account, sends and cancels a payment, and shows how a shop watches one from its own program.</p>
+<h2>Read this first</h2>
+<ul>
+<li><strong>It is permanent.</strong> Once the delay is in force, it can never be changed or removed. Use a separate wallet for it, not the one your node runs with.</li>
+<li><strong>It takes a week to start.</strong> The setting takes force 60,480 blocks, about 7 days, after you send it. Until then the account is an ordinary one, and you can still call the setting off.</li>
+<li><strong>Only the sender can cancel, and nobody has to agree.</strong> There is no arbiter. If a third person should decide, write a contract or use a multi-signature account.</li>
+<li><strong>Staking is not delayed.</strong> The delay covers payments to other accounts. An escrow account cannot deploy contracts or lock coins.</li>
+</ul>
+<p><strong>You need</strong> a node that has caught up (<a href="index.html#run-a-node">node guide</a>) and its web wallet. The phone and desktop apps cannot send from an escrow account. A shop that only receives needs neither.</p>
+<h2>1. Make the escrow account</h2>
+<p>Create a new wallet, here number 5, and open the web wallet on the node's machine:</p>
+<pre tabindex="0"><code>~/qwid/generateNewWallet          # wallet number: 5
+cd ~/qwid-node &amp;&amp; git fetch origin &amp;&amp; git checkout origin/main
+go build -o ~/qwid/ ./cmd/webui
+~/qwid/webui</code></pre>
+<p>If the node is on a server, run <code>ssh -L 8080:127.0.0.1:8080 &lt;user&gt;@&lt;server&gt;</code> on your own computer first. Open <code>http://localhost:8080</code>, unlock wallet <code>5</code> and send it some QWD from another wallet. Then:</p>
+<ol>
+<li>Press <strong>Register key</strong> in the <strong>Send</strong> tab and wait for the next block. This opens the account.</li>
+<li>In the <strong>Escrow</strong> tab type the delay in blocks and press <strong>Modify Account</strong>. Leave the multi-signature fields empty.</li>
+</ol>
+<table><thead><tr><th>Delay</th><th>Blocks</th><th>Fee for each payment</th></tr></thead><tbody><tr><td>1 hour</td><td>360</td><td>0.006 QWD</td></tr><tr><td>6 hours</td><td>2,160</td><td>0.036 QWD</td></tr><tr><td>1 day</td><td>8,640</td><td>0.14 QWD</td></tr><tr><td>1 week, the longest</td><td>60,480</td><td>1.00 QWD</td></tr></tbody></table>
+<p>The wallet now shows the block in which the delay takes force. Changed your mind? <strong>Cancel Pending Policy</strong> in the same tab calls it off, as long as that block has not come.</p>
+<h2>2. Send a payment</h2>
+<p>After the week, send as always: recipient and amount in the <strong>Send</strong> tab. The wallet adds the fee for the waiting time. The payment is in a block within seconds, and its state is <code>held</code>.</p>
+<p>The coins stay in your account while the payment waits, so keep enough for it. If they are gone when the delay ends, the payment expires and the shop gets nothing.</p>
+<h2>3. Cancel it</h2>
+<p>In the <strong>Send</strong> tab paste the payment's hash under <strong>Cancel Transaction</strong>, press the button and accept the fee, 0.035 QWD. The cancellation must be in a block before the delay ends. After that nobody can take the payment back.</p>
+<h2>4. For the shop: wait for the credit</h2>
+<p><strong>Do not ship when you see the payment. Ship when it is credited.</strong> The public API tells the two apart:</p>
+<pre tabindex="0"><code>curl https://wallet.qwid.org/v1/transactions/&lt;hash&gt;</code></pre>
+<table><thead><tr><th><code>state</code></th><th>Meaning</th></tr></thead><tbody><tr><td><code>pending</code></td><td>not in a block yet</td></tr><tr><td><code>held</code></td><td>in a block; the sender can still cancel</td></tr><tr><td><code>confirmed</code>, with <code>creditHeight</code></td><td>the coins have arrived</td></tr><tr><td><code>cancelled</code></td><td>the sender took it back</td></tr><tr><td><code>expired</code></td><td>the sender no longer had the coins</td></tr></tbody></table>
+<p><a href="https://github.com/qwid-org/qwid-node/blob/main/examples/escrow-payment/watch_payment.py" rel="noopener" target="_blank"><code>watch_payment.py</code></a> does the waiting. It needs Python 3.8, no account and no key:</p>
+<pre tabindex="0"><code>wget https://raw.githubusercontent.com/qwid-org/qwid-node/main/examples/escrow-payment/watch_payment.py
+python3 watch_payment.py &lt;hash&gt; &lt;your qwd2… address&gt; 5</code></pre>
+<p>A payment of 5 QWD that arrives:</p>
+<pre tabindex="0"><code>22:04:52 pending: no block includes it yet
+22:04:58 held: the sender can still cancel it
+22:06:50 credited in block 28, 2 of 129 confirmations
+…
+PAID</code></pre>
+<p>And one the buyer took back:</p>
+<pre tabindex="0"><code>22:03:49 pending: no block includes it yet
+22:03:55 held: the sender can still cancel it
+22:03:57 cancelled: the coins never moved
+NOT PAID</code></pre>
+<p>The script checks what a shop must check, because the hash comes from the buyer: that it is a payment, to your address, of exactly the agreed amount. After the credit it waits for 129 confirmations, about 22 minutes: a node may replace its newest 128 blocks. For small amounts use fewer, for example <code>--confirmations 6</code>. The exit status is 0 for paid and 1 for not paid, so another program can use it. Remember which hashes you have already accepted, or a buyer can show the same payment twice.</p>
+<p>For many orders do not start one script for each. Give every order its own address and read the deposit feed, <a href="https://github.com/qwid-org/qwid-node/blob/main/docs/api-v1.md#post-v1depositsquery" rel="noopener" target="_blank"><code>POST /v1/deposits/query</code></a>. It lists a payment only once it is credited.</p>
+<h2>Next</h2>
+<p><a href="quickstart.html">Deploy your first contract</a>: a lottery with on-chain randomness. Questions: <a href="https://t.me/QWIDChain" rel="noopener" target="_blank">Telegram</a>.</p>
+<hr>
+<p>More: <a href="index.html">QWID</a> · <a href="operator.html">become an operator</a> · <a href="https://explorer.qwid.org/" rel="noopener" target="_blank">explorer</a> · <a href="https://t.me/QWIDChain" rel="noopener" target="_blank">Telegram</a></p>
+</div>
+</main>
+
+</body>
+</html>
