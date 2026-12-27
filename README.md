@@ -583,7 +583,10 @@ block exists, and the block producer sees it first. Never settle a bet with
 randomness from the same block the bet was placed in — close entries at a
 chosen block height and draw only in a strictly LATER block.
 
-A complete worked example — a QWD price-direction game using both oracles with
+**First contract?** [docs/quickstart-contract.md](docs/quickstart-contract.md) deploys
+a small lottery (`smartContracts/lottery.sol`) from the local web wallet, step by step.
+
+A larger example — a QWD price-direction game using both oracles with
 the commit-first randomness pattern — is in `smartContracts/oracleDemo.sol`
 (library `QwidOracles` + contract `BtcUpDown`). A token that the node registers
 for the DEX and that uses both oracles (mint/redeem at the oracle price, a prize
