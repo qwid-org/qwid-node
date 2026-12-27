@@ -106,3 +106,17 @@ func tailFrom(count, lastN int64) int64 {
 	}
 	return 0
 }
+
+// SentHashAt is entry seq of the account's sent history. No entry is no
+// error; a failed read is one, unlike in the list readers above.
+func SentHashAt(address [common.AddressLength]byte, seq int64) (h common.Hash, found bool, err error) {
+	if seq < 0 {
+		return h, false, nil
+	}
+	b, found, err := database.MainDB.GetOptional(txHistoryKey(common.TxHistorySentDBPrefix, address, seq))
+	if err != nil || !found || len(b) != common.HashLength {
+		return h, false, err
+	}
+	copy(h[:], b)
+	return h, true, nil
+}

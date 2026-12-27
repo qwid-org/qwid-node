@@ -284,6 +284,8 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// same transactions and credits releases, so it accepts a candidate
 	// within this.
 	spent := map[[common.AddressLength]byte]int64{}
+	// The daily fees of accounts with a policy in force (policyFees.go).
+	budgets := policyBudgets{}
 	// The per-identity key limit as the block check counts it: keys held as
 	// of the parent plus the candidate's new keys of the sender.
 	newKeys := map[[common.AddressLength]byte]int{}
@@ -416,6 +418,15 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
+			// An escrow or multisig account's transaction burning gas nothing
+			// uses, or a DEX order it cannot execute (policyFees.go): pooled
+			// before the policy took force. The policy is permanent.
+			senderAcc := account.GetAccount(sender, height-1)
+			if err := policyShapeRefusal(&tx, senderAcc); err != nil {
+				logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
 			// A DEX order naming a contract that is not a registered token is
 			// skipped by execution, its fee paid for nothing (audit 2026-12-05
 			// EVM-05): drop it, as pool admission refuses it.
@@ -474,8 +485,8 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 			// Held back pooled, before any mark below, when the sender's
 			// kept spend leaves too little (its spend is reserved where it
-			// joins the candidate).
-			if spent[sender]+txSpend > balance {
+			// joins the candidate). So is one past its account's daily fees.
+			if spent[sender]+txSpend > balance || !budgets.fits(&tx, senderAcc, height) {
 				if drew {
 					withdrawn.undraw(sender, drewN, tx.TxData.Amount)
 					drew = false
@@ -494,6 +505,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			target, isCancellation := tx.CancellationTarget()
 			if !isCancellation {
 				spent[sender] += txSpend
+				budgets.note(&tx)
 				if pool != heldNone {
 					held.note(tx, pool)
 					room[pool]--
@@ -520,6 +532,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				}
 				cancelled[target] = true
 				spent[sender] += txSpend
+				budgets.note(&tx)
 				keep[i] = true
 				return
 			}
