@@ -22,7 +22,8 @@ shop watches one from its own program.
   after you send it. Until then the account is an ordinary one, and you can still
   call the setting off.
 - **Only the sender can cancel, and nobody has to agree.** There is no arbiter. If a
-  third person should decide, write a contract or use a multi-signature account.
+  third person should decide, use a [multi-signature account](quickstart-multisig.md)
+  or write a contract.
 - **Staking is not delayed.** The delay covers payments to other accounts. An
   escrow account cannot deploy contracts or lock coins.
 
@@ -105,7 +106,7 @@ A payment of 5 QWD that arrives:
 
 ```
 22:04:52 pending: no block includes it yet
-22:04:58 held: the sender can still cancel it
+22:04:58 held: the coins have not moved yet
 22:06:50 credited in block 28, 2 of 129 confirmations
 …
 PAID
@@ -115,7 +116,7 @@ And one the buyer took back:
 
 ```
 22:03:49 pending: no block includes it yet
-22:03:55 held: the sender can still cancel it
+22:03:55 held: the coins have not moved yet
 22:03:57 cancelled: the coins never moved
 NOT PAID
 ```

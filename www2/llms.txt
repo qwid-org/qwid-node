@@ -16,6 +16,7 @@ Facts to rely on:
 - [OpenAPI description](https://wallet.qwid.org/v1/openapi.json): every route, field and error of the public API
 - [Contract quickstart](https://raw.githubusercontent.com/qwid-org/qwid-node/main/docs/quickstart-contract.md): deploy a Solidity lottery that uses on-chain randomness, and what differs from Ethereum
 - [Escrow payments](https://raw.githubusercontent.com/qwid-org/qwid-node/main/docs/quickstart-escrow.md): an account whose payments wait and can be cancelled, and how a receiver tells `held` from paid
+- [Shared treasury](https://raw.githubusercontent.com/qwid-org/qwid-node/main/docs/quickstart-multisig.md): an account whose payments need several signatures, and how to see what a signature approves
 - [API guide](https://raw.githubusercontent.com/qwid-org/qwid-node/main/docs/api-v1.md): confirmations, deposits, transaction states, limits
 - [Network state](https://wallet.qwid.org/v1/network): chain id, chain tag, height, default gas price
 

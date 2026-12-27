@@ -3,7 +3,7 @@
 
 A payment from an escrow account is included in a block at once, but its coins
 arrive only when the sender's delay ends, and until then the sender can cancel
-it. A shop must therefore not ship on "included". This script waits for the
+it. A payment from a multi-signature account waits for its signatures likewise. A shop must therefore not ship on "included". This script waits for the
 credit and says which of the two happened.
 
     python3 watch_payment.py <transaction hash> <your address> <amount in QWD>
@@ -63,7 +63,7 @@ def judge(tx, address, amount, confirmations):
         return False, "pays %s QWD" % (Decimal(tx.get("amount", "0")) / UNITS)
 
     if state == "held":
-        return None, "held: the sender can still cancel it"
+        return None, "held: the coins have not moved yet"
     if state == "confirmed" and tx.get("creditHeight"):
         have = tx.get("confirmations", 0)
         text = "credited in block %s, %s of %s confirmations" % (
