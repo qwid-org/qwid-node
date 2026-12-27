@@ -1374,12 +1374,14 @@
             }
 
             try {
-                const res = await api('/api/smartcontract/call', 'POST', { address, inputData });
+                const res = await api('/api/smartcontract/call', 'POST', { address, inputData, abi: document.getElementById('scABI').value });
                 if (res.error) {
                     showMessage(res.error, 'error');
-                    document.getElementById('scOutput').value = 'Error: ' + res.error;
+                    document.getElementById('scResult').value = 'Error: ' + res.error;
+                    document.getElementById('scOutput').value = '';
                 } else {
-                    document.getElementById('scOutput').value = res.output || res.result || '';
+                    document.getElementById('scResult').value = res.result || '';
+                    document.getElementById('scOutput').value = res.output || '';
                     showMessage('Contract called successfully');
                 }
             } catch (e) {
