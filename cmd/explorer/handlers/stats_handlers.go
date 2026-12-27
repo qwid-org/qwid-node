@@ -75,7 +75,8 @@ func GetStats(w http.ResponseWriter, r *http.Request) {
 		var valsResp ValidatorsResponse
 		if err := json.Unmarshal(valsReply, &valsResp); err == nil {
 			resp.TotalStaked = valsResp.TotalStaked
-			resp.ActiveValidators = len(valsResp.Validators)
+			setRoles(&valsResp)
+			resp.ActiveValidators = valsResp.ActiveValidators
 		}
 	}
 

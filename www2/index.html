@@ -599,7 +599,7 @@ cp genesis/config/genesis.json ~/.qwid/genesis/config/
 cp .qwid/.env ~/.qwid/.env
 ~/qwid/genesisTool tag -genesis genesis/config/genesis.json</code></pre>
 <p>The chain tag must be <code>67b2bae4ecf71ee43360c152cab5456e391f746604e003fb601cb47b1d2dd2a5</code>.</p></li>
-<li><p><b>Fill in <code>~/.qwid/.env</code> and create a wallet.</b> Set <code>NODE_IP</code> to your public address, <code>DELEGATED_ACCOUNT</code> to a number from 1 to 255 that nobody operates yet, and <code>HEIGHT_OF_NETWORK</code> to the height the <a href="https://explorer.qwid.org" rel="noopener" target="_blank">explorer</a> shows. Clear <code>STATS_URL</code> if you do not want your node on the explorer’s network map.</p>
+<li><p><b>Fill in <code>~/.qwid/.env</code> and create a wallet.</b> Set <code>NODE_IP</code> to your public address, <code>DELEGATED_ACCOUNT</code> to a number from 1 to 255 that nobody operates yet (if you want to attest blocks, <a href="https://t.me/QWIDChain" rel="noopener" target="_blank">ask us for one on Telegram</a>, so that nobody else gets it), and <code>HEIGHT_OF_NETWORK</code> to the height the <a href="https://explorer.qwid.org" rel="noopener" target="_blank">explorer</a> shows. Clear <code>STATS_URL</code> if you do not want your node on the explorer’s network map.</p>
 <pre tabindex="0"><code>~/qwid/generateNewWallet</code></pre>
 <p>Choose wallet number 0 and write down the 24 words.</p></li>
 <li><p><b>Start it in tmux</b>, so that it goes on after you log out. Use one wallet on one node only.</p>

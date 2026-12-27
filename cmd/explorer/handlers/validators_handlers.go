@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"github.com/qwid-org/qwid-node/keyactions"
 	"net/http"
+	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
@@ -27,6 +29,8 @@ type ValidatorInfo struct {
 	TotalStaked         float64 `json:"totalStaked"`
 	StakerCount         int     `json:"stakerCount"`
 	IsOperational       bool    `json:"isOperational"`
+	// Role: "validator" (may produce blocks), "attester" or "" (setRoles).
+	Role string `json:"role"`
 	// Stage 2C: a recorded operator change (RPC VALS) - the operator to be
 	// (all zeros: none) and the first height it operates; absent when
 	// nothing is pending.
@@ -36,8 +40,38 @@ type ValidatorInfo struct {
 }
 
 type ValidatorsResponse struct {
-	TotalStaked float64         `json:"totalStaked"`
-	Validators  []ValidatorInfo `json:"validators"`
+	// Validators counted by role: accounts with stake that only attest are
+	// listed but are no validators.
+	ActiveValidators int             `json:"activeValidators"`
+	TotalStaked      float64         `json:"totalStaked"`
+	Validators       []ValidatorInfo `json:"validators"`
+}
+
+// setRoles names what each delegated account may do by its stake and operator,
+// and counts the validators: at least the node minimum staked and a place
+// among the largest account.MaxActiveStakingNodes. The addresses must still be
+// the hex the node sends. Whether the stake has matured is not judged.
+func setRoles(resp *ValidatorsResponse) {
+	order := make([]int, 0, len(resp.Validators))
+	for i := range resp.Validators {
+		if op := resp.Validators[i].OperatorAddress; op != "" && strings.Trim(op, "0") != "" {
+			order = append(order, i)
+		}
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		return resp.Validators[order[i]].TotalStaked > resp.Validators[order[j]].TotalStaked
+	})
+	resp.ActiveValidators = 0
+	for _, i := range order {
+		v := &resp.Validators[i]
+		switch {
+		case v.TotalStaked >= account.Int64toFloat64(common.MinStakingForNode) && resp.ActiveValidators < account.MaxActiveStakingNodes:
+			v.Role = "validator"
+			resp.ActiveValidators++
+		case v.TotalStaked >= account.Int64toFloat64(common.MinStakingForAttester):
+			v.Role = "attester"
+		}
+	}
 }
 
 func GetValidators(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +86,7 @@ func GetValidators(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Failed to parse validators data", http.StatusInternalServerError)
 		return
 	}
+	setRoles(&resp)
 	for i := range resp.Validators {
 		v := &resp.Validators[i]
 		v.DelegatedAddressHex, v.DelegatedAddress = v.DelegatedAddress, textOfHex(v.DelegatedAddress)

@@ -67,7 +67,7 @@ Another value means another network. Never edit `genesis.json`.
 | Setting | Value |
 |---|---|
 | `NODE_IP` | your server's public IPv4 address |
-| `DELEGATED_ACCOUNT` | a number from 1 to 255 that nobody operates yet: see the [list](https://wallet.qwid.org/v1/validators) |
+| `DELEGATED_ACCOUNT` | a number from 1 to 255 that nobody operates yet: see the [list](https://wallet.qwid.org/v1/validators). If you want to attest or produce blocks, ask for a number on [Telegram](https://t.me/QWIDChain), so that nobody else gets it |
 | `HEIGHT_OF_NETWORK` | the height the [explorer](https://explorer.qwid.org) shows now |
 | `REWARD_PERCENTAGE` | your share of the rewards of those who stake with you, in tenths of a per cent: 200 is 20%, at most 500 |
 | `STATS_URL` | leave it to show your node on the explorer's network page, with its address; empty to stay off it |

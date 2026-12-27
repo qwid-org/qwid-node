@@ -399,7 +399,7 @@ async function renderValidators() {
                     </div>
                     <div class="stat-item">
                         <div class="stat-label">Active Validators</div>
-                        <div class="stat-value">${validators.length}</div>
+                        <div class="stat-value">${esc(vals.activeValidators || 0)}</div>
                     </div>
                     <div class="stat-item">
                         <div class="stat-label">Total Supply</div>
@@ -415,10 +415,11 @@ async function renderValidators() {
                 <h3>Validators</h3>
                 <div class="table-scroll">
                 <table>
-                    <tr><th>ID</th><th>Operator</th><th>Total Staked</th><th>Stakers</th><th>Blocks (last ${esc(blockStats.blocksScanned || 100)})</th><th>Last Block</th><th>Status</th><th>Next Operator</th></tr>
+                    <tr><th>ID</th><th>Role</th><th>Operator</th><th>Total Staked</th><th>Stakers</th><th>Blocks (last ${esc(blockStats.blocksScanned || 100)})</th><th>Last Block</th><th>Status</th><th>Next Operator</th></tr>
                     ${validators.map(v => `
                         <tr>
                             <td>${esc(v.id)}</td>
+                            <td>${v.role === 'validator' ? 'Validator' : v.role === 'attester' ? 'Attester' : '-'}</td>
                             <td class="mono"><a class="truncate" href="#/account/${esc(v.operatorAddress)}">${esc(truncHash(v.operatorAddress, 8))}</a></td>
                             <td>${formatAmount(v.totalStaked)} QWD</td>
                             <td><a href="#/validators/${esc(v.id)}">${esc(v.stakerCount)}</a></td>
