@@ -49,4 +49,5 @@ Rules for sending QWD:
 - [White paper](https://qwid.org/WhitePaper_1.1.pdf)
 - [Falcon, ML-DSA and MAYO compared](https://qwid.org/falcon-ml-dsa-mayo.html)
 - [Security reviews](https://qwid.org/audit.html)
+- [Security policy and bug bounty](https://raw.githubusercontent.com/qwid-org/qwid-node/main/SECURITY.md): report privately to support@qwid.org; 500 to 100,000 QWD per vulnerability
 - [Source code](https://github.com/qwid-org/qwid-node), MIT license
