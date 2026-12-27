@@ -27,6 +27,9 @@ type Config struct {
 	APIKeyHashes map[string]string
 	// Genesis is nil without -genesis.
 	Genesis *GenesisInfo
+	// NonCirculating is empty without -non-circulating: the circulating
+	// supply is then not served.
+	NonCirculating []NonCirculating
 }
 
 // GenesisInfo holds the network ID and optional parameters from genesis.json.
@@ -36,6 +39,8 @@ type GenesisInfo struct {
 	// MinStake is min_staking_user: the least a stake transaction stakes
 	// and the least an unstake leaves. 0: not known.
 	MinStake int64
+	// MaxSupply is max_total_supply. 0: not known.
+	MaxSupply int64
 }
 
 type server struct {
@@ -54,6 +59,11 @@ type server struct {
 	valAt     time.Time
 	valFailAt time.Time
 	valBody   map[string]any
+
+	supMu     sync.Mutex
+	supAt     time.Time
+	supFailAt time.Time
+	sup       supplyNow
 }
 
 // New is the API's handler.

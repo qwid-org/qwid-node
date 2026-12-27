@@ -23,6 +23,7 @@ import (
 	"github.com/qwid-org/qwid-node/cmd/api/httpapi"
 	"github.com/qwid-org/qwid-node/cmd/api/index"
 	"github.com/qwid-org/qwid-node/cmd/api/node"
+	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/genesis"
 	"github.com/qwid-org/qwid-node/logger"
@@ -63,7 +64,7 @@ func readGenesis(path string) ([32]byte, *httpapi.GenesisInfo, error) {
 	if err != nil {
 		return tag, nil, err
 	}
-	return tag, &httpapi.GenesisInfo{ChainID: g.ChainID, BlockInterval: g.BlockTimeInterval, MaxGasPrice: g.MaxGasPrice, MinStake: g.MinStakingUser}, nil
+	return tag, &httpapi.GenesisInfo{ChainID: g.ChainID, BlockInterval: g.BlockTimeInterval, MaxGasPrice: g.MaxGasPrice, MinStake: g.MinStakingUser, MaxSupply: g.MaxTotalSupply}, nil
 }
 
 // readAPIKeys reads "<sha256 hex of the key> <consumer name>" lines; empty
@@ -91,6 +92,52 @@ func readAPIKeys(path string) (map[string]string, error) {
 	return keys, sc.Err()
 }
 
+// maxNonCirculating bounds the node calls one supply figure costs (two per
+// account).
+const maxNonCirculating = 100
+
+// readNonCirculating reads "<address> <label>" lines, the project's accounts
+// the circulating supply leaves out. Empty lines and # lines are skipped. A
+// line it cannot use stops the start: a figure without that account would be
+// wrong, and published.
+func readNonCirculating(path string) ([]httpapi.NonCirculating, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var list []httpapi.NonCirculating
+	seen := map[[20]byte]bool{}
+	sc := bufio.NewScanner(f)
+	for line := 1; sc.Scan(); line++ {
+		text := strings.TrimSpace(sc.Text())
+		if text == "" || strings.HasPrefix(text, "#") {
+			continue
+		}
+		fields := strings.Fields(text)
+		a, err := common.ParseAddressInput(fields[0])
+		if err != nil {
+			return nil, fmt.Errorf("non-circulating file %s, line %d: %v", path, line, err)
+		}
+		label := strings.Join(fields[1:], " ")
+		if label == "" || len(label) > 80 {
+			return nil, fmt.Errorf("non-circulating file %s, line %d: want \"<address> <label>\", the label at most 80 bytes", path, line)
+		}
+		if seen[a] {
+			return nil, fmt.Errorf("non-circulating file %s, line %d: the address is listed twice", path, line)
+		}
+		seen[a] = true
+		list = append(list, httpapi.NonCirculating{Address: a, Label: label})
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	if len(list) == 0 || len(list) > maxNonCirculating {
+		return nil, fmt.Errorf("non-circulating file %s names %d accounts, want 1 to %d", path, len(list), maxNonCirculating)
+	}
+	return list, nil
+}
+
 // publicCallWait is how long a public request waits for one of the node
 // call slots before it is answered 503.
 const publicCallWait = 5 * time.Second
@@ -113,6 +160,7 @@ func run(ctx context.Context, args []string, d deps) error {
 	dbPath := fs.String("db", defaultDB(), "the index file")
 	genesisPath := fs.String("genesis", "", "pin the network tag and ID from genesis.json (required with a tag-only RPC node)")
 	keysPath := fs.String("api-keys", "", "file of API keys: \"<sha256 hex> <name>\" per line")
+	nonCirculating := fs.String("non-circulating", "", "file of the project's accounts: \"<address> <label>\" per line; without it no circulating supply is served")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -131,6 +179,13 @@ func run(ctx context.Context, args []string, d deps) error {
 			return err
 		}
 		cfg.APIKeyHashes = keys
+	}
+	if *nonCirculating != "" {
+		list, err := readNonCirculating(*nonCirculating)
+		if err != nil {
+			return err
+		}
+		cfg.NonCirculating = list
 	}
 	if h := os.Getenv("BIND_ADDRESS"); h != "" {
 		_, port, err := net.SplitHostPort(*listen)
@@ -258,7 +313,7 @@ func main() {
 	defer cancel()
 	if err := run(ctx, os.Args[1:], deps{connect: connectNode, genesis: readGenesis}); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(os.Stderr, "usage: api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/index.db] [-genesis <file>] [-api-keys <file>]")
+			fmt.Fprintln(os.Stderr, "usage: api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/index.db] [-genesis <file>] [-api-keys <file>] [-non-circulating <file>]")
 			os.Exit(2)
 		}
 		fmt.Fprintln(os.Stderr, "FATAL:", err)

@@ -13,7 +13,8 @@ and the API reads it constantly. The node's RPC stays loopback-only
 
 ```bash
 go run ./cmd/api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/index.db] \
-                 [-genesis ~/.qwid/genesis/config/genesis.json] [-api-keys <file>]
+                 [-genesis ~/.qwid/genesis/config/genesis.json] [-api-keys <file>] \
+                 [-non-circulating <file>]
 ```
 
 - It binds loopback. Put a TLS reverse proxy in front and set
@@ -133,6 +134,23 @@ public.
 It never retries a submission, never answers a failed node read as "not
 found" or "zero", and never repeats the node's own refusal text to a client
 (it goes to the log).
+
+## Circulating supply
+
+`-non-circulating <file>` names the project's own accounts, one `<address>
+<label>` per line, `#` for comments, at most 100:
+
+```
+qwd2…  Treasury, 2 of 3 signers
+qwd2…  Team
+```
+
+`/v1/supply` then serves `circulating`, the total supply less the liquid and
+staked coins of these accounts. **Addresses and labels become public.** The file
+is read at start (restart to change it), and a line that cannot be used stops the
+start. Keep the list complete and up to date: listing sites publish the figure.
+Coins moved to an address that is not listed count as circulating. Without the
+file the API serves no circulating supply.
 
 ## Behind nginx on a host that already serves a site
 

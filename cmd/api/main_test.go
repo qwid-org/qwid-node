@@ -162,3 +162,23 @@ func TestBadAPIKeysFile(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNonCirculatingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accounts")
+	a, b := common.AddressText([20]byte{1}), "0x"+strings.Repeat("0b", 20)
+	os.WriteFile(path, []byte("# project\n"+a+"  Treasury,  2 of 3\n\n"+b+" Team\n"), 0o600)
+	list, err := readNonCirculating(path)
+	if err != nil || len(list) != 2 || list[0].Address != [20]byte{1} || list[0].Label != "Treasury, 2 of 3" || list[1].Label != "Team" {
+		t.Fatal(list, err)
+	}
+	for text, want := range map[string]string{
+		"": "names 0 accounts", a + "\n": "line 1", a + " x\n" + a + " y\n": "line 2: the address is listed twice",
+		strings.Repeat("0b", 20) + " bare hex\n": "0x", a[:41] + "q x\n": "line 1",
+	} {
+		os.WriteFile(path, []byte(text), 0o600)
+		_, err := start(t, fakeDeps(node.NewFake([32]byte{1})), "-db", filepath.Join(t.TempDir(), "index.db"), "-non-circulating", path)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", text, err, want)
+		}
+	}
+}
