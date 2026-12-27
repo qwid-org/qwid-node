@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>A Shared Treasury on QWID: Multi-Signature Payments Without a Smart Contract</title>
+<meta content="A QWID account can require several signatures for each payment, for example 2 of 3. How to set it up, propose a payment, check it and sign it." name="description"/>
+<link href="https://qwid.org/multisig.html" rel="canonical"/>
+<meta content="A Shared Treasury on QWID: Multi-Signature Payments Without a Smart Contract" property="og:title"/>
+<meta content="A QWID account can require several signatures for each payment, for example 2 of 3. How to set it up, propose a payment, check it and sign it." property="og:description"/>
+<meta content="https://qwid.org/og-1200x630.png" property="og:image"/>
+<meta content="https://qwid.org/multisig.html" property="og:url"/>
+<meta content="website" property="og:type"/>
+<meta content="summary_large_image" name="twitter:card"/>
+<meta content="@QWID_org" name="twitter:site"/>
+<link href="design.css" rel="stylesheet"/><link href="favicon.ico" rel="icon"/>
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --void:#efe6d6;
+  --deep:#f6efdf;
+  --surface:#faf5e9;
+  --elevated:#e9deca;
+  --cyan:#98472f;
+  --blue:#946139;
+  --gold:#89551b;
+  --green:#36673e;
+  --red:#ff4757;
+  --text:#42392f;
+  --muted:#695d50;
+  --card-border:rgba(152,75,49,0.12);
+  --radius:10px;
+}
+html{scroll-behavior:smooth;font-size:16px}
+body{
+  font-family:'Inter',sans-serif;
+  background:var(--void);
+  color:var(--text);
+  line-height:1.7;
+  min-height:100vh;
+}
+body::after{
+  content:'';position:fixed;inset:0;pointer-events:none;z-index:9999;opacity:0.03;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+}
+a{color:var(--cyan);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* Header */
+.site-header{
+  background:rgba(240,231,214,0.95);
+  backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--card-border);
+  padding:0 2rem;
+  height:64px;
+  display:flex;align-items:center;justify-content:space-between;
+  position:sticky;top:0;z-index:100;
+}
+.site-logo{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:900;font-size:1.2rem;color:#27231f;letter-spacing:.05em;
+  text-decoration:none;
+}
+.site-logo span{color:var(--cyan)}
+.back-link{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-size:.75rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--muted);border:1px solid rgba(152,75,49,.15);
+  padding:.35rem .9rem;border-radius:6px;
+  transition:all .3s;
+}
+.back-link:hover{color:var(--cyan);border-color:var(--cyan);text-decoration:none;background:rgba(152,75,49,.06)}
+
+/* Score banner */
+.audit-banner{
+  background:var(--surface);
+  border-bottom:1px solid var(--card-border);
+  padding:1.5rem 2rem;
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:1rem;
+}
+.audit-title{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:800;font-size:1.4rem;color:#27231f;letter-spacing:.02em;
+}
+.audit-meta{font-size:.82rem;color:var(--muted);margin-top:.25rem}
+.audit-score{
+  display:flex;align-items:center;gap:1rem;flex-wrap:wrap;
+}
+.score-badge{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:700;font-size:1.6rem;
+  color:var(--cyan);
+}
+.status-badge{
+  font-family:'Bricolage Grotesque',sans-serif;
+  font-weight:700;font-size:.85rem;letter-spacing:.1em;text-transform:uppercase;
+  background:rgba(240,180,41,.12);border:1px solid rgba(240,180,41,.35);
+  color:var(--gold);padding:.35rem .9rem;border-radius:20px;
+}
+.audit-stats{
+  display:flex;gap:1.5rem;flex-wrap:wrap;
+}
+.audit-stat{text-align:center}
+.audit-stat-val{
+  font-family:'JetBrains Mono',monospace;font-size:1.4rem;font-weight:500;
+  display:block;
+}
+.audit-stat-val.good{color:var(--green)}
+.audit-stat-val.warn{color:var(--gold)}
+.audit-stat-lbl{font-size:.7rem;color:var(--muted);font-family:'Bricolage Grotesque',sans-serif;letter-spacing:.08em;text-transform:uppercase}
+
+/* Layout */
+.page-body{
+  max-width:860px;margin:0 auto;padding:2.5rem 2rem 5rem;overflow-wrap:anywhere;
+}
+
+/* Markdown rendered content */
+.md-content h1{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:800;
+  font-size:2rem;line-height:1.2;letter-spacing:-.025em;color:var(--ink);margin:2.5rem 0 1rem;
+  padding-bottom:.6rem;border-bottom:1px solid var(--card-border);
+}
+.md-content h1:first-child{margin-top:0}
+.md-content h2{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:1.35rem;color:var(--cyan);letter-spacing:.04em;
+  margin:2rem 0 .75rem;
+  border-inline-start:3px solid var(--cyan);padding-inline-start:.65rem;line-height:1.35;
+}
+.md-content h3{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:1.14rem;color:var(--ink);line-height:1.4;letter-spacing:0;
+  margin:1.5rem 0 .5rem;
+}
+.md-content h4{
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:.95rem;color:var(--text);letter-spacing:.05em;text-transform:uppercase;
+  margin:1.2rem 0 .4rem;color:var(--muted);
+}
+.md-content p{
+  margin-bottom:.9rem;font-size:1rem;color:var(--text);
+}
+.md-content strong{color:var(--ink)}
+.md-content em{color:var(--gold);font-style:normal}
+.md-content a{color:var(--cyan);text-decoration:underline;text-underline-offset:.15em}
+
+/* Tables */
+.md-content table{
+  width:100%;border-collapse:collapse;margin:1.25rem 0;
+  font-size:.875rem;
+  overflow-wrap:normal;
+}
+.md-content thead tr{background:rgba(152,75,49,.06)}
+.md-content th{
+  text-align:left;padding:.6rem .9rem;
+  border-bottom:1px solid rgba(152,75,49,.2);
+  font-family:'Bricolage Grotesque',sans-serif;font-weight:700;
+  font-size:.75rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+  overflow-wrap:anywhere;
+}
+.md-content td{
+  padding:.55rem .9rem;border-bottom:1px solid var(--line);
+  color:var(--text);vertical-align:top;
+}
+.md-content tr:hover td{background:rgba(152,75,49,.03)}
+
+/* Code blocks */
+.md-content pre{
+  background:var(--elevated);border:1px solid var(--card-border);
+  border-radius:var(--radius);padding:1.1rem 1.25rem;
+  overflow-x:auto;margin:1rem 0;
+  border-left:3px solid var(--cyan);
+}
+.md-content pre code{
+  font-family:'JetBrains Mono',monospace;font-size:.82rem;
+  color:var(--text);background:none;padding:0;border:none;border-radius:0;
+}
+.md-content code{
+  font-family:'JetBrains Mono',monospace;font-size:.85rem;
+  background:rgba(152,75,49,.08);color:var(--cyan);
+  padding:.15rem .4rem;border-radius:4px;
+}
+
+/* Lists */
+.md-content ul,.md-content ol{
+  padding-left:1.5rem;margin:.5rem 0 .9rem;
+
+}
+.md-content li{margin:.3rem 0;font-size:1rem;color:var(--text)}
+.md-content ul li::marker{color:var(--cyan)}
+
+/* Blockquotes / HR */
+.md-content blockquote{
+  border-left:3px solid var(--gold);
+  padding:.75rem 1rem;
+  background:rgba(240,180,41,.06);
+  border-radius:0 6px 6px 0;
+  margin:1rem 0;
+  font-style:italic;color:var(--text);
+}
+.md-content hr{
+  border:none;border-top:1px solid var(--card-border);
+  margin:2rem 0;
+}
+
+/* Checkmarks coloring */
+.md-content p:has(> strong),
+.md-content td,
+.md-content li{
+  /* ✅ green, ❌ red */
+}
+
+/* Loading / error */
+.state-msg{
+  text-align:center;padding:4rem;color:var(--muted);
+  font-family:'Bricolage Grotesque',sans-serif;font-size:.9rem;letter-spacing:.1em;text-transform:uppercase;
+}
+
+@media(max-width:600px){
+  .site-header{padding-inline:1rem}
+  .audit-banner{flex-direction:column;align-items:flex-start;padding:1.25rem 1rem}
+  .audit-stats{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
+  .audit-stat{text-align:left}
+  .md-content th,.md-content td{padding:.45rem .55rem}
+  .table-scroll{overflow-x:auto;max-width:100%}
+  .page-body{padding:1.5rem 1rem 4rem}
+  .md-content h1{font-size:1.5rem}
+  .md-content h2{font-size:1.15rem}
+}
+/* Wide tables scroll on a phone instead of breaking words. */
+.table-scroll{overflow-x:auto}
+.table-scroll table{min-width:640px}
+.table-scroll th,.table-scroll td{overflow-wrap:normal}
+.md-content pre{margin:.75rem 0 1.25rem;padding:1rem 1.1rem;overflow-x:auto;background:#29231e;border-radius:12px}
+.md-content pre code{background:none;border:0;padding:0;color:#fff7eb;font-size:13px;line-height:1.7;white-space:pre}
+.md-content ol{padding-left:1.4rem}.md-content ol>li{margin-bottom:1rem}
+</style>
+</head>
+<body>
+<header class="site-header">
+<a class="site-logo" href="index.html">QW<span>ID</span></a>
+<a class="back-link" href="index.html">← Back to qwid.org</a>
+</header>
+<main class="page-body">
+<div class="md-content">
+<h1>A shared treasury: payments that need several signatures</h1>
+<p>A company, a club or a family often wants one account that no single person can empty. On QWID this is a setting of the account, not a contract: you name the signers and how many of them must agree. A payment then waits until enough have signed.</p>
+<p>This guide sets up a treasury that needs 2 of 3 signatures, sends a payment from it and collects the signatures.</p>
+<h2>Read this first</h2>
+<ul>
+<li><strong>It is permanent.</strong> Once the setting is in force, neither the signers nor the number can be changed. Choose more signers than you need, such as 2 of 3, so that one lost wallet does not freeze the money.</li>
+<li><strong>The treasury has a wallet of its own, and you need it for every payment.</strong> Only that wallet can propose a payment. Signers alone cannot move anything, so back it up as carefully as theirs.</li>
+<li><strong>It takes a week to start.</strong> The setting takes force 60,480 blocks, about 7 days, after you send it. Until then one signature moves the money, so fund the treasury after that, and first check the signers' addresses.</li>
+<li><strong>Staking is not covered.</strong> Whoever holds the treasury's wallet can stake its coins without asking. They stay the treasury's own, but are not free to spend meanwhile.</li>
+</ul>
+<p><strong>You need</strong> a node that has caught up (<a href="index.html#run-a-node">node guide</a>), one for each person who signs. The phone and desktop apps can receive from a treasury, but not propose or sign.</p>
+<h2>1. Collect the signers' addresses</h2>
+<p>Every signer opens an ordinary account on their own node and keeps a little QWD in it: a signature costs 0.003 QWD.</p>
+<pre tabindex="0"><code>~/qwid/qwid register     # opens the account
+~/qwid/qwid balance      # shows its address, qwd2…</code></pre>
+<h2>2. Make the treasury</h2>
+<p>Create a new wallet for it, here number 5, and open the web wallet:</p>
+<pre tabindex="0"><code>~/qwid/generateNewWallet          # wallet number: 5
+cd ~/qwid-node &amp;&amp; git fetch origin &amp;&amp; git checkout origin/main
+go build -o ~/qwid/ ./cmd/webui
+~/qwid/webui</code></pre>
+<p>If the node is on a server, run <code>ssh -L 8080:127.0.0.1:8080 &lt;user&gt;@&lt;server&gt;</code> on your own computer first. Open <code>http://localhost:8080</code>, unlock wallet <code>5</code> and send it about 1 QWD from another wallet for fees. Then:</p>
+<ol>
+<li>Press <strong>Register key</strong> in the <strong>Send</strong> tab and wait for the next block.</li>
+<li>In the <strong>Escrow</strong> tab leave the delay at <code>0</code>, type <code>2</code> as the number of approvals and paste the three addresses, separated by commas. Press <strong>Modify Account</strong>.</li>
+</ol>
+<p>The wallet shows the block in which the setting takes force. <strong>Cancel Pending Policy</strong> in the same tab calls it off before that block.</p>
+<h2>3. Propose a payment</h2>
+<p>After the week, unlock the treasury's wallet and send as always: recipient and amount. The payment gets into a block and waits there. Copy its hash and give it to the signers.</p>
+<p>The wallet asks for a larger fee than usual, 1 QWD for the treasury and 1 for each signer: here 4 QWD. It pays for a week of waiting. What is not used comes back with the last signature. In our test the payment was signed after ten blocks and cost 0.001 QWD in the end.</p>
+<h2>4. Look, then sign</h2>
+<p>A signature names the payment only by its hash. Never sign a hash you were just sent. See first what it stands for:</p>
+<pre tabindex="0"><code>wget https://raw.githubusercontent.com/qwid-org/qwid-node/main/examples/multisig-treasury/treasury.py
+python3 treasury.py &lt;treasury address&gt;</code></pre>
+<p><a href="https://github.com/qwid-org/qwid-node/blob/main/examples/multisig-treasury/treasury.py" rel="noopener" target="_blank"><code>treasury.py</code></a> reads the public API and needs no key. It lists every waiting payment and who has signed it:</p>
+<pre tabindex="0"><code>95.9995 QWD, 2 of 3 signatures
+
+25 QWD to qwd2eu328hdv4jfv70rjkjent04hvlt8jq65846c6v
+  hash b9afffd4b834f76b698d2aba40a6be83c06ee37a0b381ae3d68540a6d9b7be55, block 4, 1 of 2 signatures
+  [x] qwd24lqp5axmmj93am3majv054llz0stcujundsc0g
+  [ ] qwd2cuwev5nnwjeprj6j6j5c3vps9e9qwnkr8jsnge
+  [ ] qwd2vf59gx9gjjpgm6hvz926708cwscdrwa9p7sgth</code></pre>
+<p>If the amount and the recipient are right, each signer signs from their own wallet:</p>
+<pre tabindex="0"><code>~/qwid/qwid approve -tx &lt;hash&gt; -to &lt;the payment's recipient&gt;</code></pre>
+<p>The web wallet does the same: in the <strong>Send</strong> tab type the payment's recipient, amount <code>0</code>, and the hash in <strong>Multi-Sig Transaction Hash</strong>.</p>
+<p>With the second signature the money moves, in the same block. A signature from anyone who is not a signer is refused.</p>
+<h2>When a payment is not signed</h2>
+<p>It expires after about a week, and the coins never leave the treasury. Nobody can cancel it earlier, but without enough signatures nothing happens. The fee for the waiting is then used up.</p>
+<p>The coins are not set aside while a payment waits. If the treasury cannot pay when the last signature arrives, the payment expires as well.</p>
+<h2>For whoever is paid</h2>
+<p>A waiting payment is visible at once, but it is not money yet. Wait for the credit with <a href="https://github.com/qwid-org/qwid-node/blob/main/examples/escrow-payment/watch_payment.py" rel="noopener" target="_blank"><code>watch_payment.py</code></a>.</p>
+<h2>Next</h2>
+<p><a href="escrow.html">Payments you can take back</a>: an account whose payments wait and can be cancelled. <a href="quickstart.html">Deploy your first contract</a>. Questions: <a href="https://t.me/QWIDChain" rel="noopener" target="_blank">Telegram</a>.</p>
+<hr>
+<p>More: <a href="index.html">QWID</a> · <a href="operator.html">become an operator</a> · <a href="https://explorer.qwid.org/" rel="noopener" target="_blank">explorer</a> · <a href="https://t.me/QWIDChain" rel="noopener" target="_blank">Telegram</a></p>
+</div>
+</main>
+
+</body>
+</html>

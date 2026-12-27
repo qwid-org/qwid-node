@@ -349,7 +349,7 @@ Web UI Features:
 - **Staking**: Stake, unstake, withdraw rewards
 - **History**: View sent and received transactions
 - **Details**: Search by transaction hash, address, or block height
-- **Escrow**: Configure transaction delay and multi-signature settings (they take force a week after they are sent; a pending policy can be cancelled); step by step: [docs/quickstart-escrow.md](docs/quickstart-escrow.md)
+- **Escrow**: Configure transaction delay and multi-signature settings (they take force a week after they are sent; a pending policy can be cancelled); step by step: [docs/quickstart-escrow.md](docs/quickstart-escrow.md), [docs/quickstart-multisig.md](docs/quickstart-multisig.md)
 - **Smart Contract**: Call smart contract view functions
 - **Vote**: Vote on encryption algorithm changes
 - **DEX**: Trade tokens, add/remove liquidity

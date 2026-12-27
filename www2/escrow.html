@@ -256,7 +256,7 @@ a:hover{text-decoration:underline}
 <ul>
 <li><strong>It is permanent.</strong> Once the delay is in force, it can never be changed or removed. Use a separate wallet for it, not the one your node runs with.</li>
 <li><strong>It takes a week to start.</strong> The setting takes force 60,480 blocks, about 7 days, after you send it. Until then the account is an ordinary one, and you can still call the setting off.</li>
-<li><strong>Only the sender can cancel, and nobody has to agree.</strong> There is no arbiter. If a third person should decide, write a contract or use a multi-signature account.</li>
+<li><strong>Only the sender can cancel, and nobody has to agree.</strong> There is no arbiter. If a third person should decide, use a <a href="multisig.html">multi-signature account</a> or write a contract.</li>
 <li><strong>Staking is not delayed.</strong> The delay covers payments to other accounts. An escrow account cannot deploy contracts or lock coins.</li>
 </ul>
 <p><strong>You need</strong> a node that has caught up (<a href="index.html#run-a-node">node guide</a>) and its web wallet. The phone and desktop apps cannot send from an escrow account. A shop that only receives needs neither.</p>
@@ -287,13 +287,13 @@ go build -o ~/qwid/ ./cmd/webui
 python3 watch_payment.py &lt;hash&gt; &lt;your qwd2… address&gt; 5</code></pre>
 <p>A payment of 5 QWD that arrives:</p>
 <pre tabindex="0"><code>22:04:52 pending: no block includes it yet
-22:04:58 held: the sender can still cancel it
+22:04:58 held: the coins have not moved yet
 22:06:50 credited in block 28, 2 of 129 confirmations
 …
 PAID</code></pre>
 <p>And one the buyer took back:</p>
 <pre tabindex="0"><code>22:03:49 pending: no block includes it yet
-22:03:55 held: the sender can still cancel it
+22:03:55 held: the coins have not moved yet
 22:03:57 cancelled: the coins never moved
 NOT PAID</code></pre>
 <p>The script checks what a shop must check, because the hash comes from the buyer: that it is a payment, to your address, of exactly the agreed amount. After the credit it waits for 129 confirmations, about 22 minutes: a node may replace its newest 128 blocks. For small amounts use fewer, for example <code>--confirmations 6</code>. The exit status is 0 for paid and 1 for not paid, so another program can use it. Remember which hashes you have already accepted, or a buyer can show the same payment twice.</p>
