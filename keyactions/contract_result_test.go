@@ -1,4 +1,4 @@
-package handlers
+package keyactions
 
 import (
 	"encoding/hex"
@@ -44,7 +44,7 @@ func TestReadableResult(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := readableResult(abiJSON, crypto.Keccak256([]byte("f()"))[:4], data)
+			got, err := ReadableResult(abiJSON, crypto.Keccak256([]byte("f()"))[:4], data)
 			if err != nil || got != c.want {
 				t.Fatalf("got %q, %v; want %q", got, err, c.want)
 			}
@@ -53,7 +53,7 @@ func TestReadableResult(t *testing.T) {
 }
 
 // What cannot be read is an error with a reason, never a wrong value.
-func TestUnreadableResult(t *testing.T) {
+func TestUnReadableResult(t *testing.T) {
 	f := crypto.Keccak256([]byte("f()"))[:4]
 	const abiF = `[{"type":"function","name":"f","inputs":[],"outputs":[{"type":"string","name":""}]}]`
 	huge, _ := hex.DecodeString(word("20") + strings.Repeat("f", 64))
@@ -70,11 +70,11 @@ func TestUnreadableResult(t *testing.T) {
 		"length lies":       {abiF, f, huge, "does not match"},
 		"short":             {abiF, f, []byte{1}, "does not match"},
 	} {
-		if got, err := readableResult(c.abi, c.input, c.out); err == nil || got != "" || !strings.Contains(err.Error(), c.want) {
+		if got, err := ReadableResult(c.abi, c.input, c.out); err == nil || got != "" || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: got %q, %v", name, got, err)
 		}
 	}
-	if got, err := readableResult(`[{"type":"function","name":"f","inputs":[],"outputs":[]}]`, f, nil); err != nil || got != "The function returns no value." {
+	if got, err := ReadableResult(`[{"type":"function","name":"f","inputs":[],"outputs":[]}]`, f, nil); err != nil || got != "The function returns no value." {
 		t.Errorf("no outputs: %q, %v", got, err)
 	}
 }

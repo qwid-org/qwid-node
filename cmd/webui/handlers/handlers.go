@@ -2072,7 +2072,7 @@ func CallSmartContract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := readableResult(req.ABI, optData, reply)
+	result, err := keyactions.ReadableResult(req.ABI, optData, reply)
 	if err != nil {
 		result = "Not decoded: " + err.Error() + "."
 	}

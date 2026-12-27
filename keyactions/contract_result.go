@@ -1,4 +1,4 @@
-package handlers
+package keyactions
 
 import (
 	"bytes"
@@ -13,13 +13,13 @@ import (
 	"github.com/qwid-org/qwid-node/core/abi"
 )
 
-// readableResult turns what a contract call returned into text a person can
+// ReadableResult turns what a contract call returned into text a person can
 // read: one line per returned value, by the types of the ABI. The function is
-// the one the call data names (its first 4 bytes), whatever the page has
-// selected. An error says why the bytes cannot be read; the page then shows it
-// beside the hex. Numbers are shown exactly as returned: the ABI does not say
+// the one the call data names (its first 4 bytes), whatever the front end
+// has selected. An error says why the bytes cannot be read; the front ends show
+// it beside the hex. Numbers are shown exactly as returned: the ABI does not say
 // which of them are amounts.
-func readableResult(abiJSON string, input, output []byte) (text string, err error) {
+func ReadableResult(abiJSON string, input, output []byte) (text string, err error) {
 	// The ABI is pasted text and the output is a contract's.
 	defer func() {
 		if r := recover(); r != nil {
