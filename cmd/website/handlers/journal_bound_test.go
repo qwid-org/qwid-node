@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -86,13 +87,20 @@ func TestAChangeWritesIndependentOfRegistrySize(t *testing.T) {
 		openRegistry(t, n)
 		// The registry starts folded, so this first change starts a new
 		// journal and cannot reach its fold size.
-		b, folded := writtenBy(t, func() {
-			if err := recordOpening("user000000@example.com", strings.Repeat("cd", 32), 7); err != nil {
-				t.Fatal(err)
+		// Two changes, the smaller figure: go test logs the files a test opens
+		// through a 4 KiB buffer of its own, whose flush can fall into one of
+		// two consecutive changes, never into both.
+		b := int64(math.MaxInt64)
+		for _, user := range []string{"user000000@example.com", "user000001@example.com"} {
+			w, folded := writtenBy(t, func() {
+				if err := recordOpening(user, strings.Repeat("cd", 32), 7); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if folded {
+				t.Fatalf("the measured change at %d accounts folded the journal", n)
 			}
-		})
-		if folded {
-			t.Fatalf("the measured change at %d accounts folded the journal", n)
+			b = min(b, w)
 		}
 		t.Logf("one change at %d accounts wrote %d bytes", n, b)
 		if b > 4096 {

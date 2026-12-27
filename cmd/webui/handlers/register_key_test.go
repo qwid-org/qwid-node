@@ -116,6 +116,14 @@ func startKeyNodeStub(t *testing.T, puba string) *keyNodeStub {
 					n.mu.Lock()
 					reply = n.shis
 					n.mu.Unlock()
+				case "ADEX":
+					reply = account.EncodeDexView(account.DexView{CoinPool: 100_000_000_000, TokenPool: 1_000_000, TotalShares: 1})
+				case "GTBL":
+					reply = common.LeftPadBytes(common.GetInt64ToBytesSC(500_000), 32)
+				case "DETS":
+					if len(line) == 24 {
+						reply = append([]byte("AC"), account.Account{Address: [20]byte(line[4:]), Balance: 100_000_000}.ReplyBytes()...)
+					}
 				case "STAT":
 					reply = statBytes
 				case "ACCT", "ACCS", "VALS":

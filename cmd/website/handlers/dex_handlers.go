@@ -13,6 +13,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/keyactions"
+	"github.com/qwid-org/qwid-node/keyactions/dextrade"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/services/transactionServices"
 	"github.com/qwid-org/qwid-node/statistics"
@@ -145,6 +146,7 @@ func GetDexInfo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]interface{}{
+		"symbol": symbol, "spotPriceLine": keyactions.PoolSpotPriceLine(dexAcc, symbol),
 		"addLiquidityNote": keyactions.AddLiquidityNote, "firstDepositNote": keyactions.FirstDepositNote,
 		"pool":     poolInfo,
 		"holdings": holdings,
@@ -194,9 +196,9 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 
 	var operation int
 	if req.Action == "buy" {
-		operation = 3
+		operation = dextrade.Buy
 	} else if req.Action == "sell" {
-		operation = 4
+		operation = dextrade.Sell
 	} else {
 		JsonError(w, "Invalid action: use 'buy' or 'sell'", http.StatusBadRequest)
 		return
@@ -209,12 +211,12 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 		JsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	decimals, _, err := tokenDisplayFunc(coinAddr)
+	decimals, symbol, err := tokenDisplayFunc(coinAddr)
 	if err != nil {
 		JsonError(w, "Token: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	am, optData, err := transactionsDefinition.DexOrderFromInput(req.Amount, req.Limit, decimals)
+	_, optData, err := transactionsDefinition.DexOrderFromInput(req.Amount, req.Limit, decimals)
 	if err != nil {
 		JsonError(w, err.Error(), http.StatusBadRequest)
 		return
@@ -231,16 +233,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	sender := common.Address{}
 	sender.Init(append([]byte{0}, wl.MainAddress.GetBytes()...))
 
-	ar := common.GetDelegatedAccountAddress(int16(512 + operation))
-	txd := transactionsDefinition.TxData{
-		Recipient:                  ar,
-		Amount:                     am,
-		OptData:                    optData,
-		Pubkey:                     common.PubKey{},
-		LockedAmount:               0,
-		ReleasePerBlock:            0,
-		DelegatedAccountForLocking: common.GetDelegatedAccountAddress(1),
-	}
+	txd := dextrade.Data(operation, optData)
 
 	par := transactionsDefinition.TxParam{
 		ChainID:     common.GetChainID(),
@@ -275,6 +268,17 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	tx.Height = st.Height
 	tx.GasUsage = tx.GasUsageEstimate()
 
+	// An order that cannot execute is skipped by the block and still pays its
+	// fee: the pool and both balances are checked before anything is signed.
+	note, err := dextrade.Trade{
+		Operation: operation, Token: coinAddr, Owner: wl.MainAddress, OptData: optData,
+		MaxFee: tx.GasPrice * tx.GasUsage, Symbol: symbol, TokenDecimals: decimals,
+	}.Preview(func(b []byte) []byte { return clientrpc.Call(SignMessage(b)) })
+	if err != nil {
+		JsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	if err := tx.CalcHashAndSet(); err != nil {
 		JsonError(w, fmt.Sprintf("Failed to calculate hash: %v", err), http.StatusInternalServerError)
 		return
@@ -287,7 +291,9 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	SetCurrentEncryptions()
 	primary := !common.IsPaused()
 	if req.Quote {
-		JsonResponse(w, keyactions.Quote(tx))
+		quote := keyactions.Quote(tx)
+		quote["note"] = note
+		JsonResponse(w, quote)
 		return
 	}
 
@@ -311,7 +317,7 @@ func TradeDex(w http.ResponseWriter, r *http.Request) {
 	JsonResponse(w, map[string]string{
 		"success": "true",
 		"txHash":  tx.Hash.GetHex(),
-		"message": fmt.Sprintf("%s order completed", req.Action),
+		"message": fmt.Sprintf("%s order sent", req.Action),
 	})
 }
 

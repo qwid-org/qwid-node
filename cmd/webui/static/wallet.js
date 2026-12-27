@@ -258,7 +258,7 @@
                 if (q.txHash) trackTransaction(q.txHash, endpoint);
                 return q;
             }
-            if (!confirm('Fee: at most ' + q.fee + '. Sign and send?')) return { error: 'Not sent.' };
+            if (!confirm((q.note ? q.note + ' ' : '') + 'Fee: at most ' + q.fee + '. Sign and send?')) return { error: 'Not sent.' };
             let res;
             try {
                 res = await api(endpoint, 'POST', body);

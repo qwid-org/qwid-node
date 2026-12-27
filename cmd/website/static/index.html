@@ -241,54 +241,41 @@
             <!-- DEX -->
             <div id="panel-dex" class="panel">
                 <div class="card">
-                    <h3>Token List</h3>
+                    <h3>Token</h3>
+                    <p style="color:var(--quiet); margin-bottom:15px">Choose a token from the list, or enter its address. It is used for trading and for liquidity below.</p>
                     <button class="btn-secondary" onclick="loadTokens()" style="margin-bottom:15px">Refresh Tokens</button>
                     <div id="dex-tokens"></div>
-                </div>
-                <div class="card">
-                    <h3>Pool Info</h3>
-                    <div class="form-group">
-                        <label>Token Address</label>
-                        <input type="text" id="dex-token-addr" placeholder="Token contract address (qwd2… or 0x…)">
+                    <div class="form-group" style="margin-top:15px">
+                        <label for="dex-token">Token address</label>
+                        <input type="text" id="dex-token" placeholder="Token contract address (qwd2… or 0x…)" onchange="loadDexInfo()">
                     </div>
-                    <button class="btn-secondary" onclick="loadDexInfo()" style="margin-bottom:15px">Load Pool</button>
-                    <div id="dex-pool-info"></div>
+                    <button class="btn-secondary" onclick="loadDexInfo()" style="margin-bottom:15px">Refresh price and balance</button>
+                    <div id="dex-pool-info" role="status"></div>
                 </div>
                 <div class="card">
-                    <h3>Trade</h3>
+                    <h3>Buy or sell</h3>
                     <div id="dex-alert"></div>
                     <div class="form-group">
-                        <label>Token Address</label>
-                        <input type="text" id="dex-trade-addr" placeholder="Token contract address (qwd2… or 0x…)">
+                        <label for="dex-amount" id="dex-amount-label">Number of tokens to buy or sell</label>
+                        <input type="number" id="dex-amount" placeholder="0.00" step="any" min="0">
+                        <p style="color:var(--quiet); margin-top:6px">This is an amount of tokens, not of QWD. The QWD you pay or receive is shown before you sign.</p>
                     </div>
                     <div class="form-group">
-                        <label>Action</label>
-                        <select id="dex-action">
-                            <option value="buy">Buy Token</option>
-                            <option value="sell">Sell Token</option>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label>Amount</label>
-                        <input type="number" id="dex-amount" placeholder="0.00" step="0.00000001" min="0">
-                    </div>
-                    <div class="form-group">
-                        <label>Price limit in QWD (optional): most to pay when buying, least to receive when selling</label>
+                        <label for="dex-limit">Price limit in QWD for the whole trade (optional): most to pay when buying, least to receive when selling</label>
                         <input type="number" id="dex-limit" placeholder="no limit" step="0.00000001" min="0">
                     </div>
                     <div class="form-group">
                         <label for="dex-gasprice">Gas price (empty: 10; 1 to 100000) - the fee is shown before signing</label>
                         <input type="text" id="dex-gasprice" placeholder="10" inputmode="numeric">
                     </div>
-                    <button class="btn-primary" onclick="tradeDex()">Execute Trade</button>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap">
+                        <button class="btn-primary" id="dex-buy" onclick="tradeDex('buy')" style="flex:1 1 140px; background:#1f7a4d; color:#fff">Buy</button>
+                        <button class="btn-primary" id="dex-sell" onclick="tradeDex('sell')" style="flex:1 1 140px; background:#963641; color:#fff">Sell</button>
+                    </div>
                 </div>
                 <div class="card">
                     <h3>Liquidity</h3>
                     <div id="dex-liq-alert"></div>
-                    <div class="form-group">
-                        <label>Token Address</label>
-                        <input type="text" id="dex-liq-addr" placeholder="Token contract address (qwd2… or 0x…)">
-                    </div>
                     <div class="form-group">
                         <label>Operation</label>
                         <select id="dex-liq-op" onchange="setLiquidityInputs(this.value)">
@@ -500,7 +487,7 @@ async function sendSigned(url, body, priceId) {
     const what = q.opening
         ? 'Your account is not registered on the chain yet: its key registration is sent first (fee at most ' + q.fee + '); repeat this operation about 20 seconds later.'
         : 'Fee: at most ' + q.fee + '.';
-    if (!confirm(what + ' Sign and send?')) throw new Error('Not sent.');
+    if (!confirm((q.note ? q.note + ' ' : '') + what + ' Sign and send?')) throw new Error('Not sent.');
     return post(body);
 }
 
@@ -844,8 +831,8 @@ async function loadTokens(after = '') {
             // (QWID-2026-27). The address moves to a data attribute for the
             // same reason: inline onclick built by string pasting is an
             // injection surface even for "hex-looking" values.
-            const name = typeof info === 'object' ? (info.name || info.symbol || addr) : info;
-            html += `<tr><td>${escapeHtml(name)}</td><td style="font-family:monospace;font-size:12px;cursor:pointer" class="dex-token-pick" data-addr="0x${escapeHtml(addr)}" title="Click to select">${escapeHtml(truncAddr(addr))}</td></tr>`;
+            const name = typeof info === 'object' ? (info.name ? info.name + (info.symbols ? ' (' + info.symbols + ')' : '') : info.symbols || addr) : info;
+            html += `<tr><td style="cursor:pointer" class="dex-token-pick" data-addr="0x${escapeHtml(addr)}" title="Click to select">${escapeHtml(name)}</td><td style="font-family:monospace;font-size:12px;cursor:pointer" class="dex-token-pick" data-addr="0x${escapeHtml(addr)}" title="Click to select">${escapeHtml(truncAddr(addr))}</td></tr>`;
         }
         html += '</tbody></table>';
         el.innerHTML = html;
@@ -857,56 +844,62 @@ async function loadTokens(after = '') {
         }
         el.querySelectorAll('.dex-token-pick').forEach(td => td.addEventListener('click', () => {
             const a = td.dataset.addr;
-            for (const id of ['dex-trade-addr', 'dex-token-addr', 'dex-liq-addr']) {
-                const f = document.getElementById(id);
-                if (f) f.value = a;
-            }
+            document.getElementById('dex-token').value = a;
+            loadDexInfo();
         }));
     } catch(e) {
         document.getElementById('dex-tokens').innerHTML = '<div style="color:#963641">' + escapeHtml(e.message) + '</div>';
     }
 }
 
+let dexInfoRequest = 0;
 async function loadDexInfo() {
-    const token = document.getElementById('dex-token-addr').value.trim();
+    const token = document.getElementById('dex-token').value.trim();
+    const el = document.getElementById('dex-pool-info');
+    const request = ++dexInfoRequest;
+    const name = symbol => {
+        document.getElementById('dex-amount-label').textContent = 'Number of ' + (symbol || 'tokens') + ' to buy or sell';
+        document.getElementById('dex-buy').textContent = symbol ? 'Buy ' + symbol : 'Buy';
+        document.getElementById('dex-sell').textContent = symbol ? 'Sell ' + symbol : 'Sell';
+    };
+    name('');
+    el.textContent = token ? 'Loading…' : '';
     if (!token) return;
     try {
-        const data = await api('/api/dex/info?token=' + token);
-        const el = document.getElementById('dex-pool-info');
+        const data = await api('/api/dex/info?token=' + encodeURIComponent(token));
+        if (request !== dexInfoRequest) return; // another token was chosen meanwhile
+        name(data.symbol);
+        const unit = data.symbol ? ' ' + data.symbol : '';
+        const h = data.holdings || {}, pool = data.pool || {};
+        const items = [
+            ['Your balance', h.tokenBalance !== undefined ? h.tokenBalance + unit : (h.tokenBalanceError || data.tokenError || 'unavailable')],
+            ['Pool price', data.spotPriceLine],
+            ['Tokens in the pool', pool.tokenPool === undefined ? 'unavailable' : pool.tokenPool + unit],
+            ['QWD in the pool', pool.coinPool + ' QWD'],
+        ];
         let html = '<div class="stats-grid">';
-        if (data.pool) {
-            const tp = data.pool.tokenPool || 0;
-            const cp = data.pool.coinPool || 0;
-            const price = tp > 0 ? cp / tp : 0;
-            html += `<div class="stat-item"><div class="stat-label">Token Price</div><div class="stat-value highlight">${price > 0 ? price.toFixed(8) : 'N/A'} QWD</div></div>`;
-            html += `<div class="stat-item"><div class="stat-label">Token Pool</div><div class="stat-value">${tp.toFixed(8)}</div></div>`;
-            html += `<div class="stat-item"><div class="stat-label">QWD Pool</div><div class="stat-value">${cp.toFixed(8)}</div></div>`;
-        }
-        if (data.holdings && data.holdings.shareLine) html += '<p>' + escapeHtml(data.holdings.shareLine) + '</p>';
-        html += '<p>' + escapeHtml(data.addLiquidityNote) + '. ' + escapeHtml(data.firstDepositNote) + '.</p>';
-        if (data.holdings && data.holdings.tokenBalance !== undefined) {
-            html += `<div class="stat-item"><div class="stat-label">Your Token Balance</div><div class="stat-value highlight">${(data.holdings.tokenBalance || 0).toFixed(8)}</div></div>`;
-        } else if (data.holdings && data.holdings.tokenBalanceError) {
-            html += `<div class="stat-item"><div class="stat-label">Your Token Balance</div><div class="stat-value">${escapeHtml(data.holdings.tokenBalanceError)}</div></div>`;
+        for (const [label, value] of items) {
+            html += `<div class="stat-item"><div class="stat-label">${escapeHtml(label)}</div><div class="stat-value">${escapeHtml(String(value))}</div></div>`;
         }
         html += '</div>';
+        if (h.shareLine) html += '<p style="margin-top:12px">' + escapeHtml(h.shareLine) + '</p>';
+        html += '<p>' + escapeHtml(data.addLiquidityNote) + '. ' + escapeHtml(data.firstDepositNote) + '.</p>';
         el.innerHTML = html;
     } catch(e) {
-        document.getElementById('dex-pool-info').innerHTML = '<div style="color:#963641">' + escapeHtml(e.message) + '</div>';
+        if (request === dexInfoRequest) el.innerHTML = '<div style="color:#963641">' + escapeHtml(e.message) + '</div>';
     }
 }
 
-async function tradeDex() {
-    const tokenAddress = document.getElementById('dex-trade-addr').value.trim();
-    const action = document.getElementById('dex-action').value;
+async function tradeDex(action) {
+    const tokenAddress = document.getElementById('dex-token').value.trim();
     const amount = document.getElementById('dex-amount').value.trim();
     const limit = document.getElementById('dex-limit').value.trim();
-    if (!tokenAddress) { setAlert('dex-alert', 'Enter token address', true); return; }
-    if (!amount || !(Number(amount) > 0)) { setAlert('dex-alert', 'Enter valid amount', true); return; }
+    if (!tokenAddress) { setAlert('dex-alert', 'Choose a token first', true); return; }
+    if (!amount || !(Number(amount) > 0)) { setAlert('dex-alert', 'Enter the number of tokens', true); return; }
     setAlert('dex-alert', '');
     try {
         const data = await sendSigned('/api/dex/trade', {tokenAddress, action, amount, limit}, 'dex-gasprice');
-        setAlert('dex-alert', 'Trade executed! Hash: ' + data.txHash, false);
+        setAlert('dex-alert', data.txHash ? 'Order sent. It trades when a block includes it. Hash: ' + data.txHash : (data.message || 'Order sent.'), false);
     } catch(e) {
         setAlert('dex-alert', e.message, true);
     }
@@ -927,11 +920,11 @@ function setLiquidityInputs(op) {
     for (const id of ['dex-liq-token', 'dex-liq-qwd']) document.getElementById(id).disabled = withdrawing;
 }
 async function executeDex() {
-    const tokenAddress = document.getElementById('dex-liq-addr').value.trim();
+    const tokenAddress = document.getElementById('dex-token').value.trim();
     const operation = document.getElementById('dex-liq-op').value;
     const tokenAmount = document.getElementById('dex-liq-token').value.trim();
     const qwdAmount = document.getElementById('dex-liq-qwd').value.trim();
-    if (!tokenAddress) { setAlert('dex-liq-alert', 'Enter token address', true); return; }
+    if (!tokenAddress) { setAlert('dex-liq-alert', 'Choose a token first', true); return; }
     setAlert('dex-liq-alert', '');
     try {
         const args = operation === 'withdrawShares' ? {shares: await liquidityShares(tokenAddress, document.getElementById('dex-shares').value)} : {tokenAmount, qwdAmount};
