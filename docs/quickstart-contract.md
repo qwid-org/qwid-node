@@ -67,7 +67,7 @@ for the next block.
 The first ticket starts the clock. Buy more from this wallet or another one:
 every ticket is one chance. To read the state, choose `ticketsSold()` or
 `closeBlock()`, press **Encode Input** and **Read contract**. Reading is free. The
-answer is a hexadecimal number.
+answer appears under **Result**.
 
 ## 4. Draw and claim
 

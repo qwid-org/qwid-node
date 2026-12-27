@@ -2019,6 +2019,7 @@ func CallSmartContract(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Address   string `json:"address"`
 		InputData string `json:"inputData"`
+		ABI       string `json:"abi"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -2071,9 +2072,14 @@ func CallSmartContract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	result, err := keyactions.ReadableResult(req.ABI, optData, reply)
+	if err != nil {
+		result = "Not decoded: " + err.Error() + "."
+	}
 	jsonResponse(w, map[string]string{
 		"success": "true",
 		"output":  hex.EncodeToString(reply),
+		"result":  result,
 	})
 }
 

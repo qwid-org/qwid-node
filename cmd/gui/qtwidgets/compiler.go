@@ -8,6 +8,7 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/statistics"
@@ -34,8 +35,8 @@ func SendPasiveFunctionQuery(pf blocks.PasiveFunction) string {
 	b, _ := json.Marshal(pf)
 	clientrpc.InRPC <- SignMessage(append([]byte("VIEW"), b...))
 	reply = <-clientrpc.OutRPC
-	if string(reply) == common.RPCViewBusyReply {
-		return common.RPCViewBusyReply
+	if string(reply) == common.RPCViewBusyReply || string(reply) == "Timeout" {
+		return string(reply)
 	}
 	if strings.HasPrefix(string(reply), common.RPCViewErrorPrefix) {
 		return string(reply) // reverted or out of gas: shown as the error
@@ -195,9 +196,11 @@ func ShowSmartContractPage() *widgets.QTabWidget {
 			Address: address,
 		}
 		ret := SendPasiveFunctionQuery(pf)
-		v = fmt.Sprint(ret)
+		abiJSON, _ := os.ReadFile(contractFile("contract.abi"))
+		var shown string
+		v, shown = contractCallText(string(abiJSON), od, ret)
 		info = &v
-		outputData.SetPlainText(ret) // the node's reply, never rich text
+		outputData.SetPlainText(shown) // the node's reply, never rich text
 		SmartContractData.SetText(inputData.ToPlainText())
 		Recipient.SetText(addressData.Text())
 	})
@@ -283,6 +286,22 @@ func ShowSmartContractPage() *widgets.QTabWidget {
 	codeTmp, _ := os.ReadFile(contractFile("contract.sol"))
 	codeData.SetText(string(codeTmp))
 	return widget
+}
+
+// contractCallText is what a contract call shows: the returned values as text
+// by the ABI (for the message), and the same with the hex below it (for the
+// output field). ret is SendPasiveFunctionQuery's answer; one that is not hex
+// is an error's text and stays as it is.
+func contractCallText(abiJSON string, input []byte, ret string) (message, output string) {
+	raw, err := hex.DecodeString(ret)
+	if err != nil {
+		return ret, ret
+	}
+	message, err = keyactions.ReadableResult(abiJSON, input, raw)
+	if err != nil {
+		message = "Not decoded: " + err.Error() + "."
+	}
+	return message, "Result:\n" + message + "\n\nReturn data (hex):\n" + ret
 }
 
 // contractFile is where the compiler panel keeps its working files: under the
