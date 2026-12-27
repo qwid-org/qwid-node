@@ -1,6 +1,7 @@
 package qtwidgets
 
 import (
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -183,6 +184,32 @@ func policyCancelTransaction(w *wallet.Wallet, call func([]byte) []byte) (transa
 		return transactionsDefinition.Transaction{}, nil, err
 	}
 	return tx, p, nil
+}
+
+// cancelTransaction is the "Cancel tx with Hash" button. The node (call)
+// drops a transaction that waits in its pool and answers with a text, returned
+// as is. A held escrow transfer is chain state: the node only asks for a
+// cancellation transaction, returned here hashed, not signed; sign and send it.
+func cancelTransaction(w *wallet.Wallet, call func([]byte) []byte, hashHex string) (*transactionsDefinition.Transaction, string, error) {
+	h, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(hashHex), "0x"))
+	if err != nil || len(h) != common.HashLength {
+		return nil, "", fmt.Errorf("a transaction hash is %d hex digits", 2*common.HashLength)
+	}
+	// Name the account being cancelled for; without it the node checks
+	// ownership against the wallet it mines with.
+	reply := string(call(append(append([]byte("CNCL"), w.MainAddress.GetBytes()...), h...)))
+	if reply != "escrow cancellation transaction required" {
+		return nil, reply, nil
+	}
+	var st statistics.Stats
+	if err := common.Unmarshal(call([]byte("STAT")), common.StatDBPrefix, &st); err != nil {
+		return nil, "", fmt.Errorf("can not unmarshal statistics: %w", err)
+	}
+	tx, err := keyactions.EscrowCancel(w.MainAddress, common.GetHashFromBytes(h), st.Height, keyactions.DefaultGasPrice)
+	if err != nil {
+		return nil, "", err
+	}
+	return &tx, "", nil
 }
 
 // pendingPolicyText is the account page's line about a pending policy, ""

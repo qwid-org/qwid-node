@@ -54,7 +54,7 @@ func cancelStub(t *testing.T, location string) func() []string {
 						reply = append(reply, 1, 2, 3)
 					}
 				case "CNCL":
-					if location == "memory_escrow" {
+					if strings.HasSuffix(location, "escrow") {
 						reply = []byte("escrow cancellation transaction required")
 					} else {
 						reply = []byte("transaction cancelled locally")
@@ -110,7 +110,7 @@ func has(ops []string, op string) bool {
 }
 
 func TestCancelQuoteChangesNothing(t *testing.T) {
-	for _, loc := range []string{"memory_main", "memory_escrow"} {
+	for _, loc := range []string{"memory_main", "memory_escrow", "confirmed_db+escrow"} {
 		t.Run(loc, func(t *testing.T) {
 			resetWalletState(t)
 			testInstallWallet(newTestWallet(t, 1))
@@ -157,12 +157,16 @@ func TestLocalRemovalNeedsItsWarningConfirmed(t *testing.T) {
 // An escrow cancellation is a transaction of its own: its rules are as
 // before, and it needs no local-removal confirmation.
 func TestEscrowCancellationStillSent(t *testing.T) {
-	resetWalletState(t)
-	testInstallWallet(newTestWallet(t, 1))
-	ops := cancelStub(t, "memory_escrow")
-	code, out := cancelCall(t, sessionCookies(), ``)
-	if code != 200 || out["txHash"] == nil || !has(ops(), "TRAN") {
-		t.Fatalf("%d %v, node asked %v", code, out, ops())
+	for _, loc := range []string{"memory_escrow", "confirmed_db+escrow"} {
+		t.Run(loc, func(t *testing.T) {
+			resetWalletState(t)
+			testInstallWallet(newTestWallet(t, 1))
+			ops := cancelStub(t, loc)
+			code, out := cancelCall(t, sessionCookies(), ``)
+			if code != 200 || out["txHash"] == nil || !has(ops(), "TRAN") {
+				t.Fatalf("%d %v, node asked %v", code, out, ops())
+			}
+		})
 	}
 }
 

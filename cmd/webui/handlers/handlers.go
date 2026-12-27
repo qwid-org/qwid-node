@@ -849,7 +849,9 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "The node did not say where this transaction is - nothing was changed. Try again.", http.StatusBadGateway)
 		return
 	}
-	escrow := location == "memory_escrow"
+	// A held transfer is in a block and in the escrow pool, which the node
+	// reports as confirmed_db+escrow; memory_escrow is the pool alone.
+	escrow := location == "memory_escrow" || location == "confirmed_db+escrow"
 	switch {
 	case escrow:
 		// A cancellation transaction, built below; a quote of it sends nothing.
@@ -893,30 +895,15 @@ func CancelTransaction(w http.ResponseWriter, r *http.Request) {
 
 	var target common.Hash
 	target.Set(tmm)
-	tx := transactionsDefinition.Transaction{
-		TxData: transactionsDefinition.TxData{
-			Recipient: wl.MainAddress,
-			Amount:    0,
-			OptData:   transactionsDefinition.CancellationOptData(target),
-		},
-		TxParam: transactionsDefinition.TxParam{
-			ChainID:     common.GetChainID(),
-			Sender:      wl.MainAddress,
-			SendingTime: common.GetCurrentTimeStampInSecond(),
-			Nonce:       common.RandomNonce(),
-		},
-		GasPrice: price,
-	}
 	statsReply := clientrpc.Call(SignMessage(wl, []byte("STAT")))
 	stats := statistics.GetStatsManager().Stats
 	if err := common.Unmarshal(statsReply, common.StatDBPrefix, &stats); err != nil {
 		jsonError(w, "Failed to get network stats", http.StatusInternalServerError)
 		return
 	}
-	tx.Height = stats.Height
-	tx.GasUsage = tx.GasUsageEstimate()
-	if err := tx.CalcHashAndSet(); err != nil {
-		jsonError(w, fmt.Sprintf("Failed to calculate cancellation hash: %v", err), http.StatusInternalServerError)
+	tx, err := keyactions.EscrowCancel(wl.MainAddress, target, stats.Height, price)
+	if err != nil {
+		jsonError(w, fmt.Sprintf("Failed to build the cancellation: %v", err), http.StatusInternalServerError)
 		return
 	}
 	// Refresh the scheme state from the node before choosing which key signs.
