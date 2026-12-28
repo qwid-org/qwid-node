@@ -26,6 +26,9 @@ shop watches one from its own program.
   or write a contract.
 - **Staking is not delayed.** The delay covers payments to other accounts. An
   escrow account cannot deploy contracts or lock coins.
+- **Fees are not delayed.** Each payment and each cancellation pays its fee at once.
+  Nodes from `mainnet-v1.0.1` on limit an escrow account to about 1,000 QWD of fees a
+  day, so a stolen key cannot burn it all at once.
 
 **You need** a node that has caught up ([run-a-node.md](run-a-node.md)) and its web
 wallet. The phone and desktop apps cannot send from an escrow account. A shop that

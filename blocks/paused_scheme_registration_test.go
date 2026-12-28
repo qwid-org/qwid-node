@@ -63,8 +63,9 @@ func pureRegistration(t *testing.T, identity common.Address, pk common.PubKey, s
 	tx := transactionsDefinition.Transaction{
 		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: identity, SendingTime: 1, Nonce: 7},
 		TxData:  transactionsDefinition.TxData{Recipient: identity, Pubkey: pk},
-		Height:  common.GetHeight(), GasPrice: 1, GasUsage: 1_000_000,
+		Height:  common.GetHeight(), GasPrice: 1,
 	}
+	tx.GasUsage = tx.GasUsageEstimate() // what wallets declare
 	signIn(t, &tx, signer, signPrimary)
 	return tx
 }

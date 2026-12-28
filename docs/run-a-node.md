@@ -41,7 +41,7 @@ RocksDB build is killed, the server ran out of memory: use `-j2`.
 ```bash
 cd ~
 go env -w CGO_LDFLAGS="-lrocksdb -lstdc++ -lm -lz -lsnappy -llz4 -lzstd -lbz2"
-git clone --branch mainnet-v1.0.0 https://github.com/qwid-org/qwid-node.git
+git clone --branch mainnet-v1.0.1 https://github.com/qwid-org/qwid-node.git
 cd qwid-node && mkdir -p ~/qwid
 go build -o ~/qwid/ ./cmd/mining ./cmd/generateNewWallet ./cmd/genesisTool ./cmd/qwid
 

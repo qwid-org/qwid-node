@@ -830,6 +830,8 @@ const (
 	// it broke a block, or was refused past MaxNumberOfTxBans). It used to
 	// answer alreadyKnown, which TRAN reports as success (DEVNET-02).
 	refusedBanned
+	// refusedPolicyFee: blocks.PolicyFeeRefusal.
+	refusedPolicyFee
 	storedSolicited
 )
 
@@ -917,6 +919,9 @@ func (a admission) String() string {
 		return "the source's budget of signature verifications is spent for now; send it again later"
 	case refusedBanned:
 		return "this node has banned the transaction (it made a block fail, or was refused too often); it is not pooled here"
+	case refusedPolicyFee:
+		return "an escrow or multisig account sends at most 100,000 gas a transaction (it runs no contracts), " +
+			"no DEX order, and pays at most 500 QWD in fees a day (8,640 blocks); lower the gas price, or send it later"
 	case storedSolicited:
 		return "stored for a block being applied, outside the pool"
 	}
@@ -1089,6 +1094,11 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	if err := blocks.LockRefusal(t); err != nil {
 		logger.Limited().Println("pool admission:", err)
 		return refusedLock
+	}
+	// What an escrow or multisig account may burn as fees (policyFees.go).
+	if err := blocks.PolicyFeeRefusal(t, common.GetHeight()+1); err != nil {
+		logger.Limited().Println("pool admission:", err)
+		return refusedPolicyFee
 	}
 	// Execution skips such an order without calling the contract (audit
 	// 2026-12-05 EVM-05); the pool does not hold it.

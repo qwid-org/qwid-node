@@ -151,8 +151,9 @@ func (f recoveryFixture) reveal(t *testing.T, secret []byte, key, signer stageBK
 			OptData:   transactionsDefinition.BuildRecoveryRevealOptData(secret, f.next),
 			Pubkey:    enclosed(t, key, f.owner.addr, true),
 		},
-		Height: common.GetHeight(), GasPrice: 1, GasUsage: 1_000_000,
+		Height: common.GetHeight(), GasPrice: 1,
 	}
+	tx.GasUsage = tx.GasUsageEstimate() // what wallets declare
 	signIn(t, &tx, signer, true)
 	return tx
 }
@@ -435,6 +436,7 @@ func commitmentRegistration(t *testing.T, owner stageBKey, spare common.Address,
 		rec = recovery.GetBytes()
 	}
 	reg.TxData.Recipient, reg.TxData.OptData = transactionsDefinition.CommitmentRegistration(spare, rec)
+	reg.GasUsage = reg.GasUsageEstimate()
 	signIn(t, &reg, owner, true)
 	return reg
 }
