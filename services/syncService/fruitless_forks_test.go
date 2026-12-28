@@ -135,7 +135,7 @@ func TestRewindsForADeadBlockEnd(t *testing.T) {
 				if i == 200 {
 					t.Fatal("setup: no block of ours loses to the dead one")
 				}
-				own = c.SealSibling(t, tip)
+				bad, own = c.SealSibling(t, tip, tx), c.SealSibling(t, tip)
 			}
 			withN01Node(t)
 			withFreshMissingTx(t)
