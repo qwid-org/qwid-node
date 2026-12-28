@@ -1426,8 +1426,10 @@ func OnMessage(addr [4]byte, m []byte) {
 					return true // set aside just now: its header holds nothing
 				}
 				common.SetVerifiedAheadOf(producer, requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
-				if common.VerifiedAhead() > 0 {
-					services.NoteHold(producer)
+				// These headers may have been refused for another producer's
+				// record: the wait is for the record that stands.
+				if holder, live := common.VerifiedAheadOf(); live {
+					services.NoteHold(holder)
 					common.IsSyncing.Store(true)
 					syncModeFromEvidence.Store(true)
 				}

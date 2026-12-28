@@ -362,3 +362,34 @@ func TestBlockAfterALapsedHoldKeepsAnotherProducersRecord(t *testing.T) {
 		}
 	}
 }
+
+// Headers refused for another producer's record - as high, while our height
+// stands still - hold nothing: the wait is charged to the producer whose
+// record stands, not to theirs.
+func TestWaitIsChargedToTheProducerWhoseRecordStands(t *testing.T) {
+	chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+	withN01Node(t)
+	withFreshMissingTx(t)
+	clock := withN01Clock(t)
+	t.Cleanup(services.SetFruitlessClockForTest(clock.Now))
+	batch := aheadBatch(t, k, chain[60], 1)
+	theirs := producerAccount(batch[0])
+	holder := theirs + 1
+	for _, n := range []int{theirs, holder} {
+		services.NoteFruitless(n, "bad")
+		services.NoteFruitless(n, "bad")
+	}
+	common.SetVerifiedAheadOf(holder, clock.Now(), 61, clock.Now().Add(common.VerifiedAheadTTL))
+
+	peer := freshPeer(t)
+	recordHeaderRequest(peer, 60, 70)
+	OnMessage(peer, shMessage(heightsFrom(61, 1), batch))
+	if n, live := common.VerifiedAheadOf(); !live || n != holder {
+		t.Fatalf("setup: the record is of account %d (live %v), want %d", n, live, holder)
+	}
+	clock.advance(common.VerifiedAheadTTL + time.Second)
+	services.SettleHold()
+	if services.SetAside(theirs) || !services.SetAside(holder) {
+		t.Fatalf("the lapsed wait was charged to the wrong producer: theirs %v, the holder's %v", services.SetAside(theirs), services.SetAside(holder))
+	}
+}

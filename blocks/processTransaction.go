@@ -245,14 +245,19 @@ func ValidateContractDeployment(tx transactionsDefinition.Transaction) error {
 // 2026-12-05 KEYS-12). It used to be the first, i.e. the best-paying, which a
 // copier of the revealed secret could outbid.
 func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, height int64) []transactionsDefinition.Transaction {
-	return filterUnbuildable(txs, height, chooseReveals(txs, height))
+	kept, _ := filterUnbuildable(txs, height, chooseReveals(txs, height))
+	return kept
 }
 
 // filterUnbuildable is FilterUnbuildableTransactions with the reveals already
 // chosen (chooseReveals), so AssembleCandidate reads each bind height once.
 // The chosen reveal of an identity may still be left out by a later rule
 // (height window, say); that identity then waits for the next attempt.
-func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, reveals map[common.Hash]int64) []transactionsDefinition.Transaction {
+//
+// lane is the chosen reveals that go to the front of the block (revealsFirst),
+// with their bind heights: it is settled here, since what is judged first must
+// be exactly what is applied first.
+func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, reveals map[common.Hash]int64) (kept []transactionsDefinition.Transaction, lane map[common.Hash]int64) {
 	held := newHeldBlockState()
 	room := map[int]int{heldEscrow: transactionsPool.PoolTxEscrow.FreeSlots(), heldMultiSig: transactionsPool.PoolTxMultiSign.FreeSlots()}
 	// RF-1: approvals of one multisig transaction are included up to its
@@ -297,12 +302,8 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// candidate, kept pooled, marked nothing - and the others are judged.
 	heldBack := 0
 	var fault error
-	// The chosen reveals are judged first, so a transaction of the same
-	// identity - a forger's transfer, a registration filling its key limit -
-	// is the one held back where both do not fit (fix plan 02); the candidate
-	// keeps the given order.
 	keep := make([]bool, len(txs))
-	for _, i := range revealsJudgedFirst(txs, reveals) {
+	judgeAt := func(i int) {
 		tx := txs[i]
 		// A withdrawal's draw on the staker's rewards, once taken, is
 		// returned if the judge then holds the transaction back for a local
@@ -579,14 +580,42 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 		}
 	}
+	// The reveals of the lane are judged first, so a transaction of the same
+	// identity - a forger's transfer, a registration filling its key limit -
+	// is the one held back where both do not fit (fix plan 02). A reveal the
+	// lane has no room for is judged in its place among the others, where the
+	// block applies it: judged first, it was kept beside a dearer approval that
+	// settles its account's transfer and leaves nothing for its fee, and the
+	// block failed on every node (GHSA-6hrg-73gp-752x).
+	lane = map[common.Hash]int64{}
+	judged := make([]bool, len(txs))
+	var laneGas int64
+	for _, i := range laneOrder(txs, reveals) {
+		if len(lane) >= MaxRevealsPerBlock {
+			break
+		}
+		if txs[i].GasUsage > common.RevealLaneGasShare-laneGas {
+			continue
+		}
+		judged[i] = true
+		if judgeAt(i); keep[i] {
+			lane[txs[i].Hash] = reveals[txs[i].Hash]
+			laneGas += txs[i].GasUsage
+		}
+	}
+	for i := range txs {
+		if !judged[i] {
+			judgeAt(i)
+		}
+	}
 	noteProducerFilterFault(heldBack, "transaction(s)", fault)
-	kept := txs[:0]
+	kept = txs[:0]
 	for i, tx := range txs {
 		if keep[i] {
 			kept = append(kept, tx)
 		}
 	}
-	return withoutRevealsOfRegistrants(kept)
+	return withoutRevealsOfRegistrants(kept), lane
 }
 
 const (
@@ -607,20 +636,6 @@ func lockOrOrderPart(tx transactionsDefinition.Transaction) int {
 		return dexOrder
 	}
 	return 0
-}
-
-// revealsJudgedFirst is the order filterUnbuildable judges txs in: the chosen
-// reveals, then the rest, each in the given order.
-func revealsJudgedFirst(txs []transactionsDefinition.Transaction, reveals map[common.Hash]int64) []int {
-	order := make([]int, 0, len(txs))
-	for pass := 0; pass < 2; pass++ {
-		for i, tx := range txs {
-			if _, chosen := reveals[tx.Hash]; chosen == (pass == 0) {
-				order = append(order, i)
-			}
-		}
-	}
-	return order
 }
 
 // admitKeyRegistration reports whether tx may join the candidate under the

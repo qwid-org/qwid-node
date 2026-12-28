@@ -483,7 +483,7 @@ contract Coin {
 
                 <div class="form-group">
                     <label for="scInputParams">Input Parameters (comma-separated)</label>
-                    <input type="text" id="scInputParams" placeholder="e.g. 0x1234...abc,100,&quot;hello&quot;">
+                    <input type="text" id="scInputParams" data-change="clearEncodedInput" placeholder="e.g. qwd2…,100,&quot;hello&quot;">
                 </div>
 
                 <button class="btn-secondary" data-click="encodeInputData" style="margin-bottom:15px;">Encode Input</button>
@@ -491,6 +491,7 @@ contract Coin {
                 <div class="form-group">
                     <label for="scInputData">Encoded Input Data (hex)</label>
                     <textarea id="scInputData" rows="3" style="width:100%;padding:12px;background:#fffaf1;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-family:monospace;font-size:12px;" placeholder="Function selector + encoded parameters"></textarea>
+                    <div id="scEncodedArgs" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:0.85em;margin-top:6px;"></div>
                 </div>
 
                 <div style="display:flex;gap:10px;margin-bottom:15px;">

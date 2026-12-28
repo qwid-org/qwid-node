@@ -86,6 +86,35 @@ func chooseReveals(txs []transactionsDefinition.Transaction, height int64) map[c
 	return chosen
 }
 
+// laneOrder is the indices in txs of the lane-eligible reveals named in
+// bindHeight, in the lane's order: oldest bind first, ties by hash. An address
+// reveal whose sender also sends a commitment registration is not among them:
+// the filter leaves it out of the block (withoutRevealsOfRegistrants), so it
+// takes no room in the lane.
+func laneOrder(txs []transactionsDefinition.Transaction, bindHeight map[common.Hash]int64) []int {
+	registrants := map[[common.AddressLength]byte]bool{}
+	for _, tx := range txs {
+		if tx.IsCommitmentRegistration() {
+			registrants[tx.GetSenderAddress().ByteValue] = true
+		}
+	}
+	var lane []int
+	for i, tx := range txs {
+		if _, ok := bindHeight[tx.Hash]; ok && transactionsDefinition.RevealLaneEligible(tx) &&
+			!(tx.IsAddressReveal() && registrants[tx.GetSenderAddress().ByteValue]) {
+			lane = append(lane, i)
+		}
+	}
+	sort.SliceStable(lane, func(a, b int) bool {
+		x, y := txs[lane[a]].Hash, txs[lane[b]].Hash
+		if bindHeight[x] != bindHeight[y] {
+			return bindHeight[x] < bindHeight[y]
+		}
+		return bytes.Compare(x[:], y[:]) < 0
+	})
+	return lane
+}
+
 // revealsFirst moves the reveals named in bindHeight to the front, oldest bind
 // first (ties by hash): at most MaxRevealsPerBlock of them, declaring
 // together at most common.RevealLaneGasShare, each lane-eligible
@@ -94,34 +123,20 @@ func chooseReveals(txs []transactionsDefinition.Transaction, height int64) map[c
 // reveals past the lane included - keeps its order and competes by price.
 func revealsFirst(txs []transactionsDefinition.Transaction, bindHeight map[common.Hash]int64) []transactionsDefinition.Transaction {
 	var lane []transactionsDefinition.Transaction
-	for _, tx := range txs {
-		if _, ok := bindHeight[tx.Hash]; ok && transactionsDefinition.RevealLaneEligible(tx) {
-			lane = append(lane, tx)
+	var laneGas int64
+	for _, i := range laneOrder(txs, bindHeight) {
+		if len(lane) >= MaxRevealsPerBlock {
+			break
 		}
+		if laneGas+txs[i].GasUsage > common.RevealLaneGasShare {
+			continue
+		}
+		laneGas += txs[i].GasUsage
+		lane = append(lane, txs[i])
 	}
 	if len(lane) == 0 {
 		return txs
 	}
-	sort.SliceStable(lane, func(i, j int) bool {
-		hi, hj := bindHeight[lane[i].Hash], bindHeight[lane[j].Hash]
-		if hi != hj {
-			return hi < hj
-		}
-		return bytes.Compare(lane[i].Hash.GetBytes(), lane[j].Hash.GetBytes()) < 0
-	})
-	taken := lane[:0]
-	var laneGas int64
-	for _, tx := range lane {
-		if len(taken) >= MaxRevealsPerBlock {
-			break
-		}
-		if laneGas+tx.GasUsage > common.RevealLaneGasShare {
-			continue
-		}
-		laneGas += tx.GasUsage
-		taken = append(taken, tx)
-	}
-	lane = taken
 	inLane := make(map[common.Hash]bool, len(lane))
 	for _, tx := range lane {
 		inLane[tx.Hash] = true
@@ -152,8 +167,8 @@ func AssembleCandidate(txs []transactionsDefinition.Transaction, height int64) [
 	// One bind-height read per pooled reveal (the pool holds one per
 	// identity), shared by the filter and the lane.
 	chosen := chooseReveals(txs, height)
-	txs = filterUnbuildable(txs, height, chosen)
-	return fitCandidate(revealsFirst(txs, chosen), common.MaxGasUsagePerBlock)
+	txs, lane := filterUnbuildable(txs, height, chosen)
+	return fitCandidate(revealsFirst(txs, lane), common.MaxGasUsagePerBlock)
 }
 
 func fitCandidate(txs []transactionsDefinition.Transaction, gasLimit int64) []transactionsDefinition.Transaction {

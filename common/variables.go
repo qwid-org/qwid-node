@@ -386,6 +386,17 @@ func VerifiedAhead() int64 {
 	return liveVerifiedAhead()
 }
 
+// VerifiedAheadOf is the delegated account whose header the live record starts
+// with (0 when unknown), and whether a record is live.
+func VerifiedAheadOf() (producer int, live bool) {
+	heightMutex.RLock()
+	defer heightMutex.RUnlock()
+	if liveVerifiedAhead() == 0 {
+		return 0, false
+	}
+	return verifiedAheadOf, true
+}
+
 // liveVerifiedAhead is VerifiedAhead for a caller holding heightMutex.
 func liveVerifiedAhead() int64 {
 	if verifiedAhead <= height || !verifiedAheadClock().Before(verifiedAheadUntil) {
