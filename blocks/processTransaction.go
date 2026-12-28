@@ -1406,6 +1406,9 @@ func processTransactionAfter(tx transactionsDefinition.Transaction, height int64
 	if err != nil {
 		return err
 	}
+	if err := chargePolicyFee(&tx, fee, height); err != nil {
+		return err
+	}
 	if handled, err := processRecoveryTransaction(tx, height, fee); handled {
 		return err
 	}

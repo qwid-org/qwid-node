@@ -76,7 +76,7 @@ func NativeTypeNames() map[byte]string {
 var maxMaturityItems = int(common.MinNumberOfBlocksInStake) + 1
 
 // Account record mask bits (design 2.2; bit 5, the recovery bind epoch,
-// KEYS-12); bits 6-7 are zero.
+// KEYS-12; bit 6, the fee window of a policy account); bit 7 is zero.
 const (
 	accountPolicy        byte = 1 << 0
 	accountRecovery      byte = 1 << 1
@@ -84,8 +84,9 @@ const (
 	accountPendingCommit byte = 1 << 3
 	accountPendingPolicy byte = 1 << 4
 	accountRecoveryEpoch byte = 1 << 5
+	accountPolicyFees    byte = 1 << 6
 	accountKnownBits          = accountPolicy | accountRecovery | accountSpare | accountPendingCommit | accountPendingPolicy |
-		accountRecoveryEpoch
+		accountRecoveryEpoch | accountPolicyFees
 )
 
 // Staking entry flag bits; bits 1-7 are zero.
@@ -362,6 +363,9 @@ func accountMask(a Account) byte {
 	if a.RecoveryEpochCommit != zeroAddr || a.RecoveryEpochHeight != 0 {
 		m |= accountRecoveryEpoch
 	}
+	if a.PolicyFeeStart != 0 || a.PolicyFees != 0 || a.PolicyRescueFees != 0 {
+		m |= accountPolicyFees
+	}
 	return m
 }
 
@@ -372,12 +376,15 @@ func accountRefusal(a Account) error {
 	}
 	return nonNegative("balance", a.Balance, "transaction delay", a.TransactionDelay,
 		"recovery pending height", a.RecoveryPendingHeight, "pending transaction delay", a.PendingTransactionDelay,
-		"policy pending height", a.PolicyPendingHeight, "recovery epoch height", a.RecoveryEpochHeight)
+		"policy pending height", a.PolicyPendingHeight, "recovery epoch height", a.RecoveryEpochHeight,
+		"policy fee start", a.PolicyFeeStart, "policy fees", a.PolicyFees, "policy rescue fees", a.PolicyRescueFees)
 }
 
 // EncodeAccount encodes record 0x01 (design 2.2): mask u8 || balance i64,
 // then the groups of the set bits in bit order; the recovery epoch group
-// (bit 5, KEYS-12) is commit(20) || height i64, absent while both are zero. Address (the key), the
+// (bit 5, KEYS-12) is commit(20) || height i64, absent while both are zero;
+// the policy fee group (bit 6) is start i64 || fees i64 || rescue fees i64,
+// absent while all three are zero. Address (the key), the
 // transport slices and the history counters are not encoded. nil for the
 // default account (balance 0, mask 0).
 func EncodeAccount(a Account) []byte {
@@ -423,6 +430,11 @@ func EncodeAccount(a Account) []byte {
 		w.raw(a.RecoveryEpochCommit[:])
 		w.i64(a.RecoveryEpochHeight)
 	}
+	if m&accountPolicyFees != 0 {
+		w.i64(a.PolicyFeeStart)
+		w.i64(a.PolicyFees)
+		w.i64(a.PolicyRescueFees)
+	}
 	return w.b
 }
 
@@ -460,6 +472,11 @@ func DecodeAccount(addr [common.AddressLength]byte, b []byte) (Account, error) {
 	if m&accountRecoveryEpoch != 0 {
 		a.RecoveryEpochCommit = r.addr()
 		a.RecoveryEpochHeight = r.i64()
+	}
+	if m&accountPolicyFees != 0 {
+		a.PolicyFeeStart = r.i64()
+		a.PolicyFees = r.i64()
+		a.PolicyRescueFees = r.i64()
 	}
 	if err := r.done(); err != nil {
 		return Account{}, decodeError("account", err)

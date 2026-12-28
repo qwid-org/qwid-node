@@ -891,6 +891,8 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	// first (audit 2026-12-05).
 	withdrawn := rewardWithdrawals{}
 	cancelled := map[common.Hash]bool{}
+	// Fees of escrow and multisig accounts (policyFees.go).
+	budgets := policyBudgets{}
 	// Keys each sender adds in this block, against the per-identity limit:
 	// each registration is verified against the parent alone (F-TX-04).
 	newKeys := map[[common.AddressLength]byte]map[[common.AddressLength]byte]bool{}
@@ -984,6 +986,14 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			*bad = append(*bad, poolTx.Hash.GetBytes())
 			if badTxErr == nil {
 				badTxErr = fmt.Errorf("transaction %x height %d outside the window for block %d", hash[:8], poolTx.GetHeight(), block.GetHeader().Height)
+			}
+			continue
+		}
+
+		if err := budgets.checkPolicyFees(&poolTx, account.GetAccount(poolTx.TxParam.Sender.ByteValue, lastBlock.GetHeader().Height), block.GetHeader().Height); err != nil {
+			*bad = append(*bad, hash)
+			if badTxErr == nil {
+				badTxErr = fmt.Errorf("transaction %x: %w", hash[:8], err)
 			}
 			continue
 		}

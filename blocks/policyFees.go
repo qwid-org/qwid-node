@@ -18,8 +18,11 @@ import (
 // MaxGasPrice x MaxGasUsage a transaction, with no approval and nothing left
 // to cancel.
 //
-// These rules are NODE-LOCAL: the pool and the producer's filter apply them,
-// a block breaking them stays valid. The gas price is not bounded - it decides
+// From block policyFeeActivation on the rules are CONSENSUS: a block breaking
+// one is invalid, and the sums are part of the account record, so of the state
+// root (docs/superpowers/specs/2026-12-28-policy-fee-consensus-design.md).
+// Below it they are node-local: the pool and the producer's filter apply them
+// on this node's history, a block breaking them stays valid. The gas price is not bounded - it decides
 // a transaction's place in a full pool - only the gas nothing uses, and what
 // an account spends on fees in a day.
 const (
@@ -27,9 +30,10 @@ const (
 	// None of them runs a contract. Exceptions: policyGasCap.
 	policyMaxGas int64 = 100_000
 	// policyFeeWindow is the "day" of the two budgets below, in blocks.
-	policyFeeWindow int64 = 8640
+	policyFeeWindow = account.PolicyFeeWindow
 	// policyDailyFees bounds the fees of one account in the window (500 QWD),
-	// policyDailyCount its transactions - it also bounds what the sum reads.
+	// policyDailyCount its transactions - only below the activation height,
+	// where it bounds what the sum reads.
 	// Key registrations, recovery binds and dear cancellations have the same
 	// again for themselves, so spending the first budget does not shut an
 	// owner out of them.
@@ -45,6 +49,43 @@ const (
 	// policyMemoSize bounds the remembered sums.
 	policyMemoSize = 4096
 )
+
+// policyFeeActivation is the first block the rules bind. The live network
+// changes at it without a new genesis, so it is NOT in the protocol constants
+// and ProtocolVersion stays: either would give the network another ChainTag. A
+// node without the rule leaves the chain at the first fee a policy account
+// pays at or above it. A variable for the tests alone.
+var policyFeeActivation int64 = 100_000
+
+// policyFeesBind reports whether the rules are consensus in the block at height.
+func policyFeesBind(height int64) bool { return height >= policyFeeActivation }
+
+// PolicyFeeActivation is that block, for the operator's log.
+func PolicyFeeActivation() int64 { return policyFeeActivation }
+
+// SetPolicyFeeActivationForTest moves it and returns what restores it.
+func SetPolicyFeeActivationForTest(height int64) func() {
+	saved := policyFeeActivation
+	policyFeeActivation = height
+	return func() { policyFeeActivation = saved }
+}
+
+// policyCancelGasFactor: wallets declare this many times the minimum for an
+// escrow cancellation (EVMGasEstimateHeadroom when the rule was fixed).
+const policyCancelGasFactor = 10
+
+// policyDeclaredGas is what wallets declare for a rescue transaction. It is
+// part of the consensus rule and so not GasUsageEstimate, which may change.
+func policyDeclaredGas(tx *transactionsDefinition.Transaction) int64 {
+	gas := tx.MinGasUsage()
+	if _, cancels := tx.CancellationTarget(); cancels {
+		if gas > common.MaxGasUsage/policyCancelGasFactor {
+			return common.MaxGasUsage
+		}
+		gas *= policyCancelGasFactor
+	}
+	return gas
+}
 
 // ErrPolicyFee: a rule of this file refuses the transaction.
 var ErrPolicyFee = errors.New("escrow or multisig account")
@@ -82,7 +123,7 @@ func policyGasCap(tx *transactionsDefinition.Transaction, acc account.Account) i
 	limit := policyMaxGas
 	_, cancels := tx.CancellationTarget()
 	if cancels || tx.IsKeyRegistration() || tx.IsRecoveryBind() || tx.IsRecoveryReveal() {
-		limit = max(limit, tx.GasUsageEstimate())
+		limit = max(limit, policyDeclaredGas(tx))
 	}
 	if hold := transactionsDefinition.RequiredHoldFee(*tx, acc); hold > 0 {
 		if need, ok := common.AddInt64Checked(tx.MinGasUsage(), hold); ok {
@@ -144,8 +185,9 @@ func (t *feeTally) add(class int, fee int64) {
 	t.count[class]++
 }
 
-// policyBudgets is, per sender, the day's fees plus those of the candidate
-// being built.
+// policyBudgets is, per sender, the fees so far plus those of the block being
+// judged or built: the account's own sums from policyFeeActivation on, this
+// node's history below it.
 type policyBudgets map[[common.AddressLength]byte]*feeTally
 
 func (b policyBudgets) fits(tx *transactionsDefinition.Transaction, acc account.Account, height int64) bool {
@@ -163,12 +205,17 @@ func (b policyBudgets) fits(tx *transactionsDefinition.Transaction, acc account.
 	sender := tx.TxParam.Sender.ByteValue
 	t, ok := b[sender]
 	if !ok {
-		day := feesOfDay(sender, height)
+		var day feeTally
+		if policyFeesBind(height) {
+			day.fees[feeOrdinary], day.fees[feeRescue] = acc.PolicyFeesAt(height)
+		} else {
+			day = feesOfDay(sender, height)
+		}
 		t = &day
 		b[sender] = t
 	}
 	sum, ok := common.AddInt64Checked(t.fees[class], fee)
-	return ok && sum <= policyDailyFees && t.count[class] < policyDailyCount
+	return ok && sum <= policyDailyFees && (policyFeesBind(height) || t.count[class] < policyDailyCount)
 }
 
 // note counts tx, which fits accepted, into the candidate.
@@ -178,6 +225,40 @@ func (b policyBudgets) note(tx *transactionsDefinition.Transaction) {
 			t.add(policyFeeClass(tx, fee), fee)
 		}
 	}
+}
+
+// checkPolicyFees is the consensus rule on tx in the block at height, sender
+// acc as its parent left it; b carries the block's earlier transactions. A
+// policy takes force only at a block's end, so acc's stands for the whole
+// block.
+func (b policyBudgets) checkPolicyFees(tx *transactionsDefinition.Transaction, acc account.Account, height int64) error {
+	if !policyFeesBind(height) || !acc.PolicyInForce() {
+		return nil
+	}
+	if err := policyShapeRefusal(tx, acc); err != nil {
+		return err
+	}
+	if !b.fits(tx, acc, height) {
+		return fmt.Errorf("%w: its fees since block %d exceed %d", ErrPolicyFee, acc.PolicyFeeStart, policyDailyFees)
+	}
+	b.note(tx)
+	return nil
+}
+
+// chargePolicyFee counts the fee of tx, applied in the block at height, in its
+// sender's record. It refuses nothing: the block check did.
+func chargePolicyFee(tx *transactionsDefinition.Transaction, fee, height int64) error {
+	sender := tx.TxParam.Sender.ByteValue
+	if !policyFeesBind(height) || height <= 0 || !account.GetAccount(sender, height).PolicyInForce() {
+		return nil
+	}
+	class := policyFeeClass(tx, fee)
+	if class == feeFree {
+		return nil
+	}
+	return account.UpdateAccount(sender, height, func(a *account.Account) error {
+		return a.AddPolicyFee(fee, class == feeRescue, height)
+	})
 }
 
 // feesOfDay sums what sender's transactions paid in the policyFeeWindow

@@ -205,6 +205,8 @@ func main() {
 	// travels to this node over the self-nonce link (services.BroadcastBlock,
 	// ruling R18).
 
+	go announcePolicyFeeRule(selfLinkDone)
+
 	time.Sleep(time.Second)
 
 	// Bootstrap peers from the command line (flags like -log are skipped).
