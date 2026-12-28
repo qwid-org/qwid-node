@@ -272,12 +272,11 @@ func sessionOrSourceTake(r *http.Request, rl *rateLimiter, perMinute int) limitV
 // counts against maxTrustedAttempts per cookie, maxTrustedAttemptsPerAccount
 // per account and maxTrustedAttemptsPerSource per source in that window. The
 // cookie is base64url(issued u64 BE || first 16 bytes of
-// HMAC-SHA256(deviceKey, "qwid-device-v2" || accountKey || CreatedAt ||
-// issued)); deviceKey is 32
-// random bytes in <basePath>/device_key, made at start - deleting the file
+// HMAC-SHA256(deviceKey, "qwid-device-v3" || accountKey ||
+// SHA-256(password hash) || CreatedAt || issued)); deviceKey is 32 random bytes in <basePath>/device_key, made at start - deleting the file
 // revokes every cookie. CreatedAt is the account generation (final review
 // WEB-2): a release or a new registration under the name voids every older
-// cookie for it. One cookie per browser: logging in to another account
+// cookie for it, and so does a password change (the hash). One cookie per browser: logging in to another account
 // replaces it.
 const (
 	deviceCookieName   = "qwid_device"
@@ -312,28 +311,31 @@ func loadDeviceKey(basePath string) error {
 	return nil
 }
 
-func deviceMAC(loginName, gen string, issued uint64) []byte {
+func deviceMAC(loginName string, e *UserEntry, issued uint64) []byte {
 	m := hmac.New(sha256.New, deviceKey)
-	m.Write([]byte("qwid-device-v2"))
+	m.Write([]byte("qwid-device-v3"))
 	m.Write([]byte(accountKey(loginName)))
-	m.Write([]byte(gen))
+	pw := sha256.Sum256([]byte(e.PasswordHash))
+	m.Write(pw[:])
+	m.Write([]byte(e.CreatedAt))
 	var b [8]byte
 	binary.BigEndian.PutUint64(b[:], issued)
 	m.Write(b[:])
 	return m.Sum(nil)[:16]
 }
 
-// setDeviceCookie marks this browser as trusted for loginName's account of
-// generation gen (its CreatedAt).
-func setDeviceCookie(w http.ResponseWriter, loginName, gen string) {
-	if deviceKey == nil {
+// setDeviceCookie marks this browser as trusted for loginName's account as the
+// registry holds it now: its generation (CreatedAt) and its password.
+func setDeviceCookie(w http.ResponseWriter, loginName string) {
+	e := Users.GetEntry(loginName)
+	if deviceKey == nil || e == nil {
 		return
 	}
 	issued := uint64(time.Now().Unix())
 	v := binary.BigEndian.AppendUint64(nil, issued)
 	http.SetCookie(w, &http.Cookie{
 		Name:     deviceCookieName,
-		Value:    base64.RawURLEncoding.EncodeToString(append(v, deviceMAC(loginName, gen, issued)...)),
+		Value:    base64.RawURLEncoding.EncodeToString(append(v, deviceMAC(loginName, e, issued)...)),
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   os.Getenv("COOKIE_INSECURE") != "true",
@@ -343,7 +345,7 @@ func setDeviceCookie(w http.ResponseWriter, loginName, gen string) {
 }
 
 // trustedDevice reports whether r carries a device cookie for loginName's
-// current account generation issued within deviceCookieMaxAge, and the key of
+// current account generation and password issued within deviceCookieMaxAge, and the key of
 // its own lockout. It is the
 // one gate for the lockout, the login limiter and the KDF reservation.
 func trustedDevice(r *http.Request, loginName string) (string, bool) {
@@ -361,7 +363,7 @@ func trustedDevice(r *http.Request, loginName string) (string, bool) {
 	}
 	issued := binary.BigEndian.Uint64(b[:8])
 	age := time.Now().Unix() - int64(issued)
-	if age < -60 || age > int64(deviceCookieMaxAge.Seconds()) || !hmac.Equal(b[8:], deviceMAC(loginName, e.CreatedAt, issued)) {
+	if age < -60 || age > int64(deviceCookieMaxAge.Seconds()) || !hmac.Equal(b[8:], deviceMAC(loginName, e, issued)) {
 		return "", false
 	}
 	return "d:" + accountKey(loginName + "|" + c.Value)[2:], true

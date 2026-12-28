@@ -408,9 +408,16 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	releasedOrClear := func() {
 		if matchedID == loginName {
 			clearFailures()
-			setDeviceCookie(w, loginName, entry.CreatedAt)
 		} else if trusted {
 			deviceLockout.refund(deviceLock)
+		}
+	}
+
+	// The cookie is bound to the password hash, so it is set once an
+	// interrupted rotation is settled.
+	trustDevice := func() {
+		if matchedID == loginName {
+			setDeviceCookie(w, loginName)
 		}
 	}
 
@@ -432,6 +439,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		// Logged in without a wallet: the account's state can be seen,
 		// nothing can be sent (every sending handler needs the wallet).
 		releasedOrClear()
+		trustDevice()
 		Sessions.DeleteByUsername(req.Username)
 		token, terr := Sessions.Create(req.Username, nil)
 		if terr != nil {
@@ -486,6 +494,8 @@ func Login(w http.ResponseWriter, r *http.Request) {
 			logger.GetLogger().Println("login: settling the interrupted password change of", req.Username, "not persisted:", serr)
 		}
 	}
+
+	trustDevice()
 
 	// The stored address follows the wallet: a login that moved a legacy
 	// file to its identity address, or completed a one-key file, records it

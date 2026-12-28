@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qwid-org/qwid-node/cmd/explorer/handlers"
 	"github.com/qwid-org/qwid-node/internal/clientip"
 )
 
@@ -240,7 +241,10 @@ func rateLimit(next http.Handler) http.Handler {
 		// legitimate visitor's allowance. WEB-08: per source as the website
 		// keys it (an IPv4 address; an IPv6 /64, and its /48 at four times
 		// the limit), then the whole site.
-		if r.URL.Path == "/api/contact" && r.Method == http.MethodPost {
+		// A POST the handler refuses unread sends no mail: it is charged as
+		// any API call, so another site cannot use up the mail budget.
+		_, refused := handlers.ContactRefusal(r)
+		if r.URL.Path == "/api/contact" && r.Method == http.MethodPost && refused == 0 {
 			keys := clientip.Keys(ip)
 			limits := []int{contactLimiter.limit, 4 * contactLimiter.limit}[:len(keys)]
 			limiter, key = contactLimiter, keys[0]

@@ -260,6 +260,10 @@ func ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Asked before the hash changes: the change voids every trusted-device
+	// cookie of the account, and only a browser that held one gets a new one.
+	_, device := trustedDevice(r, sess.Username)
+
 	// AUD-M3: three durable steps, each leaving one password that both
 	// authenticates and opens the wallet; Login settles an interrupted one.
 	//  1. the registry records the new hash as PENDING (the old one stays);
@@ -313,6 +317,19 @@ func ChangePassword(w http.ResponseWriter, r *http.Request) {
 		// The wallet is under the new password and the registry accepts it
 		// as pending: the next login with it finishes the rotation.
 		logger.GetLogger().Println("change password: final hash for", sess.Username, "not saved, the next login finishes it:", err)
+	}
+
+	// Whoever held a token or a trusted-device cookie of this account loses it;
+	// this browser goes on under new ones.
+	token, held, err := Sessions.Rotate(sess)
+	if err != nil {
+		logger.GetLogger().Println("change password: no new session token for", sess.Username, "- its sessions are ended:", err)
+		Sessions.DeleteByUsername(sess.Username)
+	} else if held {
+		Sessions.SetCookie(w, token)
+		if device {
+			setDeviceCookie(w, sess.Username)
+		}
 	}
 
 	JsonResponse(w, map[string]string{"success": "Password changed"})

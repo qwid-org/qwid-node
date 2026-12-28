@@ -4,8 +4,10 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/smtp"
 	"os"
 	"strings"
@@ -84,9 +86,58 @@ func buildContactMessage(cfg mailConfig, name, email, subject, message string) [
 		body)
 }
 
+// ContactOriginListed reports whether origin is one CORS_ALLOWED_ORIGINS lists.
+func ContactOriginListed(origin string) bool {
+	if origin == "" {
+		return false
+	}
+	for _, a := range strings.Split(os.Getenv("CORS_ALLOWED_ORIGINS"), ",") {
+		if strings.TrimSpace(a) == origin {
+			return true
+		}
+	}
+	return false
+}
+
+// ContactRefusal says why a contact POST is refused before its body is read
+// (status 0: it is not). Withholding Access-Control-Allow-Origin only hides
+// the answer from another site's page; the mail was sent all the same, and a
+// text/plain body needs no preflight. So a request that names an origin must
+// name a listed one, and the body must be declared as JSON. A client that is
+// no browser sends no Origin: it has only its own budget to spend.
+//
+// The rate limiter asks too: a refused request is no mail and must not use up
+// the site-wide mail budget.
+func ContactRefusal(r *http.Request) (string, int) {
+	if v := r.Header.Values("Origin"); len(v) > 1 || len(v) == 1 && !ContactOriginListed(v[0]) {
+		return "This form cannot be used from another site", http.StatusForbidden
+	}
+	if t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || t != "application/json" {
+		return "Content-Type must be application/json", http.StatusUnsupportedMediaType
+	}
+	return "", 0
+}
+
+// singleAddress reports whether s is one plain mailbox. It goes into Reply-To,
+// where a list or a display name would send our answer to somebody the visitor
+// chose. Quoted and non-ASCII local parts are refused with them.
+func singleAddress(s string) bool {
+	for _, c := range s {
+		if c <= ' ' || c > '~' || strings.ContainsRune("\",:;<>()[]\\", c) {
+			return false
+		}
+	}
+	a, err := mail.ParseAddress(s)
+	return err == nil && a.Name == "" && a.Address == s
+}
+
 func SendContact(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if msg, status := ContactRefusal(r); status != 0 {
+		jsonError(w, msg, status)
 		return
 	}
 
@@ -115,15 +166,15 @@ func SendContact(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "Name, email and message are required", http.StatusBadRequest)
 		return
 	}
-	if !strings.Contains(req.Email, "@") {
-		jsonError(w, "Invalid email address", http.StatusBadRequest)
-		return
-	}
 	// WH-H7: reject CR/LF in fields that are placed into email headers, to
 	// prevent SMTP header injection (e.g. adding Bcc: to relay spam).
 	if strings.ContainsAny(req.Email, "\r\n") || strings.ContainsAny(req.Subject, "\r\n") ||
 		strings.ContainsAny(req.Name, "\r\n") {
 		jsonError(w, "Invalid characters in input", http.StatusBadRequest)
+		return
+	}
+	if !singleAddress(req.Email) {
+		jsonError(w, "Invalid email address", http.StatusBadRequest)
 		return
 	}
 	// Bound each field independently of the body cap. A message within the
