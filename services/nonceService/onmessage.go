@@ -1091,6 +1091,7 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 		return false
 	}
 	common.SetHeight(h + 1)
+	services.HoldEnded()
 	return true
 }
 

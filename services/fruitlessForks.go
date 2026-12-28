@@ -91,6 +91,21 @@ func NoteFruitless(n int, why string) {
 	}
 }
 
+// HoldEnded is told that a block was applied, on any path. A hold that had run
+// out by then was fruitless; one still running did its work. The live path
+// calls it alone: it credits nobody (BlockTaken), or the good blocks a producer
+// makes in turn would pay for its bad ones.
+func HoldEnded() {
+	fruitlessMutex.Lock()
+	lapsed := 0
+	if holdOf != 0 && fruitlessClock().Sub(holdSince) >= common.VerifiedAheadTTL {
+		lapsed = holdOf
+	}
+	holdOf = 0
+	fruitlessMutex.Unlock()
+	NoteFruitless(lapsed, "waited for its block")
+}
+
 // NoteHold records that a header of delegated account n holds production from
 // now on. When the hold before it ran out with no block applied, that one was
 // fruitless.
@@ -106,19 +121,22 @@ func NoteHold(n int) {
 	NoteFruitless(lapsed, "waited for its block")
 }
 
-// BlockTaken takes one off the count of delegated account n: a block of it was
-// applied. A pause runs out by itself, or one good block in between would buy
+// BlockTaken takes one off the count of delegated account n: sync applied a
+// block of it, however long this node waited for it. A pause runs out by itself, or one good block in between would buy
 // its producer three more bad ones.
 func BlockTaken(n int) {
 	if n < 1 || n > 255 {
 		return
 	}
 	fruitlessMutex.Lock()
-	defer fruitlessMutex.Unlock()
-	holdOf = 0
+	if holdOf == n {
+		holdOf = 0
+	}
 	if c := &fruitless[n]; !c.aside && c.n > 0 {
 		c.n--
 	}
+	fruitlessMutex.Unlock()
+	HoldEnded()
 }
 
 // PassOver reports whether headers starting with a block of delegated account

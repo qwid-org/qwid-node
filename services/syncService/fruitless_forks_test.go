@@ -221,6 +221,34 @@ func TestFruitlessCount(t *testing.T) {
 	if !services.SetAside(9) {
 		t.Fatal("three holds ran out and the fourth goes on")
 	}
+	reset() // held in vain each time, and another producer's live block after it
+	for i := 0; i < 3; i++ {
+		services.NoteHold(9)
+		now = now.Add(common.VerifiedAheadTTL + time.Second)
+		services.HoldEnded()
+	}
+	if !services.SetAside(9) {
+		t.Fatal("a live block after each lapsed hold hides it")
+	}
+	reset() // live blocks arrive in time, however far apart the holds are
+	for i := 0; i < 10; i++ {
+		services.NoteHold(9)
+		now = now.Add(10 * time.Second)
+		services.HoldEnded()
+		now = now.Add(common.VerifiedAheadTTL)
+	}
+	if services.SetAside(9) {
+		t.Fatal("set aside though its blocks came by the live path")
+	}
+	reset() // slow bodies, taken in the end
+	for i := 0; i < 5; i++ {
+		services.NoteHold(9)
+		now = now.Add(2 * common.VerifiedAheadTTL)
+		services.BlockTaken(9)
+	}
+	if services.SetAside(9) {
+		t.Fatal("set aside for slow bodies")
+	}
 	reset() // the same, but blocks arrive
 	for i := 0; i < 10; i++ {
 		services.NoteHold(9)
