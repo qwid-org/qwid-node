@@ -69,6 +69,10 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 	if err != nil || !bytes.Equal(hash.GetBytes(), block.BlockHash.GetBytes()) {
 		return forkInvalid
 	}
+	if services.IsRefusedBlock(block.BlockHash) {
+		logger.Limited().Printf("competing block %d %x is one this node refused", index, block.BlockHash.GetBytes()[:8])
+		return forkRefused
+	}
 	if isAbandonedFork(block.BlockHash.GetBytes()) {
 		logger.GetLogger().Println("competing block", index, "starts a branch this node already gave up on")
 		return forkRefused
@@ -258,7 +262,7 @@ var checkTimes = blocks.StoredTimes
 // other check passed); a failed read of our own storage for it links
 // nothing and charges nobody.
 func linkedHeader(block blocks.Block, index int64, parent blocks.Block, snaps stakeViews, times blocks.TimeSource) linkState {
-	if !authenticBatchHeader(block, index, parent) {
+	if !authenticBatchHeader(block, index, parent) || services.IsRefusedBlock(block.BlockHash) {
 		return notLinked
 	}
 	snap := snaps.near(index)

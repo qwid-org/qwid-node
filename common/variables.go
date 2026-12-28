@@ -385,7 +385,8 @@ func liveVerifiedAhead() int64 {
 }
 
 // ClearVerifiedAhead forgets the verified-ahead record, refusal memory
-// included. For tests, which share this process-wide state.
+// included: the headers it rests on lead to a block this node refused
+// (services.NoteBlockRefused). Tests share this process-wide state and use it too.
 func ClearVerifiedAhead() {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()

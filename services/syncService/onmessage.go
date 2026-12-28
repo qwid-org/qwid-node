@@ -1279,6 +1279,13 @@ func OnMessage(addr [4]byte, m []byte) {
 					index, tcpip.PeerLabel(addr), services.ForkAdoptionWindow)
 				return
 			}
+			// Applied on our tip and refused, more than once: neither its
+			// bodies nor another attempt.
+			if services.IsRefusedBlock(block.BlockHash) {
+				logger.Limited().Printf("block %d %x from %s is one this node refused - not taking it or what follows it",
+					index, block.BlockHash.GetBytes()[:8], tcpip.PeerLabel(addr))
+				break
+			}
 			// S2-05: act on a new block's transaction list only if its header is
 			// authentic. Otherwise any batch could fill the missing-tx
 			// bookkeeping with arbitrary hashes and fan bt requests out to every
@@ -1758,6 +1765,9 @@ func OnMessage(addr [4]byte, m []byte) {
 				// A refused reset after a state change stops the node
 				// (AUD5-3A-4); nothing of the batch is stored after it.
 				services.ResetAfterFailedBlockLocked(oldBlock.GetHeader().Height, fundsErr)
+				if len(hashesMissing) == 0 {
+					services.NoteBlockRefused(block.BlockHash, fundsErr)
+				}
 				return
 			}
 			if storeErr != nil {
