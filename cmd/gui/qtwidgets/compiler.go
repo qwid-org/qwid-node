@@ -190,7 +190,11 @@ func ShowSmartContractPage() *widgets.QTabWidget {
 			return
 		}
 		address.Init(ba[:])
-		od, _ := hex.DecodeString(inputData.ToPlainText())
+		od, err := contractData(inputData.ToPlainText())
+		if err != nil {
+			v = err.Error()
+			return
+		}
 		pf := blocks.PasiveFunction{Height: 0,
 			OptData: od,
 			Address: address,
@@ -314,4 +318,15 @@ func contractFile(name string) string {
 	}
 	_ = os.MkdirAll(dir, 0700)
 	return filepath.Join(dir, name)
+}
+
+// contractData reads the hex of a contract call or deployment. Text that is
+// not hex is refused, as the web wallet refuses it: dropped, the transaction
+// would be signed as a plain payment to the contract (GHSA-rvf6-4wrg-qwvh).
+func contractData(text string) ([]byte, error) {
+	data, err := hex.DecodeString(strings.TrimSpace(text))
+	if err != nil {
+		return nil, fmt.Errorf("Invalid smart contract data: expected hexadecimal bytes, without 0x (%v). Nothing was sent.", err)
+	}
+	return data, nil
 }

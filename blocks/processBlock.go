@@ -892,6 +892,7 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	cancelled := map[common.Hash]bool{}
 	// Fees of escrow and multisig accounts (policyFees.go).
 	budgets := policyBudgets{}
+	policyKeyed := policyKeys{}
 	// Keys each sender adds in this block, against the per-identity limit:
 	// each registration is verified against the parent alone (F-TX-04).
 	newKeys := map[[common.AddressLength]byte]map[[common.AddressLength]byte]bool{}
@@ -991,7 +992,11 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 
 		// Not in bad: over the budget is the block's fault - it lists too many
 		// of one sender's payments, each of them honest and still pooled.
-		if err := budgets.checkPolicyFees(&poolTx, account.GetAccount(poolTx.TxParam.Sender.ByteValue, lastBlock.GetHeader().Height), block.GetHeader().Height); err != nil {
+		senderAcc := account.GetAccount(poolTx.TxParam.Sender.ByteValue, lastBlock.GetHeader().Height)
+		if err := budgets.checkPolicyFees(&poolTx, senderAcc, block.GetHeader().Height); err != nil {
+			return 0, 0, refusedTx(hash, false, fmt.Errorf("transaction %x: %w", hash[:8], err))
+		}
+		if err := policyKeyed.checkPolicyKey(&poolTx, senderAcc, block.GetHeader().Height); err != nil {
 			return 0, 0, refusedTx(hash, false, fmt.Errorf("transaction %x: %w", hash[:8], err))
 		}
 

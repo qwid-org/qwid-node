@@ -22,3 +22,17 @@ func TestContractCallText(t *testing.T) {
 		t.Errorf("error: %q, %q", m, out)
 	}
 }
+
+// GHSA-rvf6-4wrg-qwvh: data that is not hex is refused, never dropped.
+func TestContractDataRefusesWhatIsNotHex(t *testing.T) {
+	for _, bad := range []string{"0x01ff", "01f", "01 ff", "01\nff", "zz"} {
+		if d, err := contractData(bad); err == nil || d != nil {
+			t.Errorf("%q: %x, %v", bad, d, err)
+		}
+	}
+	for text, want := range map[string]string{"": "", " \n": "", "01ff": "\x01\xff", "01FF\n": "\x01\xff"} {
+		if d, err := contractData(text); err != nil || string(d) != want {
+			t.Errorf("%q: %x, %v", text, d, err)
+		}
+	}
+}

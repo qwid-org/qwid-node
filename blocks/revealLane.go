@@ -215,16 +215,24 @@ func afterBlockPoolCleanup(height int64) {
 	// A transaction its sender's balance no longer covers on its own - the
 	// rule the producer filter evicts by - leaves on every node (audit
 	// 2026-12-15 S7): a non-producer never runs that filter, so such entries
-	// kept their places until they aged out, about a day. One block's worth
-	// is judged per block, round the pool.
+	// kept their places until they aged out, about a day. So does one an
+	// escrow or multisig account may not send, or whose fee the account's
+	// spent day leaves no room for (GHSA-73j6-pm88-3gwm): no block takes it
+	// before the day is over. So does a registration replacing a key of such
+	// an account (policyKeys.go). One block's worth is judged per block, round
+	// the pool.
 	if err := GuardLocalFault(func() {
+		day := policyBudgets{} // of the chain alone; nothing is noted in it
 		transactionsPool.PoolsTx.PruneUncovered(func(tx transactionsDefinition.Transaction) bool {
 			sender := tx.GetSenderAddress().ByteValue
 			if !account.SenderKnown(sender, tx.StakeReleaseID()) {
 				return false
 			}
 			spend, ok := transactionsPool.TxSpend(tx)
-			return !ok || spend > account.GetAccount(sender, height).Balance
+			acc := account.GetAccount(sender, height)
+			return !ok || spend > acc.Balance ||
+				policyKeyRefusal(&tx, acc, height) != nil ||
+				policyShapeRefusal(&tx, acc) != nil || !day.fits(&tx, acc, next)
 		}, int(common.MaxTransactionsPerBlock))
 	}); err != nil {
 		noteFilterFaultLine("LOCAL STORAGE FAULT in the post-block pool cleanup - pruning of uncovered transactions stopped, nothing more evicted: %v", err)

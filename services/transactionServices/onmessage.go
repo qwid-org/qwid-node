@@ -832,6 +832,10 @@ const (
 	refusedBanned
 	// refusedPolicyFee: blocks.PolicyFeeRefusal.
 	refusedPolicyFee
+	// refusedPolicyCall: blocks.PolicyCallRefusal.
+	refusedPolicyCall
+	// refusedPolicyKey: blocks.PolicyKeyRefusal.
+	refusedPolicyKey
 	storedSolicited
 )
 
@@ -922,6 +926,12 @@ func (a admission) String() string {
 	case refusedPolicyFee:
 		return "an escrow or multisig account sends at most 100,000 gas a transaction (it runs no contracts), " +
 			"no DEX order, and pays at most 500 QWD in fees a day (8,640 blocks); lower the gas price, or send it later"
+	case refusedPolicyCall:
+		return "an escrow or multisig account cannot call a contract: the network would move the amount and never run the call; " +
+			"call it from an account without such a policy"
+	case refusedPolicyKey:
+		return "an escrow or multisig account already holds a key of this scheme, and another key cannot replace it: " +
+			"use the account's recovery phrase, or move the coins to a new account"
 	case storedSolicited:
 		return "stored for a block being applied, outside the pool"
 	}
@@ -1099,6 +1109,16 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	if err := blocks.PolicyFeeRefusal(t, common.GetHeight()+1); err != nil {
 		logger.Limited().Println("pool admission:", err)
 		return refusedPolicyFee
+	}
+	// Execution runs no contract for such an account.
+	if err := blocks.PolicyCallRefusal(t, common.GetHeight()+1); err != nil {
+		logger.Limited().Println("pool admission:", err)
+		return refusedPolicyCall
+	}
+	// One stolen key must not replace the owner's (policyKeys.go).
+	if err := blocks.PolicyKeyRefusal(t, common.GetHeight()+1); err != nil {
+		logger.Limited().Println("pool admission:", err)
+		return refusedPolicyKey
 	}
 	// Execution skips such an order without calling the contract (audit
 	// 2026-12-05 EVM-05); the pool does not hold it.

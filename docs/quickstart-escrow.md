@@ -25,7 +25,8 @@ shop watches one from its own program.
   third person should decide, use a [multi-signature account](quickstart-multisig.md)
   or write a contract.
 - **Staking is not delayed.** The delay covers payments to other accounts. An
-  escrow account cannot deploy contracts or lock coins.
+  escrow account cannot deploy or call contracts, trade on the DEX or lock coins, so
+  move your tokens out before the setting takes force: afterwards they stay there.
 - **Fees are not delayed.** Each payment and each cancellation pays its fee at once.
   An escrow account can spend at most about 1,000 QWD on fees a day, so a stolen key
   cannot burn it all at once. From block 100,000 this is a rule of the network. Each

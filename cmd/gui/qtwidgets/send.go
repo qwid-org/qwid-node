@@ -234,14 +234,11 @@ func ShowSendPage() *widgets.QTabWidget {
 				return
 			}
 		}
-		optData := SmartContractData.ToPlainText()
-
-		scData := []byte{}
-		if len(optData) > 0 {
-			scData, err = hex.DecodeString(optData)
-			if err != nil {
-				scData = []byte{}
-			}
+		scData, err := contractData(SmartContractData.ToPlainText())
+		if err != nil {
+			v = err.Error()
+			info = &v
+			return
 		}
 
 		// A key travels only in a registration (KEYS-09), sent with the

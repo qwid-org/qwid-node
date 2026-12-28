@@ -238,7 +238,11 @@ func RemoveBlockFromDB(height int64) error {
 		batch.Delete(body)
 	}
 	batch.Delete(index)
-	return database.MainDB.CommitBatch(batch)
+	if err := database.MainDB.CommitBatch(batch); err != nil {
+		return err
+	}
+	transactionsPool.NoteInclusionsUndone()
+	return nil
 }
 
 func LastHeightStoredInBlocks() (int64, error) {
