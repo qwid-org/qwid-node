@@ -461,10 +461,6 @@
                     document.getElementById('txPending').textContent = res.transactionsPending;
                     document.getElementById('difficulty').textContent = res.difficulty;
                     document.getElementById('tps').textContent = res.tps.toFixed(2);
-                    // No ticker: QWD is not traded anywhere yet, so the
-                    // oracle carries a fixed price and calling it
-                    // QWD/USD would assert a market price that does not exist.
-                    document.getElementById('priceOracle').textContent = res.priceOracle.toFixed(2);
                     document.getElementById('randOracle').textContent = res.randOracle;
 
                     const syncIndicator = document.getElementById('syncIndicator');

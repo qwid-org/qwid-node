@@ -21,6 +21,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/oracles"
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
@@ -335,6 +336,10 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 	if !won {
 		t.Fatalf("no winning second within 10^6 seconds after block %d at difficulty %d", h-1, d)
 	}
+	price, err := oracles.BlockPrice(h, 1, nil, parent.BaseBlock.PriceOracle)
+	if err != nil {
+		t.Fatal(err)
+	}
 	bl := blocks.Block{
 		BaseBlock: blocks.BaseBlock{
 			BaseHeader: blocks.BaseHeader{
@@ -351,7 +356,7 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 			BlockTimeStamp:   ts,
 			RewardPercentage: 100,
 			Supply:           parent.GetBlockSupply() + blocks.NoAttestationSettlement(parent).Minted,
-			PriceOracle:      parent.BaseBlock.PriceOracle,
+			PriceOracle:      price,
 			PriceOracleData:  []byte{},
 			RandOracleData:   []byte{},
 			RandReveal:       reveal,

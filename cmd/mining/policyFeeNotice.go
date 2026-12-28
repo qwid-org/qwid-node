@@ -9,14 +9,14 @@ import (
 	"github.com/qwid-org/qwid-node/logger"
 )
 
-// policyFeeNotice is the operator's line about the rule that begins at a
-// height without a new genesis; "" once it has begun.
+// policyFeeNotice is the operator's line about the rules that begin at a
+// height without a new genesis; "" once they have begun.
 func policyFeeNotice(height int64) string {
 	from := blocks.PolicyFeeActivation()
 	if height >= from {
 		return ""
 	}
-	return fmt.Sprintf("network rule: fee limits of escrow and multisig accounts begin at block %d (this node is at %d and is ready)", from, height)
+	return fmt.Sprintf("network rules: from block %d on, fee limits of escrow and multisig accounts, and no QWD price in blocks (this node is at %d and is ready)", from, height)
 }
 
 // announcePolicyFeeRule logs it at start and once an hour until the rule has

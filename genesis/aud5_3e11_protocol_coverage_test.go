@@ -107,7 +107,7 @@ func protocolExclusions() map[string]string {
 		SchemeChangeReplacePrimary SchemeChangeUnpausePrimary SchemeChangeReplaceSpare`)
 	// oracles
 	add(whyRuntime, "oracles", `PriceOracles PriceOraclesRWMutex`)
-	add(whyNodeLocal, "oracles", `PriceFeedRefreshInterval PriceFeedMaxAge FixedQWDUSDPrice`)
+	add(whyNodeLocal, "oracles", `PriceFeedRefreshInterval PriceFeedMaxAge`)
 	// params: the gas schedule and the executed chain config are lines
 	// (EVMGasSchedule, EVMForks); the rest is Ethereum data QWID never reads.
 	for n, why := range paramsExclusions() {

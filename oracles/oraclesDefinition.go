@@ -197,18 +197,48 @@ func ParsePriceData(priceData []byte) (map[uint8]PriceOracle, []int64, int64, er
 	return parsedData, prices, allStaked, nil
 }
 
-// VerifyPriceOracle checks a block's price against its oracle data with the
-// rule the producer computes it by (PriceFromData). Data that does not parse
-// refuses the block. When no price is established the block must carry
-// fallback - the parent's price (S4-06): accepting 0 there let any producer
-// zero the price by embedding too few proofs; carried forward, it can at most
-// hold the price for one block. Stake comes from the current snapshot, which
+// noPriceFrom is the first block without a QWD price: QWD is not traded, so
+// there is none to report. From it on a block's price is 0, "not established",
+// whatever its proofs submit; blocks below keep the one they carry. A listing
+// needs a release that sets the height a price starts at. Like
+// blocks.PolicyFeeActivation, which it equals, it changes the live network
+// without a new genesis and so is NOT in the protocol constants. A variable
+// for the tests alone.
+var noPriceFrom int64 = 100_000
+
+// NoPriceFrom is that block, for the operator's log.
+func NoPriceFrom() int64 { return noPriceFrom }
+
+// SetNoPriceFromForTest moves it and returns what restores it.
+func SetNoPriceFromForTest(height int64) func() {
+	saved := noPriceFrom
+	noPriceFrom = height
+	return func() { noPriceFrom = saved }
+}
+
+// BlockPrice is the price the block at height carries, the one rule producer
+// and validator share: 0 from noPriceFrom on, else the price of its data
+// (PriceFromData), else - none established - its parent's (S4-06): accepting 0
+// there let any producer zero the price by embedding too few proofs. Data that
+// does not parse is an error at every height.
+func BlockPrice(height, totalStaked int64, priceData []byte, parent int64) (int64, error) {
+	price, err := PriceFromData(priceData, totalStaked)
+	switch {
+	case err != nil && !errors.Is(err, ErrPriceNotEstablished):
+		return 0, err
+	case height >= noPriceFrom:
+		return 0, nil
+	case err != nil:
+		return parent, nil
+	}
+	return price, nil
+}
+
+// VerifyPriceOracle checks a block's price against its oracle data (BlockPrice);
+// fallback is the parent's price. Stake comes from the current snapshot, which
 // block application keeps at the parent's.
 func VerifyPriceOracle(height int64, totalStaked int64, priceBlock int64, priceData []byte, fallback int64) bool {
-	price, err := PriceFromData(priceData, totalStaked)
-	if errors.Is(err, ErrPriceNotEstablished) {
-		return priceBlock == fallback
-	}
+	price, err := BlockPrice(height, totalStaked, priceData, fallback)
 	return err == nil && price == priceBlock
 }
 

@@ -62,7 +62,7 @@ func withOwnNonceChain(t *testing.T) *ownNonceChain {
 		pdb.Close()
 		database.MainDB = savedDB
 	})
-	if err := oracles.RefreshPrice(oracles.FixedQWDUSD); err != nil {
+	if err := oracles.RefreshPrice(func() (int64, error) { return 10_000_000, nil }); err != nil {
 		t.Fatal(err)
 	}
 

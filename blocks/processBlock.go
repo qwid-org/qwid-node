@@ -129,9 +129,8 @@ func verifyStakeDependentOn(newBlock, lastBlock Block, view *account.DelegatedVi
 		return fmt.Errorf("scheme vote fails: %w", err)
 	}
 	totalStaked := view.EligibleStake()
-	// S4-06: a price that cannot be established carries the parent's forward,
-	// so a producer embedding too few proofs can at most freeze it, never
-	// publish 0.
+	// S4-06: a price that cannot be established carries the parent's forward;
+	// from oracles.NoPriceFrom on there is none (oracles.BlockPrice).
 	if !oracles.VerifyPriceOracle(blockHeight, totalStaked, newBlock.BaseBlock.PriceOracle, newBlock.BaseBlock.PriceOracleData, lastBlock.BaseBlock.PriceOracle) {
 		return fmt.Errorf("price oracle check fails")
 	}
