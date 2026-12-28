@@ -11,6 +11,7 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/logger"
+	"github.com/qwid-org/qwid-node/oracles"
 	"github.com/qwid-org/qwid-node/services"
 	"github.com/qwid-org/qwid-node/tcpip"
 	"github.com/qwid-org/qwid-node/transactionsPool"
@@ -71,6 +72,11 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 	}
 	if isAbandonedFork(block.BlockHash.GetBytes()) {
 		logger.GetLogger().Println("competing block", index, "starts a branch this node already gave up on")
+		return forkRefused
+	}
+	if oracles.PriceWhereNone(index, block.BaseBlock.PriceOracle) {
+		// Refused, not invalid: its peer may be a node of an older version.
+		logger.Limited().Printf("competing block %d carries a QWD price, which no block has from %d on - not rewinding for it", index, oracles.NoPriceFrom())
 		return forkRefused
 	}
 	parent, err := blocks.LoadBlock(index - 1)
@@ -519,7 +525,8 @@ func strongerBranch(fork blocks.Block, index, peerTip, h int64) (services.ForkAd
 // signature, and a transaction list matching the signed merkle root - the
 // signature covers the root, not the list, so the list is checked separately
 // - that CheckBaseBlock's list rule admits: at most MaxTransactionsPerBlock
-// hashes, none twice (stage 2C task 9). Only authentic headers may feed the
+// hashes, none twice (stage 2C task 9) - and no price where none may be
+// (oracles.PriceWhereNone). Only authentic headers may feed the
 // missing-transaction requests: the one right above our tip on this check
 // alone, higher ones only within a linkedHeader run (sh handler).
 func authenticBatchHeader(block blocks.Block, index int64, parent blocks.Block) bool {
@@ -527,7 +534,7 @@ func authenticBatchHeader(block blocks.Block, index int64, parent blocks.Block) 
 	if header.Height != index || !bytes.Equal(header.PreviousHash.GetBytes(), parent.BlockHash.GetBytes()) {
 		return false
 	}
-	if blocks.ValidateBlockTxHashes(block.TransactionsHashes) != nil {
+	if blocks.ValidateBlockTxHashes(block.TransactionsHashes) != nil || oracles.PriceWhereNone(index, block.BaseBlock.PriceOracle) {
 		return false
 	}
 	hash, err := block.CalcBlockHash()

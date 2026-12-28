@@ -234,6 +234,12 @@ func BlockPrice(height, totalStaked int64, priceData []byte, parent int64) (int6
 	return price, nil
 }
 
+// PriceWhereNone reports whether a block at height carries a price although
+// none may: what a header shows before any state is read. A node without the
+// rule goes on carrying the old price, and its branch, sound in every other
+// check, would make this node rewind for it again and again.
+func PriceWhereNone(height, price int64) bool { return height >= noPriceFrom && price != 0 }
+
 // VerifyPriceOracle checks a block's price against its oracle data (BlockPrice);
 // fallback is the parent's price. Stake comes from the current snapshot, which
 // block application keeps at the parent's.
