@@ -384,9 +384,19 @@ func liveVerifiedAhead() int64 {
 	return verifiedAhead
 }
 
+// ExpireVerifiedAhead ends the verified-ahead record and the catch-up grace
+// now, as their own time would: the headers lead to a block that does not
+// apply (services.NoteFruitless). What the record remembers stays, so the same
+// headers do not arm it again while our height stands still.
+func ExpireVerifiedAhead() {
+	heightMutex.Lock()
+	defer heightMutex.Unlock()
+	verifiedAheadUntil, verifiedAheadBodyCeiling = time.Time{}, time.Time{}
+	catchUpGraceUntil, catchUpGraceStart = time.Time{}, time.Time{}
+}
+
 // ClearVerifiedAhead forgets the verified-ahead record, refusal memory
-// included: the headers it rests on lead to a block this node refused
-// (services.NoteBlockRefused). Tests share this process-wide state and use it too.
+// included. For tests, which share this process-wide state.
 func ClearVerifiedAhead() {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()

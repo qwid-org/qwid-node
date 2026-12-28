@@ -1103,7 +1103,10 @@ func OnMessage(addr [4]byte, m []byte) {
 				h, tcpip.PeerLabel(addr))
 			// A refused rewind touched nothing: the fork is abandoned, the
 			// node goes on at h (AUD5-3A-4, never a stop).
-			_ = services.RewindForFork(h-1, services.ForkAdoption{Required: h, ForkBlock: blcks[len(blcks)-1].BlockHash.GetBytes(), ForkHeight: h})
+			better := blcks[len(blcks)-1]
+			if services.RewindForFork(h-1, services.ForkAdoption{Required: h, ForkBlock: better.BlockHash.GetBytes(), ForkHeight: h}) {
+				services.NoteFruitless(producerAccount(better), fmt.Sprintf("rewound for its block %d", h))
+			}
 			return
 		}
 		if indices[len(indices)-1] <= h && !forkAnswer {
@@ -1230,6 +1233,7 @@ func OnMessage(addr [4]byte, m []byte) {
 						services.ClearForkWalkHold(addr, time.Now())
 						return
 					}
+					services.NoteFruitless(producerAccount(block), fmt.Sprintf("rewound for its block %d", index))
 					logger.GetLogger().Println("verified fork at index", index, "- rewound to the common ancestor", index-1)
 				case forkDeeper:
 					ev := evidenceFrom(blcks, indices, i, carried)
@@ -1278,13 +1282,6 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.Limited().Printf("block %d from %s is the one a fork rewind just left for a longer branch - waiting for that branch (at most %v without progress)",
 					index, tcpip.PeerLabel(addr), services.ForkAdoptionWindow)
 				return
-			}
-			// Applied on our tip and refused, more than once: neither its
-			// bodies nor another attempt.
-			if services.IsRefusedBlock(block.BlockHash) {
-				logger.Limited().Printf("block %d %x from %s is one this node refused - not taking it or what follows it",
-					index, block.BlockHash.GetBytes()[:8], tcpip.PeerLabel(addr))
-				break
 			}
 			// S2-05: act on a new block's transaction list only if its header is
 			// authentic. Otherwise any batch could fill the missing-tx
@@ -1765,8 +1762,8 @@ func OnMessage(addr [4]byte, m []byte) {
 				// A refused reset after a state change stops the node
 				// (AUD5-3A-4); nothing of the batch is stored after it.
 				services.ResetAfterFailedBlockLocked(oldBlock.GetHeader().Height, fundsErr)
-				if len(hashesMissing) == 0 {
-					services.NoteBlockRefused(block.BlockHash, fundsErr)
+				if !errors.Is(fundsErr, blocks.ErrLocalStorage) {
+					services.NoteFruitless(producerAccount(block), fmt.Sprintf("block %d: %v", index, fundsErr))
 				}
 				return
 			}
@@ -1788,6 +1785,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			common.SetHeight(block.GetHeader().Height)
 			// Progress on the verified headers keeps their record alive.
 			common.RenewVerifiedAhead()
+			services.BlockTaken(producerAccount(block))
 
 			if slow := time.Since(blockStart); slow > slowBlockThreshold {
 				logger.GetLogger().Printf("slow sync block %d: %s total, %s of it in CheckBlockAndTransferFunds",
