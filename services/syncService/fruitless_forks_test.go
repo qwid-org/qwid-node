@@ -22,7 +22,7 @@ import (
 // (one winning ticket gives any number), costs a node a few attempts and then
 // nothing, while a good block of the same producer is still taken.
 func TestBlocksThatNeverApplyDoNotStopTheNode(t *testing.T) {
-	for _, kind := range []string{"forbidden", "unpayable", "bad signature", "a new variant each time"} {
+	for _, kind := range []string{"forbidden", "unpayable", "a new variant each time"} {
 		t.Run(kind, func(t *testing.T) {
 			logger.InitLogger()
 			t.Cleanup(logger.CloseLogger)
@@ -47,16 +47,10 @@ func TestBlocksThatNeverApplyDoNotStopTheNode(t *testing.T) {
 				switch kind {
 				case "unpayable":
 					tx.TxData.Amount = 1 << 55
-				case "bad signature":
 				default:
 					tx.GasUsage = common.MaxGasUsage
 				}
-				if kind == "bad signature" {
-					c.Op.SignTx(t, &tx)
-					tx.TxParam.Sender = c.X.Addr
-				} else {
-					c.X.SignTx(t, &tx)
-				}
+				c.X.SignTx(t, &tx)
 				return tx
 			}
 			bad := c.SealSibling(t, tip, forbidden())
@@ -86,8 +80,8 @@ func TestBlocksThatNeverApplyDoNotStopTheNode(t *testing.T) {
 			if top := common.VerifiedAhead(); top != 0 {
 				t.Fatalf("its header still holds production, up to %d", top)
 			}
-			if v := verifyCompetingBlock(bad, h+1); v != forkRefused {
-				t.Fatalf("at equal height it is judged %v: the node would rewind for it", v)
+			if top, _ := verifiedAheadTop([]blocks.Block{bad}, []int64{h + 1}, h); top != h {
+				t.Fatal("its header would hold production again")
 			}
 
 			good := c.Seal(t, tip)
@@ -111,8 +105,8 @@ func TestBlocksThatNeverApplyDoNotStopTheNode(t *testing.T) {
 // block that never applies, or whose body nobody serves, a few times and then
 // keeps its own.
 func TestRewindsForADeadBlockEnd(t *testing.T) {
-	for _, withheld := range []bool{false, true} {
-		t.Run(map[bool]string{false: "forbidden", true: "withheld body"}[withheld], func(t *testing.T) {
+	for _, kind := range []string{"forbidden", "withheld body", "bad signature"} {
+		t.Run(kind, func(t *testing.T) {
 			logger.InitLogger()
 			t.Cleanup(logger.CloseLogger)
 			withTempDB(t)
@@ -127,22 +121,21 @@ func TestRewindsForADeadBlockEnd(t *testing.T) {
 			c.Next(t)
 			tip := c.Tip
 			h := tip.GetHeader().Height
-			var dead []blocks.Block
-			for i := 0; i < 12; i++ {
-				tx := c.Tx(t, c.Op.Addr, nil)
-				tx.TxData.Amount, tx.GasPrice, tx.GasUsage = 1, 1, common.MaxGasUsage
+			tx := c.Tx(t, c.Op.Addr, nil)
+			tx.TxData.Amount, tx.GasPrice, tx.GasUsage = 1, 1, common.MaxGasUsage
+			if kind == "bad signature" {
+				tx.GasUsage = 100_000
+				c.Op.SignTx(t, &tx) // a body X never signed
+			} else {
 				c.X.SignTx(t, &tx)
-				dead = append(dead, c.SealSibling(t, tip, tx))
 			}
-			own := c.Seal(t, tip)
-			var bad *blocks.Block
-			for i := range dead {
-				if blocks.BetterAtEqualHeight(dead[i], own, tip) {
-					bad = &dead[i]
+			bad := c.SealSibling(t, tip, tx)
+			own := c.SealSibling(t, tip)
+			for i := 0; !blocks.BetterAtEqualHeight(bad, own, tip); i++ {
+				if i == 200 {
+					t.Fatal("setup: no block of ours loses to the dead one")
 				}
-			}
-			if bad == nil {
-				t.Fatal("setup: none of 12 siblings beats our block")
+				own = c.SealSibling(t, tip)
 			}
 			withN01Node(t)
 			withFreshMissingTx(t)
@@ -156,12 +149,12 @@ func TestRewindsForADeadBlockEnd(t *testing.T) {
 					transactionsPool.PoolsTx.DropTransactionByHash(th.GetBytes())
 					_ = transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], th.GetBytes())
 				}
-				if !withheld {
-					c.Repool(t, *bad)
+				if kind != "withheld body" {
+					c.Repool(t, bad)
 				}
 				clearHeaderRequests(requestedPeer)
 				recordHeaderRequest(requestedPeer, h, h+6)
-				OnMessage(requestedPeer, shMessage(heightsFrom(h, 2), []blocks.Block{tip, *bad}))
+				OnMessage(requestedPeer, shMessage(heightsFrom(h, 2), []blocks.Block{tip, bad}))
 			}
 			rewinds := 0
 			for i := 0; i < 8; i++ {
@@ -187,24 +180,69 @@ func TestRewindsForADeadBlockEnd(t *testing.T) {
 	}
 }
 
-// An honest producer whose blocks arrive is never set aside, however often
-// the node rewinds for them.
-func TestTakenBlocksKeepTheirProducerInGoodStanding(t *testing.T) {
+// The count itself.
+func TestFruitlessCount(t *testing.T) {
 	logger.InitLogger()
 	t.Cleanup(logger.CloseLogger)
+	now := time.Now()
+	reset := func() { services.SetFruitlessClockForTest(func() time.Time { return now }) }
 	t.Cleanup(services.SetFruitlessClockForTest(time.Now))
+
+	reset() // an honest producer: rewound for, and taken
 	for i := 0; i < 20; i++ {
 		services.NoteFruitless(7, "rewound for its block")
-		services.NoteFruitless(7, "a body with a bad signature")
-		if services.SetAside(7) {
-			t.Fatal("set aside before the third attempt in a row")
-		}
 		services.BlockTaken(7)
 	}
+	if services.SetAside(7) {
+		t.Fatal("an honest producer is set aside")
+	}
+	reset() // two bad blocks for each good one
 	for i := 0; i < 3; i++ {
-		services.NoteFruitless(7, "rewound for its block")
+		services.NoteFruitless(7, "bad")
+		services.NoteFruitless(7, "bad")
+		services.BlockTaken(7)
 	}
 	if !services.SetAside(7) || services.SetAside(8) {
-		t.Fatal("three in a row set aside the account, and only it")
+		t.Fatal("a good block now and then keeps a bad producer going")
 	}
+	if !services.PassOver(7, 100+common.SyncedTolerance, 100) || services.PassOver(7, 101+common.SyncedTolerance, 100) {
+		t.Fatal("a node far behind passes the network's branch over")
+	}
+
+	reset() // holds that run out, one after another
+	for i := 0; i < 4; i++ {
+		if services.SetAside(9) {
+			t.Fatalf("set aside after %d lapsed holds", i-1)
+		}
+		services.NoteHold(9)
+		services.NoteHold(9) // the same hold, armed again higher
+		now = now.Add(common.VerifiedAheadTTL)
+	}
+	if !services.SetAside(9) {
+		t.Fatal("three holds ran out and the fourth goes on")
+	}
+	reset() // the same, but blocks arrive
+	for i := 0; i < 10; i++ {
+		services.NoteHold(9)
+		services.BlockTaken(5)
+		now = now.Add(common.VerifiedAheadTTL)
+	}
+	if services.SetAside(9) {
+		t.Fatal("set aside while the chain advanced")
+	}
+}
+
+// A node many blocks behind still knows it when the next block's producer is
+// set aside, and syncs.
+func TestNodeFarBehindSyncsPastASetAsideProducer(t *testing.T) {
+	r := syncWiredRun(t, 12)
+	t.Cleanup(common.ClearVerifiedAhead)
+	t.Cleanup(services.SetFruitlessClockForTest(time.Now))
+	for i := 0; i < 3; i++ {
+		services.NoteFruitless(1, "bad")
+	}
+	if top, _ := verifiedAheadTop(r.Above, heightsFrom(r.P+1, 12), r.P); top != r.P+12 {
+		t.Fatalf("the verified run of 12 blocks reaches %d, want %d", top, r.P+12)
+	}
+	syncAbove(t, r, 0, 12)
 }

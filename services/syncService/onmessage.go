@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"sort"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1221,6 +1222,12 @@ func OnMessage(addr [4]byte, m []byte) {
 					// only (stage 3E section 4.2).
 					peerTip, _ := branchTipFrom(blcks, indices, i, carried, storedTimesBelow(index-1))
 					adopt, stronger := strongerBranch(block, index, peerTip, h)
+					if n := producerAccount(block); services.PassOver(n, peerTip, h) {
+						logger.Limited().Printf("competing branch from %s at %d starts with a block of delegated account %d, whose blocks brought nothing lately, and reaches only %d - not rewinding for it",
+							tcpip.PeerLabel(addr), index, n, peerTip)
+						services.ClearForkWalkHold(addr, time.Now())
+						return
+					}
 					if !stronger {
 						logger.GetLogger().Printf("competing branch from %s at %d reaches only %d, not stronger than ours at %d - not rewinding",
 							tcpip.PeerLabel(addr), index, peerTip, h)
@@ -1415,6 +1422,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				}
 				common.SetVerifiedAhead(requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
 				if common.VerifiedAhead() > 0 {
+					services.NoteHold(producerAccount(blcks[slices.Index(indices, h+1)]))
 					common.IsSyncing.Store(true)
 					syncModeFromEvidence.Store(true)
 				}
@@ -1762,7 +1770,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				// A refused reset after a state change stops the node
 				// (AUD5-3A-4); nothing of the batch is stored after it.
 				services.ResetAfterFailedBlockLocked(oldBlock.GetHeader().Height, fundsErr)
-				if !errors.Is(fundsErr, blocks.ErrLocalStorage) {
+				if !errors.Is(fundsErr, blocks.ErrLocalStorage) && sigErr == nil {
 					services.NoteFruitless(producerAccount(block), fmt.Sprintf("block %d: %v", index, fundsErr))
 				}
 				return

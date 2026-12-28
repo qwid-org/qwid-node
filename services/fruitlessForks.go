@@ -9,21 +9,31 @@ import (
 )
 
 // Fruitless attempts per delegated account: this node held its production for
-// a block of the account, rewound its own chain for one, or applied one and
-// refused it, and took none since. A header can be sound - signature, lottery,
+// a block of the account until the hold lapsed, rewound its own chain for one,
+// or applied one and refused it. A header can be sound - signature, lottery,
 // producer - and its block still never apply: a forbidden transaction, a bad
 // signature, a body nobody serves. One such block, kept and served by any
 // peer, stopped the network for good, and one winning ticket gives its
 // producer any number of them, so the count is the account's, not the block's.
-// Applying a block of the account clears a count that has not reached the limit.
+// Applying a block of the account takes one off, so rewinding for an honest
+// block and taking it leaves nothing.
 //
 // At fruitlessLimit the account is set aside for fruitlessPause: no rewind for
-// a branch starting with its block, no hold of production for its header. Its
-// block on our own tip is still fetched and applied, so nothing valid is ever
-// refused.
+// a branch starting with its block, no hold of production for its header -
+// unless the verified headers lead more than common.SyncedTolerance above our
+// tip (PassOver): one producer does not make those alone while the others
+// produce, and a node really behind must know it. Its block on our own tip is
+// still fetched and applied, so nothing valid is ever refused.
+//
+// A transaction's failed signature is not counted: the body, not covered by
+// its hash, may have been spoilt by whoever served it.
 var (
 	fruitlessMutex sync.Mutex
 	fruitless      [256]fruitlessCount
+	// holdOf is the account whose header holds production, since holdSince; 0 once
+	// a block was applied.
+	holdOf    int
+	holdSince time.Time
 )
 
 type fruitlessCount struct {
@@ -46,11 +56,11 @@ var fruitlessClock = time.Now
 func SetFruitlessClockForTest(now func() time.Time) func() {
 	fruitlessMutex.Lock()
 	defer fruitlessMutex.Unlock()
-	fruitlessClock, fruitless = now, [256]fruitlessCount{}
+	fruitlessClock, fruitless, holdOf = now, [256]fruitlessCount{}, 0
 	return func() {
 		fruitlessMutex.Lock()
 		defer fruitlessMutex.Unlock()
-		fruitlessClock, fruitless = time.Now, [256]fruitlessCount{}
+		fruitlessClock, fruitless, holdOf = time.Now, [256]fruitlessCount{}, 0
 	}
 }
 
@@ -81,7 +91,22 @@ func NoteFruitless(n int, why string) {
 	}
 }
 
-// BlockTaken clears the count of delegated account n: a block of it was
+// NoteHold records that a header of delegated account n holds production from
+// now on. When the hold before it ran out with no block applied, that one was
+// fruitless.
+func NoteHold(n int) {
+	fruitlessMutex.Lock()
+	now, lapsed := fruitlessClock(), 0
+	if holdOf != 0 && now.Sub(holdSince) < common.VerifiedAheadTTL {
+		fruitlessMutex.Unlock()
+		return
+	}
+	lapsed, holdOf, holdSince = holdOf, n, now
+	fruitlessMutex.Unlock()
+	NoteFruitless(lapsed, "waited for its block")
+}
+
+// BlockTaken takes one off the count of delegated account n: a block of it was
 // applied. A pause runs out by itself, or one good block in between would buy
 // its producer three more bad ones.
 func BlockTaken(n int) {
@@ -90,9 +115,16 @@ func BlockTaken(n int) {
 	}
 	fruitlessMutex.Lock()
 	defer fruitlessMutex.Unlock()
-	if !fruitless[n].aside {
-		fruitless[n] = fruitlessCount{}
+	holdOf = 0
+	if c := &fruitless[n]; !c.aside && c.n > 0 {
+		c.n--
 	}
+}
+
+// PassOver reports whether headers starting with a block of delegated account
+// n and verified up to top are to be left alone at our height h.
+func PassOver(n int, top, h int64) bool {
+	return top <= h+common.SyncedTolerance && SetAside(n)
 }
 
 // SetAside reports whether delegated account n is set aside now.

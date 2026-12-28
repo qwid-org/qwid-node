@@ -69,10 +69,6 @@ func verifyCompetingBlock(block blocks.Block, index int64) forkVerdict {
 	if err != nil || !bytes.Equal(hash.GetBytes(), block.BlockHash.GetBytes()) {
 		return forkInvalid
 	}
-	if n := producerAccount(block); services.SetAside(n) {
-		logger.Limited().Printf("competing block %d is of delegated account %d, whose blocks brought nothing lately - not rewinding for it", index, n)
-		return forkRefused
-	}
 	if isAbandonedFork(block.BlockHash.GetBytes()) {
 		logger.GetLogger().Println("competing block", index, "starts a branch this node already gave up on")
 		return forkRefused
@@ -350,7 +346,7 @@ func verifiedAheadTop(blcks []blocks.Block, indices []int64, h int64) (top int64
 			break
 		}
 	}
-	if start < 0 || services.SetAside(producerAccount(blcks[start])) {
+	if start < 0 {
 		return h, nil
 	}
 	parent, err := blocks.LoadBlock(h)
@@ -366,6 +362,9 @@ func verifiedAheadTop(blcks []blocks.Block, indices []int64, h int64) (top int64
 		}
 		top, parent = indices[i], blcks[i]
 		bodies = append(bodies, blcks[i].TransactionsHashes...)
+	}
+	if services.PassOver(producerAccount(blcks[start]), top, h) {
+		return h, nil
 	}
 	return top, bodies
 }
@@ -593,7 +592,7 @@ func betterTipAtOurHeight(peer blocks.Block, h int64) bool {
 	if err != nil || !blocks.BetterAtEqualHeight(peer, ours, parent) {
 		return false
 	}
-	return verifyCompetingBlock(peer, h) == forkVerified
+	return !services.PassOver(producerAccount(peer), h, h) && verifyCompetingBlock(peer, h) == forkVerified
 }
 
 // penalizeForkSource charges a peer whose competing block fails a check of
