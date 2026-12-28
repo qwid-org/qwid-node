@@ -23,9 +23,9 @@ and collects the signatures.
   without asking. They stay the treasury's own, but are not free to spend meanwhile.
 - **Fees are not covered either.** A fee is paid at once, before anyone signs, and it
   does not come back except for the unused part of the waiting fee. Whoever holds the
-  treasury's wallet can waste coins this way, but not take them. Nodes from
-  `mainnet-v1.0.1` on limit it to about 1,000 QWD a day. Give that wallet only to
-  someone you trust.
+  treasury's wallet can waste coins this way, at most about 1,000 QWD a day, but not
+  take them. From block 100,000 this limit is a rule of the network. Give that wallet
+  only to someone you trust.
 
 **You need** a node that has caught up ([run-a-node.md](run-a-node.md)), one for each
 person who signs. The phone and desktop apps can receive from a treasury, but not
