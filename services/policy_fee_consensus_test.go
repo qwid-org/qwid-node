@@ -11,6 +11,7 @@ import (
 	"github.com/qwid-org/qwid-node/internal/wiredchain"
 	"github.com/qwid-org/qwid-node/logger"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
+	"github.com/qwid-org/qwid-node/transactionsPool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,6 +66,9 @@ func (c policyChain) refused(why string, txs ...transactionsDefinition.Transacti
 	require.Equal(c.t, before, after, why)
 }
 
+// reserve is what a transfer held in escrow counts beside its fee: 0.1 QWD.
+const reserve = int64(10_000_000)
+
 func (c policyChain) fees(ordinary, rescue int64) {
 	c.t.Helper()
 	acc := account.GetAccount(c.X.Addr.ByteValue, 0)
@@ -92,15 +96,20 @@ func TestPolicyFeeRuleBindsBlocksFromItsHeight(t *testing.T) {
 	c.refused("13.7 million gas", c.tx(1, common.MaxGasUsage, nil))
 	c.refused("one gas over the cap", c.tx(5000, 100_001, nil))
 	c.refused("a DEX order", c.tx(1, 500_000, dex))
-	c.refused("six fees of 100 QWD in one block", c.dear(), c.dear(), c.dear(), c.dear(), c.dear(), c.dear())
+	c.refused("five fees of 100 QWD and their reserves in one block", c.dear(), c.dear(), c.dear(), c.dear(), c.dear())
 
 	held := c.dear()
 	first := c.Next(t, held, c.dear(), c.dear())
-	c.fees(300*qwd, 0)
-	c.refused("three more in the next block", c.dear(), c.dear(), c.dear())
-	second := c.Next(t, c.dear(), c.dear())
-	c.fees(500*qwd, 0)
-	c.refused("the smallest fee once the limit is spent", c.tx(10_000, 30_000, nil))
+	c.fees(300*qwd+3*reserve, 0)
+	c.refused("two more in the next block", c.dear(), c.dear())
+	over := c.dear()
+	c.refused("the same, one of them pooled for later", c.dear(), over)
+	if !transactionsPool.PoolsTx.TransactionExists(over.Hash.GetBytes()) {
+		t.Fatal("another producer's bad block took an honest payment out of the pool")
+	}
+	second := c.Next(t, c.dear(), c.tx(99_500, 100_000, nil))
+	c.fees(499*qwd+qwd/2+5*reserve, 0)
+	c.refused("the smallest fee once the limit is spent", c.tx(100, 30_000, nil))
 
 	// The owner still cancels; a dear cancellation counts apart.
 	cancel := c.tx(10, 0, func(tx *transactionsDefinition.Transaction) {
@@ -109,7 +118,7 @@ func TestPolicyFeeRuleBindsBlocksFromItsHeight(t *testing.T) {
 		tx.GasUsage = tx.GasUsageEstimate()
 	})
 	third := c.Next(t, cancel)
-	c.fees(500*qwd, 0)
+	c.fees(499*qwd+qwd/2+5*reserve, 0)
 	require.Equal(t, activation, account.GetAccount(c.X.Addr.ByteValue, 0).PolicyFeeStart)
 
 	// The other account of the chain pays fees too and has no such record.
@@ -126,7 +135,7 @@ func TestPolicyFeeRuleBindsBlocksFromItsHeight(t *testing.T) {
 		case activation - 1:
 			c.fees(0, 0)
 		case activation:
-			c.fees(300*qwd, 0)
+			c.fees(300*qwd+3*reserve, 0)
 		}
 		parent := target
 		for _, bl := range []blocks.Block{first, second, third} {
@@ -175,7 +184,7 @@ func TestPolicyFeeRuleMatchesTheModel(t *testing.T) {
 			gas := []int64{30_000, 60_000, 100_000, 100_000, 100_001}[rng.Intn(5)]
 			tx := c.tx([]int64{5000, 20_000, 60_000, 100_000}[rng.Intn(4)], gas, nil)
 			ok = ok && gas <= 100_000
-			o += tx.GasPrice * tx.GasUsage
+			o += tx.GasPrice*tx.GasUsage + reserve
 			held = append(held, tx.Hash)
 			txs = append(txs, tx)
 		}
@@ -193,5 +202,35 @@ func TestPolicyFeeRuleMatchesTheModel(t *testing.T) {
 	t.Logf("%d blocks accepted, %d refused; %d ordinary, %d rescue", accepted, refused, ordinary, rescue)
 	if accepted < 8 || refused < 8 {
 		t.Fatal("the rounds are one-sided")
+	}
+}
+
+// Sending and cancelling in turn: a cancellation of 0.0999 QWD is counted
+// nowhere, so the transfer it cancels has to pay for it. All the sender loses
+// stays within what is counted.
+func TestSendAndCancelStaysWithinTheBudget(t *testing.T) {
+	c := newPolicyChain(t, 1)
+	c.Next(t)
+	start := account.GetBalance(c.X.Addr.ByteValue)
+	for round := 0; round < 5; round++ {
+		var sends, cancels []transactionsDefinition.Transaction
+		for i := 0; i < 10; i++ {
+			sends = append(sends, c.tx(5000, 30_000, nil))
+		}
+		c.Next(t, sends...)
+		for _, s := range sends {
+			cancels = append(cancels, c.tx(1, 0, func(tx *transactionsDefinition.Transaction) {
+				tx.TxData.Recipient, tx.TxData.Amount = c.X.Addr, 0
+				tx.TxData.OptData = transactionsDefinition.CancellationOptData(s.Hash)
+				tx.GasUsage = tx.GasUsageEstimate()
+				tx.GasPrice = reserve / tx.GasUsage
+			}))
+		}
+		c.Next(t, cancels...)
+	}
+	burned := start - account.GetBalance(c.X.Addr.ByteValue)
+	acc := account.GetAccount(c.X.Addr.ByteValue, 0)
+	if counted := acc.PolicyFees + acc.PolicyRescueFees; burned > counted || burned < counted*9/10 {
+		t.Fatalf("burned %d, counted %d", burned, counted)
 	}
 }

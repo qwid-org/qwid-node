@@ -35,9 +35,10 @@ func TestSyncBatchAcrossPolicyFeeActivation(t *testing.T) {
 	c.Next(t)
 	c.Next(t)
 
+	const counted = 5 * (99*100_000_000 + 10_000_000) // each fee and its reserve
 	dear := func() transactionsDefinition.Transaction {
 		tx := c.Tx(t, c.Op.Addr, nil)
-		tx.TxData.Amount, tx.GasPrice, tx.GasUsage = 1, 100_000, 100_000
+		tx.TxData.Amount, tx.GasPrice, tx.GasUsage = 1, 99_000, 100_000
 		c.X.SignTx(t, &tx)
 		return tx
 	}
@@ -45,7 +46,7 @@ func TestSyncBatchAcrossPolicyFeeActivation(t *testing.T) {
 	for i := 0; i < 8; i++ { // blocks start+1..start+8, the last five bound
 		bls = append(bls, c.Next(t, dear()))
 	}
-	if a := account.GetAccount(c.X.Addr.ByteValue, 0); a.PolicyFeeStart != start+4 || a.PolicyFees != 500*100_000_000 {
+	if a := account.GetAccount(c.X.Addr.ByteValue, 0); a.PolicyFeeStart != start+4 || a.PolicyFees != counted {
 		t.Fatalf("live: the window starts at %d with %d", a.PolicyFeeStart, a.PolicyFees)
 	}
 	bad := c.Seal(t, c.Tip, dear())
@@ -82,7 +83,7 @@ func TestSyncBatchAcrossPolicyFeeActivation(t *testing.T) {
 	if live := bad.GetHeader().StateRoot; live != root {
 		t.Fatalf("the synced state has the root %x, the live chain's was %x", root.GetBytes(), live.GetBytes())
 	}
-	if a := account.GetAccount(c.X.Addr.ByteValue, 0); a.PolicyFeeStart != start+4 || a.PolicyFees != 500*100_000_000 {
+	if a := account.GetAccount(c.X.Addr.ByteValue, 0); a.PolicyFeeStart != start+4 || a.PolicyFees != counted {
 		t.Fatalf("synced: the window starts at %d with %d", a.PolicyFeeStart, a.PolicyFees)
 	}
 }

@@ -990,12 +990,10 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 			continue
 		}
 
+		// Not in bad: over the budget is the block's fault - it lists too many
+		// of one sender's payments, each of them honest and still pooled.
 		if err := budgets.checkPolicyFees(&poolTx, account.GetAccount(poolTx.TxParam.Sender.ByteValue, lastBlock.GetHeader().Height), block.GetHeader().Height); err != nil {
-			*bad = append(*bad, hash)
-			if badTxErr == nil {
-				badTxErr = fmt.Errorf("transaction %x: %w", hash[:8], err)
-			}
-			continue
+			return 0, 0, refusedTx(hash, false, fmt.Errorf("transaction %x: %w", hash[:8], err))
 		}
 
 		if pool := heldPoolOf(poolTx); pool != heldNone {

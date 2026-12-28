@@ -505,7 +505,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			target, isCancellation := tx.CancellationTarget()
 			if !isCancellation {
 				spent[sender] += txSpend
-				budgets.note(&tx)
+				budgets.note(&tx, senderAcc, height)
 				if pool != heldNone {
 					held.note(tx, pool)
 					room[pool]--
@@ -532,7 +532,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				}
 				cancelled[target] = true
 				spent[sender] += txSpend
-				budgets.note(&tx)
+				budgets.note(&tx, senderAcc, height)
 				keep[i] = true
 				return
 			}

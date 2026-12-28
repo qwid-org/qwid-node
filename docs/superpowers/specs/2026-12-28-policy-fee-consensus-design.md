@@ -39,6 +39,11 @@ the hold fee at the highest gas price.
 | rescue | key registrations, commitment changes, recovery binds, cancellations with a fee over 0.1 QWD |
 | not counted | recovery reveals; cancellations with a fee of at most 0.1 QWD |
 
+A transfer held in escrow counts as its fee plus 0.1 QWD: its one possible cheap
+cancellation, paid for in advance. Without that, sending and cancelling in turn would
+burn coins nobody counts (found in the review; the 1.0.1 limit of 2,000 transactions a
+day had covered it).
+
 **Window:** 8,640 blocks, starting at the first counted fee. A fee in a block at
 `start + 8640` or later starts a new one with both sums at zero.
 
@@ -108,6 +113,8 @@ begins. An operator can see from it that the node knows the rule.
 
 ## 6. What remains
 
+0. Recovery reveals are not counted. Whoever holds the recovery secret, and so the
+   account, can pay up to about 530 QWD with each, at most 32 keys per identity.
 1. The holder of the wallet can still burn about 1,000 QWD a day. Around the edge of a
    window it can be twice that within a short time.
 2. The same person can use up the ordinary limit and so block payments until the

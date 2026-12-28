@@ -22,9 +22,9 @@ import (
 // one is invalid, and the sums are part of the account record, so of the state
 // root (docs/superpowers/specs/2026-12-28-policy-fee-consensus-design.md).
 // Below it they are node-local: the pool and the producer's filter apply them
-// on this node's history, a block breaking them stays valid. The gas price is not bounded - it decides
-// a transaction's place in a full pool - only the gas nothing uses, and what
-// an account spends on fees in a day.
+// on this node's history, a block breaking them stays valid. The gas price is
+// not bounded - it decides a transaction's place in a full pool - only the gas
+// nothing uses, and what an account spends on fees in a day.
 const (
 	// policyMaxGas is the most gas a transaction of such an account declares.
 	// None of them runs a contract. Exceptions: policyGasCap.
@@ -41,8 +41,10 @@ const (
 	policyDailyCount       = 2000
 	// policyFreeCancelFee: an escrow cancellation paying at most this
 	// (0.1 QWD) is outside both budgets. Whoever stole the key could spend
-	// them; the owner must still be able to cancel. One transfer is cancelled
-	// once, and the transfers are counted.
+	// them; the owner must still be able to cancel. From policyFeeActivation
+	// on the ordinary budget pays for it in advance: every transfer held in
+	// escrow counts as its fee plus this (policyCharge). A transfer is
+	// cancelled once, so sending and cancelling in turn stays within it.
 	policyFreeCancelFee int64 = 10_000_000
 	// policyScanLimit bounds the history entries one sum reads.
 	policyScanLimit = 2*policyDailyCount + 1000
@@ -112,6 +114,21 @@ func policyFeeClass(tx *transactionsDefinition.Transaction, fee int64) int {
 		return feeRescue
 	}
 	return feeOrdinary
+}
+
+// policyCharge is what tx of acc, paying fee in the block at height, takes
+// from which budget: its fee, and for a transfer the block holds in escrow
+// also the cheap cancellation it may get, which itself is counted nowhere.
+func policyCharge(tx *transactionsDefinition.Transaction, acc account.Account, fee, height int64) (class int, charge int64, err error) {
+	class = policyFeeClass(tx, fee)
+	if class != feeFree && policyFeesBind(height) && transactionsDefinition.HeldPoolOf(*tx, acc) == transactionsDefinition.HeldEscrow {
+		sum, ok := common.AddInt64Checked(fee, policyFreeCancelFee)
+		if !ok {
+			return class, 0, fmt.Errorf("%w: fee %d", ErrPolicyFee, fee)
+		}
+		fee = sum
+	}
+	return class, fee, nil
 }
 
 // policyGasCap is the most gas tx of acc may declare: policyMaxGas; for a
@@ -198,7 +215,10 @@ func (b policyBudgets) fits(tx *transactionsDefinition.Transaction, acc account.
 	if err != nil {
 		return false
 	}
-	class := policyFeeClass(tx, fee)
+	class, charge, err := policyCharge(tx, acc, fee, height)
+	if err != nil {
+		return false
+	}
 	if class == feeFree {
 		return true
 	}
@@ -214,15 +234,17 @@ func (b policyBudgets) fits(tx *transactionsDefinition.Transaction, acc account.
 		t = &day
 		b[sender] = t
 	}
-	sum, ok := common.AddInt64Checked(t.fees[class], fee)
+	sum, ok := common.AddInt64Checked(t.fees[class], charge)
 	return ok && sum <= policyDailyFees && (policyFeesBind(height) || t.count[class] < policyDailyCount)
 }
 
 // note counts tx, which fits accepted, into the candidate.
-func (b policyBudgets) note(tx *transactionsDefinition.Transaction) {
+func (b policyBudgets) note(tx *transactionsDefinition.Transaction, acc account.Account, height int64) {
 	if t, ok := b[tx.TxParam.Sender.ByteValue]; ok {
 		if fee, err := tx.CalcFee(); err == nil {
-			t.add(policyFeeClass(tx, fee), fee)
+			if class, charge, err := policyCharge(tx, acc, fee, height); err == nil {
+				t.add(class, charge)
+			}
 		}
 	}
 }
@@ -241,7 +263,7 @@ func (b policyBudgets) checkPolicyFees(tx *transactionsDefinition.Transaction, a
 	if !b.fits(tx, acc, height) {
 		return fmt.Errorf("%w: its fees since block %d exceed %d", ErrPolicyFee, acc.PolicyFeeStart, policyDailyFees)
 	}
-	b.note(tx)
+	b.note(tx, acc, height)
 	return nil
 }
 
@@ -249,15 +271,19 @@ func (b policyBudgets) checkPolicyFees(tx *transactionsDefinition.Transaction, a
 // sender's record. It refuses nothing: the block check did.
 func chargePolicyFee(tx *transactionsDefinition.Transaction, fee, height int64) error {
 	sender := tx.TxParam.Sender.ByteValue
-	if !policyFeesBind(height) || height <= 0 || !account.GetAccount(sender, height).PolicyInForce() {
+	if !policyFeesBind(height) || height <= 0 {
 		return nil
 	}
-	class := policyFeeClass(tx, fee)
-	if class == feeFree {
+	acc := account.GetAccount(sender, height)
+	if !acc.PolicyInForce() {
 		return nil
+	}
+	class, charge, err := policyCharge(tx, acc, fee, height)
+	if err != nil || class == feeFree {
+		return err
 	}
 	return account.UpdateAccount(sender, height, func(a *account.Account) error {
-		return a.AddPolicyFee(fee, class == feeRescue, height)
+		return a.AddPolicyFee(charge, class == feeRescue, height)
 	})
 }
 
