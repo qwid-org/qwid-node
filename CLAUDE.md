@@ -595,7 +595,7 @@ carry at most 2/3 of the stake, or no price has the majority below) is the paren
 precompile, the price its PARENT established (`Block.withContractPrice`, set by
 `EvaluateSmartContracts(bl, lastBlock)`; F-CONS-02): the producer decides
 whether its own block updates the price and orders its transactions. RPC views
-on a stored block see that block's own price. Nodes currently submit a fixed QWD/USD price of 0.1 USD per QWD (`oracles.FixedQWDUSDPrice` = 10000000, the default of `oracles.StartPriceFeed`; `FetchBTCUSD` is the old test-network market feed). The price is the submitted price with more than half of the ELIGIBLE stake T
+on a stored block see that block's own price. From block 100,000 (`oracles.NoPriceFrom`, consensus, set by height like `blocks.PolicyFeeActivation` and like it outside the protocol constants) a block's price is 0 whatever its proofs submit, since QWD is not traded; blocks below carry a fixed 0.1 USD, nodes submit none and start no feed, and a listing needs a release that sets the height a price starts at (`oracles.BlockPrice`, one rule for producer and validator). Where there is a price: The price is the submitted price with more than half of the ELIGIBLE stake T
 at or below it and more than half of T at or above it - the lowest price L with
 2 x W(<= L) > T, established only when 2 x (E - W(< L)) > T, E the embedded
 stake (`oracles.PriceFromData`/`majorityPrice`, R2-SALE-07, protocol 3F-3;
