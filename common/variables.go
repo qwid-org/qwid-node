@@ -33,10 +33,13 @@ var syncTarget int64
 // claim never does. It lapses at verifiedAheadUntil - VerifiedAheadTTL after it
 // was set or last renewed by progress (RenewVerifiedAhead) - or once our height
 // reaches it, which may open the catch-up grace (StartCatchUpGrace).
-// verifiedAheadArmedAt is our height when it was set (see SetVerifiedAhead).
+// verifiedAheadArmedAt is our height when it was set (see SetVerifiedAhead),
+// verifiedAheadOf the delegated account that produced its first header (0: not
+// named), the one that can end it early (ExpireVerifiedAhead).
 var verifiedAhead int64
 var verifiedAheadUntil time.Time
 var verifiedAheadArmedAt int64
+var verifiedAheadOf int
 
 // verifiedAheadBodies holds the transaction hashes the record's verified
 // headers list: only a body for one of them is progress on the record
@@ -219,6 +222,12 @@ func SetSyncTarget(h int64) {
 // after the grace opened (stage 3B ruling R16) - a late answer to an earlier
 // request may show a chain the network has since extended.
 func SetVerifiedAhead(requestAt time.Time, h int64, until time.Time, bodies ...Hash) {
+	SetVerifiedAheadOf(0, requestAt, h, until, bodies...)
+}
+
+// SetVerifiedAheadOf is SetVerifiedAhead for headers the first of which
+// delegated account producer made. A refused record keeps its own producer.
+func SetVerifiedAheadOf(producer int, requestAt time.Time, h int64, until time.Time, bodies ...Hash) {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
 	if h <= height {
@@ -228,6 +237,7 @@ func SetVerifiedAhead(requestAt time.Time, h int64, until time.Time, bodies ...H
 		return
 	}
 	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt = h, until, height
+	verifiedAheadOf = producer
 	verifiedAheadBodyCeiling = verifiedAheadClock().Add(VerifiedBodyFetchLimit)
 	limit := maxVerifiedAheadBodies()
 	verifiedAheadBodies = make(map[Hash]struct{}, min(len(bodies), limit))
@@ -385,12 +395,19 @@ func liveVerifiedAhead() int64 {
 }
 
 // ExpireVerifiedAhead ends the verified-ahead record and the catch-up grace
-// now, as their own time would: the headers lead to a block that does not
-// apply (services.NoteFruitless). What the record remembers stays, so the same
-// headers do not arm it again while our height stands still.
-func ExpireVerifiedAhead() {
+// now, as their own time would, if the record is of delegated account producer:
+// its headers lead to a block that does not apply (services.NoteFruitless).
+// Another producer's record stays - it is proof of its own that this node is
+// behind (audit 2026-12-28 AUD-01) - and so does one more than SyncedTolerance
+// above our height, which services.PassOver never hides either. What the record
+// remembers stays, so the same headers do not arm it again while our height
+// stands still.
+func ExpireVerifiedAhead(producer int) {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
+	if producer != verifiedAheadOf || verifiedAhead > height+SyncedTolerance {
+		return
+	}
 	verifiedAheadUntil, verifiedAheadBodyCeiling = time.Time{}, time.Time{}
 	catchUpGraceUntil, catchUpGraceStart = time.Time{}, time.Time{}
 }
@@ -400,7 +417,7 @@ func ExpireVerifiedAhead() {
 func ClearVerifiedAhead() {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
-	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt = 0, time.Time{}, 0
+	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt, verifiedAheadOf = 0, time.Time{}, 0, 0
 	verifiedAheadBodies, verifiedAheadBodyCeiling = nil, time.Time{}
 	catchUpGraceUntil, catchUpGraceStart, catchUpGracePeer = time.Time{}, time.Time{}, [4]byte{}
 }

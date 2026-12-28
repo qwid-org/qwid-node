@@ -746,7 +746,7 @@ cp .qwid/.env ~/.qwid/.env
             What is the QWID PRICE Oracle?
             <span class="faq-arrow">⌄</span>
 </button>
-<div class="faq-a">The PRICE Oracle lets smart contracts read a USD rate of QWD from the chain at no charge. <strong>There is no rate yet:</strong> QWD is not traded on any exchange. From block 100,000 the oracle returns 0, which means “no price”, and contracts should refuse to use it. Earlier blocks carry a fixed 0.10 USD, which was never a market price.<br/><br/>Once QWD is listed, a new version of the node will turn the price on. Nodes then submit prices, and the rate is the one that has more than half of the eligible stake at or below it and more than half at or above it.</div>
+<div class="faq-a">The PRICE Oracle lets smart contracts read a USD rate of QWD from the chain at no charge. <strong>There is no rate yet:</strong> QWD is not traded on any exchange. Blocks from 100,000 on carry none, so from block 100,001 contracts read 0, which means “no price”, and contracts should refuse to use it. Earlier blocks carry a fixed 0.10 USD, which was never a market price.<br/><br/>Once QWD is listed, a new version of the node will turn the price on. Nodes then submit prices, and the rate is the one that has more than half of the eligible stake at or below it and more than half at or above it.</div>
 </div>
 <div class="faq-item">
 <button class="faq-q">

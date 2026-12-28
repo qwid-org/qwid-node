@@ -51,6 +51,7 @@ func TestNoRewindForABranchThatStillCarriesAPrice(t *testing.T) {
 		t.Fatal("setup: prices")
 	}
 
+	peer := freshPeer(t)
 	withN01Node(t)
 	withFreshMissingTx(t)
 	withN01Clock(t)
@@ -68,14 +69,14 @@ func TestNoRewindForABranchThatStillCarriesAPrice(t *testing.T) {
 		t.Fatalf("judged %v, want refused without a charge", v)
 	}
 	for i := 0; i < 5; i++ {
-		clearHeaderRequests(requestedPeer)
-		recordHeaderRequest(requestedPeer, h, h+6)
-		OnMessage(requestedPeer, shMessage(heightsFrom(h, 2), []blocks.Block{tip, old}))
+		clearHeaderRequests(peer)
+		recordHeaderRequest(peer, h, h+6)
+		OnMessage(peer, shMessage(heightsFrom(h, 2), []blocks.Block{tip, old}))
 		if got := common.GetHeight(); got != h+1 {
 			t.Fatalf("rewound to %d for it", got)
 		}
 	}
-	if tcpip.IsIPBanned(requestedPeer) {
+	if tcpip.IsIPBanned(peer) {
 		t.Fatal("the peer is banned for serving its own chain")
 	}
 }

@@ -1420,9 +1420,14 @@ func OnMessage(addr [4]byte, m []byte) {
 				if !batchProducerOK(addr, blcks, indices, h) {
 					return false
 				}
-				common.SetVerifiedAhead(requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
+				producer := producerAccount(blcks[slices.Index(indices, h+1)])
+				services.SettleHold()
+				if services.PassOver(producer, top, h) {
+					return true // set aside just now: its header holds nothing
+				}
+				common.SetVerifiedAheadOf(producer, requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
 				if common.VerifiedAhead() > 0 {
-					services.NoteHold(producerAccount(blcks[slices.Index(indices, h+1)]))
+					services.NoteHold(producer)
 					common.IsSyncing.Store(true)
 					syncModeFromEvidence.Store(true)
 				}

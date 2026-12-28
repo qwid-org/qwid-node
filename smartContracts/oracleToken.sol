@@ -9,9 +9,9 @@ pragma solidity ^0.8.4;
 ///   node registers it at deployment and it can be traded on the protocol DEX.
 ///   Balances are int64, as the DEX reads them (not ERC-20 uint256).
 /// * PRICE ORACLE (0x…0100): 1 QUSD is minted for 1 USD worth of QWD and can
-///   be redeemed for 1 USD worth of QWD, at the price sealed in the block of
-///   the transaction. QWD has no market yet: from
-///   block 100,000 on there is no price, so mint and redeem are refused.
+///   be redeemed for 1 USD worth of QWD, at the price sealed in the block
+///   before the transaction's. QWD has no market yet: blocks from 100,000 on
+///   carry no price, so mint and redeem are refused from block 100,001 on.
 /// * RAND ORACLE (0x…0101): a periodic prize draw among QUSD holders who
 ///   entered it, using the commit-first pattern — entries close at a block
 ///   height and the draw runs at least DRAW_DELAY blocks later, so the
@@ -74,7 +74,7 @@ contract OracleDollar {
 
     // ===================== price oracle: mint / redeem ==================
 
-    /// @notice Current USD price of 1 QWD (* 1e8), as sealed in this block.
+    /// @notice Current USD price of 1 QWD (* 1e8), as sealed in the block before this one.
     function price() public view returns (uint256 p) {
         (bool ok, bytes memory out) = PRICE_ORACLE.staticcall("");
         require(ok && out.length == 32, "price oracle unavailable");

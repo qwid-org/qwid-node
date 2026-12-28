@@ -84,8 +84,8 @@ func NoteFruitless(n int, why string) {
 	aside := c.aside
 	fruitlessMutex.Unlock()
 	if aside {
-		// The header holding our production is of a block that does not apply.
-		common.ExpireVerifiedAhead()
+		// A header of it may be holding our production.
+		common.ExpireVerifiedAhead(n)
 		logger.GetLogger().Printf("WARNING: %d attempts at blocks of delegated account %d brought none (last: %s) - for %v this node neither rewinds nor waits for its blocks",
 			fruitlessLimit, n, why, fruitlessPause)
 	}
@@ -102,6 +102,19 @@ func HoldEnded() {
 		lapsed = holdOf
 	}
 	holdOf = 0
+	fruitlessMutex.Unlock()
+	NoteFruitless(lapsed, "waited for its block")
+}
+
+// SettleHold counts a hold that has run out with no block applied. It comes
+// before new headers are recorded: they are judged with that count, and what
+// it ends is the old record, not theirs (audit 2026-12-28 AUD-01).
+func SettleHold() {
+	fruitlessMutex.Lock()
+	lapsed := 0
+	if holdOf != 0 && fruitlessClock().Sub(holdSince) >= common.VerifiedAheadTTL {
+		lapsed, holdOf = holdOf, 0
+	}
 	fruitlessMutex.Unlock()
 	NoteFruitless(lapsed, "waited for its block")
 }

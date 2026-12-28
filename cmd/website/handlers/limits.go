@@ -325,10 +325,11 @@ func deviceMAC(loginName string, e *UserEntry, issued uint64) []byte {
 }
 
 // setDeviceCookie marks this browser as trusted for loginName's account as the
-// registry holds it now: its generation (CreatedAt) and its password.
+// registry holds it now: its generation (CreatedAt) and its password. While a
+// password change is not settled it marks none: trustedDevice takes none.
 func setDeviceCookie(w http.ResponseWriter, loginName string) {
 	e := Users.GetEntry(loginName)
-	if deviceKey == nil || e == nil {
+	if deviceKey == nil || e == nil || e.PendingPasswordHash != "" {
 		return
 	}
 	issued := uint64(time.Now().Unix())
@@ -348,6 +349,9 @@ func setDeviceCookie(w http.ResponseWriter, loginName string) {
 // current account generation and password issued within deviceCookieMaxAge, and the key of
 // its own lockout. It is the
 // one gate for the lockout, the login limiter and the KDF reservation.
+// While a password change is not settled no browser is trusted: the entry still
+// names the old password, whose cookies the change was to end (audit
+// 2026-12-28 AUD-03). The next login settles it.
 func trustedDevice(r *http.Request, loginName string) (string, bool) {
 	c, err := r.Cookie(deviceCookieName)
 	if err != nil || deviceKey == nil {
@@ -358,7 +362,7 @@ func trustedDevice(r *http.Request, loginName string) (string, bool) {
 		return "", false
 	}
 	e := Users.GetEntry(loginName)
-	if e == nil {
+	if e == nil || e.PendingPasswordHash != "" {
 		return "", false
 	}
 	issued := binary.BigEndian.Uint64(b[:8])

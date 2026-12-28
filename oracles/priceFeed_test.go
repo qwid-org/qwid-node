@@ -2,6 +2,7 @@ package oracles
 
 import (
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 
@@ -160,5 +161,17 @@ func TestPollerSurvivesAPermanentlyFailingUpstream(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if _, ok := CurrentPrice(); ok {
 		t.Fatal("a price was offered although every fetch failed")
+	}
+}
+
+// Without a source the feed starts nothing: a poller calling nil would stop
+// the process (audit 2026-12-28 AUD-05).
+func TestStartPriceFeedWithoutASourceStartsNothing(t *testing.T) {
+	before := runtime.NumGoroutine()
+	stop := make(chan struct{})
+	defer close(stop)
+	StartPriceFeed(nil, stop)
+	if got := runtime.NumGoroutine(); got > before {
+		t.Fatalf("%d goroutines, %d before", got, before)
 	}
 }

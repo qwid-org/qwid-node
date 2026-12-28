@@ -82,6 +82,7 @@ report takes more than half of T. Freezing it takes less: a third of T that does
 not report keeps the parent's price in force.
 
 QWD is not traded yet. From block 100,000 on blocks carry no price: the value is 0,
-whatever is submitted, and nodes submit none. Blocks below it carry a fixed 0.1 USD
+whatever is submitted, and nodes submit none. A contract reads the price of the block
+before its own, so it reads 0 from block 100,001 on. Blocks below it carry a fixed 0.1 USD
 per QWD. The rules above apply again once a later release sets the block a price
 starts at.

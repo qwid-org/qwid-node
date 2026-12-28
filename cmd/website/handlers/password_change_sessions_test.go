@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -132,5 +133,56 @@ func TestLoginSettlingAChangeGivesAValidDeviceCookie(t *testing.T) {
 	}
 	if _, ok := trustedDevice(requestWith(c), m3User); !ok {
 		t.Fatal("the cookie of the login that settled the change is not trusted")
+	}
+}
+
+// The last save of a change fails: the registry still names the old password
+// until a login settles it. The old cookies must not count meanwhile, and
+// this browser gets none that would (audit 2026-12-28 AUD-03).
+func TestUnsettledPasswordChangeTrustsNoDevice(t *testing.T) {
+	newRotationEnv(t)
+	savedKey := deviceKey
+	t.Cleanup(func() { deviceKey = savedKey })
+	deviceKey = make([]byte, 32)
+	m3Register(t, m3User, m3Old)
+	_, sess := m3Login(t, m3User, m3Old)
+	rec := httptest.NewRecorder()
+	setDeviceCookie(rec, m3User)
+	device := cookieNamed(rec, deviceCookieName)
+
+	j, path := Users.j, Users.filePath
+	rotationStageHook = func(s string) bool {
+		if s == stageWalletWritten {
+			Users.j, Users.filePath = nil, filepath.Join(t.TempDir(), "none", "users.json")
+		}
+		return false
+	}
+	rr := m3ChangePassword(sess, m3Old, m3New, device)
+	rotationStageHook = nil
+	Users.j, Users.filePath = j, path
+	if rr.Code != http.StatusOK || Users.GetEntry(m3User).PendingPasswordHash == "" {
+		t.Fatalf("setup: the change must succeed unsettled: %d %s", rr.Code, rr.Body)
+	}
+	if _, ok := trustedDevice(requestWith(device), m3User); ok {
+		t.Fatal("a cookie from before the change counts while the change is not settled")
+	}
+	if cookieNamed(rr, deviceCookieName) != nil {
+		t.Fatal("the change gave a device cookie that does not count")
+	}
+
+	login := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/login",
+		strings.NewReader(`{"email":"`+m3User+`","password":"`+m3New+`"}`))
+	req.RemoteAddr = "203.0.113.9:40000"
+	Login(login, req)
+	fresh := cookieNamed(login, deviceCookieName)
+	if login.Code != http.StatusOK || fresh == nil {
+		t.Fatalf("login with the new password: %d, device cookie %v", login.Code, fresh)
+	}
+	if _, ok := trustedDevice(requestWith(fresh), m3User); !ok {
+		t.Fatal("the cookie of the login that settled the change is not trusted")
+	}
+	if _, ok := trustedDevice(requestWith(device), m3User); ok {
+		t.Fatal("the old cookie counts again after the login")
 	}
 }

@@ -274,3 +274,91 @@ func TestNodeFarBehindSyncsPastASetAsideProducer(t *testing.T) {
 	}
 	syncAbove(t, r, 0, 12)
 }
+
+// The third lapsed hold for a producer is counted when new verified headers
+// arrive. It must not take their record: they prove that this node is behind,
+// whoever made them (audit 2026-12-28 AUD-01).
+func TestLapsedHoldDoesNotTakeTheNewRecord(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		same   bool // the new headers are of the producer waited for in vain
+		n      int
+		behind bool
+	}{
+		{"another producer's longer branch", false, int(common.SyncedTolerance) + 1, true},
+		{"the same producer's longer branch", true, int(common.SyncedTolerance) + 1, true},
+		{"the same producer's single header", true, 1, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			chain, k := withH2Chain(t, func() *h2Key { return newH2Key(t) })
+			withN01Node(t)
+			withFreshMissingTx(t)
+			clock := withN01Clock(t)
+			t.Cleanup(services.SetFruitlessClockForTest(clock.Now))
+			batch := aheadBatch(t, k, chain[60], c.n)
+			vain := producerAccount(batch[0])
+			if !c.same {
+				vain++
+			}
+			services.NoteFruitless(vain, "bad")
+			services.NoteFruitless(vain, "bad")
+			common.SetVerifiedAheadOf(vain, clock.Now(), 61, clock.Now().Add(common.VerifiedAheadTTL))
+			services.NoteHold(vain)
+			clock.advance(common.VerifiedAheadTTL + time.Second)
+			if services.SetAside(vain) || common.VerifiedAhead() != 0 {
+				t.Fatal("setup: the hold must have run out, uncounted")
+			}
+
+			peer := freshPeer(t)
+			recordHeaderRequest(peer, 60, 70)
+			OnMessage(peer, shMessage(heightsFrom(61, c.n), batch))
+
+			if !services.SetAside(vain) {
+				t.Fatal("the third lapsed hold was not counted")
+			}
+			want := int64(0)
+			if c.behind {
+				want = 60 + int64(c.n)
+			}
+			if got := common.VerifiedAhead(); got != want || common.IsBehindNetwork() != c.behind || common.IsSyncing.Load() != c.behind {
+				t.Fatalf("verified ahead %d (want %d), behind %v, syncing %v", got, want, common.IsBehindNetwork(), common.IsSyncing.Load())
+			}
+		})
+	}
+}
+
+// The same when a block arrives after another producer's longer branch took
+// the record over from the header waited for.
+func TestBlockAfterALapsedHoldKeepsAnotherProducersRecord(t *testing.T) {
+	clock := withN01Clock(t)
+	h := common.GetHeight()
+	t.Cleanup(func() { common.SetHeight(h) })
+	t.Cleanup(services.SetFruitlessClockForTest(clock.Now))
+	arm := func(n int, top int64) {
+		common.SetVerifiedAheadOf(n, clock.Now(), top, clock.Now().Add(common.VerifiedAheadTTL))
+		services.NoteHold(n)
+	}
+	for _, c := range []struct {
+		by  int
+		top int64
+		out int64
+	}{{6, 120, 120}, {6, 103, 103}, {5, 120, 120}, {5, 103, 0}} {
+		services.SetFruitlessClockForTest(clock.Now)
+		common.ClearVerifiedAhead()
+		common.SetHeight(100)
+		services.NoteFruitless(5, "bad")
+		services.NoteFruitless(5, "bad")
+		arm(5, 101)
+		clock.advance(60 * time.Second)
+		arm(c.by, c.top)
+		clock.advance(31 * time.Second)
+		common.SetHeight(101)
+		services.HoldEnded()
+		if !services.SetAside(5) || services.SetAside(6) {
+			t.Fatalf("%+v: set aside: 5 %v, 6 %v", c, services.SetAside(5), services.SetAside(6))
+		}
+		if got := common.VerifiedAhead(); got != c.out {
+			t.Fatalf("%+v: the record is at %d", c, got)
+		}
+	}
+}

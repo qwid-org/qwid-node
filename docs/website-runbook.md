@@ -118,7 +118,8 @@ charged before the password is checked).
   its next successful login.
 - A `device_key` that is not exactly 32 bytes stops the start with a message saying to delete it.
 - A password change revokes the account's cookies and ends its sessions; the browser that made the
-  change goes on with a new session. Without a password change there is no per-account revocation. A
+  change goes on with a new session. While a change is not settled (its last write failed or the
+  site stopped during it) no cookie of the account counts; its next login settles it. Without a password change there is no per-account revocation. A
   released unconfirmed sign-up's cookies are void for the account registered after it under the same
   address (another generation). Cookies of versions 1 and 2, issued before these rules, are void: each browser
   falls back to the untrusted limits until its next successful login.

@@ -104,8 +104,12 @@ func RefreshPrice(fetch PriceFetcher) error {
 //
 // A failed refresh is logged and retried on the next tick; it never clears the
 // cache, so a brief upstream outage does not silence a node that already has a
-// usable quote.
+// usable quote. Without a source (fetch nil) it starts nothing.
 func StartPriceFeed(fetch PriceFetcher, stop <-chan struct{}) {
+	if fetch == nil {
+		logger.GetLogger().Println("price feed: no source given - not started, no price is submitted")
+		return
+	}
 	go func() {
 		if err := RefreshPrice(fetch); err != nil {
 			logger.GetLogger().Println("price feed: initial fetch failed:", err)

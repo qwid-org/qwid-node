@@ -311,7 +311,7 @@ a:hover{text-decoration:underline}
 <li><strong>Spare signature scheme:</strong> QWID uses the round-2 parameters of MAYO-2. A published attack lowers their estimated strength to about 2<sup>112</sup> operations, against a target of 2<sup>143</sup>. We know of no practical attack. Falcon signs transactions and blocks, and validators can replace the spare by vote. <a href="falcon-ml-dsa-mayo.html">Details</a>.</li>
 <li><strong>Key recovery:</strong> someone who copies a published recovery request can delay the owner and, in rare cases such as a network split, compete with them.</li>
 <li><strong>Hosted wallet:</strong> wallet.qwid.org keeps the keys of its users, who must trust its operator.</li>
-<li><strong>Price oracle:</strong> QWD is not traded yet, so there is no price. From block 100,000 the oracle returns 0, which means “no price”. Earlier blocks carry a fixed 0.10 USD, which was never a market price.</li>
+<li><strong>Price oracle:</strong> QWD is not traded yet, so there is no price. Blocks from 100,000 on carry none, so from block 100,001 contracts read 0, which means “no price”. Earlier blocks carry a fixed 0.10 USD, which was never a market price.</li>
 <li><strong>Tokens:</strong> the exchange does not support tokens that take a fee on transfer, and nobody vets the tokens listed.</li>
 </ul>
 <p>Some minor defects from the December rounds also remain, among them input checks in the tool that prepares a genesis file and a library self-test that is skipped when a node restarts with only the first block stored. Technical limits are described in the repository, in the “Known limits” sections of <a href="https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md" rel="noopener" target="_blank">CLAUDE.md</a>.</p>
