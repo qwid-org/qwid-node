@@ -108,6 +108,36 @@ func enterUntrustedLogin(account string) func() {
 	}
 }
 
+// maxLoginChecks is the most bcrypt comparisons one login can run: the
+// address's own entry and its released ones, each with a pending hash.
+const maxLoginChecks = 2 * (1 + maxReleasedPerAddress)
+
+// failedLoginPad is how long a login that ran checks comparisons in spent
+// waits before it is refused: the time of the comparisons it did not run. A
+// refusal used to take one comparison for an ordinary or an unknown account,
+// two during a password change and one more for each released entry, so its
+// time told a stranger the account's state. Waiting costs no CPU, and the
+// pace is this login's own, so it holds under load.
+func failedLoginPad(checks int, spent time.Duration) time.Duration {
+	if checks <= 0 || checks >= maxLoginChecks {
+		return 0
+	}
+	return spent / time.Duration(checks) * time.Duration(maxLoginChecks-checks)
+}
+
+// waitFailedLogin is realWaitFailedLogin; a variable for tests.
+var waitFailedLogin = realWaitFailedLogin
+
+// realWaitFailedLogin waits d, or until the client is gone.
+func realWaitFailedLogin(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
 // S7-03: change-password verifies the current password, so it is a guessing
 // oracle for whoever holds a session; limit it per user.
 const (

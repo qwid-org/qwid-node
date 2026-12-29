@@ -214,13 +214,22 @@ func OnMessage(addr [4]byte, m []byte) {
 		spend := gossipSpend(addr)
 		budgetSpent := false
 		budgetDropped := 0
+		copiesDropped := 0
 		for _, t := range decoded.Transactions {
 			res := admission(0)
 			if liveExpected(t.Hash.GetBytes()) {
 				// An answer to our st (AUD-FINAL I2): a live block we are
 				// applying lacks it, so it is stored even when the pool
-				// cannot take it.
+				// cannot take it. A copy that fails leaves the request
+				// open, so failures are bounded per source.
+				if !mayFailAgain(src, overProvisional) {
+					copiesDropped++
+					continue
+				}
 				res = admitSolicited(t)
+				if res == refusedSignature {
+					noteFailedCopy(src, overProvisional)
+				}
 				if res == storedSolicited {
 					solicited++
 				}
@@ -270,6 +279,9 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Printf("transaction pool full: %d gossip message(s) carried transactions that do not outbid the cheapest pooled one since the last report", dropped)
 			}
 		}
+		if copiesDropped > 0 {
+			logger.Limited().Printf("tx: %d answer(s) from %s dropped unverified: too many of its copies failed", copiesDropped, tcpip.PeerLabel(addr))
+		}
 		if solicited > 0 {
 			logger.GetLogger().Printf("tx: stored %d requested body(ies) of a live block's missing transaction(s) outside the pool", solicited)
 		}
@@ -315,10 +327,12 @@ func OnMessage(addr [4]byte, m []byte) {
 		// handle without a known IP gives the zero address - an unknown
 		// source, never listed, never refused (bxSourceIP).
 		sourceIP := bxSourceIP(addr)
+		failSrc := verifyBudgetSource(addr)
 		// charge: a body of this frame was bad by itself (ruling R7);
 		// intrinsicChecks bounds the signature work spent finding out.
 		charge := false
 		intrinsicChecks := 0
+		copiesDropped := 0 // not verified: the source's failed copies (failedCopies.go)
 		var firstDecodeErr error
 		var firstDropReason string
 		var firstStoreErr error
@@ -430,6 +444,19 @@ func OnMessage(addr [4]byte, m []byte) {
 							resMutex.Unlock()
 							return
 						}
+						// A failing copy leaves these hashes open to the next
+						// one: bounded per source (failedCopies.go).
+						class := shareFull
+						if provisional {
+							class = overProvisional
+						}
+						if !mayFailAgain(failSrc, class) {
+							rearm()
+							resMutex.Lock()
+							copiesDropped++
+							resMutex.Unlock()
+							return
+						}
 						// NP-C6: verify the signature whenever the sender's public key is
 						// available (embedded in the tx, or already registered). Only skip
 						// verification when the pubkey is genuinely not yet known during
@@ -501,6 +528,9 @@ func OnMessage(addr [4]byte, m []byte) {
 							storedHashes = append(storedHashes, t.Hash)
 							resMutex.Unlock()
 							return
+						}
+						if provisional {
+							noteFailedCopy(failSrc, overProvisional)
 						}
 						// Not verified. Bad by itself - its hash and shape say so
 						// whatever our state (bodyShapeFailure for every body,
@@ -596,6 +626,9 @@ func OnMessage(addr [4]byte, m []byte) {
 							return
 						}
 						if !stored {
+							if full && !provisional {
+								noteFailedCopy(failSrc, shareFull)
+							}
 							resMutex.Lock()
 							if full {
 								rearm()
@@ -651,6 +684,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		if provisionalIgnored > 0 {
 			summary += fmt.Sprintf("; %d unverified copy(ies) of a provisional body ignored", provisionalIgnored)
+		}
+		if copiesDropped > 0 {
+			summary += fmt.Sprintf("; %d dropped unverified: too many copies from this source failed", copiesDropped)
 		}
 		if provisionalFull > 0 {
 			summary += fmt.Sprintf("; %d not stored: the provisional set is full (asked for again later)", provisionalFull)

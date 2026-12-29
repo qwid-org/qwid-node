@@ -327,6 +327,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	leaveQueue := func() {}
 	if !trusted {
 		// C-1 (audit 2026-12-19 round 4): a bounded number of untrusted
 		// logins wait on one account, so its trusted owner is never
@@ -336,7 +337,8 @@ func Login(w http.ResponseWriter, r *http.Request) {
 			JsonError(w, "Server busy. Try again shortly.", http.StatusServiceUnavailable)
 			return
 		}
-		defer leave()
+		leaveQueue = sync.OnceFunc(leave)
+		defer leaveQueue()
 	}
 	recordFailure := func() {
 		if !trusted { // a trusted attempt was counted as a failure in advance
@@ -368,6 +370,8 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		matchedID  string
 		releaseKDF func()
 		judged     bool // a candidate's password was checked
+		checks     int  // bcrypt comparisons so far, and their time
+		checking   time.Duration
 	)
 	for _, cand := range append([]string{loginName}, Users.ReleasedIDs(loginName)...) {
 		unlock := credLock(cand)
@@ -386,7 +390,9 @@ func Login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		judged = true
-		en, vp, aerr := Users.Authenticate(cand, req.Password)
+		began := time.Now()
+		en, vp, n, aerr := Users.authenticate(cand, req.Password)
+		checks, checking = checks+n, checking+time.Since(began)
 		if aerr != nil {
 			releaseKDF()
 			unlock()
@@ -397,6 +403,9 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	}
 	if entry == nil {
 		recordFailure()
+		// The account's locks, KDF slot and queue place are free by now.
+		leaveQueue()
+		waitFailedLogin(r.Context(), failedLoginPad(checks, checking))
 		JsonError(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
