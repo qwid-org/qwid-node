@@ -588,6 +588,12 @@ var (
 	anyBodyMissing = blocks.AnyTransactionMissing
 )
 
+// checkBatchBlock is the base check of the verify pass; a variable so a test
+// can count the blocks it judges.
+var checkBatchBlock = func(b, parent blocks.Block, times blocks.TimeSource) (*transactionsPool.MerkleTree, error) {
+	return blocks.CheckBaseBlockWith(b, parent, false, times)
+}
+
 // fallbackProducer gates a fallback slot (R2-NETWORK-04): the h+1 header's
 // producer must be one application admits on our live tip state, its parent
 // state - blocks.ProducerEligibleIn on account.LiveView(h+1), the operator,
@@ -596,6 +602,11 @@ var (
 // stay out: they are what the fallback exists for. It decides what this node
 // fetches, never what is valid. A refusal charges nobody; a local fault
 // refuses. id is the header's delegated account, the payer of its bodies.
+//
+// The sh handler also asks it about a header above h+1 outside the verified
+// run, which it would otherwise verify in full. There our tip is not the
+// parent: an account that becomes eligible in a block between is refused, and
+// the batch is cut there until that block is applied.
 func fallbackProducer(addr [4]byte, b blocks.Block, h int64) (id int, ok bool) {
 	common.BlockMutex.Lock()
 	defer common.BlockMutex.Unlock()
@@ -604,15 +615,15 @@ func fallbackProducer(addr [4]byte, b blocks.Block, h int64) (id int, ok bool) {
 	}
 	var refusal error
 	if fault := blocks.GuardLocalFault(func() {
-		refusal = blocks.ProducerEligibleIn(account.LiveView(h+1), b)
+		refusal = blocks.ProducerEligibleIn(account.LiveView(b.GetHeader().Height), b)
 	}); fault != nil {
 		noteSyncLocalFault(fault)
 		return 0, false
 	}
 	if refusal != nil {
 		if logIneligibleFallback(addr) {
-			logger.GetLogger().Printf("h+1 header from %s: producer not eligible on our tip (%v) - not fetching its bodies",
-				tcpip.PeerLabel(addr), refusal)
+			logger.GetLogger().Printf("header %d from %s: producer not eligible on our tip %d (%v) - not fetching its bodies, not verifying it",
+				b.GetHeader().Height, tcpip.PeerLabel(addr), h, refusal)
 		}
 		return 0, false
 	}
@@ -1349,11 +1360,28 @@ func OnMessage(addr [4]byte, m []byte) {
 					slotRefusal = transactionServices.RegisterFallbackBodies(addr, block.BlockHash, transactionServices.FallbackTip{Height: h, Hash: parent.BlockHash}, payer, block.TransactionsHashes)
 				}
 			}
+			if index > h+1 && index > aheadTop {
+				_, eligible = fallbackProducer(addr, block, h)
+			}
 			slotted := fallback && eligible && slotRefusal == transactionServices.FallbackTaken
 			if fallback && !slotted {
 				// Refused: addr's request record goes unless it is for the
 				// header its slot still serves (fix round 4).
 				fallbackRequestPending(addr)
+			}
+			if !eligible {
+				// Not complete even with every body present: the verify pass
+				// would check up to 509 proofs and attestations of the block,
+				// signed by any registered key, before the batch judge refused
+				// its producer - uncharged when it names another state root.
+				// The judge is asked now: it charges as it would have. A
+				// header above h+1 is not judged on a state not its parent's.
+				if fallback && !anyBodyMissing(block) {
+					common.BlockMutex.Lock()
+					batchProducerOK(addr, blcks, indices, h)
+					common.BlockMutex.Unlock()
+				}
+				break
 			}
 			mayFetch := slotted || index <= aheadTop
 			if mayFetch {
@@ -1375,13 +1403,13 @@ func OnMessage(addr [4]byte, m []byte) {
 			// complete (fix round 2).
 			if !mayFetch {
 				if anyBodyMissing(block) {
-					if fallback && eligible {
+					if fallback {
 						logger.GetLogger().Printf("header %d from %s: no fallback slot (%v) - not fetching its missing transactions",
 							index, tcpip.PeerLabel(addr), slotRefusal)
-					} else if !fallback {
+					} else {
 						logger.GetLogger().Printf("header %d from %s is not in the verified run above our tip %d - not fetching its missing transactions",
 							index, tcpip.PeerLabel(addr), h)
-					} // an ineligible producer: logged by fallbackProducer
+					}
 					break
 				}
 			} else if hashesMissing := missingBodies(block); len(hashesMissing) > 0 {
@@ -1586,7 +1614,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			}
 
 			verifyStart := time.Now()
-			merkleTrie, err := blocks.CheckBaseBlockWith(block, oldBlock, false, blocks.ChainTimes(blcks[batchRunStart:i], batchBelow))
+			merkleTrie, err := checkBatchBlock(block, oldBlock, blocks.ChainTimes(blcks[batchRunStart:i], batchBelow))
 			timing.verify += time.Since(verifyStart)
 			// This node could not read its own storage (AUD5-3A-3), or its
 			// stored chain moved under the batch (another handler's fork
