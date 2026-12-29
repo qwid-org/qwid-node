@@ -80,26 +80,25 @@ func SetCurrentEncryptions() (string, string, error) {
 	return enc1.SigName, enc2.SigName, nil
 }
 
-// TestAndSetEncryption sends HELO to the node, which returns "Hi" signed
-// with the non-paused encryption. We verify the signature to determine
-// which encryption to use.
+// TestAndSetEncryption asks the node (HELO) whether the primary scheme is
+// paused: "Hi0" - live, "Hi1" - paused. Any other answer changes nothing.
 func TestAndSetEncryption() {
-
 	reply := clientrpc.Call(SignMessage([]byte("HELO")))
-	if len(reply) < 3 || string(reply[:2]) != "Hi" {
+	var paused bool
+	switch string(reply) {
+	case "Hi0":
+	case "Hi1":
+		paused = true
+	default:
 		logger.GetLogger().Println("HELO test: invalid response")
 		return
 	}
-	usePrimary := reply[2] == 0
-
-	if usePrimary {
-		common.SetEncryption(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), false, true)
-		logger.GetLogger().Println("Encryption test: primary verified")
-	} else {
-		common.SetEncryption(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), true, true)
+	common.SetEncryption(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), paused, true)
+	if paused {
 		logger.GetLogger().Println("Encryption test: secondary verified (primary paused)")
+	} else {
+		logger.GetLogger().Println("Encryption test: primary verified")
 	}
-
 }
 
 // sendRefusalFor reports why consensus would refuse tx because of the sender's
