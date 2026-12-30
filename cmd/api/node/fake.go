@@ -6,6 +6,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/rpc/contractreply"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
@@ -41,6 +42,15 @@ type Fake struct {
 	// chain between an indexer's two reads).
 	OnTip func(call int)
 	tips  int
+	// OnRead answers ReadContract; without it every read is ErrNoAnswer.
+	OnRead func(contract [20]byte, data []byte) (contractreply.Reply, error)
+}
+
+func (f *Fake) ReadContract(contract [20]byte, data []byte) (contractreply.Reply, error) {
+	if f.OnRead == nil {
+		return contractreply.Reply{}, ErrNoAnswer
+	}
+	return f.OnRead(contract, data)
 }
 
 func NewFake(chainTag [32]byte) *Fake {

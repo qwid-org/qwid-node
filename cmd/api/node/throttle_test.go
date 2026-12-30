@@ -6,6 +6,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/rpc/contractreply"
 )
 
 // Audit 2026-12-15 S9: the public routes reach the node through a bounded
@@ -79,5 +82,17 @@ func TestThrottledBoundsConcurrentCalls(t *testing.T) {
 	close(inner.gate)
 	if _, err := pub.Tip(); err != nil {
 		t.Fatalf("after the burst: %v", err)
+	}
+}
+
+// A busy node, an older node and a node fault are no verdict on a contract.
+func TestParseContract(t *testing.T) {
+	if _, err := parseContract(contractreply.CVEW, []byte(common.RPCViewBusyReply)); !errors.Is(err, ErrBusy) {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"", "Timeout", "Invalid operation", "CVEW: local storage read failed", "internal error in CVEW"} {
+		if _, err := parseContract(contractreply.CVEW, []byte(text)); !errors.Is(err, ErrNoAnswer) {
+			t.Fatalf("%q: %v", text, err)
+		}
 	}
 }

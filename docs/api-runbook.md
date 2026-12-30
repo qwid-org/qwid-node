@@ -14,7 +14,7 @@ and the API reads it constantly. The node's RPC stays loopback-only
 ```bash
 go run ./cmd/api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/index.db] \
                  [-genesis ~/.qwid/genesis/config/genesis.json] [-api-keys <file>] \
-                 [-non-circulating <file>]
+                 [-non-circulating <file>] [-contract-reads=false]
 ```
 
 - It binds loopback. Put a TLS reverse proxy in front and set
@@ -32,7 +32,7 @@ go run ./cmd/api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/ind
   returning only a tag requires a matching `-genesis` file. Without a trusted
   ID, startup fails instead of assuming 23.
 - The node and the API upgrade together: the API needs the node's `TIPS`,
-  `BHAT` and `CRED` commands.
+  `BHAT`, `CRED` and `CVEW` commands.
 
 `docs/systemd/qwid-api.service` runs it under systemd as a user of its own; its
 head lists the steps. The program stops without a `~/.qwid/.env` in its user's
@@ -111,8 +111,8 @@ block it is writing, and the index closes.
 
 ## Limits and API keys
 
-Per source address per minute: 120 reads, 10 submissions, 60 deposit queries
-(IPv6: per /64, and per /48 at four times). A table holds 50,000 sources and,
+Per source address per minute: 120 reads, 10 submissions, 60 deposit queries,
+30 contract calls (IPv6: per /64, and per /48 at four times). A table holds 50,000 sources and,
 full, refuses new ones with 429 until the minute ends.
 
 An API key raises a consumer's limits tenfold and counts it by key instead of
@@ -128,6 +128,17 @@ printf '%s' "$key" | sha256sum | cut -d' ' -f1    # the hash for the file
 file is read at start (restart to change it). The consumer sends the key as
 `X-API-Key`. A key is not a credential for anything but limits: every route is
 public.
+
+## Contract reads
+
+`POST /v1/contracts/{address}/read` makes the node run a contract for anybody
+who asks. What bounds it: at most 1,000,000 gas a call, one call at a time
+across the service (the second of the two public node calls stays free for
+ordinary reads, and the indexer has its own), 30 a minute per source, and the
+node answers busy instead of running one while it applies a block or a block
+waits. While a public call runs, a wallet on the same node reading a contract
+can be told the node is busy. `-contract-reads=false` turns the routes off (404
+`disabled`); restart to change it. Beside a node without `CVEW` they answer 503.
 
 ## What the service never does
 

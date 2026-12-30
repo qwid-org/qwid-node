@@ -37,6 +37,9 @@
   },
   {
    "name": "Staking"
+  },
+  {
+   "name": "Contracts"
   }
  ],
  "paths": {
@@ -543,6 +546,63 @@
     }
    }
   },
+  "/v1/contracts/{address}/read": {
+   "post": {
+    "operationId": "readContract",
+    "tags": [
+     "Contracts"
+    ],
+    "summary": "Run a read-only contract call",
+    "description": "Runs the contract on the node's current state without a transaction. Nothing is written and nothing is paid. At most 1,000,000 gas. An address without code answers ok with no output. One contract call runs at a time across the service: 503 busy means try again in a moment.",
+    "parameters": [
+     {
+      "name": "address",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "$ref": "#/components/schemas/AddressInput"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ContractReadRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The run's outcome, also when the contract reverted.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ContractRead"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "404": {
+      "$ref": "#/components/responses/ContractsDisabled"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "503": {
+      "$ref": "#/components/responses/ContractsBusy"
+     }
+    }
+   }
+  },
   "/v1/deposits/query": {
    "post": {
     "operationId": "queryDeposits",
@@ -720,6 +780,26 @@
       }
      }
     }
+   },
+   "ContractsDisabled": {
+    "description": "The operator turned the contract routes off (code disabled).",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "ContractsBusy": {
+    "description": "busy: a contract call is already running or the node is applying a block, try again in a moment. node_unavailable: the node did not answer.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
    }
   },
   "schemas": {
@@ -824,7 +904,9 @@
          "rate_limited",
          "internal_error",
          "node_unavailable",
-         "outcome_unknown"
+         "outcome_unknown",
+         "busy",
+         "disabled"
         ],
         "description": "Use this in software."
        },
@@ -2127,6 +2209,70 @@
      "cursor",
      "indexedHeight",
      "nodeHeight"
+    ]
+   },
+   "ContractReadRequest": {
+    "type": "object",
+    "properties": {
+     "data": {
+      "type": "string",
+      "pattern": "^0x([0-9a-fA-F]{2})*$",
+      "maxLength": 131074,
+      "description": "Calldata: the function selector and its ABI-encoded arguments, at most 65,536 bytes."
+     }
+    },
+    "required": [
+     "data"
+    ]
+   },
+   "ContractStatus": {
+    "type": "string",
+    "enum": [
+     "ok",
+     "reverted",
+     "failed"
+    ],
+    "description": "ok: it returned. reverted: the contract refused. failed: out of gas, an invalid opcode or another failure of the run."
+   },
+   "ContractOutput": {
+    "type": "string",
+    "description": "What the contract returned, 0x-prefixed hex (the revert data when reverted)."
+   },
+   "ContractReason": {
+    "type": "string",
+    "description": "Why it was reverted or failed; empty when ok. The contract writes a revert's message: show it as plain text."
+   },
+   "ContractRead": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "status": {
+      "$ref": "#/components/schemas/ContractStatus"
+     },
+     "output": {
+      "$ref": "#/components/schemas/ContractOutput"
+     },
+     "reason": {
+      "$ref": "#/components/schemas/ContractReason"
+     },
+     "gasUsed": {
+      "type": "string",
+      "description": "Gas the run used, a decimal string."
+     },
+     "height": {
+      "type": "integer",
+      "description": "The block whose state the call read."
+     }
+    },
+    "required": [
+     "chainId",
+     "status",
+     "output",
+     "reason",
+     "gasUsed",
+     "height"
     ]
    }
   }

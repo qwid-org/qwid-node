@@ -8,6 +8,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/message"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
+	"github.com/qwid-org/qwid-node/rpc/contractreply"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
@@ -148,6 +149,14 @@ func (n *rpcNode) Schemes() (Scheme, Scheme, error) {
 	}
 	return Scheme{enc1.SigName, enc1.PubKeyLength, enc1.SignatureLength, enc1.IsPaused},
 		Scheme{enc2.SigName, enc2.PubKeyLength, enc2.SignatureLength, enc2.IsPaused}, nil
+}
+
+func (n *rpcNode) ReadContract(contract [20]byte, data []byte) (contractreply.Reply, error) {
+	r, err := n.request("CVEW", append(contract[:], data...))
+	if err != nil {
+		return contractreply.Reply{}, err
+	}
+	return parseContract(contractreply.CVEW, r)
 }
 
 func (n *rpcNode) Submit(raw []byte) error {
