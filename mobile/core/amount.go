@@ -24,7 +24,12 @@ func ParseAmount(text string) (int64, error) {
 	if len(frac) > Decimals {
 		return 0, errf(CodeAmountFormat, "an amount has at most %d decimals", Decimals)
 	}
-	v, ok := new(big.Int).SetString(whole+frac+strings.Repeat("0", Decimals-len(frac)), 10)
+	// Before the conversion, whose time grows faster than the text.
+	whole = strings.TrimLeft(whole, "0")
+	if len(whole) > 19 { // the digits of the largest int64
+		return 0, errf(CodeAmountRange, "the amount is too large")
+	}
+	v, ok := new(big.Int).SetString("0"+whole+frac+strings.Repeat("0", Decimals-len(frac)), 10)
 	if !ok || !v.IsInt64() {
 		return 0, errf(CodeAmountRange, "the amount is too large")
 	}

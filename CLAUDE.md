@@ -1639,7 +1639,9 @@ otherwise, this one stands.**
 - **BLOCKHASH (`blocks.evmBlockHash`, all four EVM contexts):** zero only outside the instruction's range (decided
   by the instruction); inside it an unreadable or missing block hash is a local storage fault (no verdict, nothing
   persisted, nobody charged; a view answers an error). `genesis.TestEVMSourcesPinned` was re-pinned without an
-  `EVMRules` bump: behaviour on a readable database is unchanged.
+  `EVMRules` bump: behaviour on a readable database is unchanged. One execution reads a height from the index once
+  (`blocks.evmBlockHashes`, a memory that ends with the execution, since a rewind can replace the block at a height;
+  node-local, re-pinned the same way): a block full of BLOCKHASH took 6.3 s on the reference machine, warm.
 - **Registry rewind (`blocks.UnregisterPubKeysAboveHeight`):** scans up to `PJ`+`TOP` as well as the caller's top,
   so the registrations of a block that failed before it was stored are undone by the rewind itself; without the
   marker the journal is swept whole.

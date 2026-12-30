@@ -85,6 +85,9 @@ func ToBaseUnitsChecked(amount float64, decimals uint8) (int64, error) {
 // unitsText is the one amount shape ParseUnits accepts.
 var unitsText = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
 
+// maxInt64Digits is the number of digits of the largest int64.
+const maxInt64Digits = 19
+
 // ParseUnits converts an amount as typed into a browser (R2-WEB-04) into the
 // integer base units of an asset with the given decimals, exactly - no float
 // on the way: digits with an optional fractional part, at most decimals
@@ -101,7 +104,13 @@ func ParseUnits(text string, decimals uint8) (int64, error) {
 		}
 		return 0, fmt.Errorf("amount has more than %d decimals", int(decimals))
 	}
-	v, ok := new(big.Int).SetString(whole+frac+strings.Repeat("0", int(decimals)-len(frac)), 10)
+	// Checked before the conversion, whose time grows faster than the text: a
+	// million digits took most of a second. 10^19 is beyond int64 already.
+	whole = strings.TrimLeft(whole, "0")
+	if len(whole) > maxInt64Digits {
+		return 0, fmt.Errorf("amount is too large")
+	}
+	v, ok := new(big.Int).SetString("0"+whole+frac+strings.Repeat("0", int(decimals)-len(frac)), 10)
 	if !ok || !v.IsInt64() {
 		return 0, fmt.Errorf("amount is too large")
 	}
