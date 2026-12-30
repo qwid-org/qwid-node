@@ -1,5 +1,6 @@
 // Package contractreply is the reply of the RPC operations that run a
-// contract without a transaction: CVEW (a read).
+// contract without a transaction: CVEW (a read) and SIMU (a simulated call or
+// deployment).
 package contractreply
 
 import (
@@ -18,15 +19,18 @@ const (
 // MaxCallData is the most calldata a request may carry.
 const MaxCallData = 65536
 
-// CVEW tags the reply to a read.
-const CVEW = "CV"
+// The tags of the replies to a read and to a simulation.
+const (
+	CVEW = "CV"
+	SIMU = "SM"
+)
 
 // Reply is one run. Data is what the contract returned (OK, Reverted) or the
 // failure in words (Failed).
 type Reply struct {
 	Status byte
 	Height int64 // the block whose state and context the run saw
-	Gas    int64 // CVEW: gas used
+	Gas    int64 // CVEW: gas used; SIMU: gas to declare, 0 unless OK
 	Data   []byte
 }
 

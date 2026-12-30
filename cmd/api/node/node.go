@@ -94,9 +94,12 @@ type Node interface {
 	// ReadContract runs a read-only call on the node's tip (CVEW). ErrBusy:
 	// the node runs no contract for a reader just now.
 	ReadContract(contract [20]byte, data []byte) (contractreply.Reply, error)
+	// Simulate runs a call, or a deployment with a zero recipient, as the
+	// next block would, and undoes it (SIMU). ErrBusy as above.
+	Simulate(sender, recipient [20]byte, amount, nonce int64, data []byte) (contractreply.Reply, error)
 }
 
-// parseContract reads a CVEW answer.
+// parseContract reads a CVEW or SIMU answer.
 func parseContract(tag string, reply []byte) (contractreply.Reply, error) {
 	if string(reply) == common.RPCViewBusyReply {
 		return contractreply.Reply{}, ErrBusy

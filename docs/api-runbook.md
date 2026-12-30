@@ -137,8 +137,16 @@ across the service (the second of the two public node calls stays free for
 ordinary reads, and the indexer has its own), 30 a minute per source, and the
 node answers busy instead of running one while it applies a block or a block
 waits. While a public call runs, a wallet on the same node reading a contract
-can be told the node is busy. `-contract-reads=false` turns the routes off (404
-`disabled`); restart to change it. Beside a node without `CVEW` they answer 503.
+can be told the node is busy.
+
+`POST /v1/contracts/simulate` shares those bounds but not the gas: up to three
+runs of at most 13,700,000 gas each, ended after 2 s or as soon as a block
+waits. The slowest contract tried took 0.21 s a run on an Apple M4 Pro with warm
+caches; a slower machine takes proportionally longer.
+
+`-contract-reads=false` turns the routes off (404
+`disabled`); restart to change it. Beside a node without `CVEW` and `SIMU` they
+answer 503.
 
 ## What the service never does
 

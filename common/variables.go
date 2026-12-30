@@ -137,6 +137,9 @@ func (m *blockMutex) TryLockForView() bool {
 	return true
 }
 
+// Waiting reports whether a Lock is queued.
+func (m *blockMutex) Waiting() bool { return m.waiting.Load() != 0 }
+
 var NonceMutex sync.Mutex
 var IsSyncing = atomic.Bool{}
 

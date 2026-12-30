@@ -44,6 +44,15 @@ type Fake struct {
 	tips  int
 	// OnRead answers ReadContract; without it every read is ErrNoAnswer.
 	OnRead func(contract [20]byte, data []byte) (contractreply.Reply, error)
+	// OnSimulate answers Simulate, likewise.
+	OnSimulate func(sender, recipient [20]byte, amount, nonce int64, data []byte) (contractreply.Reply, error)
+}
+
+func (f *Fake) Simulate(sender, recipient [20]byte, amount, nonce int64, data []byte) (contractreply.Reply, error) {
+	if f.OnSimulate == nil {
+		return contractreply.Reply{}, ErrNoAnswer
+	}
+	return f.OnSimulate(sender, recipient, amount, nonce, data)
 }
 
 func (f *Fake) ReadContract(contract [20]byte, data []byte) (contractreply.Reply, error) {
