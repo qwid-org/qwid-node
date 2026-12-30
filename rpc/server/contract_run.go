@@ -17,7 +17,7 @@ func handleCVEW(line []byte, reply *[]byte) {
 		return
 	}
 	var contract common.Address
-	copy(contract.ByteValue[:], line)
+	contract.Init(line[:common.AddressLength])
 	r, err := blocks.ReadContract(contract, line[common.AddressLength:])
 	contractAnswer("CVEW", contractreply.CVEW, r, err, reply)
 }

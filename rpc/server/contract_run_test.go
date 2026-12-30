@@ -69,6 +69,11 @@ func TestCVEWNonAnswers(t *testing.T) {
 	if _, err := contractreply.Parse(contractreply.CVEW, cvew(a, make([]byte, contractreply.MaxCallData))); err != nil {
 		t.Fatalf("the most calldata allowed: %v", err)
 	}
+	// A precompile is found by the address as the EVM writes it.
+	sha256 := common.BytesToVMAddress([]byte{2})
+	if r, err := contractreply.Parse(contractreply.CVEW, cvew(sha256, nil)); err != nil || len(r.Data) != 32 {
+		t.Fatalf("the SHA256 precompile: %+v %v", r, err)
+	}
 	common.BlockMutex.Lock()
 	reply := cvew(a, nil)
 	common.BlockMutex.Unlock()
