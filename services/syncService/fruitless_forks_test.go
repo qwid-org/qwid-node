@@ -187,23 +187,27 @@ func TestFruitlessCount(t *testing.T) {
 	now := time.Now()
 	reset := func() { services.SetFruitlessClockForTest(func() time.Time { return now }) }
 	t.Cleanup(services.SetFruitlessClockForTest(time.Now))
+	id := func(i int) common.Hash { return common.Hash{1, byte(i)} }
+	other := func(i int) common.Hash { return common.Hash{2, byte(i)} }
 
-	reset() // an honest producer: rewound for, and taken
+	reset() // an honest producer: rewound for, twice for some blocks, and taken
 	for i := 0; i < 20; i++ {
-		services.NoteFruitless(7, "rewound for its block")
-		services.BlockTaken(7)
+		services.NoteFruitless(7, id(i), "rewound for its block")
+		if i%2 == 0 {
+			services.NoteFruitless(7, id(i), "rewound for its block")
+		}
+		services.BlockTaken(7, id(i), int64(i))
 	}
 	if services.SetAside(7) {
 		t.Fatal("an honest producer is set aside")
 	}
-	reset() // two bad blocks for each good one
+	reset() // a good block for each bad one
 	for i := 0; i < 3; i++ {
-		services.NoteFruitless(7, "bad")
-		services.NoteFruitless(7, "bad")
-		services.BlockTaken(7)
+		services.NoteFruitless(7, id(i), "bad")
+		services.BlockTaken(7, other(i), int64(i))
 	}
 	if !services.SetAside(7) || services.SetAside(8) {
-		t.Fatal("a good block now and then keeps a bad producer going")
+		t.Fatal("a good block for each bad one keeps a bad producer going")
 	}
 	if !services.PassOver(7, 100+common.SyncedTolerance, 100) || services.PassOver(7, 101+common.SyncedTolerance, 100) {
 		t.Fatal("a node far behind passes the network's branch over")
@@ -214,49 +218,159 @@ func TestFruitlessCount(t *testing.T) {
 		if services.SetAside(9) {
 			t.Fatalf("set aside after %d lapsed holds", i-1)
 		}
-		services.NoteHold(9)
-		services.NoteHold(9) // the same hold, armed again higher
+		services.NoteHold(9, id(i), 10)
+		services.NoteHold(9, id(i), 10) // the same hold, armed again higher
 		now = now.Add(common.VerifiedAheadTTL)
 	}
 	if !services.SetAside(9) {
 		t.Fatal("three holds ran out and the fourth goes on")
 	}
-	reset() // held in vain each time, and another producer's live block after it
+	reset() // the same block waited for again and again
 	for i := 0; i < 3; i++ {
-		services.NoteHold(9)
+		services.NoteHold(9, id(1), 10)
+		now = now.Add(common.VerifiedAheadTTL)
+	}
+	services.SettleHold()
+	if !services.SetAside(9) {
+		t.Fatal("a second wait for the same block is not counted")
+	}
+	reset() // held in vain each time, and another producer's block after it
+	for i := 0; i < 3; i++ {
+		services.NoteHold(9, id(i), int64(i))
 		now = now.Add(common.VerifiedAheadTTL + time.Second)
-		services.HoldEnded()
+		services.BlockTaken(5, other(i), int64(i))
+	}
+	if !services.SetAside(9) || services.SetAside(5) {
+		t.Fatal("a block after each lapsed hold hides it")
+	}
+	reset() // held in vain for less, and another block of its own in the end
+	for i := 0; i < 3; i++ {
+		services.NoteHold(9, id(i), int64(i))
+		now = now.Add(80 * time.Second)
+		services.BlockTaken(9, other(i), int64(i))
 	}
 	if !services.SetAside(9) {
-		t.Fatal("a live block after each lapsed hold hides it")
+		t.Fatal("a good block just before each hold runs out hides it")
 	}
-	reset() // live blocks arrive in time, however far apart the holds are
+	reset() // one bad block, waited for and refused, is one attempt
+	for i := 0; i < 2; i++ {
+		services.NoteHold(9, id(i), 10)
+		services.NoteFruitless(9, id(i), "bad")
+		now = now.Add(common.VerifiedAheadTTL)
+		services.SettleHold()
+	}
+	if services.SetAside(9) {
+		t.Fatal("a refused block is counted again for the wait before it")
+	}
+	reset() // other producers' blocks arrive in time, however far apart the holds are
 	for i := 0; i < 10; i++ {
-		services.NoteHold(9)
+		services.NoteHold(9, id(i), int64(i))
 		now = now.Add(10 * time.Second)
-		services.HoldEnded()
+		services.BlockTaken(5, other(i), int64(i))
 		now = now.Add(common.VerifiedAheadTTL)
 	}
 	if services.SetAside(9) {
-		t.Fatal("set aside though its blocks came by the live path")
+		t.Fatal("set aside though the chain advanced in time")
 	}
 	reset() // slow bodies, taken in the end
 	for i := 0; i < 5; i++ {
-		services.NoteHold(9)
+		services.NoteHold(9, id(i), int64(i))
 		now = now.Add(2 * common.VerifiedAheadTTL)
-		services.BlockTaken(9)
+		services.SettleHold()
+		services.BlockTaken(9, id(i), int64(i))
 	}
 	if services.SetAside(9) {
 		t.Fatal("set aside for slow bodies")
 	}
-	reset() // the same, but blocks arrive
-	for i := 0; i < 10; i++ {
-		services.NoteHold(9)
-		services.BlockTaken(5)
-		now = now.Add(common.VerifiedAheadTTL)
+	reset() // a rewind in between: its next block taken is of another height
+	for i := 0; i < 5; i++ {
+		services.NoteHold(9, id(i), 10)
+		services.BlockTaken(9, other(i), 9)
 	}
 	if services.SetAside(9) {
-		t.Fatal("set aside while the chain advanced")
+		t.Fatal("set aside for a block of another height")
+	}
+}
+
+// A producer that follows each bad block with a good one is set aside all the
+// same: whether the bad one is refused or its bodies are withheld, and whether
+// the good one comes before or after the wait runs out (review of 4e2ed16c).
+func TestGoodBlocksDoNotPayForBadOnes(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		withheld bool
+		wait     time.Duration
+	}{
+		{"refused, good block at once", false, time.Second},
+		{"refused, good block after the wait", false, 95 * time.Second},
+		{"bodies withheld, good block before the wait runs out", true, 80 * time.Second},
+		{"bodies withheld, good block after it ran out", true, 95 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logger.InitLogger()
+			t.Cleanup(logger.CloseLogger)
+			withTempDB(t)
+			savedH, savedMax, savedSync := common.GetHeight(), common.GetHeightMax(), common.IsSyncing.Load()
+			t.Cleanup(func() {
+				common.SetHeight(savedH)
+				common.SetHeightMax(savedMax)
+				common.IsSyncing.Store(savedSync)
+				common.ClearVerifiedAhead()
+			})
+			t.Cleanup(blocks.SetPolicyFeeActivationForTest(1))
+			chain := wiredchain.New(t)
+			acc := account.GetAccount(chain.X.Addr.ByteValue, 0)
+			acc.TransactionDelay = 5000
+			account.SetAccountForTest(acc)
+			chain.Next(t)
+			withN01Node(t)
+			withFreshMissingTx(t)
+			clock := withN01Clock(t)
+			t.Cleanup(services.SetFruitlessClockForTest(clock.Now))
+			if statistics.GetStatsManager() == nil {
+				statistics.InitStatsManager()
+			}
+			tip, held := chain.Tip, 0
+			for i := 1; i <= 6; i++ {
+				common.IsSyncing.Store(false)
+				h := common.GetHeight()
+				common.SetHeightMax(h + 5)
+				tx := chain.Tx(t, chain.Op.Addr, nil)
+				tx.TxData.Amount, tx.GasPrice, tx.GasUsage = 1, 1, common.MaxGasUsage
+				chain.X.SignTx(t, &tx)
+				bad := chain.SealSibling(t, tip, tx)
+				if c.withheld {
+					for _, th := range bad.TransactionsHashes {
+						transactionsPool.PoolsTx.DropTransactionByHash(th.GetBytes())
+						_ = transactionsDefinition.RemoveTransactionFromDBbyHash(common.TransactionPoolHashesDBPrefix[:], th.GetBytes())
+					}
+				} else {
+					chain.Repool(t, bad)
+				}
+				clearHeaderRequests(requestedPeer)
+				syncBatch(t, []blocks.Block{bad})
+				if common.GetHeight() != h {
+					t.Fatal("setup: the bad block applies")
+				}
+				if common.IsSyncing.Load() {
+					held++
+				}
+				clock.advance(c.wait)
+				good := chain.Seal(t, tip)
+				clearHeaderRequests(requestedPeer)
+				syncBatch(t, []blocks.Block{good})
+				if common.GetHeight() != h+1 {
+					t.Fatalf("round %d: the good block is not taken", i)
+				}
+				tip = good
+				if i >= 3 && !services.SetAside(1) {
+					t.Fatalf("not set aside after %d bad blocks", i)
+				}
+			}
+			if c.withheld && held != 3 || !c.withheld && held != 0 {
+				t.Fatalf("production held for %d bad blocks", held)
+			}
+		})
 	}
 }
 
@@ -267,7 +381,7 @@ func TestNodeFarBehindSyncsPastASetAsideProducer(t *testing.T) {
 	t.Cleanup(common.ClearVerifiedAhead)
 	t.Cleanup(services.SetFruitlessClockForTest(time.Now))
 	for i := 0; i < 3; i++ {
-		services.NoteFruitless(1, "bad")
+		services.NoteFruitless(1, common.Hash{1}, "bad")
 	}
 	if top, _ := verifiedAheadTop(r.Above, heightsFrom(r.P+1, 12), r.P); top != r.P+12 {
 		t.Fatalf("the verified run of 12 blocks reaches %d, want %d", top, r.P+12)
@@ -300,10 +414,10 @@ func TestLapsedHoldDoesNotTakeTheNewRecord(t *testing.T) {
 			if !c.same {
 				vain++
 			}
-			services.NoteFruitless(vain, "bad")
-			services.NoteFruitless(vain, "bad")
-			common.SetVerifiedAheadOf(vain, clock.Now(), 61, clock.Now().Add(common.VerifiedAheadTTL))
-			services.NoteHold(vain)
+			services.NoteFruitless(vain, common.Hash{1}, "bad")
+			services.NoteFruitless(vain, common.Hash{1}, "bad")
+			common.SetVerifiedAheadOf(vain, common.Hash{2}, clock.Now(), 61, clock.Now().Add(common.VerifiedAheadTTL))
+			services.NoteHold(vain, common.Hash{2}, 61)
 			clock.advance(common.VerifiedAheadTTL + time.Second)
 			if services.SetAside(vain) || common.VerifiedAhead() != 0 {
 				t.Fatal("setup: the hold must have run out, uncounted")
@@ -335,8 +449,8 @@ func TestBlockAfterALapsedHoldKeepsAnotherProducersRecord(t *testing.T) {
 	t.Cleanup(func() { common.SetHeight(h) })
 	t.Cleanup(services.SetFruitlessClockForTest(clock.Now))
 	arm := func(n int, top int64) {
-		common.SetVerifiedAheadOf(n, clock.Now(), top, clock.Now().Add(common.VerifiedAheadTTL))
-		services.NoteHold(n)
+		common.SetVerifiedAheadOf(n, common.Hash{byte(n)}, clock.Now(), top, clock.Now().Add(common.VerifiedAheadTTL))
+		services.NoteHold(n, common.Hash{byte(n)}, 101)
 	}
 	for _, c := range []struct {
 		by  int
@@ -346,14 +460,14 @@ func TestBlockAfterALapsedHoldKeepsAnotherProducersRecord(t *testing.T) {
 		services.SetFruitlessClockForTest(clock.Now)
 		common.ClearVerifiedAhead()
 		common.SetHeight(100)
-		services.NoteFruitless(5, "bad")
-		services.NoteFruitless(5, "bad")
+		services.NoteFruitless(5, common.Hash{1}, "bad")
+		services.NoteFruitless(5, common.Hash{1}, "bad")
 		arm(5, 101)
 		clock.advance(60 * time.Second)
 		arm(c.by, c.top)
 		clock.advance(31 * time.Second)
 		common.SetHeight(101)
-		services.HoldEnded()
+		services.BlockTaken(7, common.Hash{7}, 101)
 		if !services.SetAside(5) || services.SetAside(6) {
 			t.Fatalf("%+v: set aside: 5 %v, 6 %v", c, services.SetAside(5), services.SetAside(6))
 		}
@@ -376,15 +490,15 @@ func TestWaitIsChargedToTheProducerWhoseRecordStands(t *testing.T) {
 	theirs := producerAccount(batch[0])
 	holder := theirs + 1
 	for _, n := range []int{theirs, holder} {
-		services.NoteFruitless(n, "bad")
-		services.NoteFruitless(n, "bad")
+		services.NoteFruitless(n, common.Hash{1}, "bad")
+		services.NoteFruitless(n, common.Hash{1}, "bad")
 	}
-	common.SetVerifiedAheadOf(holder, clock.Now(), 61, clock.Now().Add(common.VerifiedAheadTTL))
+	common.SetVerifiedAheadOf(holder, common.Hash{2}, clock.Now(), 61, clock.Now().Add(common.VerifiedAheadTTL))
 
 	peer := freshPeer(t)
 	recordHeaderRequest(peer, 60, 70)
 	OnMessage(peer, shMessage(heightsFrom(61, 1), batch))
-	if n, live := common.VerifiedAheadOf(); !live || n != holder {
+	if n, _, live := common.VerifiedAheadOf(); !live || n != holder {
 		t.Fatalf("setup: the record is of account %d (live %v), want %d", n, live, holder)
 	}
 	clock.advance(common.VerifiedAheadTTL + time.Second)

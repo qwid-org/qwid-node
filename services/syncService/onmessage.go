@@ -1117,7 +1117,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			// node goes on at h (AUD5-3A-4, never a stop).
 			better := blcks[len(blcks)-1]
 			if services.RewindForFork(h-1, services.ForkAdoption{Required: h, ForkBlock: better.BlockHash.GetBytes(), ForkHeight: h}) {
-				services.NoteFruitless(producerAccount(better), fmt.Sprintf("rewound for its block %d", h))
+				services.NoteFruitless(producerAccount(better), better.BlockHash, fmt.Sprintf("rewound for its block %d", h))
 			}
 			return
 		}
@@ -1251,7 +1251,7 @@ func OnMessage(addr [4]byte, m []byte) {
 						services.ClearForkWalkHold(addr, time.Now())
 						return
 					}
-					services.NoteFruitless(producerAccount(block), fmt.Sprintf("rewound for its block %d", index))
+					services.NoteFruitless(producerAccount(block), block.BlockHash, fmt.Sprintf("rewound for its block %d", index))
 					logger.GetLogger().Println("verified fork at index", index, "- rewound to the common ancestor", index-1)
 				case forkDeeper:
 					ev := evidenceFrom(blcks, indices, i, carried)
@@ -1448,16 +1448,17 @@ func OnMessage(addr [4]byte, m []byte) {
 				if !batchProducerOK(addr, blcks, indices, h) {
 					return false
 				}
-				producer := producerAccount(blcks[slices.Index(indices, h+1)])
+				first := blcks[slices.Index(indices, h+1)]
+				producer := producerAccount(first)
 				services.SettleHold()
 				if services.PassOver(producer, top, h) {
 					return true // set aside just now: its header holds nothing
 				}
-				common.SetVerifiedAheadOf(producer, requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
+				common.SetVerifiedAheadOf(producer, first.BlockHash, requestAt, top, common.VerifiedAheadNow().Add(common.VerifiedAheadTTL), bodies...)
 				// These headers may have been refused for another producer's
 				// record: the wait is for the record that stands.
-				if holder, live := common.VerifiedAheadOf(); live {
-					services.NoteHold(holder)
+				if holder, waited, live := common.VerifiedAheadOf(); live {
+					services.NoteHold(holder, waited, h+1)
 					common.IsSyncing.Store(true)
 					syncModeFromEvidence.Store(true)
 				}
@@ -1806,7 +1807,7 @@ func OnMessage(addr [4]byte, m []byte) {
 				// (AUD5-3A-4); nothing of the batch is stored after it.
 				services.ResetAfterFailedBlockLocked(oldBlock.GetHeader().Height, fundsErr)
 				if !errors.Is(fundsErr, blocks.ErrLocalStorage) && sigErr == nil {
-					services.NoteFruitless(producerAccount(block), fmt.Sprintf("block %d: %v", index, fundsErr))
+					services.NoteFruitless(producerAccount(block), block.BlockHash, fmt.Sprintf("block %d: %v", index, fundsErr))
 				}
 				return
 			}
@@ -1828,7 +1829,7 @@ func OnMessage(addr [4]byte, m []byte) {
 			common.SetHeight(block.GetHeader().Height)
 			// Progress on the verified headers keeps their record alive.
 			common.RenewVerifiedAhead()
-			services.BlockTaken(producerAccount(block))
+			services.BlockTaken(producerAccount(block), block.BlockHash, block.GetHeader().Height)
 
 			if slow := time.Since(blockStart); slow > slowBlockThreshold {
 				logger.GetLogger().Printf("slow sync block %d: %s total, %s of it in CheckBlockAndTransferFunds",

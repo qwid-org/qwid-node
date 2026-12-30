@@ -1,6 +1,7 @@
 package services
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -15,8 +16,10 @@ import (
 // signature, a body nobody serves. One such block, kept and served by any
 // peer, stopped the network for good, and one winning ticket gives its
 // producer any number of them, so the count is the account's, not the block's.
-// Applying a block of the account takes one off, so rewinding for an honest
-// block and taking it leaves nothing.
+// Applying a block takes off what was counted for that very block, so rewinding
+// for an honest block, or waiting long for it, and taking it leaves nothing.
+// Another block of the account takes nothing off: a producer that made a good
+// block for each bad one was never set aside (review of 4e2ed16c).
 //
 // At fruitlessLimit the account is set aside for fruitlessPause: no rewind for
 // a branch starting with its block, no hold of production for its header -
@@ -30,16 +33,18 @@ import (
 var (
 	fruitlessMutex sync.Mutex
 	fruitless      [256]fruitlessCount
-	// holdOf is the account whose header holds production, since holdSince; 0 once
-	// a block was applied.
-	holdOf    int
-	holdSince time.Time
+	// holdOf is the account whose header, of block holdBlock at holdHeight, holds
+	// production since holdSince; 0 once a block was applied.
+	holdOf     int
+	holdBlock  common.Hash
+	holdHeight int64
+	holdSince  time.Time
 )
 
 type fruitlessCount struct {
-	n     int
-	last  time.Time
-	aside bool
+	blocks []common.Hash // the block of each attempt, fruitlessLimit at most
+	last   time.Time
+	aside  bool
 }
 
 const (
@@ -64,13 +69,16 @@ func SetFruitlessClockForTest(now func() time.Time) func() {
 	}
 }
 
-// NoteFruitless counts one attempt for a block of delegated account n; why is
+// NoteFruitless counts one attempt for block of delegated account n; why is
 // for the log.
-func NoteFruitless(n int, why string) {
+func NoteFruitless(n int, block common.Hash, why string) {
 	if n < 1 || n > 255 {
 		return
 	}
 	fruitlessMutex.Lock()
+	if holdOf == n && holdBlock == block {
+		holdOf = 0 // tried: the wait for it is over, and counted here
+	}
 	c, now := &fruitless[n], fruitlessClock()
 	if now.Sub(c.last) > fruitlessPause {
 		*c = fruitlessCount{}
@@ -79,8 +87,8 @@ func NoteFruitless(n int, why string) {
 		fruitlessMutex.Unlock()
 		return // the pause runs from the attempt that began it
 	}
-	c.n, c.last = c.n+1, now
-	c.aside = c.n >= fruitlessLimit
+	c.blocks, c.last = append(c.blocks, block), now
+	c.aside = len(c.blocks) >= fruitlessLimit
 	aside := c.aside
 	fruitlessMutex.Unlock()
 	if aside {
@@ -91,65 +99,63 @@ func NoteFruitless(n int, why string) {
 	}
 }
 
-// HoldEnded is told that a block was applied, on any path. A hold that had run
-// out by then was fruitless; one still running did its work. The live path
-// calls it alone: it credits nobody (BlockTaken), or the good blocks a producer
-// makes in turn would pay for its bad ones.
-func HoldEnded() {
-	fruitlessMutex.Lock()
-	lapsed := 0
-	if holdOf != 0 && fruitlessClock().Sub(holdSince) >= common.VerifiedAheadTTL {
-		lapsed = holdOf
+// lapsedHold ends a hold that has run out and returns what it waited for, 0
+// when there is none. The caller holds fruitlessMutex.
+func lapsedHold() (int, common.Hash) {
+	if holdOf == 0 || fruitlessClock().Sub(holdSince) < common.VerifiedAheadTTL {
+		return 0, common.Hash{}
 	}
+	n := holdOf
 	holdOf = 0
-	fruitlessMutex.Unlock()
-	NoteFruitless(lapsed, "waited for its block")
+	return n, holdBlock
 }
+
+const waitedInVain = "waited for its block"
 
 // SettleHold counts a hold that has run out with no block applied. It comes
 // before new headers are recorded: they are judged with that count, and what
 // it ends is the old record, not theirs (audit 2026-12-28 AUD-01).
 func SettleHold() {
 	fruitlessMutex.Lock()
-	lapsed := 0
-	if holdOf != 0 && fruitlessClock().Sub(holdSince) >= common.VerifiedAheadTTL {
-		lapsed, holdOf = holdOf, 0
-	}
+	n, block := lapsedHold()
 	fruitlessMutex.Unlock()
-	NoteFruitless(lapsed, "waited for its block")
+	NoteFruitless(n, block, waitedInVain)
 }
 
-// NoteHold records that a header of delegated account n holds production from
-// now on. When the hold before it ran out with no block applied, that one was
-// fruitless.
-func NoteHold(n int) {
+// NoteHold records that the header of block, of delegated account n at height,
+// holds production from now on. A hold still running goes on; when it ran out
+// with no block applied, it was fruitless.
+func NoteHold(n int, block common.Hash, height int64) {
+	SettleHold()
 	fruitlessMutex.Lock()
-	now, lapsed := fruitlessClock(), 0
-	if holdOf != 0 && now.Sub(holdSince) < common.VerifiedAheadTTL {
-		fruitlessMutex.Unlock()
-		return
+	defer fruitlessMutex.Unlock()
+	if holdOf == 0 {
+		holdOf, holdBlock, holdHeight, holdSince = n, block, height, fruitlessClock()
 	}
-	lapsed, holdOf, holdSince = holdOf, n, now
-	fruitlessMutex.Unlock()
-	NoteFruitless(lapsed, "waited for its block")
 }
 
-// BlockTaken takes one off the count of delegated account n: sync applied a
-// block of it, however long this node waited for it. A pause runs out by itself, or one good block in between would buy
-// its producer three more bad ones.
-func BlockTaken(n int) {
-	if n < 1 || n > 255 {
-		return
-	}
+// BlockTaken is told, on the live path and in sync, that block of delegated
+// account n was applied at height. It takes off what was counted for that
+// block, unless the account is set aside: a pause runs out by itself. The hold
+// ends: it did its work if this is the block waited for, however long that
+// took. It was fruitless if it had run out, or if this is another block of the
+// same producer in the place of the one waited for - without that, a good block
+// in time hid every bad one.
+func BlockTaken(n int, block common.Hash, height int64) {
 	fruitlessMutex.Lock()
-	if holdOf == n {
-		holdOf = 0
+	if n >= 1 && n <= 255 && !fruitless[n].aside {
+		c := &fruitless[n]
+		c.blocks = slices.DeleteFunc(c.blocks, func(b common.Hash) bool { return b == block })
 	}
-	if c := &fruitless[n]; !c.aside && c.n > 0 {
-		c.n--
+	waited, first := 0, holdBlock
+	if holdOf != 0 && holdBlock != block {
+		if waited, _ = lapsedHold(); waited == 0 && holdOf == n && holdHeight == height && holdBlock != (common.Hash{}) {
+			waited = n
+		}
 	}
+	holdOf = 0
 	fruitlessMutex.Unlock()
-	HoldEnded()
+	NoteFruitless(waited, first, waitedInVain)
 }
 
 // PassOver reports whether headers starting with a block of delegated account

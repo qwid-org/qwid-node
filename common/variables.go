@@ -35,11 +35,13 @@ var syncTarget int64
 // reaches it, which may open the catch-up grace (StartCatchUpGrace).
 // verifiedAheadArmedAt is our height when it was set (see SetVerifiedAhead),
 // verifiedAheadOf the delegated account that produced its first header (0: not
-// named), the one that can end it early (ExpireVerifiedAhead).
+// named), the one that can end it early (ExpireVerifiedAhead), and
+// verifiedAheadFirst that header's block.
 var verifiedAhead int64
 var verifiedAheadUntil time.Time
 var verifiedAheadArmedAt int64
 var verifiedAheadOf int
+var verifiedAheadFirst Hash
 
 // verifiedAheadBodies holds the transaction hashes the record's verified
 // headers list: only a body for one of them is progress on the record
@@ -222,12 +224,13 @@ func SetSyncTarget(h int64) {
 // after the grace opened (stage 3B ruling R16) - a late answer to an earlier
 // request may show a chain the network has since extended.
 func SetVerifiedAhead(requestAt time.Time, h int64, until time.Time, bodies ...Hash) {
-	SetVerifiedAheadOf(0, requestAt, h, until, bodies...)
+	SetVerifiedAheadOf(0, Hash{}, requestAt, h, until, bodies...)
 }
 
-// SetVerifiedAheadOf is SetVerifiedAhead for headers the first of which
-// delegated account producer made. A refused record keeps its own producer.
-func SetVerifiedAheadOf(producer int, requestAt time.Time, h int64, until time.Time, bodies ...Hash) {
+// SetVerifiedAheadOf is SetVerifiedAhead for headers the first of which, of
+// block first, delegated account producer made. A refused record keeps its own
+// producer and block.
+func SetVerifiedAheadOf(producer int, first Hash, requestAt time.Time, h int64, until time.Time, bodies ...Hash) {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
 	if h <= height {
@@ -237,7 +240,7 @@ func SetVerifiedAheadOf(producer int, requestAt time.Time, h int64, until time.T
 		return
 	}
 	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt = h, until, height
-	verifiedAheadOf = producer
+	verifiedAheadOf, verifiedAheadFirst = producer, first
 	verifiedAheadBodyCeiling = verifiedAheadClock().Add(VerifiedBodyFetchLimit)
 	limit := maxVerifiedAheadBodies()
 	verifiedAheadBodies = make(map[Hash]struct{}, min(len(bodies), limit))
@@ -387,14 +390,14 @@ func VerifiedAhead() int64 {
 }
 
 // VerifiedAheadOf is the delegated account whose header the live record starts
-// with (0 when unknown), and whether a record is live.
-func VerifiedAheadOf() (producer int, live bool) {
+// with (0 when unknown), that header's block, and whether a record is live.
+func VerifiedAheadOf() (producer int, first Hash, live bool) {
 	heightMutex.RLock()
 	defer heightMutex.RUnlock()
 	if liveVerifiedAhead() == 0 {
-		return 0, false
+		return 0, Hash{}, false
 	}
-	return verifiedAheadOf, true
+	return verifiedAheadOf, verifiedAheadFirst, true
 }
 
 // liveVerifiedAhead is VerifiedAhead for a caller holding heightMutex.
@@ -428,7 +431,8 @@ func ExpireVerifiedAhead(producer int) {
 func ClearVerifiedAhead() {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
-	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt, verifiedAheadOf = 0, time.Time{}, 0, 0
+	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt = 0, time.Time{}, 0
+	verifiedAheadOf, verifiedAheadFirst = 0, Hash{}
 	verifiedAheadBodies, verifiedAheadBodyCeiling = nil, time.Time{}
 	catchUpGraceUntil, catchUpGraceStart, catchUpGracePeer = time.Time{}, time.Time{}, [4]byte{}
 }

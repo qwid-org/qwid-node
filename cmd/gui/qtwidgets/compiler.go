@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
-	"github.com/qwid-org/qwid-node/crypto"
 	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/logger"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
@@ -17,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -49,7 +47,6 @@ func ShowSmartContractPage() *widgets.QTabWidget {
 	// give it a QVBoxLayout
 	// and make it the central widget of the window
 	var outputData *widgets.QTextEdit
-	var functionABI string
 
 	widget := widgets.NewQTabWidget(nil)
 	widget.SetLayout(widgets.NewQVBoxLayout())
@@ -66,55 +63,40 @@ func ShowSmartContractPage() *widgets.QTabWidget {
 	inputData.SetPlaceholderText("Smart Contract Input Data")
 	widget.Layout().AddWidget(inputData)
 
+	// What the data says, or why there is none.
+	argumentsInfo := widgets.NewQLabel(nil, 0)
+	argumentsInfo.SetTextFormat(core.Qt__PlainText)
+	argumentsInfo.SetWordWrap(true)
+	widget.Layout().AddWidget(argumentsInfo)
+
 	listFunctionsABI := widgets.NewQComboBox(nil)
 	widget.Layout().AddWidget(listFunctionsABI)
-	listFunctionsABI.ConnectEnterEvent(func(event *core.QEvent) {
-		logger.GetLogger().Println("Event type:", event.Type())
-		if event.IsAccepted() {
-			item := listFunctionsABI.CurrentText()
-			if item != "" {
-				ind := strings.Split(item, "=")[0]
-				functionABI = common.Bytes2Hex(crypto.Keccak256([]byte(ind))[:4])
-				var ins []string
-				if inputLine.Text() != "" {
-					ins = strings.Split(inputLine.Text(), ",")
-				}
-				if len(strings.Split(ind, "(")) > 1 {
-					indi := strings.Split(ind, "(")[1]
-					indi = strings.Split(indi, ")")[0]
-					inputLine.SetPlaceholderText(indi)
-				}
-				hv := ""
-				var b []byte
-				for _, s := range ins {
-					if common.IsHexVMAddress(s) { // address
-						a := common.HexToVMAddress(s)
-						b = common.LeftPadBytes(a.GetBytes(), 32)
-					} else if common.Has0xPrefix(s) { // hex number
-						b = common.FromHex(s)
-						b = common.LeftPadBytes(b, 32)
-					} else if substr, ok := common.CheckQuotationAndRetainString(s); ok { //string
-						ns := len(substr)/32 + 1
-						b = common.LeftPadBytes(common.GetByteInt64(int64(ns)), 32)
-						b = append(b, common.LeftPadBytes(common.GetByteInt64(0), 32)...)
-						b = append(b, common.RightPadBytes([]byte(substr), ns*32)...)
-					} else { // decimal number
-						bi, err := strconv.ParseInt(s, 10, 64)
-						if err != nil {
-							logger.GetLogger().Println("error in number conversion", err, "Type of ", s, "Currently not implemented")
-							break
-						}
-						b = common.LeftPadBytes(common.GetInt64ToBytesSC(bi), 32)
-					}
-
-					hv += common.Bytes2Hex(b)
-				}
-
-				inputData.SetText(functionABI + hv)
-			}
+	encoded := "" // the data this page put into inputData itself
+	refusal := "" // why the arguments last read gave no data
+	encode := func() {
+		item := listFunctionsABI.CurrentText()
+		if item == "" {
+			return
 		}
-
-	})
+		inputLine.SetPlaceholderText(functionTypes(item))
+		abiJSON, _ := os.ReadFile(contractFile("contract.abi"))
+		data, readable, err := contractInput(string(abiJSON), item, inputLine.Text())
+		if err != nil {
+			refusal = "Not encoded: " + err.Error()
+			argumentsInfo.SetText(refusal)
+			// Data of other arguments must not stay; what the user pasted does.
+			if inputData.ToPlainText() == encoded {
+				inputData.SetPlainText("")
+			}
+			encoded = ""
+			return
+		}
+		encoded, refusal = data, ""
+		inputData.SetPlainText(data)
+		argumentsInfo.SetText("The data says:\n" + readable)
+	}
+	listFunctionsABI.ConnectCurrentTextChanged(func(string) { encode() })
+	inputLine.ConnectTextChanged(func(string) { encode() })
 	UpdateCallTextButton := widgets.NewQPushButton2("Update ABI", nil)
 	UpdateCallTextButton.ConnectClicked(func(bool) {
 		js, _ := os.ReadFile(contractFile("contract.abi"))
@@ -190,6 +172,10 @@ func ShowSmartContractPage() *widgets.QTabWidget {
 			return
 		}
 		address.Init(ba[:])
+		if refusal != "" && strings.TrimSpace(inputData.ToPlainText()) == "" {
+			v = refusal // an empty call would be a plain payment
+			return
+		}
 		od, err := contractData(inputData.ToPlainText())
 		if err != nil {
 			v = err.Error()
@@ -290,6 +276,27 @@ func ShowSmartContractPage() *widgets.QTabWidget {
 	codeTmp, _ := os.ReadFile(contractFile("contract.sol"))
 	codeData.SetText(string(codeTmp))
 	return widget
+}
+
+// contractInput is the data, in hex, of calling the ABI's function item - an
+// entry of the page's list, "name(types)=outputs" - with the typed arguments,
+// and what that data says. The wallet's own encoder here left out what it could
+// not read and went on: an amount above 64 bits, a qwd2 address, a space after
+// the comma (review of 4e2ed16c, the Qt part of GHSA-f88m-8fh7-6xr7).
+func contractInput(abiJSON, item, arguments string) (data, readable string, err error) {
+	signature, _, _ := strings.Cut(item, "=")
+	b, readable, err := keyactions.EncodeContractCall(abiJSON, signature, arguments)
+	if err != nil {
+		return "", "", err
+	}
+	return hex.EncodeToString(b), readable, nil
+}
+
+// functionTypes is what stands between the brackets of a list entry.
+func functionTypes(item string) string {
+	signature, _, _ := strings.Cut(item, "=")
+	_, types, _ := strings.Cut(signature, "(")
+	return strings.TrimSuffix(types, ")")
 }
 
 // contractCallText is what a contract call shows: the returned values as text
