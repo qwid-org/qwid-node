@@ -109,6 +109,9 @@ func simulate(tx transactionsDefinition.Transaction, bl Block) (ret []byte, gas 
 		if err == nil && again == used {
 			return ret, tx.GasUsage, nil
 		}
+		if errors.Is(err, errSimulationTooLong) {
+			break // the first run stands, and proved the maximum
+		}
 		if err != nil && !isEVMExecutionError(err) {
 			return nil, 0, err
 		}

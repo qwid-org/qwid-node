@@ -34,6 +34,7 @@ contract Sim {
     function pay(address payable to) external payable { s[32]++; (bool ok, ) = to.call{value: msg.value}(""); require(ok); }
     function bomb() external payable { new Bomb{value: msg.value}(payable(address(this))); }
     function no() external payable { s[0] = 9; payable(address(1)).transfer(1); revert("no"); }
+    function rich() external { s[34]++; if (gasleft() < 5000000) s[35]++; }
     function burn() external { while (true) s[0]++; }
     function spin() external pure { while (true) {} }
     function env() external { (, bytes memory p) = address(0x100).call(""); s[33] = uint256(keccak256(p)) ^ block.prevrandao ^ block.number; }
@@ -237,6 +238,70 @@ func TestSimulatedGasSucceedsInABlock(t *testing.T) {
 	}
 }
 
+// Without a smaller figure that ran the same way, or without time to look for
+// one, the quote is the maximum, which the first run proved.
+func TestSimulatedGasFallsBackToTheMaximum(t *testing.T) {
+	c := newSimChain(t)
+	defer func() { simulateAfterRunHook = nil }()
+	for name, x := range map[string]struct {
+		tx   transactionsDefinition.Transaction
+		late bool
+		runs int
+	}{
+		"path depends on gas": {c.call("rich()", 0), false, 3},
+		"out of time":         {c.call("fill()", 0), true, 2},
+	} {
+		runs := 0
+		simulateAfterRunHook = func(transactionsDefinition.Transaction, uint64) {
+			if runs++; x.late && runs == 1 {
+				time.Sleep(simulationTimeLimit * 3 / 4) // ends in time
+			} else if x.late {
+				time.Sleep(simulationTimeLimit / 2) // the limit passes in this one
+			}
+		}
+		r, err := SimulateTransaction(x.tx)
+		if err != nil || r.Status != contractreply.OK || r.Gas != common.MaxGasUsage || runs != x.runs {
+			t.Errorf("%s: %+v %v after %d runs", name, r, err, runs)
+		}
+	}
+}
+
+// A simulation over writes no root has hashed yet leaves them as they are.
+func TestSimulationOverUnhashedWrites(t *testing.T) {
+	c := newSimChain(t)
+	root := func(simulate bool) common.Hash {
+		t.Helper()
+		release := account.TakeWriterForTest()
+		tx := c.call("fill()", 0)
+		tx.GasUsage = common.MaxGasUsage
+		_, _, _, _, err := EvaluateSC(tx, Block{BaseBlock: BaseBlock{BaseHeader: BaseHeader{Height: c.p - 1}}})
+		release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if simulate {
+			for _, tx := range []transactionsDefinition.Transaction{c.call("no()", 0), c.call("bomb()", 1), c.call("swallow()", 0)} {
+				if _, err := SimulateTransaction(tx); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		StateMutex.Lock()
+		defer StateMutex.Unlock()
+		h, err := State.EVMRoot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := State.Discard(); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	if with, without := root(true), root(false); with != without {
+		t.Fatalf("root %x with simulations, %x without", with.GetBytes(), without.GetBytes())
+	}
+}
+
 // A token-shaped deployment's quote carries the reserve of its three views.
 func TestSimulatedTokenDeploymentKeepsTheViewReserve(t *testing.T) {
 	c := newSimChain(t)
@@ -262,6 +327,14 @@ func TestBlockAfterSimulationsHasTheSameRoot(t *testing.T) {
 		if _, err := applyRealBlock(t, bl, c.parent); err != nil {
 			t.Fatal(err)
 		}
+		// Both contract calls ran: slots 0 (fill) and 33 (env) are set.
+		StateMutex.Lock()
+		for _, slot := range []byte{0, 33} {
+			if State.GetState(c.at, common.Hash{31: slot}) == (common.Hash{}) {
+				t.Errorf("the block left slot %d empty", slot)
+			}
+		}
+		StateMutex.Unlock()
 		r, err := ComputeStateRoot()
 		if err != nil {
 			t.Fatal(err)
@@ -277,9 +350,10 @@ func TestBlockAfterSimulationsHasTheSameRoot(t *testing.T) {
 		t.Fatal("the block changed nothing")
 	}
 	rewindTo(t, c.p-2, c.p-1)
-	for _, tx := range []transactionsDefinition.Transaction{c.call("env()", 0), c.call("fill()", 7), c.call("bomb()", 3), c.deploy(4), c.call("no()", 1), c.call("burn()", 0)} {
-		if _, err := SimulateTransaction(tx); err != nil {
-			t.Fatal(err)
+	for i, tx := range []transactionsDefinition.Transaction{c.call("env()", 0), c.call("fill()", 7), c.call("bomb()", 3), c.deploy(4), c.call("no()", 1), c.call("burn()", 0)} {
+		want := []byte{contractreply.OK, contractreply.OK, contractreply.OK, contractreply.OK, contractreply.Reverted, contractreply.Failed}[i]
+		if r, err := SimulateTransaction(tx); err != nil || r.Status != want {
+			t.Fatalf("simulation %d: %+v %v", i, r, err)
 		}
 	}
 	if got := root(); got != want {
