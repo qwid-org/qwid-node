@@ -107,6 +107,48 @@ void main() {
     expect(t.blocksNewSendTo('r', 5), false);
   });
 
+  // A dishonest server can answer "refused", keep the signed bytes and send
+  // them after the user paid again.
+  test('after a refusal the same recipient is paid again only with consent', () async {
+    api.submits = [const Refused('refused'), const Accepted()];
+    await start();
+    Future<PendingSend> again({String to = 'r', int amount = 5, bool repeat = false}) =>
+        t.start(bytes: bytes, hash: 'h2', height: 101, amount: amount, fee: 1, to: to, repeat: repeat);
+    await expectLater(again(), throwsA(isA<MayStillLand>()));
+    await expectLater(again(amount: 6), throwsA(isA<MayStillLand>()), reason: 'another amount pays twice too');
+    expect(api.posted.length, 1);
+    // Also after a restart, before any height is known.
+    t = SendTracker(api, store, now: () => now);
+    await t.load();
+    await expectLater(again(), throwsA(isA<MayStillLand>()));
+    expect((await again(to: 'other')).unresolved, true);
+    expect((await again(repeat: true)).unresolved, true);
+  });
+
+  test('the server cannot end a send early by calling it expired', () async {
+    final p = await start();
+    api.statuses['h1'] = tx('h1', 'expired');
+    await t.tick(200);
+    expect(p.state, SendState.expired);
+    expect(t.needsRepeatConsent(to: 'r'), true);
+    await t.tick(100 + neverIncludableAfter);
+    expect(t.needsRepeatConsent(to: 'r'), true);
+    await t.tick(100 + neverIncludableAfter + 1);
+    expect(t.needsRepeatConsent(to: 'r'), false, reason: 'no block can take it now');
+  });
+
+  test('a refused staking operation asks for consent on its position only', () async {
+    api.submits = [const Refused('refused')];
+    await t.start(bytes: bytes, hash: 's1', height: 100, amount: 5, fee: 1, to: 'd', kind: 'stake', account: 3);
+    expect(t.needsRepeatConsent(to: 'd', kind: StakeKind.unstake, account: 3), true);
+    expect(t.needsRepeatConsent(to: 'd', kind: StakeKind.withdraw, account: 3), false);
+    expect(t.needsRepeatConsent(to: 'd', kind: StakeKind.stake, account: 4), false);
+    await expectLater(
+      t.start(bytes: bytes, hash: 's2', height: 100, amount: 5, fee: 1, to: 'd', kind: 'stake', account: 3),
+      throwsA(isA<MayStillLand>()),
+    );
+  });
+
   test('refusalAfterUnknownStaysUnresolved', () async {
     api.submits = [const Unknown(), const Refused('height_window')];
     final p = await start();
@@ -359,6 +401,13 @@ void main() {
     api.submits = [const Refused('insufficient_funds')];
     final r = await start();
     expect(r.state, SendState.refused);
+    // Out of the list, but kept: a block can still take it.
+    expect(await t.dismiss(r.hash), true);
+    expect(t.sends.single.hidden, true);
+    expect((await store.load()).single.hidden, true);
+    expect(t.needsRepeatConsent(to: 'r'), true);
+    await t.tick(100 + neverIncludableAfter + 1);
+    expect(t.needsRepeatConsent(to: 'r'), false);
     expect(await t.dismiss(r.hash), true);
     expect(t.sends, isEmpty);
     expect((await store.load()), isEmpty);

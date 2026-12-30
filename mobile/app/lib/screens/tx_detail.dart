@@ -137,6 +137,8 @@ class PendingDetailScreen extends StatelessWidget {
                   if (p.reason != null) ErrorLine(refusalText(l, p.reason!)),
                   if (p.unresolved && p.everUnanswered)
                     Text(l.unresolvedNote, key: const Key('unresolved-note')),
+                  if (session.tracker!.mayStillLand(p))
+                    Text(l.mayStillLandNote, key: const Key('may-land-note')),
                   LabeledRow(l.amountRow, qwd(l, p.amount)),
                   LabeledRow(l.feeRow, qwd(l, p.fee)),
                   LabeledRow(l.toLabel, session.textOf(p.to)),
