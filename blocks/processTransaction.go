@@ -413,6 +413,12 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
+			// Nothing is behind delegated account 512 (unusedAccount.go).
+			if err := UnusedAccountRefusal(tx); err != nil {
+				logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
 			// A deployment from an escrow or multisig account can never execute and
 			// the account cannot be converted back, so this is permanent: drop it
 			// rather than let it fail validation on every block attempt.

@@ -119,3 +119,19 @@ func TestPolicyKeyReplacementRefusedAtAdmission(t *testing.T) {
 		t.Fatalf("an escrow account was answered %v", got)
 	}
 }
+
+// Delegated account 512 is no DEX operation: nothing would move, so nothing
+// sent to it is pooled.
+func TestAccount512RefusedAtAdmission(t *testing.T) {
+	sender := admitAddr(0x65)
+	withAdmissionState(t, map[common.Address]int64{sender: 1_000 * 100_000_000})
+	tx := transactionsDefinition.Transaction{
+		TxParam: transactionsDefinition.TxParam{ChainID: common.GetChainID(), Sender: sender, SendingTime: 1, Nonce: 1},
+		TxData:  transactionsDefinition.TxData{Recipient: common.GetDelegatedAccountAddress(512), Amount: 1},
+		Height:  common.GetHeight(), GasPrice: 10, GasUsage: 30_000,
+	}
+	_ = tx.CalcHashAndSet()
+	if got := admitVerified(tx); got != refusedUnusedAccount {
+		t.Fatalf("answered %v", got)
+	}
+}

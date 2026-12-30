@@ -1656,6 +1656,10 @@ otherwise, this one stands.**
   `{{net:move}}`) the server fills (`handlers.RenderPage`); a test fails on network wording written into the page.
   The web UI, Qt, the explorer and the phone app are not covered.
 
+## Delegated account 512
+
+DEX operation 0 does not exist, yet a transaction to delegated account 512 passed `Verify` (it checks an order's shape from 513 on) and application took its fee and moved nothing: a confirmed payment that never happened. `blocks.UnusedAccountRefusal` refuses one at pool admission and in the producer filter at every height, and from `policyFeeActivation` (block 100,000) a block carrying one is invalid (`checkUnusedAccount`, in `checkBlockTransfers`). `cmd/api` classifies one as `other`, never a credit. A scheme config is judged by its lengths alone (`oqs.VerifyEncConfig` generates no key).
+
 ## Protocol 3G-3 (RANDAO at an operator change, lock OptData, DEX transfer result)
 
 **Where an earlier section says the 3G-2 digests are current, this one stands.** Consensus from the NEXT genesis:

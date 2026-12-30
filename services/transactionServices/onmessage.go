@@ -872,6 +872,8 @@ const (
 	refusedPolicyCall
 	// refusedPolicyKey: blocks.PolicyKeyRefusal.
 	refusedPolicyKey
+	// refusedUnusedAccount: blocks.UnusedAccountRefusal.
+	refusedUnusedAccount
 	storedSolicited
 )
 
@@ -935,6 +937,8 @@ func (a admission) String() string {
 		return "the transaction pool is full and the transaction's gas price does not outbid the cheapest pooled one; raise the gas price or try again later"
 	case refusedSignature:
 		return "transaction does not verify: bad signature or hash, a key not registered, or a transaction the sender may not send yet (the node log names the reason)"
+	case refusedUnusedAccount:
+		return blocks.ErrNoDexOperation.Error()
 	case refusedState:
 		return fmt.Sprintf("the current chain state does not allow this stake change, lock, reward withdrawal, cancellation or deployment "+
 			"(minimum stake %d base units, %d for an operator; an unstake leaves nothing or at least that minimum; "+
@@ -1130,6 +1134,10 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	// (blocks.StakingRefusal, fix plan 01 C1) - the minima of a stake, a lock
 	// and the balance an unstake leaves among them, which a check here of its
 	// own used to judge as refusedBelowMinStaking.
+	if err := blocks.UnusedAccountRefusal(t); err != nil {
+		logger.Limited().Println("pool admission:", err)
+		return refusedUnusedAccount
+	}
 	if err := blocks.PoolStateRefusal(t, common.GetHeight()+1); err != nil {
 		logger.Limited().Println("pool admission:", err)
 		if errors.Is(err, blocks.ErrLockFromRestrictedAccount) {

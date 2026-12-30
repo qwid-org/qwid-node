@@ -999,6 +999,9 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 		if err := policyKeyed.checkPolicyKey(&poolTx, senderAcc, block.GetHeader().Height); err != nil {
 			return 0, 0, refusedTx(hash, false, fmt.Errorf("transaction %x: %w", hash[:8], err))
 		}
+		if err := checkUnusedAccount(poolTx, block.GetHeader().Height); err != nil {
+			return 0, 0, refusedTx(hash, true, fmt.Errorf("transaction %x: %w", hash[:8], err))
+		}
 
 		if pool := heldPoolOf(poolTx); pool != heldNone {
 			if heldRoom[pool] <= 0 {

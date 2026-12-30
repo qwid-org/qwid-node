@@ -16,7 +16,7 @@ func policyFeeNotice(height int64) string {
 	if height >= from {
 		return ""
 	}
-	return fmt.Sprintf("network rules: from block %d on, fee limits of escrow and multisig accounts, and no QWD price in blocks (this node is at %d and is ready)", from, height)
+	return fmt.Sprintf("network rules: from block %d on, fee limits of escrow and multisig accounts, no QWD price in blocks, and nothing sent to delegated account 512 (this node is at %d and is ready)", from, height)
 }
 
 // announcePolicyFeeRule logs it at start and once an hour until the rule has
