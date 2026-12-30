@@ -80,6 +80,25 @@ transactions the same way, with amount `0`:
 A call that comes too early fails with `execution reverted` and still costs its
 fee.
 
+## The same from a terminal
+
+Without a browser, on the machine that runs the node (`solc` installed as above):
+
+```bash
+cd ~/qwid-node && go build -o ~/qwid/ ./cmd/qwid
+~/qwid/qwid register                                       # once per wallet
+~/qwid/qwid deploy smartContracts/lottery.sol              # prints the contract address
+~/qwid/qwid call -amount 1 <contract> "enter()"
+~/qwid/qwid read <contract> "ticketsSold()(uint256)"
+~/qwid/qwid read <contract> "closeBlock()(uint256)"
+~/qwid/qwid call <contract> "draw()"                       # two blocks past closeBlock
+~/qwid/qwid read <contract> "lastWinner()(address)"
+~/qwid/qwid call <contract> "claim()"                      # by the winner
+```
+
+Each command shows the fee and asks before it sends, then waits for the result.
+All options: [cli-wallet.md](cli-wallet.md#contracts).
+
 ## How the draw works
 
 ```solidity

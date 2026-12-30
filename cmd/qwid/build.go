@@ -13,7 +13,7 @@ import (
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
-const usageText = `usage: qwid <command> [flags]
+const usageText = `usage: qwid <command> [flags] [arguments]
 
 commands:
   balance                                   liquid balance, stake and rewards of the wallet
@@ -26,13 +26,29 @@ commands:
   approve  -tx <64 hex> -to <qwd2… | 0x…>   approve a multisig transfer (as one of its signers)
   vote     -action <pause-primary | unpause-primary | replace-primary | replace-spare> [-scheme <name>]
                                             the node's signature-scheme vote (its own wallet, on the node's machine)
+  deploy   [-amount <QWD>] [-gas <n>] [-contract <name>] <file.sol> [constructor arguments]
+  deploy   -bin <file> [-abi <file>] [constructor arguments]
+                                            create a contract; a .sol file needs solc on the PATH
+  call     [-amount <QWD>] [-gas <n>] [-abi <file> | -source <file.sol>] <contract> <function> [arguments]
+                                            send a call that changes the contract
+  read     [-abi <file> | -source <file.sol>] <contract> <function> [arguments]
+                                            ask a contract; free, sends nothing
+
+  A <function> is "transfer(address,uint256)", or just its name with -abi or -source. To read without
+  those, add what it returns: "balanceOf(address)(uint256)". Flags go before the file or the contract.
 
 flags of every command:
   -wallet N         wallet number (default 0)
   -node IP          the node's RPC address (default 127.0.0.1)
   -gas-price P      1..100000 (default 10)
   -password-file F  read the wallet password from an owner-only file
-  -yes              send without asking`
+  -yes              send without asking
+
+flags of deploy and call:
+  -gas N            the gas to declare and pay for: all of it, used or not (default: an estimate)
+  -no-wait          do not wait for the block and the contract's result
+
+exit status: 0 done, 1 refused or the contract failed, 2 wrong command line, 3 sent and the outcome is not known`
 
 // request is one command line, checked.
 type request struct {
@@ -49,6 +65,18 @@ type request struct {
 	msigTx       common.Hash
 	voteAction   string
 	scheme       string
+
+	// deploy, call, read (contract.go)
+	contract     common.Address
+	function     string
+	args         []string
+	source       string
+	contractName string
+	binFile      string
+	abiFile      string
+	gas          int64
+	noWait       bool
+	code         contractCode
 }
 
 // parseArgs reads a command line. Amounts are QWD as typed, exact to 8
@@ -61,7 +89,7 @@ func parseArgs(args []string) (request, error) {
 	}
 	r := request{cmd: args[0]}
 	switch r.cmd {
-	case "balance", "register", "send", "stake", "unstake", "withdraw", "approve", "vote":
+	case "balance", "register", "send", "stake", "unstake", "withdraw", "approve", "vote", "deploy", "call", "read":
 	default:
 		return request{}, fmt.Errorf("unknown command %q", r.cmd)
 	}
@@ -79,10 +107,16 @@ func parseArgs(args []string) (request, error) {
 	msigTx := fs.String("tx", "", "")
 	voteAction := fs.String("action", "", "")
 	scheme := fs.String("scheme", "", "")
+	gas := fs.Int64("gas", 0, "")
+	fs.BoolVar(&r.noWait, "no-wait", false, "")
+	fs.StringVar(&r.source, "source", "", "")
+	fs.StringVar(&r.contractName, "contract", "", "")
+	fs.StringVar(&r.binFile, "bin", "", "")
+	fs.StringVar(&r.abiFile, "abi", "", "")
 	if err := fs.Parse(args[1:]); err != nil {
 		return request{}, err
 	}
-	if fs.NArg() > 0 {
+	if !r.runsContract() && fs.NArg() > 0 {
 		return request{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	if *walletN < 0 || *walletN > 255 {
@@ -105,6 +139,9 @@ func parseArgs(args []string) (request, error) {
 		"withdraw": {"account", "amount"},
 		"approve":  {"tx", "to"},
 		"vote":     {"action", "scheme"},
+		"deploy":   {"amount", "gas", "no-wait", "contract", "bin", "abi"},
+		"call":     {"amount", "gas", "no-wait", "contract", "source", "abi"},
+		"read":     {"contract", "source", "abi"},
 	}[r.cmd]
 	for name := range given {
 		switch name {
@@ -124,6 +161,23 @@ func parseArgs(args []string) (request, error) {
 			return request{}, errors.New("-action is required")
 		}
 		r.voteAction, r.scheme = *voteAction, *scheme
+	}
+
+	if given["gas"] {
+		if *gas < 1 || *gas > common.MaxGasUsage {
+			return request{}, fmt.Errorf("-gas must be 1..%d", common.MaxGasUsage)
+		}
+		r.gas = *gas
+	}
+	if r.runsContract() {
+		if err := r.contractArgs(fs, args); err != nil {
+			return request{}, err
+		}
+		if given["amount"] {
+			if r.amount, err = common.ParseUnits(*amount, common.Decimals); err != nil {
+				return request{}, fmt.Errorf("-amount: %w", err)
+			}
+		}
 	}
 
 	needTo := r.cmd == "send" || r.cmd == "approve"
@@ -208,6 +262,17 @@ func buildTx(r request, sender common.Address) (transactionsDefinition.Transacti
 		}
 		d.Recipient = r.to
 		p.MultiSignTx = r.msigTx
+	case "deploy", "call":
+		d.Recipient, d.Amount, d.OptData = common.EmptyAddress(), r.amount, r.code.data
+		if r.cmd == "call" {
+			if err := targetRefusal(r.contract, sender); err != nil {
+				return transactionsDefinition.Transaction{}, err
+			}
+			d.Recipient = r.contract
+		}
+		if err := r.code.function.PayableRefusal(r.amount); err != nil {
+			return transactionsDefinition.Transaction{}, err
+		}
 	default:
 		return transactionsDefinition.Transaction{}, fmt.Errorf("%s builds no transaction", r.cmd)
 	}

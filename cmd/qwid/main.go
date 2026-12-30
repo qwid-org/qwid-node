@@ -1,6 +1,6 @@
 // Command qwid is a terminal wallet for a server without a screen: balance,
-// transfers, staking, reward withdrawal, multisig approvals and the node's
-// scheme vote, signed with a local wallet and sent to the node over RPC.
+// transfers, staking, reward withdrawal, multisig approvals, contracts and the
+// node's scheme vote, signed with a local wallet and sent to the node over RPC.
 // Every transaction is shown with its fee and sent only after "y" (or -yes).
 package main
 
@@ -37,12 +37,32 @@ func main() {
 		fmt.Fprintln(os.Stderr, usageText)
 		os.Exit(2)
 	}
+	// The contract is compiled and its arguments are read before a password
+	// is asked for.
+	if err := r.prepareContract(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
 	oqs.RequireLibraryVersion()
 	oqs.StopProcessOnKnownAnswerFailure()
 	if err := run(r); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+		os.Exit(exitStatus(err))
 	}
+}
+
+// unknownOutcome is a transaction that was sent and may still be included:
+// sending another in its place could pay twice.
+type unknownOutcome struct{ text string }
+
+func (e unknownOutcome) Error() string { return e.text }
+
+func exitStatus(err error) int {
+	var u unknownOutcome
+	if errors.As(err, &u) {
+		return 3
+	}
+	return 1
 }
 
 func run(r request) error {
@@ -70,6 +90,8 @@ func run(r request) error {
 		return vote(r, w, sig1, sig2)
 	case "register":
 		return register(r, w)
+	case "read":
+		return readContract(r, w)
 	default:
 		return transact(r, w)
 	}
@@ -246,7 +268,13 @@ func describe(r request, tx transactionsDefinition.Transaction) string {
 	case "approve":
 		fmt.Fprintf(&b, "approve multisig transfer %s to %s", r.msigTx.GetHex(), common.AddressForCopy(r.to.ByteValue))
 	}
+	if r.runsContract() {
+		b.WriteString(describeContract(r, tx))
+	}
 	fmt.Fprintf(&b, "\nfee: %s (gas price %d x %d gas)", qwdText(tx.GasPrice*tx.GasUsage), tx.GasPrice, tx.GasUsage)
+	if r.runsContract() {
+		b.WriteString("\nthe whole fee is paid whatever the contract uses, also when it fails: unused gas is not refunded")
+	}
 	return b.String()
 }
 
@@ -283,7 +311,11 @@ func transact(r request, w *wallet.Wallet) error {
 	if err != nil {
 		return err
 	}
-	if err := transactionsDefinition.ApplyHoldFeeFromAccount(&tx, acct); err != nil {
+	if r.runsContract() {
+		if err := contractGas(r, &tx, acct); err != nil {
+			return err
+		}
+	} else if err := transactionsDefinition.ApplyHoldFeeFromAccount(&tx, acct); err != nil {
 		return err
 	}
 	if err := tx.CalcHashAndSet(); err != nil {
@@ -295,7 +327,11 @@ func transact(r request, w *wallet.Wallet) error {
 	if err := tx.SignTx(w, signPrimary); err != nil {
 		return err
 	}
-	if err := submit(w, tx); err != nil {
+	err = submit(w, tx)
+	if r.runsContract() && !r.noWait {
+		return awaitExecution(r, tx, err, nodeStatus)
+	}
+	if err != nil {
 		return err
 	}
 	var acc account.Account
@@ -371,7 +407,10 @@ func submit(w *wallet.Wallet, tx transactionsDefinition.Transaction) error {
 		return err
 	}
 	if err := clientrpc.SubmitTransaction(common.BytesToLenAndBytes(append([]byte("TRAN"), msg.GetBytes()...))); err != nil {
-		text, _ := keyactions.SubmitFailure(err)
+		text, refused := keyactions.SubmitFailure(err)
+		if !refused {
+			return unknownOutcome{fmt.Sprintf("transaction %s: %s", tx.Hash.GetHex(), text)}
+		}
 		return errors.New(text)
 	}
 	fmt.Println("sent:", tx.Hash.GetHex())

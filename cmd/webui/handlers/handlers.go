@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +17,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/contracttool"
 	"github.com/qwid-org/qwid-node/crypto"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/keyactions"
@@ -2094,68 +2093,6 @@ func CallSmartContract(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// solImportWordRE finds the import keyword once comments and string literals
-// are blanked out.
-var solImportWordRE = regexp.MustCompile(`\bimport\b`)
-
-// containsSolImport reports whether Solidity source has an import statement
-// anywhere (WH-C1). The old line-start pattern missed `pragma ...; import
-// "/path";` on one line (S8-04). Comments and string literals are blanked
-// first, so a mention of the word there is not an import. --base-path and
-// --allow-paths remain the actual confinement.
-func containsSolImport(code string) bool {
-	return solImportWordRE.MatchString(blankSolCommentsAndStrings(code))
-}
-
-func blankSolCommentsAndStrings(code string) string {
-	out := []byte(code)
-	for i := 0; i < len(out); i++ {
-		switch {
-		case out[i] == '/' && i+1 < len(out) && out[i+1] == '/':
-			for i < len(out) && out[i] != '\n' {
-				out[i] = ' '
-				i++
-			}
-		case out[i] == '/' && i+1 < len(out) && out[i+1] == '*':
-			end := strings.Index(code[i+2:], "*/")
-			stop := len(out)
-			if end >= 0 {
-				stop = i + 2 + end + 2
-			}
-			for ; i < stop; i++ {
-				out[i] = ' '
-			}
-			i--
-		case out[i] == '"' || out[i] == '\'':
-			q := out[i]
-			out[i] = ' '
-			for i++; i < len(out) && out[i] != q; i++ {
-				if out[i] == '\\' && i+1 < len(out) {
-					out[i] = ' '
-					i++
-				}
-				out[i] = ' '
-			}
-			if i < len(out) {
-				out[i] = ' '
-			}
-		}
-	}
-	return string(out)
-}
-
-// sanitizeSolcError strips the temp directory path from compiler output so
-// filesystem structure and any included file contents are not leaked (WH-H1).
-func sanitizeSolcError(s, tmpDir string) string {
-	s = strings.ReplaceAll(s, tmpDir+string(filepath.Separator), "")
-	s = strings.ReplaceAll(s, tmpDir, "")
-	const maxLen = 2000
-	if len(s) > maxLen {
-		s = s[:maxLen] + "…(truncated)"
-	}
-	return s
-}
-
 func CompileSmartContract(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -2170,96 +2107,16 @@ func CompileSmartContract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Code == "" {
-		jsonError(w, "No Solidity code provided", http.StatusBadRequest)
-		return
-	}
-	const maxCodeSize = 512 * 1024 // 512 KB
-	if len(req.Code) > maxCodeSize {
-		jsonError(w, "Contract code too large (max 512 KB)", http.StatusBadRequest)
-		return
-	}
-	// WH-C1: reject imports. Solidity `import` is the only way user code can pull
-	// in external files (e.g. import "/etc/passwd"), so disallow it entirely. The
-	// --base-path/--allow-paths confinement below is the defense-in-depth backstop.
-	if containsSolImport(req.Code) {
-		jsonError(w, "import statements are not allowed", http.StatusBadRequest)
-		return
-	}
-
-	// Isolate the contract in its own directory so solc's base path can be
-	// confined to it (WH-C1).
-	tmpDir, err := os.MkdirTemp("", "qwid-solc-")
+	contracts, err := contracttool.Compile(req.Code)
 	if err != nil {
-		jsonError(w, "Failed to create temp dir", http.StatusInternalServerError)
+		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	defer os.RemoveAll(tmpDir)
-	tmpPath := filepath.Join(tmpDir, "contract.sol")
-	if err = os.WriteFile(tmpPath, []byte(req.Code), 0600); err != nil {
-		jsonError(w, "Failed to write contract file", http.StatusInternalServerError)
-		return
-	}
-
-	// solcArgs confines filesystem access to tmpDir: --base-path is the import
-	// root and --allow-paths is the only extra readable location.
-	solcArgs := func(flag string) []string {
-		return []string{"--evm-version", "paris", "--base-path", tmpDir, "--allow-paths", tmpDir, flag, tmpPath}
-	}
-
-	// Compile bytecode
-	cmd := exec.Command("solc", solcArgs("--bin")...)
-	var binOut bytes.Buffer
-	var binErr bytes.Buffer
-	cmd.Stdout = &binOut
-	cmd.Stderr = &binErr
-	err = cmd.Run()
-	if err != nil {
-		// WH-H1: sanitize compiler output so absolute paths / file contents are
-		// not leaked back to the client.
-		jsonError(w, "Solidity compiler error: "+sanitizeSolcError(binErr.String(), tmpDir), http.StatusBadRequest)
-		return
-	}
-
-	lines := strings.Split(binOut.String(), "\n")
-	bytecode := ""
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if len(line) > 0 {
-			bytecode = line
-			break
-		}
-	}
-
-	// Compile ABI
-	cmd = exec.Command("solc", solcArgs("--abi")...)
-	var abiOut bytes.Buffer
-	var abiErr bytes.Buffer
-	cmd.Stdout = &abiOut
-	cmd.Stderr = &abiErr
-	err = cmd.Run()
-	if err != nil {
-		jsonResponse(w, map[string]string{
-			"bytecode": bytecode,
-			"abi":      "",
-			"warning":  "ABI generation failed: " + sanitizeSolcError(abiErr.String(), tmpDir),
-		})
-		return
-	}
-
-	abiLines := strings.Split(abiOut.String(), "\n")
-	abiStr := ""
-	for i := len(abiLines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(abiLines[i])
-		if len(line) > 0 {
-			abiStr = line
-			break
-		}
-	}
-
+	// The page has no contract picker: of several contracts, the last.
+	c := contracts[len(contracts)-1]
 	jsonResponse(w, map[string]string{
-		"bytecode": bytecode,
-		"abi":      abiStr,
+		"bytecode": c.Bytecode,
+		"abi":      c.ABI,
 	})
 }
 
