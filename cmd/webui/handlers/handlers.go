@@ -594,6 +594,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		DelegatedAccountForLocking string             `json:"delegatedAccountForLocking"`
 		MultiSigTxHash             string             `json:"multiSigTxHash"`
 		SmartContractData          string             `json:"smartContractData"`
+		Gas                        int64              `json:"gas"` // of a contract transaction: what its quote showed
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
@@ -761,6 +762,19 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	isContract := runsContract(tx)
+	var note string
+	if isContract {
+		if req.Gas != 0 {
+			err = acceptedGas(&tx, req.Gas)
+		} else {
+			note, err = setContractGas(&tx, clientrpc.Call(SignMessage(wl, simulateRequest(tx))))
+		}
+		if err != nil {
+			jsonError(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+	}
 
 	if err := tx.CalcHashAndSet(); err != nil {
 		jsonError(w, fmt.Sprintf("Failed to calculate hash: %v", err), http.StatusInternalServerError)
@@ -768,7 +782,14 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Quote {
-		jsonResponse(w, keyactions.Quote(tx))
+		quote := keyactions.Quote(tx)
+		if isContract {
+			quote["contractGas"] = true
+			if note != "" {
+				quote["note"] = note
+			}
+		}
+		jsonResponse(w, quote)
 		return
 	}
 	if err := tx.SignTx(wl, signPrimary); err != nil {
