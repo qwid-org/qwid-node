@@ -29,7 +29,11 @@ type Contract struct {
 	Name     string
 	Bytecode string // hex, as solc prints it
 	ABI      string // JSON
+	Compiler string // solc's version
 }
+
+// evmVersion is the instruction set solc compiles for: what this chain runs.
+const evmVersion = "paris"
 
 // solImportWordRE finds the import keyword once comments and string literals
 // are blanked out.
@@ -131,7 +135,7 @@ func Compile(source string) ([]Contract, error) {
 	}
 	// --base-path is the import root and --allow-paths the only extra
 	// readable location.
-	cmd := exec.Command(solc, "--evm-version", "paris", "--base-path", tmpDir, "--allow-paths", tmpDir,
+	cmd := exec.Command(solc, "--evm-version", evmVersion, "--base-path", tmpDir, "--allow-paths", tmpDir,
 		"--combined-json", "bin,abi", tmpPath)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
@@ -150,6 +154,7 @@ func parseCombined(out []byte) ([]Contract, error) {
 			Bin string          `json:"bin"`
 			ABI json.RawMessage `json:"abi"`
 		} `json:"contracts"`
+		Version string `json:"version"`
 	}
 	if err := json.Unmarshal(out, &parsed); err != nil {
 		return nil, errors.New("Solidity compiler error: its output cannot be read")
@@ -164,7 +169,7 @@ func parseCombined(out []byte) ([]Contract, error) {
 		if json.Unmarshal(c.ABI, &inner) == nil {
 			abiText = inner
 		}
-		cs = append(cs, Contract{Name: name[strings.LastIndex(name, ":")+1:], Bytecode: c.Bin, ABI: abiText})
+		cs = append(cs, Contract{Name: name[strings.LastIndex(name, ":")+1:], Bytecode: c.Bin, ABI: abiText, Compiler: parsed.Version})
 	}
 	if len(cs) == 0 {
 		return nil, errors.New("the source holds no contract that can be deployed")
