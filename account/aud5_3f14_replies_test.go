@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"github.com/qwid-org/qwid-node/common"
 	"math/rand"
+	"strings"
 	"testing"
 )
 
@@ -36,5 +37,26 @@ func TestAccountReplyRoundTrip(t *testing.T) {
 		if _, _, _, _, err := DecodeAccountReply(append(wire, 0)); err == nil {
 			t.Fatal("accepted trailing byte")
 		}
+	}
+}
+
+// The node's own words come back; an account is never taken for them.
+func TestAccountReplyNodeText(t *testing.T) {
+	for _, text := range []string{"Invalid signature", "Private operations only allowed from localhost"} {
+		var a Account
+		if err := a.ReadReply([]byte(text)); err == nil || err.Error() != "the node answered: "+text {
+			t.Fatalf("%q: %v", text, err)
+		}
+	}
+	for _, b := range [][]byte{nil, []byte("line\nbreak"), []byte("esc\x1b[31m"), {0xff, 'a'}, []byte(strings.Repeat("a", maxNodeText+1))} {
+		var a Account
+		if err := a.ReadReply(b); err == nil || strings.Contains(err.Error(), "the node answered") {
+			t.Fatalf("%q: %v", b, err)
+		}
+	}
+	addr := [20]byte([]byte("Invalid signature..."))
+	wire := EncodeAccountReply(addr, Account{Address: addr, Balance: 0x4141414141414141}, 0, 0)
+	if got, a, _, _, err := DecodeAccountReply(wire); err != nil || got != addr || a.Balance != 0x4141414141414141 {
+		t.Fatalf("an account of printable bytes: %v", err)
 	}
 }

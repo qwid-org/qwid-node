@@ -484,8 +484,9 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 				loggerMain.GetLogger().Println("DEX order skipped:", err)
 			}
 			var trace string
+			var ret []byte
 			if err == nil {
-				trace, _, _, _, err = EvaluateSCDex(t.ContractAddress, fill.from, fill.data, t, bl)
+				trace, ret, _, _, err = EvaluateSCDex(t.ContractAddress, fill.from, fill.data, t, bl)
 				if err != nil {
 					loggerMain.GetLogger().Println(err)
 					if !isEVMExecutionError(err) {
@@ -494,7 +495,7 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 					}
 				}
 			}
-			t.RecordExecution(trace, err)
+			t.RecordExecution(trace, withRevertReason(err, ret))
 			if storeErr := t.StoreToDBPoolTx(poolprefix); storeErr != nil {
 				loggerMain.GetLogger().Println(storeErr)
 				return false, logs, map[[common.HashLength]byte]common.Address{}, map[[common.AddressLength]byte][]byte{}, map[[common.HashLength]byte][]byte{}
@@ -572,7 +573,7 @@ func EvaluateSCForBlock(bl Block) (bool, map[[common.HashLength]byte]string, map
 				// transfer and storage writes. Include the tx (ProcessTransaction
 				// charges its size-based fee; value stays with the sender), record
 				// it as failed, register NO contract, and do NOT reject the block.
-				t.RecordExecution(l, err)
+				t.RecordExecution(l, withRevertReason(err, ret))
 				if serr := t.StoreToDBPoolTx(poolprefix); serr != nil {
 					loggerMain.GetLogger().Println(serr)
 					return false, logs, map[[common.HashLength]byte]common.Address{}, map[[common.AddressLength]byte][]byte{}, map[[common.HashLength]byte][]byte{}

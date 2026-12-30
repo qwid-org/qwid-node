@@ -1000,10 +1000,14 @@ func handleVIEW(line []byte, reply *[]byte) {
 	}
 	if err != nil {
 		// A failed run is an error reply, never success with empty output
-		// (AUD5-FINAL), with what the contract returned (a revert reason's
-		// ABI encoding, if any) in hex.
+		// (AUD5-FINAL), with the revert's message, if any, and what the
+		// contract returned in hex.
 		msg := common.RPCViewErrorPrefix + err.Error()
 		if l != "" {
+			ret, _ := hex.DecodeString(l)
+			if reason := blocks.RevertReason(ret); reason != "" {
+				msg += ": " + reason
+			}
 			msg += " (returned 0x" + l + ")"
 		}
 		*reply = []byte(msg)

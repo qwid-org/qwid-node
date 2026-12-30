@@ -44,7 +44,36 @@ func decodeReplyHashes(r *recReader) ([]common.Hash, error) {
 	return hashes, nil
 }
 
+// maxNodeText bounds a text the node answers in place of an account.
+const maxNodeText = 256
+
+// nodeText is b when all of it is short printable ASCII: the node's own words
+// ("Invalid signature" for a wallet it does not know), not an account.
+func nodeText(b []byte) (string, bool) {
+	if len(b) == 0 || len(b) > maxNodeText {
+		return "", false
+	}
+	for _, c := range b {
+		if c < ' ' || c > '~' {
+			return "", false
+		}
+	}
+	return string(b), true
+}
+
+// DecodeAccountReply decodes EncodeAccountReply. Only a reply that does not
+// decode is read as text, so an account is never taken for one.
 func DecodeAccountReply(b []byte) (addr [20]byte, a Account, sent, received int64, err error) {
+	addr, a, sent, received, err = decodeAccountReply(b)
+	if err != nil {
+		if text, ok := nodeText(b); ok {
+			err = fmt.Errorf("the node answered: %s", text)
+		}
+	}
+	return
+}
+
+func decodeAccountReply(b []byte) (addr [20]byte, a Account, sent, received int64, err error) {
 	r := recReader{b: b}
 	addr = r.addr()
 	n := r.u32()

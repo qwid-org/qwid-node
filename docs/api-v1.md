@@ -74,6 +74,14 @@ A failed transaction can be included in a block and incur a fee.
 | `failed` | Execution failed, for example because the call reverted or ran out of gas. |
 | `unknown` | No recorded outcome is available or applicable. This includes pending and unindexed transactions, older records without an outcome and ordinary transfers. |
 
+A `failed` transaction also carries `executionReason`: `execution reverted: <message>`
+when the contract gave a message, `execution reverted` when it gave none, or
+another failure such as `out of gas`. The contract writes the message, so show it
+as plain text. Transactions executed before the node recorded messages show
+`execution reverted` alone. A `completed` deployment carries `contractAddress` (and
+`contractAddressHex`), the contract it created. The transaction and the account's
+history both have these fields.
+
 | kind | meaning |
 |---|---|
 | `transfer` | QWD from sender to recipient |

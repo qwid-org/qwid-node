@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"bytes"
 	"math"
 	"strings"
 	"testing"
@@ -196,7 +197,8 @@ func TestDexStateRefusalIsPaidSkip(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newSwitchChain(t)
-			runtime := ivRuntime(append(ivTokenCases(ivReturns(common.SelectorBalanceOf, ivWord(100))), ivReverts(common.SelectorTransfer)))
+			runtime := ivRuntime(append(ivTokenCases(ivReturns(common.SelectorBalanceOf, ivWord(100))),
+				ivRuns(common.SelectorTransfer, common.Hex2Bytes("634e487b7160e01b600052601160045260246000fd")))) // Panic(0x11)
 			token := ivDeploy(t, c.x.addr, runtime, 1)
 			if tc.name != "unregistered" {
 				StateMutex.Lock()
@@ -251,6 +253,9 @@ func TestDexStateRefusalIsPaidSkip(t *testing.T) {
 			}
 			if status, reason := archived.ExecutionResult(); status != "failed" || reason == "" || !strings.Contains(reason, tc.reason) {
 				t.Fatalf("archived DEX outcome %q: %q, want failure containing %q", status, reason, tc.reason)
+			}
+			if tc.name == "transfer reverts" && !strings.HasSuffix(string(bytes.SplitN(archived.OutputLogs, []byte("\n"), 2)[0]), "failed: execution reverted: panic 0x11 (arithmetic overflow or underflow)") {
+				t.Fatalf("the token's message is missing: %q", archived.OutputLogs)
 			}
 			if balanceOf(t, c.x.addr) != before-feeOf(t, tx) || balanceOf(t, dex) != dexBalance || account.PoolCountForTest() != count || account.GetPool(token.ByteValue) != pool || account.GetShares(token.ByteValue, c.x.addr.ByteValue) != 0 {
 				t.Fatal("skipped order moved funds or altered the pool")

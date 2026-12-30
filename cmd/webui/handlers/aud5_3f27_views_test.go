@@ -67,3 +67,16 @@ func TestHistoryReadsStakingPage(t *testing.T) {
 		require.Equal(t, "0", page.Next)
 	}
 }
+
+// The node refuses a wallet it does not know in words: the page shows them.
+func TestAccountShowsNodeRefusal(t *testing.T) {
+	resetAccountViewCaches(t)
+	useWallet(t, identityTestWallet(t))
+	node := startKeyNodeStub(t, "{}")
+	node.mu.Lock()
+	node.acct = []byte("Invalid signature")
+	node.mu.Unlock()
+	rec := call(GetAccount, "GET", "/api/account", "")
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.Contains(t, rec.Body.String(), "the node answered: Invalid signature")
+}
