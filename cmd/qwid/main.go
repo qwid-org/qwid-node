@@ -68,13 +68,20 @@ func exitStatus(err error) int {
 }
 
 func run(r request) error {
-	go clientrpc.ConnectRPC(r.node)
-	if err := chainTag(); err != nil {
-		return fmt.Errorf("nothing sent: %w", err)
+	var c chain = node{r.node}
+	if r.api != "" {
+		c = newAPI(r)
 	}
-	sig1, sig2, err := installSchemes()
+	sig1, sig2, err := c.connect()
 	if err != nil {
-		return fmt.Errorf("cannot read the node's signature schemes: %w", err)
+		return err
+	}
+	if r.cmd == "read" {
+		// Free and without a password, but for a node that has no CVEW.
+		res, err := c.read(r.contract, r.code.data)
+		if r.api != "" || !errors.Is(err, errNotOffered) {
+			return showRead(r, res, err)
+		}
 	}
 	pass, err := password(r)
 	if err != nil {
@@ -87,15 +94,16 @@ func run(r request) error {
 	fmt.Printf("wallet %d: %s\nnetwork: chain ID %d, tag %x\n", r.wallet, common.AddressForCopy(w.MainAddress.ByteValue), common.GetChainID(), tag[:8])
 	switch r.cmd {
 	case "balance":
-		return balance(w)
+		return balance(c, w)
 	case "vote":
 		return vote(r, w, sig1, sig2)
 	case "register":
-		return register(r, w)
+		return register(r, c, w)
 	case "read":
-		return readContract(r, w)
+		res, err := signedRead(w, r.contract, r.code.data)
+		return showRead(r, res, err)
 	default:
-		return transact(r, w)
+		return transact(r, c, w)
 	}
 }
 
@@ -206,7 +214,7 @@ func accountReply(addr common.Address) ([]byte, error) {
 	return r[2:], nil
 }
 
-func height(_ *wallet.Wallet) (int64, error) {
+func height() (int64, error) {
 	st := &statistics.Stats{} // only the node's reply is read
 	if err := common.Unmarshal(query([]byte("STAT")), common.StatDBPrefix, &st); err != nil {
 		return 0, fmt.Errorf("cannot read the node's height: %w", err)
@@ -218,25 +226,20 @@ func qwdText(units int64) string {
 	return fmt.Sprintf("%.8f QWD", account.Int64toFloat64(units))
 }
 
-func balance(w *wallet.Wallet) error {
-	h, err := height(w)
+func balance(c chain, w *wallet.Wallet) error {
+	h, err := c.height()
 	if err != nil {
 		return err
 	}
-	var acc account.Account
-	ar, err := accountReply(w.MainAddress)
+	acc, err := c.account(w.MainAddress)
 	if err != nil {
 		return err
-	}
-	if err := acc.ReadReply(ar); err != nil {
-		return fmt.Errorf("cannot read the account: %w", err)
 	}
 	fmt.Printf("height %d\nliquid balance: %s\n", h, qwdText(acc.Balance))
 	if acc.PolicyInForce() {
 		fmt.Printf("policy: escrow %d blocks, multisig %d of %d\n", acc.TransactionDelay, acc.MultiSignNumber, len(acc.MultiSignAddresses))
 	}
-	ops, _ := keyactions.ParseVALS(query([]byte("VALS")))
-	positions, err := keyactions.ReadStakePositions(query(append([]byte("ACCS"), w.MainAddress.GetBytes()...)), w.MainAddress.ByteValue, h, ops)
+	positions, err := c.positions(w.MainAddress, h)
 	if err != nil {
 		return fmt.Errorf("cannot read staking positions: %w", err)
 	}
@@ -290,13 +293,23 @@ func confirm(r request, what string) bool {
 	return strings.TrimSpace(strings.ToLower(line)) == "y"
 }
 
-func transact(r request, w *wallet.Wallet) error {
+// unseenFeeRefusal is for -yes with an API: what it says of the gas and of the
+// account's policy raises the fee, and nobody is there to see it.
+func unseenFeeRefusal(r request, tx transactionsDefinition.Transaction, estimate int64) error {
+	if r.api == "" || !r.yes || tx.GasPrice*tx.GasUsage <= 10*estimate {
+		return nil
+	}
+	return fmt.Errorf("the fee would be %s, over ten times the usual %s, on the word of the API: run it without -yes and look at the fee",
+		qwdText(tx.GasPrice*tx.GasUsage), qwdText(estimate))
+}
+
+func transact(r request, c chain, w *wallet.Wallet) error {
 	tx, err := buildTx(r, w.MainAddress)
 	if err != nil {
 		return err
 	}
 	signPrimary := !common.IsPaused()
-	keys, err := wallet.ParsePUBA(query(keyactions.PUBARequest(w)))
+	keys, err := c.keys(w)
 	if err != nil {
 		return err
 	}
@@ -304,20 +317,24 @@ func transact(r request, w *wallet.Wallet) error {
 	if refusal := wallet.SendRefusal(keys, false, false, signingPaused, nil, false, tx.WalletShape()); refusal != "" {
 		return errors.New(refusal)
 	}
-	if tx.Height, err = height(w); err != nil {
+	if tx.Height, err = c.height(); err != nil {
 		return err
 	}
 	tx.GasUsage = tx.GasUsageEstimate()
 	// An escrow or multisig sender pays for the pool slot (F-POOL-01).
-	acct, err := accountReply(w.MainAddress)
+	acc, err := c.account(w.MainAddress)
 	if err != nil {
 		return err
 	}
+	estimate := max(tx.GasUsage, r.gas) * r.gasPrice
 	if r.runsContract() {
-		if err := contractGas(r, &tx, acct); err != nil {
+		if err := contractGas(r, &tx, acc, c.simulate); err != nil {
 			return err
 		}
-	} else if err := transactionsDefinition.ApplyHoldFeeFromAccount(&tx, acct); err != nil {
+	} else if err := transactionsDefinition.ApplyHoldFeeFromAccount(&tx, acc.ReplyBytes()); err != nil {
+		return err
+	}
+	if err := unseenFeeRefusal(r, tx, estimate); err != nil {
 		return err
 	}
 	if err := tx.CalcHashAndSet(); err != nil {
@@ -329,15 +346,14 @@ func transact(r request, w *wallet.Wallet) error {
 	if err := tx.SignTx(w, signPrimary); err != nil {
 		return err
 	}
-	err = submit(w, tx)
+	err = c.submit(tx)
 	if r.runsContract() && !r.noWait {
-		return awaitExecution(r, tx, err, nodeStatus)
+		return awaitExecution(r, tx, err, c.status)
 	}
 	if err != nil {
 		return err
 	}
-	var acc account.Account
-	if tx.TxData.Amount > 0 && acc.ReadReply(acct) == nil && acc.PolicyInForce() {
+	if tx.TxData.Amount > 0 && acc.PolicyInForce() {
 		fmt.Println("this account has a policy: the transfer waits in the pool until its delay ends or it is approved")
 	}
 	return nil
@@ -366,30 +382,29 @@ func vote(r request, w *wallet.Wallet, sig1, sig2 string) error {
 // register sends what the web UI's "Register key" sends (keyactions.RegisterKey):
 // the opening of an unopened account, the committed spare's own registration,
 // or a vouched registration of the key the chain lacks.
-func register(r request, w *wallet.Wallet) error {
-	keys, err := wallet.ParsePUBA(query(keyactions.PUBARequest(w)))
+func register(r request, c chain, w *wallet.Wallet) error {
+	keys, err := c.keys(w)
 	if err != nil {
-		return errors.New("the node did not say which keys are registered - try again")
+		return fmt.Errorf("it is not known which keys are registered - try again: %w", err)
 	}
-	acct, err := accountReply(w.MainAddress)
-	if err != nil {
-		return err
-	}
-	policy, err := keyactions.PolicyAccount(acct, w.MainAddress)
+	acc, err := c.account(w.MainAddress)
 	if err != nil {
 		return err
 	}
-	act, err := keyactions.RegisterKey(w, keys, policy, common.IsPaused(), common.IsPaused2())
+	act, err := keyactions.RegisterKey(w, keys, acc.PolicyInForce(), common.IsPaused(), common.IsPaused2())
 	if err != nil {
 		return fmt.Errorf("nothing to register: %w", err)
 	}
 	act.GasPrice = r.gasPrice
-	h, err := height(w)
+	h, err := c.height()
 	if err != nil {
 		return err
 	}
-	tx, err := keyactions.Build(w, act, keys, h, acct)
+	tx, err := keyactions.Build(w, act, keys, h, acc.ReplyBytes())
 	if err != nil {
+		return err
+	}
+	if err := unseenFeeRefusal(r, tx, tx.GasUsageEstimate()*r.gasPrice); err != nil {
 		return err
 	}
 	what := fmt.Sprintf("%s of key %s\n%s\nfee: %s (gas price %d x %d gas)", act.Kind, common.KeyIDText(act.Key.Address.ByteValue),
@@ -400,10 +415,10 @@ func register(r request, w *wallet.Wallet) error {
 	if err := tx.SignTx(w, act.SignPrimary); err != nil {
 		return err
 	}
-	return submit(w, tx)
+	return c.submit(tx)
 }
 
-func submit(w *wallet.Wallet, tx transactionsDefinition.Transaction) error {
+func submitToNode(tx transactionsDefinition.Transaction) error {
 	msg, err := transactionServices.GenerateTransactionMsg([]transactionsDefinition.Transaction{tx}, []byte("tx"), [2]byte{'T', 'T'})
 	if err != nil {
 		return err

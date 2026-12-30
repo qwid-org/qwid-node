@@ -126,8 +126,7 @@ func TestContractGasRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		tx.GasUsage = tx.GasUsageEstimate()
-		acc.Address = me.ByteValue
-		return tx, contractGas(r, &tx, acc.ReplyBytes())
+		return tx, contractGas(r, &tx, acc, func(transactionsDefinition.Transaction) (callResult, error) { return callResult{}, errNotOffered })
 	}
 	tx, err := check(r, account.Account{Balance: 10 * qwd})
 	if err != nil {

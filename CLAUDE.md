@@ -40,7 +40,8 @@ go run cmd/webui/main.go <node_ip> <port>   # custom node IP and port
 
 # Terminal wallet for a server without a screen (docs/cli-wallet.md): balance, send, stake, unstake,
 # withdraw, multisig approve, contracts (deploy, call, read), register (key / account opening), the node's scheme vote; shows the fee, asks y/N (-yes)
-go run ./cmd/qwid <command> [-wallet N] [-node IP] [-gas-price P] [-password-file F] [-yes] ...
+# -api URL: a public API in place of a node (cmd/qwid/api.go); signs for the pinned mainnet tag `mainnetTag`, which a changed genesis or protocol digest moves (TestMainnetTagIsTheShippedGenesis)
+go run ./cmd/qwid <command> [-wallet N] [-node IP | -api URL] [-gas-price P] [-password-file F] [-yes] ...
 
 # Explorer: check a deployed contract's Solidity source and write the file its page shows (docs/explorer-verified-source.md)
 go run ./cmd/verifySource -tx <deployment hash> [-contract Name] [-node IP] -out <dir> <file.sol>

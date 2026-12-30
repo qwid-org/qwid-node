@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -40,12 +41,16 @@ commands:
 flags of every command:
   -wallet N         wallet number (default 0)
   -node IP          the node's RPC address (default 127.0.0.1)
+  -api URL          use a public HTTP API in place of a node (not for vote); signs for the mainnet
+  -chain-tag T      with -api: sign for the network with this chain tag instead (64 hex digits)
   -gas-price P      1..100000 (default 10)
   -password-file F  read the wallet password from an owner-only file
   -yes              send without asking
 
 flags of deploy and call:
-  -gas N            the gas to declare and pay for: all of it, used or not (default: an estimate)
+  -gas N            the gas to declare and pay for: all of it, used or not (default: what a trial
+                    run needs and a margin, or an estimate where none can be made)
+  -force            send although the trial run fails
   -no-wait          do not wait for the block and the contract's result
 
 exit status: 0 done, 1 refused or the contract failed, 2 wrong command line, 3 sent and the outcome is not known`
@@ -76,7 +81,11 @@ type request struct {
 	abiFile      string
 	gas          int64
 	noWait       bool
-	code         contractCode
+	force        bool
+
+	api      string   // the HTTP API used in place of a node, "" for none
+	chainTag [32]byte // the network signed for through an API
+	code     contractCode
 }
 
 // parseArgs reads a command line. Amounts are QWD as typed, exact to 8
@@ -113,6 +122,9 @@ func parseArgs(args []string) (request, error) {
 	fs.StringVar(&r.contractName, "contract", "", "")
 	fs.StringVar(&r.binFile, "bin", "", "")
 	fs.StringVar(&r.abiFile, "abi", "", "")
+	fs.BoolVar(&r.force, "force", false, "")
+	apiURL := fs.String("api", "", "")
+	tag := fs.String("chain-tag", mainnetTag, "")
 	if err := fs.Parse(args[1:]); err != nil {
 		return request{}, err
 	}
@@ -139,13 +151,13 @@ func parseArgs(args []string) (request, error) {
 		"withdraw": {"account", "amount"},
 		"approve":  {"tx", "to"},
 		"vote":     {"action", "scheme"},
-		"deploy":   {"amount", "gas", "no-wait", "contract", "bin", "abi"},
-		"call":     {"amount", "gas", "no-wait", "contract", "source", "abi"},
+		"deploy":   {"amount", "gas", "no-wait", "force", "contract", "bin", "abi"},
+		"call":     {"amount", "gas", "no-wait", "force", "contract", "source", "abi"},
 		"read":     {"contract", "source", "abi"},
 	}[r.cmd]
 	for name := range given {
 		switch name {
-		case "wallet", "node", "gas-price", "yes", "password-file":
+		case "wallet", "node", "gas-price", "yes", "password-file", "api", "chain-tag":
 			continue
 		}
 		ok := false
@@ -163,6 +175,24 @@ func parseArgs(args []string) (request, error) {
 		r.voteAction, r.scheme = *voteAction, *scheme
 	}
 
+	if given["api"] {
+		if r.cmd == "vote" {
+			return request{}, errors.New("vote works only with the node's own wallet on the node's machine, not over -api")
+		}
+		if given["node"] {
+			return request{}, errors.New("give -node or -api, not both")
+		}
+		if r.api, err = checkAPIURL(*apiURL); err != nil {
+			return request{}, err
+		}
+		b, err := hex.DecodeString(*tag)
+		if err != nil || len(b) != len(r.chainTag) || bytes.Equal(b, r.chainTag[:]) {
+			return request{}, errors.New("-chain-tag must be a network's chain tag, 64 hex digits")
+		}
+		copy(r.chainTag[:], b)
+	} else if given["chain-tag"] {
+		return request{}, errors.New("-chain-tag goes with -api: a node names its own network")
+	}
 	if given["gas"] {
 		if *gas < 1 || *gas > common.MaxGasUsage {
 			return request{}, fmt.Errorf("-gas must be 1..%d", common.MaxGasUsage)

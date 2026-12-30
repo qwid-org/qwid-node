@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,13 +9,11 @@ import (
 	"time"
 
 	"github.com/qwid-org/qwid-node/account"
-	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/contracttool"
 	"github.com/qwid-org/qwid-node/keyactions"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
-	"github.com/qwid-org/qwid-node/wallet"
 )
 
 // contractCode is what a deploy, call or read runs: the function (or the
@@ -163,22 +160,41 @@ func targetRefusal(contract, sender common.Address) error {
 
 // contractGas sets the gas tx declares and refuses, before anything is
 // signed, what would only cost its fee: a sender whose contracts do not run,
-// or gas and coins that do not suffice.
-func contractGas(r request, tx *transactionsDefinition.Transaction, acct []byte) error {
-	var acc account.Account
-	if err := acc.ReadReply(acct); err != nil {
-		return fmt.Errorf("cannot read the account: %w", err)
-	}
+// a run that fails when it is tried now, or gas and coins that do not suffice.
+func contractGas(r request, tx *transactionsDefinition.Transaction, acc account.Account, simulate func(transactionsDefinition.Transaction) (callResult, error)) error {
 	if acc.PolicyInForce() {
 		return errors.New("this account has an escrow or multisig policy: the chain runs no contract for it, but takes the fee. Use another account")
 	}
 	if err := transactionsDefinition.InitCodeSizeRefusal(*tx); err != nil {
 		return err
 	}
+	if acc.Balance < tx.TxData.Amount {
+		return fmt.Errorf("the balance of %s does not cover the amount %s", qwdText(acc.Balance), qwdText(tx.TxData.Amount))
+	}
+	least := tx.MinGasUsage()
+	sim, err := simulate(*tx)
+	usable := err == nil && sim.status == "ok" && sim.gas >= least && sim.gas <= common.MaxGasUsage
+	switch {
+	case err == nil && sim.status != "ok":
+		if !r.force {
+			return fmt.Errorf("tried without a transaction, the contract fails: %w. Nothing was sent; -force sends it all the same", sim.refusal())
+		}
+		fmt.Printf("tried without a transaction, the contract fails: %v\n", sim.refusal())
+	case usable && r.gas == 0:
+		tx.GasUsage = sim.gas
+	case usable && r.gas < sim.gas:
+		fmt.Printf("warning: -gas %d is less than the %d this call is expected to need\n", r.gas, sim.gas)
+	case !usable && r.gas == 0:
+		why := "its answer is no usable figure"
+		if err != nil {
+			why = err.Error()
+		}
+		fmt.Printf("the gas could not be tried out (%s): using the estimate\n", why)
+	}
 	if r.gas != 0 {
 		tx.GasUsage = r.gas
 	}
-	if least := tx.MinGasUsage(); tx.GasUsage < least || tx.GasUsage > common.MaxGasUsage {
+	if tx.GasUsage < least || tx.GasUsage > common.MaxGasUsage {
 		return fmt.Errorf("the gas must be %d..%d for this transaction, not %d", least, common.MaxGasUsage, tx.GasUsage)
 	}
 	fee, err := tx.CalcFee()
@@ -275,7 +291,7 @@ func awaitExecution(r request, tx transactionsDefinition.Transaction, sent error
 				return nil
 			}
 			at := deployedAt(tx)
-			if st.contract.ByteValue != at.ByteValue {
+			if st.contract.ByteValue != at.ByteValue && st.contract.ByteValue != [common.AddressLength]byte{} {
 				return unknownOutcome{fmt.Sprintf("transaction %s: the contract must be at %s, but %s was reported. Do not use it before you know why",
 					tx.Hash.GetHex(), common.AddressForCopy(at.ByteValue), common.AddressForCopy(st.contract.ByteValue))}
 			}
@@ -293,24 +309,6 @@ func awaitExecution(r request, tx transactionsDefinition.Transaction, sent error
 	}
 }
 
-// readContract asks the node to run the call without a transaction. VIEW is a
-// signed request the node takes from its own machine only.
-func readContract(r request, w *wallet.Wallet) error {
-	h, err := height(w)
-	if err != nil {
-		return err
-	}
-	b, err := json.Marshal(blocks.PasiveFunction{Address: r.contract, OptData: r.code.data, Height: h})
-	if err != nil {
-		return err
-	}
-	out, err := viewOutput(signedCall(w, append([]byte("VIEW"), b...)))
-	if err != nil {
-		return err
-	}
-	return printResult(r, out)
-}
-
 // viewOutput tells the returned bytes in a VIEW reply from the node's error
 // texts. Solidity returns whole 32-byte words.
 func viewOutput(reply []byte) ([]byte, error) {
@@ -322,7 +320,15 @@ func viewOutput(reply []byte) ([]byte, error) {
 	return reply, nil
 }
 
-func printResult(r request, out []byte) error {
+// showRead prints what a read returned.
+func showRead(r request, res callResult, err error) error {
+	if err != nil {
+		return err
+	}
+	if err := res.refusal(); err != nil {
+		return fmt.Errorf("the contract refused the read: %w", err)
+	}
+	out := res.output
 	f := r.code.function
 	if !f.FromABI && len(f.Method.Outputs) == 0 {
 		fmt.Printf("0x%x\n", out)
