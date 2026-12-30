@@ -16,7 +16,7 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
 | `mobile/core` | Go: phrase -> keys, identity address, recovery commitment, signed transfer and account opening. Imports no node package but `crypto/oqs` and `crypto/blake2b` (`TestCoreImportsNoNodePackage`): package `common` exits at start without `~/.qwid/.env`, and `wallet`/`transactionsDefinition` link RocksDB. Every function it repeats is pinned byte for byte to the node's by the `parity_*_test.go` files. |
 | `mobile/bind` | The gomobile surface (`qwidmobile`): what the app calls. |
 | `mobile/desktop`, `mobile/vault` | The same surface as a C shared library for the desktop app; the password-encrypted file it keeps the phrase in. |
-| `mobile/cmd/qwidcore` | The same core as a desktop tool (`selftest`, `address`, `opening`, `transfer`); `cmd/api/e2e/run.sh` section f drives it against three real nodes. |
+| `mobile/cmd/qwidcore` | The same core as a desktop tool (`selftest`, `address`, `opening`, `transfer`, the staking operations, key registrations, `deploy`, `call`); `cmd/api/e2e/run.sh` section f drives it against three real nodes. |
 | `mobile/app` | The Flutter app. `lib/wallet` holds the rules (below), `lib/screens` the screens, `lib/l10n/app_en.arb` every text; `lib/desktop` is the desktop program's part. |
 | `mobile/build` | Toolchain and build scripts (`mobile/build/README.md`). |
 
@@ -205,6 +205,31 @@ withdraws rewards (design: `docs/superpowers/specs/2026-12-13-mobile-staking-des
   does not say which rule refused.
 - Not in the app: locked stake with a release schedule, staking for another
   address, operator mode, yield forecasts.
+
+## Contracts
+
+**There is no screen yet**, on the phone or the desktop. The core can build
+the two transactions (`mobile/core/contract.go`), pinned to the node's encoding
+and gas rules by `mobile/core/parity_contract_test.go` and by vectors the core
+replays at start:
+
+- `Wallet.Deploy`: no recipient, the initcode (at most 49,152 bytes) as data;
+  `Wallet.CallContract`: a contract, calldata, an optional amount.
+- The caller names the gas: what `POST /v1/contracts/simulate` answered, or
+  `ContractGasEstimate`, a guess from the size alone that can be too low. Below
+  `ContractMinGas` or above 13,700,000 nothing is signed. All declared gas is
+  paid for, whatever the code uses.
+- Refused before signing: empty data, data the node reads as an escrow
+  cancellation, and a target that is no contract (the wallet itself, staking,
+  reward and DEX accounts, the DEX pool, the recovery and key-registration
+  addresses). Whether another address holds a contract the core cannot know.
+- An escrow or multisig account runs no contract, and an unopened account sends
+  nothing: a screen checks both before it asks the core to sign.
+
+They are exported by `mobile/bind` (`BuildDeploy`, `BuildContractCall`,
+`ContractMinGas`, `ContractGasEstimate`, `ContractMaxGas`) and by the desktop
+library (`buildDeploy`, `buildContractCall`, `contractGas`; data as base64).
+`MainActivity.kt`, `AppDelegate.swift` and the Dart code do not call them.
 
 ## Look
 

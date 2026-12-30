@@ -236,7 +236,8 @@ func vaultError(err error) error {
 	return &core.Error{Code: code, Detail: err.Error()}
 }
 
-// methods are those of MainActivity.kt's handle, then setHome and the vault's.
+// methods are those of MainActivity.kt's handle, then the contract methods, which
+// Android does not have yet, setHome and the vault's.
 var methods = map[string]method{
 	"selfTest": func(_ *Host, args, _, _ []byte) (any, error) {
 		if err := none(args); err != nil {
@@ -381,6 +382,44 @@ var methods = map[string]method{
 	"addressText":  ofText(func(s string) (any, error) { return qwidmobile.AddressText(s) }),
 	"keyIdText":    ofText(func(s string) (any, error) { return qwidmobile.KeyIdText(s) }),
 	"parseAddress": ofText(func(s string) (any, error) { return qwidmobile.ParseAddress(s) }),
+
+	// Contract transactions; data is base64, as a result's bytes are.
+	"buildDeploy": func(h *Host, args, _, _ []byte) (any, error) {
+		w, err := h.openedWallet()
+		if err != nil {
+			return nil, err
+		}
+		var data []byte
+		var amount, gas, p, height, t, nonce int64
+		if err := object(args, map[string]any{"data": &data, "amount": &amount, "gas": &gas, "gasPrice": &p,
+			"height": &height, "sendingTime": &t, "nonce": &nonce}); err != nil {
+			return nil, err
+		}
+		return transaction(w.BuildDeploy(data, amount, gas, p, height, t, nonce))
+	},
+	"buildContractCall": func(h *Host, args, _, _ []byte) (any, error) {
+		w, err := h.openedWallet()
+		if err != nil {
+			return nil, err
+		}
+		var to string
+		var data []byte
+		var amount, gas, p, height, t, nonce int64
+		if err := object(args, map[string]any{"to": &to, "data": &data, "amount": &amount, "gas": &gas, "gasPrice": &p,
+			"height": &height, "sendingTime": &t, "nonce": &nonce}); err != nil {
+			return nil, err
+		}
+		return transaction(w.BuildContractCall(to, data, amount, gas, p, height, t, nonce))
+	},
+	"contractGas": func(_ *Host, args, _, _ []byte) (any, error) {
+		var deploy bool
+		var data []byte
+		if err := object(args, map[string]any{"deploy": &deploy, "data": &data}); err != nil {
+			return nil, err
+		}
+		return map[string]int64{"min": qwidmobile.ContractMinGas(deploy, data),
+			"estimate": qwidmobile.ContractGasEstimate(deploy, data), "max": qwidmobile.ContractMaxGas()}, nil
+	},
 
 	// What Android does in Kotlin: the core's home directory and the storage
 	// of the phrase.

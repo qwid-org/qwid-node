@@ -198,6 +198,35 @@ func (w *Wallet) BuildWithdraw(account int, amount, gasPrice, height, sendingTim
 	return signed(w.w.WithdrawRewards(account, amount, gasPrice, height, sendingTime, nonce))
 }
 
+// BuildDeploy signs the deployment of initcode, declaring gas and sending the
+// new contract amount base units. Its fee is gas x gasPrice.
+func (w *Wallet) BuildDeploy(initcode []byte, amount, gas, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	return signed(w.w.Deploy(initcode, amount, gas, gasPrice, height, sendingTime, nonce))
+}
+
+// BuildContractCall signs a call of a contract (40 hex digits) with calldata,
+// declaring gas and sending it amount base units. Its fee is gas x gasPrice.
+func (w *Wallet) BuildContractCall(contractHex string, calldata []byte, amount, gas, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	to, err := core.ParseHexAddress(contractHex)
+	if err != nil {
+		return nil, err
+	}
+	return signed(w.w.CallContract(to, calldata, amount, gas, gasPrice, height, sendingTime, nonce))
+}
+
+// ContractMinGas is the least gas a deployment of data (deploy), or a call
+// with it, may declare.
+func ContractMinGas(deploy bool, data []byte) int64 { return core.ContractMinGas(deploy, data) }
+
+// ContractGasEstimate is a guess from the size of data alone, for when the API
+// cannot simulate. It can be too low.
+func ContractGasEstimate(deploy bool, data []byte) int64 {
+	return core.ContractGasEstimate(deploy, data)
+}
+
+// ContractMaxGas is the most gas one transaction may declare.
+func ContractMaxGas() int64 { return core.MaxContractGas }
+
 // TransferFee is what a transfer costs at a gas price, without signing one.
 func TransferFee(gasPrice int64) int64 { return core.TransferGas * gasPrice }
 

@@ -48,11 +48,16 @@ type Vector struct {
 	// a randomized signature, so the vector pins gas and fee, not a hash.
 	RegisterSpare   VectorTx `json:"registerSpare"`
 	RegisterVouched VectorTx `json:"registerVouched"`
+	// Deploy: token-shaped initcode, at the least gas. Call: a contract call
+	// that sends coins, at the size estimate.
+	Deploy VectorTx `json:"deploy"`
+	Call   VectorTx `json:"call"`
 }
 
 type VectorTx struct {
 	To          string `json:"to,omitempty"`
 	Account     int    `json:"account,omitempty"` // the delegated account of a staking vector
+	Data        string `json:"data,omitempty"`    // initcode or calldata, hex
 	Amount      int64  `json:"amount,omitempty"`
 	GasPrice    int64  `json:"gasPrice"`
 	Height      int64  `json:"height"`
@@ -113,7 +118,7 @@ func SelfTest() error {
 	return v.Replay()
 }
 
-// Replay derives every wallet of v and builds its two transactions; any
+// Replay derives every wallet of v and builds its transactions; any
 // difference is a selftest_vectors error naming what differed, never a secret.
 func (v Vectors) Replay() error {
 	if err := checkLibrary(v.Primary, v.Secondary); err != nil {
@@ -205,6 +210,27 @@ func (x Vector) replay(net *Network) error {
 	tx, err = w.RegisterVouched(false, r.GasPrice, r.Height, r.SendingTime, r.Nonce)
 	if err != nil || tx.Gas != r.Gas || tx.Fee != r.Fee {
 		return mismatch("the vouched key registration")
+	}
+	d := x.Deploy
+	data, err := hex.DecodeString(d.Data)
+	if err != nil || ContractMinGas(true, data) != d.Gas {
+		return mismatch("the deployment's gas")
+	}
+	tx, err = w.Deploy(data, d.Amount, d.Gas, d.GasPrice, d.Height, d.SendingTime, d.Nonce)
+	if err != nil || hex.EncodeToString(tx.Hash[:]) != d.Hash || tx.Gas != d.Gas || tx.Fee != d.Fee {
+		return mismatch("the deployment")
+	}
+	c2 := x.Call
+	data, err = hex.DecodeString(c2.Data)
+	if err != nil || ContractGasEstimate(false, data) != c2.Gas {
+		return mismatch("the contract call's gas")
+	}
+	if to, err = ParseHexAddress(c2.To); err != nil {
+		return mismatch("the vector's contract")
+	}
+	tx, err = w.CallContract(to, data, c2.Amount, c2.Gas, c2.GasPrice, c2.Height, c2.SendingTime, c2.Nonce)
+	if err != nil || hex.EncodeToString(tx.Hash[:]) != c2.Hash || tx.Gas != c2.Gas || tx.Fee != c2.Fee {
+		return mismatch("the contract call")
 	}
 	return nil
 }

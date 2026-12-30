@@ -19,6 +19,9 @@ func TestSelfTestFailsOnAlteredVector(t *testing.T) {
 		"transfer":   func(v *core.Vectors) { v.Wallets[0].Transfer.Amount++ },
 		"opening":    func(v *core.Vectors) { v.Wallets[0].Opening.Nonce++ },
 		"gas":        func(v *core.Vectors) { v.Wallets[1].Opening.Gas++ },
+		"deployment": func(v *core.Vectors) { v.Wallets[0].Deploy.Nonce++ },
+		"call":       func(v *core.Vectors) { v.Wallets[1].Call.Amount++ },
+		"call gas":   func(v *core.Vectors) { v.Wallets[1].Call.Gas++ },
 		"chain tag":  func(v *core.Vectors) { v.ChainTag = "ff" + v.ChainTag[2:] },
 		"key":        func(v *core.Vectors) { v.Wallets[1].SecondaryKey = v.Wallets[1].PrimaryKey },
 	}
