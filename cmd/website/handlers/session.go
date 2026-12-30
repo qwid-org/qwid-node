@@ -94,6 +94,40 @@ func (s *SessionStore) DeleteByUsername(username string) {
 	}
 }
 
+// Rotate ends every session of sess's account but sess itself, and gives sess a
+// new token: after a password change no token issued before it works, a stolen
+// copy of this session's own included. It reports false, changing nothing,
+// when sess is no longer a session of the store.
+func (s *SessionStore) Rotate(sess *Session) (string, bool, error) {
+	tokenBytes := make([]byte, 32)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return "", false, err
+	}
+	token := hex.EncodeToString(tokenBytes)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held := false
+	for _, v := range s.sessions {
+		held = held || v == sess
+	}
+	if !held {
+		return "", false, nil
+	}
+	for t, v := range s.sessions {
+		if v.Username != sess.Username {
+			continue
+		}
+		if v != sess {
+			wipeSessionWallet(v)
+		}
+		delete(s.sessions, t)
+	}
+	sess.LastAccess = time.Now()
+	s.sessions[token] = sess
+	return token, true, nil
+}
+
 // Holds reports whether sess is still a live session of the store (not ended
 // by logout, expiry or a newer login, each of which wipes its wallet).
 func (s *SessionStore) Holds(sess *Session) bool {

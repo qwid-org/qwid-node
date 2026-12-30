@@ -2,6 +2,7 @@ package oracles
 
 import (
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 
@@ -163,21 +164,14 @@ func TestPollerSurvivesAPermanentlyFailingUpstream(t *testing.T) {
 	}
 }
 
-// For now every node submits a fixed QWD/USD price of 0.1 USD per QWD
-// (8-decimal fixed point) instead of a market quote.
-func TestDefaultPriceFeedIsFixedQWDUSD(t *testing.T) {
+// Without a source the feed starts nothing: a poller calling nil would stop
+// the process (audit 2026-12-28 AUD-05).
+func TestStartPriceFeedWithoutASourceStartsNothing(t *testing.T) {
+	before := runtime.NumGoroutine()
 	stop := make(chan struct{})
 	defer close(stop)
 	StartPriceFeed(nil, stop)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if p, ok := CurrentPrice(); ok {
-			if p != 10_000_000 {
-				t.Fatalf("default price %d, want 10000000 (0.1 USD per QWD)", p)
-			}
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if got := runtime.NumGoroutine(); got > before {
+		t.Fatalf("%d goroutines, %d before", got, before)
 	}
-	t.Fatal("default price feed published no price")
 }

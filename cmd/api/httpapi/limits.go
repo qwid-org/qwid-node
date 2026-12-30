@@ -3,7 +3,6 @@ package httpapi
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"net"
 	"net/http"
 	"strconv"
 	"sync"
@@ -23,9 +22,6 @@ const (
 	limitKeys   = 50000
 	keyFactor   = 10
 	wideFactor  = 4 // an IPv6 /48 beside its /64
-	// rangeShareDivisor: one source range (an IPv6 /32, an IPv4 /16) holds
-	// at most 1/64 of a table's entries (audit 2026-12-15 S8).
-	rangeShareDivisor = 64
 )
 
 type class int
@@ -60,20 +56,6 @@ func newLimiter(limit, maxKeys int) *limiter {
 		now: func() int64 { return time.Now().Unix() }}
 }
 
-// sourceRange is the range a source's table entries are booked to: the /32
-// of an IPv6 address (what one provider or hosting customer is commonly
-// allocated), the /16 of an IPv4 one, "?" for anything else.
-func sourceRange(ip string) string {
-	a := net.ParseIP(ip)
-	if a == nil {
-		return "?"
-	}
-	if v4 := a.To4(); v4 != nil {
-		return (&net.IPNet{IP: v4.Mask(net.CIDRMask(16, 32)), Mask: net.CIDRMask(16, 32)}).String()
-	}
-	return (&net.IPNet{IP: a.Mask(net.CIDRMask(32, 128)), Mask: net.CIDRMask(32, 128)}).String()
-}
-
 // allow takes one request for keys, narrowest first: the first key at the
 // limit, each wider one at wideFactor times it. All or nothing. rng is the
 // source range new keys are booked to; "" books them to none (API keys).
@@ -101,7 +83,7 @@ func (l *limiter) allow(keys []string, rng string) bool {
 		return false
 	}
 	if rng != "" && fresh > 0 {
-		if l.ranges[rng]+fresh > max(l.maxKeys/rangeShareDivisor, len(keys)) {
+		if l.ranges[rng]+fresh > max(l.maxKeys/clientip.RangeShareDivisor, len(keys)) {
 			return false
 		}
 		l.ranges[rng] += fresh
@@ -134,7 +116,7 @@ func newLimits() *limits {
 // to its source. It answers 429 itself.
 func (s *server) admit(w http.ResponseWriter, r *http.Request, c class) bool {
 	ip := clientip.FromRequest(r, s.cfg.TrustProxy)
-	l, keys, rng := s.limits.bySource[c], clientip.Keys(ip), sourceRange(ip)
+	l, keys, rng := s.limits.bySource[c], clientip.Keys(ip), clientip.Range(ip)
 	if k := r.Header.Get("X-API-Key"); k != "" && len(k) <= 256 {
 		sum := sha256.Sum256([]byte(k))
 		if name, ok := s.cfg.APIKeyHashes[hex.EncodeToString(sum[:])]; ok {

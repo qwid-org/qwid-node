@@ -2,6 +2,7 @@ package syncServices
 
 import (
 	"bytes"
+	"github.com/qwid-org/qwid-node/services"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,7 @@ import (
 // touch the operator's real blockchain database.
 func withTempDB(t *testing.T) {
 	t.Helper()
+	t.Cleanup(services.SetFruitlessClockForTest(time.Now)) // no counts of an earlier test
 	db := &database.BlockchainDB{}
 	pdb, err := db.InitPermanent(filepath.Join(t.TempDir(), "blockchain"))
 	if err != nil {

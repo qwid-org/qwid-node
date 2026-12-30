@@ -117,10 +117,6 @@ async function renderDashboard() {
                         <div class="stat-value">${esc(stats.transactionsPending || 0)}</div>
                     </div>
                     <div class="stat-item">
-                        <div class="stat-label">Price Oracle</div>
-                        <div class="stat-value">${(Number(stats.priceOracle) || 0).toFixed(4)}</div>
-                    </div>
-                    <div class="stat-item">
                         <div class="stat-label">Syncing</div>
                         <div class="stat-value">${stats.syncing ? 'Yes' : 'No'}</div>
                     </div>
@@ -223,7 +219,7 @@ async function renderBlock(height) {
                 <div class="detail-row"><div class="detail-label">Supply</div><div class="detail-value">${fmt2(b.supply)} QWD</div></div>
                 <div class="detail-row"><div class="detail-label">Block Fee</div><div class="detail-value">${formatAmount(b.blockFee)} QWD</div></div>
                 <div class="detail-row"><div class="detail-label">Reward %</div><div class="detail-value">${(Number(b.rewardPercentage) / 10).toFixed(1)}%</div></div>
-                <div class="detail-row"><div class="detail-label">Price Oracle</div><div class="detail-value">${formatAmount(b.priceOracle)}</div></div>
+                ${Number(b.priceOracle) > 0 ? `<div class="detail-row"><div class="detail-label">Price Oracle</div><div class="detail-value">${formatAmount(b.priceOracle)} (fixed value, not a market price)</div></div>` : ''}
                 <div class="detail-row"><div class="detail-label">Random Oracle</div><div class="detail-value">${esc(b.randOracle)}</div></div>
                 <div class="detail-row"><div class="detail-label">Transactions</div><div class="detail-value">${esc(b.txCount)}</div></div>
             </div>
@@ -621,8 +617,6 @@ async function renderNetwork(first) {
                     <div class="stat-value accent">${n.totalStaked ? formatAmount(n.totalStaked) : '-'}</div></div>
                 <div class="stat-item"><div class="stat-label">Supply</div>
                     <div class="stat-value">${n.supply ? fmt2(n.supply) : '-'}</div></div>
-                <div class="stat-item"><div class="stat-label">Price oracle</div>
-                    <div class="stat-value">${(Number(n.price) || 0).toFixed(4)}</div></div>
                 <div class="stat-item"><div class="stat-label">Node</div>
                     <div class="stat-value pace-${n.syncing ? 'warn' : 'good'}">${n.syncing ? 'Syncing' : 'In sync'}</div></div>
             </div>

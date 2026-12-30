@@ -34,9 +34,7 @@ func TestResearchR3SyncIneligibleBlockTogglesSyncing(t *testing.T) {
 	savedSync := common.IsSyncing.Load()
 	common.IsSyncing.Store(false)
 	t.Cleanup(func() { common.IsSyncing.Store(savedSync) })
-	if tcpip.IsIPBanned(requestedPeer) {
-		t.Fatal("setup: peer already banned")
-	}
+	peer := freshPeer(t)
 	t.Setenv("HOME", t.TempDir())
 
 	root, err := blocks.ComputeStateRoot()
@@ -57,15 +55,15 @@ func TestResearchR3SyncIneligibleBlockTogglesSyncing(t *testing.T) {
 	t.Cleanup(func() { applyBlockFunds = saved })
 
 	r3Resets = nil
-	recordHeaderRequest(requestedPeer, 59, 70)
+	recordHeaderRequest(peer, 59, 70)
 	start := time.Now()
-	OnMessage(requestedPeer, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], bl}))
+	OnMessage(peer, shMessage(heightsFrom(60, 2), []blocks.Block{chain[60], bl}))
 	took := time.Since(start)
 
 	t.Logf("RESULT R2-NETWORK-01 sync: IsSyncing during apply %v, apply error %q, resets %v, handler %s, peer banned %v, height %d",
-		syncingDuringApply, applyErr, r3Resets, took.Truncate(time.Microsecond), tcpip.IsIPBanned(requestedPeer), common.GetHeight())
+		syncingDuringApply, applyErr, r3Resets, took.Truncate(time.Microsecond), tcpip.IsIPBanned(peer), common.GetHeight())
 	assertChainIntact(t, 60)
-	if applyErr != nil && !tcpip.IsIPBanned(requestedPeer) {
+	if applyErr != nil && !tcpip.IsIPBanned(peer) {
 		t.Errorf("R2-NETWORK-01 (sync path): a block from a key with no stake reached block application (IsSyncing=%v), "+
 			"was reset %d time(s), and the peer was not charged", syncingDuringApply, len(r3Resets))
 	}

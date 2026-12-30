@@ -552,14 +552,14 @@ precompiled contracts:
 | Price oracle | `0x0000000000000000000000000000000000000100` | QWD/USD (raw consensus `int64`) |
 | RAND oracle  | `0x0000000000000000000000000000000000000101` | consensus randomness (`int64`)  |
 
-For now every node submits a fixed QWD/USD price of 0.1 USD per QWD (`oracles.FixedQWDUSDPrice` = 10000000 in 8-decimal fixed point), so the oracle reads 0.1 until a market feed replaces it.
+QWD is not traded yet, so there is no price. From block 100,000 on every block carries the price 0, "not established" (`oracles.NoPriceFrom`); blocks below it carry a fixed 0.1 USD per QWD (10000000 in 8-decimal fixed point), never a market price. A price needs a later release, once QWD is listed.
 
 Calling convention: input is ignored; the return value is one 32-byte word
 (deterministic on every node). The price oracle returns the price established
 by the PARENT of the block that contains YOUR transaction (that block's own
 price takes effect for the next one); the RAND oracle returns the value sealed
 in the block that contains your transaction. A value of 0 means the oracle is not
-established yet (e.g. the first blocks after genesis). A carried price looks
+established: a contract must refuse to use it, as the example below does. A carried price looks
 the same as a fresh one: the precompile returns only the value, so a contract
 cannot tell how many blocks ago it was established. Each read costs a
 fixed 100 gas.
@@ -570,6 +570,7 @@ Solidity example:
         (bool ok, bytes memory out) = address(0x100).staticcall("");
         require(ok && out.length == 32, "price oracle unavailable");
         price = abi.decode(out, (uint256));
+        require(price > 0, "no QWD price yet");
     }
 
     function randomness() internal view returns (uint256 rand) {

@@ -439,3 +439,27 @@ func TestOpeningRefusedWhenItWouldLeaveOnlyAPausedSlotKey(t *testing.T) {
 		t.Fatal("the opening did not take the live secondary identity key")
 	}
 }
+
+// GHSA-cx8j-22c5-582f: an escrow or multisig account that holds another key of
+// the scheme cannot replace it, and the wallet says so before sending; the
+// first key of the scheme, and any key of an ordinary account, are vouched for.
+func TestRegisterKeyOfAPolicyAccountReplacesNoKey(t *testing.T) {
+	w, other := identityWallet(t, false), identityWallet(t, false)
+	first := registered(key(w.Account1, true))
+	held := key(other.Account2, false)
+	held.Scheme = common.SigName2()
+	replaced := registered(key(w.Account1, true), held)
+	for name, c := range map[string]struct {
+		keys            wallet.RegisteredKeys
+		policy, refused bool
+	}{
+		"policy, another key held": {replaced, true, true},
+		"policy, first key":        {first, true, false},
+		"plain, another key held":  {replaced, false, false},
+	} {
+		a, err := RegisterKey(w, c.keys, c.policy, false, true)
+		if c.refused != (err != nil) || (err != nil && !strings.Contains(err.Error(), "recovery phrase")) || (err == nil && a.Kind != Vouched) {
+			t.Errorf("%s: kind %q, %v", name, a.Kind, err)
+		}
+	}
+}

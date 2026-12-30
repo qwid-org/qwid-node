@@ -461,10 +461,6 @@
                     document.getElementById('txPending').textContent = res.transactionsPending;
                     document.getElementById('difficulty').textContent = res.difficulty;
                     document.getElementById('tps').textContent = res.tps.toFixed(2);
-                    // No ticker: QWD is not traded anywhere yet, so the
-                    // oracle carries a fixed price and calling it
-                    // QWD/USD would assert a market price that does not exist.
-                    document.getElementById('priceOracle').textContent = res.priceOracle.toFixed(2);
                     document.getElementById('randOracle').textContent = res.randOracle;
 
                     const syncIndicator = document.getElementById('syncIndicator');
@@ -1263,6 +1259,7 @@
             try {
                 const abi = JSON.parse(abiText);
                 scParsedABI = abi;
+                clearEncodedInput();
                 const select = document.getElementById('scFunctionSelect');
                 select.innerHTML = '<option value="">-- Select Function --</option>';
                 scFunctionSignatures = {};
@@ -1288,6 +1285,7 @@
         }
 
         function onFunctionSelected() {
+            clearEncodedInput();
             const selected = document.getElementById('scFunctionSelect').value;
             if (selected && scFunctionSignatures[selected]) {
                 const info = scFunctionSignatures[selected];
@@ -1295,73 +1293,35 @@
             }
         }
 
+        // The encoded data belongs to the function and arguments it was made
+        // from: when one of them changes it is no longer what would be sent.
+        function clearEncodedInput() {
+            document.getElementById('scInputData').value = '';
+            document.getElementById('scEncodedArgs').textContent = '';
+        }
+
+        // The server encodes by the ABI's types and reads the data back.
         async function encodeInputData() {
+            clearEncodedInput();
             const selected = document.getElementById('scFunctionSelect').value;
             if (!selected) {
                 showMessage('Please select a function first', 'error');
                 return;
             }
-
-            // Extract function signature (part before '=') like Qt GUI does
-            const signature = selected.split('=')[0];
-            const paramsStr = document.getElementById('scInputParams').value.trim();
-
+            const abi = document.getElementById('scABI').value;
+            const args = document.getElementById('scInputParams').value;
             try {
-                const res = await api('/api/smartcontract/selector', 'POST', { signature });
-                let encoded = res.selector;
-
-                if (paramsStr) {
-                    const params = paramsStr.split(',').map(s => s.trim());
-                    for (let i = 0; i < params.length; i++) {
-                        let p = params[i];
-                        // Strip 0x prefix for address check
-                        const stripped = p.startsWith('0x') ? p.slice(2) : p;
-                        if (/^qwd/i.test(p)) {
-                            // An address parameter goes into the call data as bytes; this
-                            // page does not decode the qwd2… text form.
-                            showMessage('Write an address parameter as 0x and its 40 hex digits, not as qwd2…', 'error');
-                            return;
-                        }
-                        if (stripped.length === 40 && /^[0-9a-fA-F]+$/.test(stripped)) {
-                            // address (20 bytes) - left-pad to 32 bytes
-                            encoded += stripped.toLowerCase().padStart(64, '0');
-                        } else if (p.startsWith('0x')) {
-                            // hex number - left-pad to 32 bytes
-                            encoded += p.slice(2).padStart(64, '0');
-                        } else if ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith("'") && p.endsWith("'"))) {
-                            // string - encode like Qt: chunk count + zero + right-padded string
-                            const str = p.slice(1, -1);
-                            const strHex = Array.from(new TextEncoder().encode(str)).map(b => b.toString(16).padStart(2, '0')).join('');
-                            const chunks = Math.ceil(strHex.length / 64) || 1;
-                            encoded += int64ToHex32(chunks);
-                            encoded += '0'.repeat(64);
-                            encoded += strHex.padEnd(chunks * 64, '0');
-                        } else {
-                            // decimal integer (int64) - encode as big-endian uint64 in last 8 bytes of 32-byte slot
-                            encoded += int64ToHex32(parseInt(p, 10));
-                        }
-                    }
-                }
-
-                document.getElementById('scInputData').value = encoded;
-                showMessage('Input data encoded');
+                const res = await api('/api/smartcontract/encode', 'POST', {
+                    abi, signature: scFunctionSignatures[selected].signature, arguments: args });
+                if (res.error) throw new Error(res.error);
+                if (document.getElementById('scFunctionSelect').value !== selected ||
+                    document.getElementById('scInputParams').value !== args) return;
+                document.getElementById('scInputData').value = res.data;
+                document.getElementById('scEncodedArgs').textContent = 'The data says:\n' + res.readable;
+                showMessage('Input data encoded: check the values below it');
             } catch (e) {
                 showMessage('Encoding failed: ' + e.message, 'error');
             }
-        }
-
-        // Encode int64 as 32-byte hex (big-endian uint64 in last 8 bytes, matching Go GetInt64ToBytesSC)
-        function int64ToHex32(value) {
-            const buf = new ArrayBuffer(8);
-            const view = new DataView(buf);
-            if (value < 0) {
-                // For negative: write as int64 big-endian (two's complement handled by DataView)
-                view.setBigInt64(0, BigInt(value), false);
-            } else {
-                view.setBigUint64(0, BigInt(value), false);
-            }
-            const hex8 = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
-            return '0'.repeat(48) + hex8;
         }
 
         async function callSmartContract() {

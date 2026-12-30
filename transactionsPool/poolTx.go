@@ -116,6 +116,10 @@ type TransactionPool struct {
 	// block production (incident 2026-09-08). Maintained under rwmutex on every
 	// add / evict / remove.
 	pendingBySender map[[common.AddressLength]byte]int64
+	// pendingFees is, per sender of the main pool, the fees and the number of
+	// its transactions in each fee class (SetFeeClass), kept with
+	// pendingBySender.
+	pendingFees map[[common.AddressLength]byte]*PendingFees
 	// Recovery reveals (KEYS-12, revealProtection.go): one per identity
 	// (revealOf), the oldest binds protected from eviction by price, the
 	// other eligible ones waiting for a place (promotable).
@@ -188,6 +192,7 @@ func TxSpend(tx transactionsDefinition.Transaction) (int64, bool) {
 // pool contents. Both assume tp.rwmutex is already held.
 func (tp *TransactionPool) addPendingLocked(tx transactionsDefinition.Transaction) {
 	sk := tx.GetSenderAddress()
+	tp.countFeeLocked(tx, 1)
 	tp.pendingBySender[sk.ByteValue] += txSpend(tx)
 	if tx.IsApproval() {
 		tp.approvals[approvalSlot{tx.TxParam.MultiSignTx, sk.ByteValue}]++
@@ -199,6 +204,7 @@ func (tp *TransactionPool) addPendingLocked(tx transactionsDefinition.Transactio
 
 func (tp *TransactionPool) subPendingLocked(tx transactionsDefinition.Transaction) {
 	sk := tx.GetSenderAddress()
+	tp.countFeeLocked(tx, -1)
 	k := sk.ByteValue
 	if tx.IsApproval() {
 		slot := approvalSlot{tx.TxParam.MultiSignTx, k}
@@ -274,6 +280,7 @@ func NewTransactionPool(maxTransactions int, typePool uint8) *TransactionPool {
 		byKey:                 map[int64][]*Item{},
 		items:                 map[[common.HashLength]byte]*Item{},
 		pendingBySender:       make(map[[common.AddressLength]byte]int64),
+		pendingFees:           make(map[[common.AddressLength]byte]*PendingFees),
 		revealOf:              make(map[[common.AddressLength]byte]*Item),
 		released:              make(map[[common.HashLength]byte]struct{}),
 		fallbackCharges:       make(map[[common.HashLength]byte]fallbackCharge),
@@ -502,6 +509,7 @@ func (tp *TransactionPool) Clear() int {
 	tp.minQueue = make(minQueue, 0)
 	tp.byKey = map[int64][]*Item{}
 	tp.pendingBySender = make(map[[common.AddressLength]byte]int64)
+	tp.pendingFees = make(map[[common.AddressLength]byte]*PendingFees)
 	tp.revealOf = make(map[[common.AddressLength]byte]*Item)
 	tp.protectedQ = nil
 	tp.promotable = revealBestFirst{}

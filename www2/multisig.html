@@ -252,8 +252,9 @@ a:hover{text-decoration:underline}
 <li><strong>It is permanent.</strong> Once the setting is in force, neither the signers nor the number can be changed. Choose more signers than you need, such as 2 of 3, so that one lost wallet does not freeze the money.</li>
 <li><strong>The treasury has a wallet of its own, and you need it for every payment.</strong> Only that wallet can propose a payment. Signers alone cannot move anything, so back it up as carefully as theirs.</li>
 <li><strong>It takes a week to start.</strong> The setting takes force 60,480 blocks, about 7 days, after you send it. Until then one signature moves the money, so fund the treasury after that, and first check the signers' addresses.</li>
+<li><strong>It holds and pays QWD only.</strong> The treasury cannot deploy or call contracts, trade on the DEX or lock coins. Do not send tokens to it: it could not move them again.</li>
 <li><strong>Staking is not covered.</strong> Whoever holds the treasury's wallet can stake its coins without asking. They stay the treasury's own, but are not free to spend meanwhile.</li>
-<li><strong>Fees are not covered either.</strong> A fee is paid at once, before anyone signs, and it does not come back except for the unused part of the waiting fee. Whoever holds the treasury's wallet can waste coins this way, but not take them. Nodes from <code>mainnet-v1.0.1</code> on limit it to about 1,000 QWD a day. Give that wallet only to someone you trust.</li>
+<li><strong>Fees are not covered either.</strong> A fee is paid at once, before anyone signs, and it does not come back except for the unused part of the waiting fee. Whoever holds the treasury's wallet can waste coins this way, at most about 1,000 QWD a day, but not take them. From block 100,000 this limit is a rule of the network. Give that wallet only to someone you trust.</li>
 </ul>
 <p><strong>You need</strong> a node that has caught up (<a href="index.html#run-a-node">node guide</a>), one for each person who signs. The phone and desktop apps can receive from a treasury, but not propose or sign.</p>
 <h2>1. Collect the signers' addresses</h2>

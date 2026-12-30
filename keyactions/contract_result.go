@@ -56,9 +56,14 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 	if err != nil || len(values) != len(method.Outputs) {
 		return "", errors.New("the returned data does not match the ABI")
 	}
+	return readableValues(method.Outputs, values), nil
+}
+
+// readableValues is one line per value, by the types and names of args.
+func readableValues(args abi.Arguments, values []interface{}) string {
 	lines := make([]string, len(values))
 	for i, v := range values {
-		out := method.Outputs[i]
+		out := args[i]
 		lines[i] = readableValue(out.Type, reflect.ValueOf(v))
 		switch {
 		case out.Name != "":
@@ -67,7 +72,7 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 			lines[i] = fmt.Sprintf("%d: %s", i+1, lines[i])
 		}
 	}
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(lines, "\n")
 }
 
 // readableValue is one value of ABI type t. Text is quoted, so a contract's

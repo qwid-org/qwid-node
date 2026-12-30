@@ -273,11 +273,9 @@ func createCandidate(nonceTx []transactionsDefinition.Transaction,
 		return blocks.Block{}, blocks.AttestationSettlement{}, err
 	}
 	totalStaked := view.EligibleStake()
-	priceOracle, err := oracles.PriceFromData(priceOracleData, totalStaked)
+	priceOracle, err := oracles.BlockPrice(heightTransaction, totalStaked, priceOracleData, lastBlock.BaseBlock.PriceOracle)
 	if err != nil {
-		// S4-06: an unestablished price carries the parent's forward.
-		logger.GetLogger().Println("could not establish price oracle, carrying the previous one forward:", err)
-		priceOracle = lastBlock.BaseBlock.PriceOracle
+		return blocks.Block{}, blocks.AttestationSettlement{}, err
 	}
 	randReveal, randCommit, randMix, randOracle, err := randaoForBlock(myWallet, lastBlock, heightTransaction)
 	if err != nil {

@@ -2,6 +2,7 @@ package transactionsPool
 
 import (
 	"fmt"
+	"sync/atomic"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/database"
@@ -66,7 +67,16 @@ func MarkTxIncluded(hash []byte, height int64) {
 // transaction becomes re-appliable on the canonical chain.
 func UnmarkTxIncluded(hash []byte) {
 	_ = database.MainDB.Delete(append(common.IncludedTxDBPrefix[:], hash...))
+	NoteInclusionsUndone()
 }
+
+var inclusionsUndone atomic.Uint64
+
+// NoteInclusionsUndone is called AFTER inclusion marks were deleted, and
+// InclusionsUndone read BEFORE marks are: what was read under an unchanged
+// number still holds.
+func NoteInclusionsUndone()    { inclusionsUndone.Add(1) }
+func InclusionsUndone() uint64 { return inclusionsUndone.Load() }
 
 // IncludedTxHeight returns the height at which hash was committed, and whether
 // it is currently marked as included.

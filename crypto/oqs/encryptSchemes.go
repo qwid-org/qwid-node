@@ -97,17 +97,15 @@ var (
 )
 
 func FromBytesToEncryptionConfig(bb []byte) (ConfigEnc, error) {
-	// VerifyEncConfig below generates a KEYPAIR to validate the scheme — 20ms
-	// for Falcon-1024 — and this function runs several times per applied block
-	// on byte-identical header configs. Cache validated configs; only configs
-	// that PASSED the (expensive) validation are cached, and the set of valid
-	// ones is bounded by the enabled schemes, so the map cannot be grown by a
-	// hostile peer.
+	// This function runs several times per applied block on byte-identical
+	// header configs. Cache validated configs; only configs that PASSED the
+	// validation are cached, and the set of valid ones is bounded by the
+	// enabled schemes, so the map cannot be grown by a hostile peer.
 	//
 	// That bound holds only for the exact encoded length (S5-01): the parser
 	// ignored trailing bytes while they still keyed the cache, so each distinct
 	// tail - reachable from an unauthenticated block header - added a
-	// permanent entry and cost a key generation.
+	// permanent entry.
 	if len(bb) != totalLength {
 		return ConfigEnc{}, fmt.Errorf("encryption config must be %d bytes, got %d", totalLength, len(bb))
 	}
@@ -139,6 +137,9 @@ func FromBytesToEncryptionConfig(bb []byte) (ConfigEnc, error) {
 	return encConfig, nil
 }
 
+// VerifyEncConfig reports whether encConfig carries the lengths liboqs gives
+// its scheme. It generates no key: a wrong config used to cost up to 36 ms of
+// key generation each time, under the lock signing waits for.
 func VerifyEncConfig(encConfig ConfigEnc) bool {
 	var signer Signature
 	defer signer.Clean()
@@ -146,13 +147,6 @@ func VerifyEncConfig(encConfig ConfigEnc) bool {
 	// ignore potential errors everywhere
 	err := signer.Init(encConfig.SigName, nil)
 	if err != nil {
-		return false
-	}
-	pubKey, err := signer.GenerateKeyPair()
-	if err != nil {
-		return false
-	}
-	if len(pubKey) > encConfig.PubKeyLength {
 		return false
 	}
 	if signer.Details().LengthPublicKey != encConfig.PubKeyLength {

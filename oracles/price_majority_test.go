@@ -28,7 +28,7 @@ func majorityPriceData(entries [][3]int64) []byte {
 // parent's.
 func TestThirdOfStakeCannotSetPrice(t *testing.T) {
 	resetPrice(t)
-	const honest, forged, h = int64(FixedQWDUSDPrice), int64(1_000_000_000_000), int64(100)
+	const honest, forged, h = int64(10_000_000), int64(1_000_000_000_000), int64(100)
 	stakeDelegated(t, 1, 3_400) // the producer's side: 34%
 	for id := 2; id <= 7; id++ {
 		stakeDelegated(t, id, 1_100) // six honest accounts: 66%
