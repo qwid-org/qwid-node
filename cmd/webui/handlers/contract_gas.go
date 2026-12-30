@@ -12,8 +12,14 @@ import (
 )
 
 // runsContract reports whether tx is a contract call or a deployment: data for
-// a staking, recovery, cancellation or multisig transaction is no EVM input.
-func runsContract(tx transactionsDefinition.Transaction) bool {
+// a staking, recovery, cancellation or multisig transaction is no EVM input,
+// and an escrow or multisig sender (acct, its ACCT reply) has its transfer held
+// and runs none.
+func runsContract(tx transactionsDefinition.Transaction, acct []byte) bool {
+	var acc account.Account
+	if acc.ReadReply(acct) == nil && acc.PolicyInForce() {
+		return false
+	}
 	if n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient); err == nil && n > 0 {
 		return false
 	}

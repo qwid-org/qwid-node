@@ -757,12 +757,12 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 	tx.GasUsage = tx.GasUsageEstimate()
 	tx.Height = st.Height
 	// An escrow or multisig sender pays for the pool slot (F-POOL-01).
-	if err := transactionsDefinition.ApplyHoldFeeFromAccount(&tx,
-		clientrpc.Call(SignMessage(wl, append([]byte("ACCT"), tx.TxParam.Sender.GetBytes()...)))); err != nil {
+	acct := clientrpc.Call(SignMessage(wl, append([]byte("ACCT"), tx.TxParam.Sender.GetBytes()...)))
+	if err := transactionsDefinition.ApplyHoldFeeFromAccount(&tx, acct); err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	isContract := runsContract(tx)
+	isContract := runsContract(tx, acct)
 	var note string
 	if isContract {
 		if req.Gas != 0 {

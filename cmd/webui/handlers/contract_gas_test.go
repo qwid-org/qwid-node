@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/rpc/contractreply"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
@@ -59,6 +60,15 @@ func TestRunsContract(t *testing.T) {
 	locked.TxData.LockedAmount = 1
 	approval := contractTx(to, []byte{1})
 	approval.TxParam.MultiSignTx = common.Hash{1}
+	plain := account.Account{Address: [20]byte{1}}
+	escrow, multisig := plain, plain
+	escrow.TransactionDelay = 10
+	multisig.MultiSignNumber, multisig.MultiSignAddresses = 1, [][20]byte{{2}}
+	for name, acc := range map[string]account.Account{"escrow": escrow, "multisig": multisig} {
+		if runsContract(contractTx(to, []byte{1}), acc.ReplyBytes()) {
+			t.Errorf("the transfer of an %s account is held, it runs no contract", name)
+		}
+	}
 	for name, c := range map[string]struct {
 		tx   transactionsDefinition.Transaction
 		want bool
@@ -71,7 +81,7 @@ func TestRunsContract(t *testing.T) {
 		"lock":     {locked, false},
 		"approval": {approval, false},
 	} {
-		if got := runsContract(c.tx); got != c.want {
+		if got := runsContract(c.tx, plain.ReplyBytes()); got != c.want {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
