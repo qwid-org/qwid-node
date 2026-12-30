@@ -3,7 +3,7 @@
 // would, knowing only what /v1/network told it - and speaks HTTP for
 // containers that have no curl.
 //
-//	tool mkwallet <password>                       wallet 0 under $HOME/.qwid/wallet
+//	tool mkwallet <password> [number]              wallet 0 (or number) under $HOME/.qwid/wallet
 //	tool sign <password> <chainTag> <chainId> <height> <recipient> <amount>   prints "HASH <hex>" and "RAW <hex>"
 //	tool get <url>
 //	tool post <url> <json>
@@ -30,8 +30,8 @@ func fail(v ...any) {
 	os.Exit(1)
 }
 
-func mkwallet(password string) {
-	w := wallet.EmptyWallet(0, common.SigName(), common.SigName2())
+func mkwallet(password string, number uint8) {
+	w := wallet.EmptyWallet(number, common.SigName(), common.SigName2())
 	w.SetPassword(password)
 	w.Iv = wallet.GenerateNewIv()
 	if err := w.EnableFileRecovery(); err != nil {
@@ -122,7 +122,13 @@ func main() {
 	a := os.Args[1:]
 	switch {
 	case len(a) == 2 && a[0] == "mkwallet":
-		mkwallet(a[1])
+		mkwallet(a[1], 0)
+	case len(a) == 3 && a[0] == "mkwallet":
+		n, err := strconv.ParseUint(a[2], 10, 8)
+		if err != nil {
+			fail("wallet number:", a[2])
+		}
+		mkwallet(a[1], uint8(n))
 	case len(a) == 7 && a[0] == "sign":
 		sign(a[1], a[2], a[3], a[4], a[5], a[6])
 	case len(a) == 2 && a[0] == "get":
@@ -130,6 +136,6 @@ func main() {
 	case len(a) == 3 && a[0] == "post":
 		request("POST", a[1], a[2])
 	default:
-		fail("usage: mkwallet <password> | sign <password> <chainTag> <chainId> <height> <recipient> <amount> | get <url> | post <url> <json>")
+		fail("usage: mkwallet <password> [number] | sign <password> <chainTag> <chainId> <height> <recipient> <amount> | get <url> | post <url> <json>")
 	}
 }
