@@ -16,6 +16,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/genesis"
 	"github.com/qwid-org/qwid-node/internal/testhome"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
@@ -292,6 +293,33 @@ func TestAPILiesSendNothing(t *testing.T) {
 	f.replies["accounts/"+f.w.MainAddress.Text()+"/keys"] = says(200, `{"addressHex":"`+f.w.MainAddress.GetHex()+`"}`)
 	if err := qwid("register"); err == nil || len(f.sent) != 0 {
 		t.Errorf("register without the keys: %d sent, %v", len(f.sent), err)
+	}
+}
+
+// An API that calls an open account unopened would have it commit to its first
+// recovery secret, which is public once the account was recovered.
+func TestAPICannotSetACommitmentUnseen(t *testing.T) {
+	f, qwid := apiTest(t)
+	f.replies["accounts/"+f.w.MainAddress.Text()+"/keys"] = says(200, `{"addressHex":"`+f.w.MainAddress.GetHex()+`","keys":[]}`)
+	if err := qwid("register"); err == nil || !strings.Contains(err.Error(), "-yes") || len(f.sent) != 0 {
+		t.Fatalf("%d sent, %v", len(f.sent), err)
+	}
+	asked := request{api: "https://a.example"}
+	for _, k := range []keyactions.Kind{keyactions.Opening, keyactions.CommitmentChange} {
+		if err := commitmentRefusal(asked, f.w, k); err != nil {
+			t.Errorf("%s, with the user there: %v", k, err)
+		}
+		replaced := *f.w
+		replaced.Account1.Address.ByteValue[0] ^= 1
+		if err := commitmentRefusal(asked, &replaced, k); err == nil {
+			t.Errorf("%s of a wallet with replaced keys passed", k)
+		}
+		if err := commitmentRefusal(request{yes: true}, &replaced, k); err != nil {
+			t.Errorf("%s over the user's own node: %v", k, err)
+		}
+	}
+	if err := commitmentRefusal(request{api: "x", yes: true}, f.w, keyactions.CommittedSpare); err != nil {
+		t.Errorf("the committed spare: %v", err)
 	}
 }
 

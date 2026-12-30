@@ -379,6 +379,28 @@ func vote(r request, w *wallet.Wallet, sig1, sig2 string) error {
 	return nil
 }
 
+func setsCommitment(k keyactions.Kind) bool {
+	return k == keyactions.Opening || k == keyactions.CommitmentChange
+}
+
+// commitmentRefusal keeps an API from having a recovered account commit to its
+// first recovery secret, which the recovery published: the chain would take
+// that, and whoever read the secret could take the account. A wallet whose keys
+// are not the ones its address was made of has had them replaced; for any other
+// only the user knows, so somebody must be there to answer.
+func commitmentRefusal(r request, w *wallet.Wallet, k keyactions.Kind) error {
+	if r.api == "" || !setsCommitment(k) {
+		return nil
+	}
+	if made := common.IdentityAddress(w.Account1.Address, w.Account2.Address); made.ByteValue != w.MainAddress.ByteValue {
+		return errors.New("this wallet's keys have been replaced since its account was made, yet the API says the account has no commitment: register it through a node of your own (-node)")
+	}
+	if r.yes {
+		return errors.New("over an API this registration needs your answer, since it sets the account's commitments: run it without -yes")
+	}
+	return nil
+}
+
 // register sends what the web UI's "Register key" sends (keyactions.RegisterKey):
 // the opening of an unopened account, the committed spare's own registration,
 // or a vouched registration of the key the chain lacks.
@@ -395,6 +417,9 @@ func register(r request, c chain, w *wallet.Wallet) error {
 	if err != nil {
 		return fmt.Errorf("nothing to register: %w", err)
 	}
+	if err := commitmentRefusal(r, w, act.Kind); err != nil {
+		return err
+	}
 	act.GasPrice = r.gasPrice
 	h, err := c.height()
 	if err != nil {
@@ -409,6 +434,10 @@ func register(r request, c chain, w *wallet.Wallet) error {
 	}
 	what := fmt.Sprintf("%s of key %s\n%s\nfee: %s (gas price %d x %d gas)", act.Kind, common.KeyIDText(act.Key.Address.ByteValue),
 		act.Note, qwdText(tx.GasPrice*tx.GasUsage), tx.GasPrice, tx.GasUsage)
+	if r.api != "" && setsCommitment(act.Kind) {
+		what += "\nThe API says that this account has no recovery commitment. Go on only if you have never recovered it (recoverKey):" +
+			"\nthis one would name a recovery secret that the recovery made public, and anybody could then take the account."
+	}
 	if !confirm(r, what) {
 		return errors.New("not sent")
 	}

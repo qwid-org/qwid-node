@@ -168,9 +168,12 @@ do by lying:
   `completed`.** Do not base a payment on them alone. The address of a contract you
   deploy is computed on your computer, never taken from the API.
 - **`register` acts on what it says about your keys.** A false answer can publish
-  a public key earlier than needed. For an account that was once
-  recovered (`cmd/recoverKey`) it could set a recovery commitment whose secret is
-  public already: register such an account's keys through a node of your own.
+  a public key earlier than needed. Worse, it could make an account that was once
+  recovered (`cmd/recoverKey`) commit to a recovery secret that is public already,
+  with which anybody could take the account. So over an API `register` refuses to
+  open an account whose wallet has other keys than its address was made of, never
+  opens one with `-yes`, and asks you whether the account was ever recovered. If it
+  was, or you are not sure, register through a node of your own.
 - It learns your address and your IP address.
 
 Not covered: DEX, tokens, locks for other
