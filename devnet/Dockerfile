@@ -52,7 +52,7 @@ COPY --from=build /out/ /usr/local/bin/
 COPY genesis/testdata/genesis-3e.json /opt/qwid/genesis.json
 COPY devnet/entrypoint.sh /usr/local/bin/devnet-entrypoint
 ENV LD_LIBRARY_PATH=/opt/qwid/lib HOME=/data
-RUN useradd -u 1000 -d /data -M qwid && mkdir /data /work && chown qwid /data /work && chmod 755 /usr/local/bin/devnet-entrypoint
+RUN useradd -d /data -M qwid && mkdir /data /work && chown qwid /data /work && chmod 755 /usr/local/bin/devnet-entrypoint
 USER qwid
 WORKDIR /work
 VOLUME /data
