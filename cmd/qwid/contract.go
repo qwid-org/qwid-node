@@ -172,7 +172,7 @@ func contractGas(r request, tx *transactionsDefinition.Transaction, acc account.
 		return fmt.Errorf("the balance of %s does not cover the amount %s", qwdText(acc.Balance), qwdText(tx.TxData.Amount))
 	}
 	least := tx.MinGasUsage()
-	sim, err := simulate(*tx)
+	sim, err := whileBusy(func() (callResult, error) { return simulate(*tx) })
 	usable := err == nil && sim.status == "ok" && sim.gas >= least && sim.gas <= common.MaxGasUsage
 	switch {
 	case err == nil && sim.status != "ok":

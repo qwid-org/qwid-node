@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
@@ -36,6 +37,8 @@ type chain interface {
 	read(contract common.Address, data []byte) (callResult, error)
 	simulate(tx transactionsDefinition.Transaction) (callResult, error)
 }
+
+var errBusy = errors.New(common.RPCViewBusyReply)
 
 var errNotOffered = errors.New("contracts cannot be run without a transaction there")
 
@@ -107,6 +110,25 @@ func (n node) simulate(tx transactionsDefinition.Transaction) (callResult, error
 	return runReply("SM", query(append(line, tx.TxData.OptData...)))
 }
 
+// A node runs one read or simulation at a time and none beside a block: it is
+// busy for moments, and asked again.
+var busyPause = 500 * time.Millisecond // replaced in tests
+
+const busyTries = 6
+
+func whileBusy(run func() (callResult, error)) (r callResult, err error) {
+	for i := range busyTries {
+		if i > 0 {
+			time.Sleep(busyPause)
+		}
+		var e *apiError
+		if r, err = run(); !errors.Is(err, errBusy) && !(errors.As(err, &e) && e.Code == "busy") {
+			break
+		}
+	}
+	return r, err
+}
+
 // runReply reads the answer to CVEW or SIMU: tag, a status byte, the height
 // and the gas (8 bytes each, little-endian), then what the contract returned
 // or, for a failure other than a revert, a text.
@@ -114,6 +136,9 @@ func runReply(tag string, reply []byte) (callResult, error) {
 	const head = 2 + 1 + 8 + 8
 	if !bytes.HasPrefix(reply, []byte(tag)) || len(reply) < head || reply[2] > 2 {
 		text := string(reply)
+		if text == common.RPCViewBusyReply {
+			return callResult{}, errBusy
+		}
 		// A node from before these operations takes them for a signed
 		// request, which has no signature here.
 		if strings.HasPrefix(text, "Invalid operation") || strings.HasPrefix(text, "Invalid signature") || strings.HasPrefix(text, "Private operations") {

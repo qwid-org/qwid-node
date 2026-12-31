@@ -78,7 +78,7 @@ func run(r request) error {
 	}
 	if r.cmd == "read" {
 		// Free and without a password, but for a node that has no CVEW.
-		res, err := c.read(r.contract, r.code.data)
+		res, err := whileBusy(func() (callResult, error) { return c.read(r.contract, r.code.data) })
 		if r.api != "" || !errors.Is(err, errNotOffered) {
 			return showRead(r, res, err)
 		}

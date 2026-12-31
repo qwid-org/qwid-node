@@ -526,3 +526,25 @@ func TestRunReply(t *testing.T) {
 		}
 	}
 }
+
+func TestBusyIsAskedAgain(t *testing.T) {
+	defer func(d time.Duration) { busyPause = d }(busyPause)
+	busyPause = time.Millisecond
+	_, nodeBusy := runReply("CV", []byte(common.RPCViewBusyReply))
+	for _, c := range []struct {
+		err     error
+		repeats int
+		asked   int
+	}{{nodeBusy, 2, 3}, {&apiError{Code: "busy"}, 2, 3}, {nodeBusy, 100, busyTries}, {&apiError{Code: "too_slow"}, 100, 1}, {errNotOffered, 100, 1}} {
+		asked := 0
+		_, err := whileBusy(func() (callResult, error) {
+			if asked++; asked <= c.repeats {
+				return callResult{}, c.err
+			}
+			return callResult{status: "ok"}, nil
+		})
+		if asked != c.asked || (err == nil) != (c.asked > c.repeats) {
+			t.Errorf("%v: asked %d times, then %v", c.err, asked, err)
+		}
+	}
+}
