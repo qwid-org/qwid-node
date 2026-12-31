@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import '../api/api_client.dart';
 import '../api/models.dart';
+import '../api/network_guard.dart';
 import 'pending_store.dart';
 
 /// No block can include a transaction more than this many blocks above the
@@ -22,6 +23,13 @@ class DuplicateSend implements Exception {
   const DuplicateSend();
 }
 
+/// The same was signed before, and that one may still be carried out although
+/// the server said it was refused, expired or failed. The user has not
+/// confirmed that both may be.
+class RepeatSend implements Exception {
+  const RepeatSend();
+}
+
 /// Follows every send from its first post to its end.
 ///
 /// The rule it exists for: bytes that were posted once without an answer may
@@ -29,8 +37,16 @@ class DuplicateSend implements Exception {
 /// included, the SAME bytes are posted again and no replacement is signed -
 /// a second transaction would pay twice.
 class SendTracker {
-  SendTracker(this._api, this._store, {DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+  SendTracker(
+    this._api,
+    this._store, {
+    DateTime Function()? now,
+    this.mainnet = false,
+  }) : _now = now ?? DateTime.now;
+
+  /// The heights are the mainnet's, so the device's clock can judge them. On
+  /// another network only the time since the signing counts.
+  final bool mainnet;
 
   final ApiClient _api;
   final PendingStore _store;
@@ -47,7 +63,9 @@ class SendTracker {
     return r;
   }
 
-  List<PendingSend> get sends => List.unmodifiable(_all);
+  /// What the user sees: without the ones they removed.
+  List<PendingSend> get sends =>
+      List.unmodifiable(_all.where((p) => !p.dismissed));
 
   Future<void> load() async {
     if (!_loaded) {
@@ -57,7 +75,10 @@ class SendTracker {
       // leaves by age, and a confirmed one stays until it is final.
       final kept = [
         for (final p in _all)
-          if (!ended(p) || _now().difference(p.createdAt) <= keepEnded) p,
+          if (!ended(p) ||
+              _mayStillLand(p) ||
+              (!p.dismissed && _now().difference(p.createdAt) <= keepEnded))
+            p,
       ];
       if (kept.length != _all.length) {
         _all = kept;
@@ -77,13 +98,108 @@ class SendTracker {
       p.state == SendState.refused ||
       p.state == SendState.expired;
 
-  /// Removes a record the user no longer wants to see. One that may still
-  /// land stays: forgetting it would let the same payment be signed twice.
+  /// Whether no block can include [p] any more, by the device's clock. The
+  /// height stamped into it was the server's word: one ahead of the truth
+  /// makes the transaction last longer, so the clock must have passed that
+  /// height's window too.
+  bool _over(PendingSend p, {bool surely = false}) =>
+      _now().difference(p.createdAt) >= neverIncludableTime &&
+      (!mainnet ||
+          heightPassed(
+            p.height + neverIncludableAfter,
+            _now(),
+            surely: surely,
+          ));
+
+  /// [p] did not happen, says the server, and could happen all the same.
+  bool _mayStillLand(PendingSend p) =>
+      (p.state == SendState.refused ||
+          p.state == SendState.expired ||
+          (p.failed &&
+              (p.state == SendState.confirmed ||
+                  p.state == SendState.finalized))) &&
+      !_over(p, surely: true);
+
+  /// The records that a new transaction for the same purpose may repeat,
+  /// removed ones included, newest first.
+  List<PendingSend> earlier({
+    required String to,
+    required int amount,
+    bool isOpening = false,
+    String? kind,
+    int? account,
+  }) => [
+    for (final p in _all)
+      if (_mayStillLand(p) && _same(p, to, amount, isOpening, kind, account)) p,
+  ];
+
+  /// [p] serves the purpose of a transaction with these fields: two of them
+  /// would do the same thing twice.
+  static bool _same(
+    PendingSend p,
+    String to,
+    int amount,
+    bool isOpening,
+    String? kind,
+    int? account,
+  ) {
+    if (isOpening) return p.isOpening;
+    if (registrationKinds.contains(kind)) {
+      return registrationKinds.contains(p.kind);
+    }
+    if (contractKinds.contains(kind)) {
+      return contractKinds.contains(p.kind) && p.to == to;
+    }
+    if (kind != null) {
+      return p.account == account &&
+          _stakeKinds.contains(p.kind) &&
+          (p.kind == StakeKind.withdraw.name) ==
+              (kind == StakeKind.withdraw.name);
+    }
+    return !p.isOpening && p.kind == null && p.to == to && p.amount == amount;
+  }
+
+  bool _blocks(
+    String to,
+    int amount,
+    bool isOpening,
+    String? kind,
+    int? account,
+  ) => _all.any(
+    (p) => p.unresolved && _same(p, to, amount, isOpening, kind, account),
+  );
+
+  /// Posts the bytes of an ended send again: whatever became of the earlier
+  /// post, they are carried out at most once. Signs nothing.
+  Future<PendingSend> resend(String hash) => _serial(() async {
+    await load();
+    final p = _all.firstWhere((p) => p.hash == hash);
+    if ((p.state != SendState.refused && p.state != SendState.expired) ||
+        _blocks(p.to, p.amount, p.isOpening, p.kind, p.account)) {
+      throw const DuplicateSend();
+    }
+    p
+      ..state = SendState.sending
+      ..reason = null
+      ..dismissed = false
+      ..nextPostAt = null;
+    await _store.save(_all);
+    await _post(p);
+    await _store.save(_all);
+    return p;
+  });
+
+  /// Removes a record the user no longer wants to see. One that is not
+  /// resolved stays: forgetting it would let the same payment be signed twice.
   Future<bool> dismiss(String hash) => _serial(() async {
     await load();
     final i = _all.indexWhere((p) => p.hash == hash);
     if (i < 0 || !ended(_all[i])) return false;
-    _all.removeAt(i);
+    if (_mayStillLand(_all[i])) {
+      _all[i].dismissed = true;
+    } else {
+      _all.removeAt(i);
+    }
     await _store.save(_all);
     return true;
   });
@@ -97,26 +213,15 @@ class SendTracker {
 
   /// A send to the same recipient of the same amount that is not resolved:
   /// the UI warns before it lets the user sign another.
-  bool blocksNewSendTo(String to, int amount) => _all.any(
-    (p) =>
-        !p.isOpening &&
-        p.kind == null &&
-        p.unresolved &&
-        p.to == to &&
-        p.amount == amount,
-  );
+  bool blocksNewSendTo(String to, int amount) =>
+      _blocks(to, amount, false, null, null);
 
   /// An unresolved operation on the same staking position: a stake or an
   /// unstake of [account] blocks both, a reward withdrawal blocks a
   /// withdrawal. The node pools one operation per position, and a second
   /// one signed while the first may still land would act twice.
-  bool blocksStakeOp(StakeKind kind, int account) => _all.any(
-    (p) =>
-        p.unresolved &&
-        p.account == account &&
-        _stakeKinds.contains(p.kind) &&
-        (p.kind == StakeKind.withdraw.name) == (kind == StakeKind.withdraw),
-  );
+  bool blocksStakeOp(StakeKind kind, int account) =>
+      _blocks('', 0, false, kind.name, account);
 
   static final _stakeKinds = {for (final k in StakeKind.values) k.name};
 
@@ -127,18 +232,18 @@ class SendTracker {
   /// the first may still land (it would register nothing and pay its fee, or
   /// publish a key for no reason).
   bool get blocksRegistration =>
-      _all.any((p) => p.unresolved && registrationKinds.contains(p.kind));
+      _blocks('', 0, false, registrationKinds.first, null);
 
   /// The kinds of a contract transaction's record.
   static const contractKinds = {'call', 'deploy'};
 
   /// A call of contract [to] ('' for a deployment) that is not resolved: a
   /// second one signed now could do the same thing twice.
-  bool blocksContract(String to) => _all.any(
-    (p) => p.unresolved && contractKinds.contains(p.kind) && p.to == to,
-  );
+  bool blocksContract(String to) =>
+      _blocks(to, 0, false, contractKinds.first, null);
 
-  /// Records the signed transaction, THEN posts it.
+  /// Records the signed transaction, THEN posts it. [confirmed]: the hashes of
+  /// the [earlier] ones the user was shown and signs beside all the same.
   Future<PendingSend> start({
     required Uint8List bytes,
     required String hash,
@@ -150,20 +255,25 @@ class SendTracker {
     String? kind,
     int? account,
     String contract = '',
+    String data = '',
+    Set<String> confirmed = const {},
   }) => _serial(() async {
     await load();
     // Checked here, in one step with the insert: two callers cannot both
     // pass.
-    final blocked = registrationKinds.contains(kind)
-        ? blocksRegistration
-        : contractKinds.contains(kind)
-        ? blocksContract(to)
-        : kind != null
-        ? blocksStakeOp(StakeKind.values.byName(kind), account!)
-        : isOpening
-        ? pendingOpening != null
-        : blocksNewSendTo(to, amount);
-    if (blocked) throw const DuplicateSend();
+    if (_blocks(to, amount, isOpening, kind, account)) {
+      throw const DuplicateSend();
+    }
+    final before = earlier(
+      to: to,
+      amount: amount,
+      isOpening: isOpening,
+      kind: kind,
+      account: account,
+    );
+    if (before.any((p) => !confirmed.contains(p.hash))) {
+      throw const RepeatSend();
+    }
     return _start(
       bytes,
       hash,
@@ -175,6 +285,7 @@ class SendTracker {
       kind,
       account,
       contract,
+      data,
     );
   });
 
@@ -189,6 +300,7 @@ class SendTracker {
     String? kind,
     int? account,
     String contract,
+    String data,
   ) async {
     final p = PendingSend(
       hash: hash,
@@ -202,6 +314,7 @@ class SendTracker {
       kind: kind,
       account: account,
       contract: contract,
+      data: data,
     );
     _all.insert(0, p);
     await _store.save(_all);
@@ -261,7 +374,7 @@ class SendTracker {
         p.everUnanswered = true;
         p.nextPostAt = _now();
       }
-      final old = _now().difference(p.createdAt) >= neverIncludableTime;
+      final old = _over(p);
       final due = p.nextPostAt != null && !_now().isBefore(p.nextPostAt!);
       if (p.state == SendState.sending) {
         if (due) await _post(p);

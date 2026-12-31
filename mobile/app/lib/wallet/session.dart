@@ -104,6 +104,9 @@ class ContractTx {
   final int needed;
 }
 
+/// The gas price a node's own wallets sign at (keyactions.DefaultGasPrice).
+const usualGasPrice = 10;
+
 /// What a send would cost and whether it can be made. Signs nothing.
 class Quote {
   const Quote({
@@ -154,6 +157,12 @@ class Quote {
   /// What leaves the balance: a release pays its fees only.
   int get total => (signedAmount > 0 ? amount : 0) + fee + openingFee;
   bool get canSend => plan is Send || plan is OpenThenSend;
+
+  /// Far above what a transaction usually costs: ten times the usual gas
+  /// price, or more than 1 QWD. The price and a contract's gas may be the
+  /// server's word.
+  bool get highFee =>
+      gasPrice > 10 * usualGasPrice || fee + openingFee > 100000000;
 }
 
 /// A wallet the phrase being restored gives, with what the chain holds.
@@ -403,6 +412,8 @@ class Session extends ChangeNotifier {
       api!,
       StoredPendingStore(s.store, w.address),
       now: s.now,
+      // Not known: judged as the mainnet's, which is the stricter.
+      mainnet: (await s.store.get(keyChainTag) ?? mainnetTag) == mainnetTag,
     );
     await t.load();
     return t;
@@ -1241,23 +1252,83 @@ class Session extends ChangeNotifier {
   int _nonce() => (s.random.nextInt(1 << 31) << 32) | s.random.nextInt(1 << 32);
   int _unix() => s.now().millisecondsSinceEpoch ~/ 1000;
 
+  static String? _kindOf(Quote q) => switch (q) {
+    Quote(registration: OfferNewKey()) => 'register_key',
+    Quote(registration: _?) => 'register_spare',
+    Quote(:final contract?) => contract.deploy ? 'deploy' : 'call',
+    _ => q.kind?.name,
+  };
+
+  /// What [q] may repeat: earlier transactions that did not go through, says
+  /// the server, and may still (see [SendTracker.earlier]).
+  List<PendingSend> earlierOf(Quote q) => [
+    ...?tracker?.earlier(
+      to: q.to,
+      amount: q.signedAmount,
+      kind: _kindOf(q),
+      account: q.account,
+    ),
+    if (q.openingFee > 0)
+      ...?tracker?.earlier(to: q.to, amount: 0, isOpening: true),
+  ];
+
+  /// Whether sending [p] again does what [q] would, or activates its account.
+  /// Not one a block already carried out as failed.
+  static bool canResend(PendingSend p, Quote q) =>
+      (p.state == SendState.refused || p.state == SendState.expired) &&
+      (p.isOpening ||
+          p.kind == _kindOf(q) &&
+              p.amount == q.signedAmount &&
+              p.data == (q.contract?.data ?? ''));
+
+  /// Sends the bytes of [p] once more. Nothing is signed.
+  Future<void> resend(PendingSend p) async {
+    if (_sending) throw const AppError('send_in_progress');
+    _sending = true;
+    try {
+      await _network();
+      final rec = await tracker!.resend(p.hash);
+      if (rec.state == SendState.refused) {
+        throw AppError(rec.reason ?? 'refused', refusal: true);
+      }
+    } on AppError {
+      rethrow;
+    } on OtherNetwork {
+      _set(Stage.blocked, 'other_network');
+      throw const AppError('other_network');
+    } on DuplicateSend {
+      throw const AppError('unresolved_same');
+    } catch (e) {
+      throw AppError(_code(e));
+    } finally {
+      _sending = false;
+      notifyListeners();
+    }
+  }
+
   /// Signs and sends what [q] quoted, after the device's lock check. For an
   /// unopened account: the activation first, then - once the chain shows
   /// the key in force - the transfer. Returns the transfer's record.
+  /// [confirmed]: the hashes of [earlierOf] the user agreed to sign beside.
   Future<PendingSend> send(
     Quote q,
     String reason, {
     void Function(SendStep)? onStep,
+    Set<String> confirmed = const {},
   }) async {
     if (!q.canSend) throw AppError((q.plan as dynamic).reason as String);
     // One send at a time: a second one, started while the first waits for an
     // activation or for the lock check, could sign the same payment again.
     if (_sending) throw const AppError('send_in_progress');
+    // Said before the keys are touched; the tracker decides.
+    if (earlierOf(q).any((p) => !confirmed.contains(p.hash))) {
+      throw const AppError('repeat_unconfirmed');
+    }
     _sending = true;
     try {
       return q.registration != null
-          ? await _sendRegistration(q, reason)
-          : await _send(q, reason, onStep);
+          ? await _sendRegistration(q, reason, confirmed)
+          : await _send(q, reason, onStep, confirmed);
     } finally {
       _sending = false;
     }
@@ -1286,6 +1357,7 @@ class Session extends ChangeNotifier {
     Quote q,
     String reason,
     void Function(SendStep)? onStep,
+    Set<String> confirmed,
   ) async {
     final at = _stretch;
     final w = wallet!;
@@ -1338,6 +1410,7 @@ class Session extends ChangeNotifier {
           fee: o.fee,
           to: w.address,
           isOpening: true,
+          confirmed: confirmed,
         );
         notifyListeners();
         if (rec.state == SendState.refused) {
@@ -1422,9 +1495,11 @@ class Session extends ChangeNotifier {
         amount: q.signedAmount,
         fee: t.fee,
         to: q.to,
-        kind: c != null ? (c.deploy ? 'deploy' : 'call') : q.kind?.name,
+        kind: _kindOf(q),
         account: q.account,
         contract: t.contract,
+        data: c?.data ?? '',
+        confirmed: confirmed,
       );
       notifyListeners();
       if (rec.state == SendState.refused) {
@@ -1436,6 +1511,8 @@ class Session extends ChangeNotifier {
     } on OtherNetwork {
       _set(Stage.blocked, 'other_network');
       throw const AppError('other_network');
+    } on RepeatSend {
+      throw const AppError('repeat_unconfirmed');
     } on DuplicateSend {
       throw AppError(
         q.contract != null
@@ -1525,7 +1602,11 @@ class Session extends ChangeNotifier {
     }
   }
 
-  Future<PendingSend> _sendRegistration(Quote q, String reason) async {
+  Future<PendingSend> _sendRegistration(
+    Quote q,
+    String reason,
+    Set<String> confirmed,
+  ) async {
     final at = _stretch;
     final w = wallet!;
     Uint8List? phrase;
@@ -1578,6 +1659,7 @@ class Session extends ChangeNotifier {
         fee: t.fee,
         to: w.address,
         kind: vouched ? 'register_key' : 'register_spare',
+        confirmed: confirmed,
       );
       keyOffer = const NoOffer();
       notifyListeners();
@@ -1590,6 +1672,8 @@ class Session extends ChangeNotifier {
     } on OtherNetwork {
       _set(Stage.blocked, 'other_network');
       throw const AppError('other_network');
+    } on RepeatSend {
+      throw const AppError('repeat_unconfirmed');
     } on DuplicateSend {
       throw const AppError('registration_pending');
     } catch (e) {

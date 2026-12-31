@@ -167,6 +167,37 @@
   "errKeysUnavailable": "The account's state could not be read. Nothing was sent. Try again.",
   "errOpeningPending": "Your account's activation is still on its way. Try again when it is confirmed.",
   "errUnresolvedSame": "The same payment is still unresolved. Wait until it is confirmed or has expired.",
+  "errRepeatUnconfirmed": "An earlier transaction like this one could still be carried out. Nothing was sent. Read the note above and confirm it first.",
+  "repeatTitle": "This may be carried out twice",
+  "repeatRefused": "You signed one like it on {date}, and the server said it was refused or expired. A server can be wrong or lie about that: the earlier one could still be carried out, beside a new one.",
+  "@repeatRefused": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "repeatFailed": "You signed one like it on {date}, and the server said it failed. A server can be wrong or lie about that: the earlier one could still take effect, beside a new one.",
+  "@repeatFailed": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "repeatConfirm": "I understand: both may be carried out",
+  "resendSame": "Send the same transaction again",
+  "resendActivation": "Send the same activation again",
+  "resendNote": "Safe: it is the transaction you signed before, and the network carries it out only once.",
+  "resentActivation": "The activation was sent again. Your payment was not: send it once the account is active.",
+  "highFeeNote": "This fee is far higher than usual (the usual gas price is {usual}). The server may have set it. Check it before you sign.",
+  "@highFeeNote": {
+    "placeholders": {
+      "usual": {
+        "type": "String"
+      }
+    }
+  },
   "errFeeChanged": "The fee changed while preparing the transaction. Nothing was sent. Try again.",
   "refPoolFull": "The network is full right now. Try again later.",
   "refInsufficientFunds": "The network refused it: not enough QWD.",

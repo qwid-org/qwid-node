@@ -22,6 +22,14 @@ bool heightAhead(int height, DateTime now) {
   return height > age ~/ 10 * 101 ~/ 100 + 8640;
 }
 
+/// Whether the mainnet, making its blocks on time, has passed [height] by
+/// [now]. [surely]: also when it is as far behind as [heightAhead] lets it be
+/// ahead.
+bool heightPassed(int height, DateTime now, {bool surely = false}) {
+  final onTime = (now.millisecondsSinceEpoch ~/ 1000 - mainnetStart) ~/ 10;
+  return (surely ? onTime * 99 ~/ 100 - 8640 : onTime) > height;
+}
+
 /// Binds the wallet to the network it first saw: the chain tag of the first
 /// answer is stored, and an API that later answers another tag is never
 /// signed for - a signature is valid on one network only, and balances of

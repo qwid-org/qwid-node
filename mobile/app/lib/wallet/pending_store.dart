@@ -26,6 +26,8 @@ class PendingSend {
     this.account,
     this.failed = false,
     this.contract = '',
+    this.data = '',
+    this.dismissed = false,
   });
 
   final String hash;
@@ -49,6 +51,14 @@ class PendingSend {
 
   /// The address a deployment creates, computed by the wallet; else ''.
   final String contract;
+
+  /// The call data or the initcode of a contract transaction, hex digits; ''
+  /// for any other and for records of the app before it was kept.
+  final String data;
+
+  /// The user removed it from the list. It is kept until it can no longer
+  /// land, to warn before the same is signed again.
+  bool dismissed;
 
   /// What it may still take from the balance: a release takes nothing, as
   /// the node's pool counts it.
@@ -97,6 +107,8 @@ class PendingSend {
     'account': account,
     'failed': failed,
     'contract': contract,
+    'data': data,
+    'dismissed': dismissed,
   };
 
   factory PendingSend.fromJson(Map<String, dynamic> j) => PendingSend(
@@ -121,6 +133,8 @@ class PendingSend {
     account: j['account'] as int?,
     failed: (j['failed'] as bool?) ?? false,
     contract: (j['contract'] as String?) ?? '',
+    data: (j['data'] as String?) ?? '',
+    dismissed: (j['dismissed'] as bool?) ?? false,
   );
 }
 

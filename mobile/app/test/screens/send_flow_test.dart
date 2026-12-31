@@ -1,4 +1,4 @@
-import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qwidchain/api/models.dart';
 import 'package:qwidchain/screens/common.dart';
@@ -247,6 +247,79 @@ void main() {
     await tapKey(t, 'review');
     expect(find.textContaining('still unresolved'), findsOneWidget);
     expect(find.byKey(const Key('confirm-send')), findsNothing);
+    await endApp(t);
+  });
+
+  Future<void> again(WidgetTester t) async {
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await tapKey(t, 'review');
+  }
+
+  testWidgets('a refused payment: a new one needs the user\'s word that both may be carried out', (t) async {
+    final h = Harness()..api.submits = [const Refused('pool_full'), const Accepted()];
+    await review(t, h, '1');
+    expect(find.byKey(const Key('repeat-confirm')), findsNothing);
+    await tapKey(t, 'confirm-send');
+    await again(t);
+    expect(find.byKey(const Key('repeat-tx1')), findsOneWidget);
+    expect(t.widget<ButtonStyleButton>(find.byKey(const Key('confirm-send'))).enabled, false);
+    expect(h.api.posted, hasLength(1));
+    await tapKey(t, 'repeat-confirm');
+    await tapKey(t, 'confirm-send');
+    expect(h.api.posted, hasLength(2));
+    expect(h.core.calls.where((c) => c.startsWith('transfer')), hasLength(2));
+    expect(find.byKey(const Key('done')), findsOneWidget);
+    await endApp(t);
+  });
+
+  testWidgets('a refused payment: the same transaction again, without the keys', (t) async {
+    final h = Harness()..api.submits = [const Refused('pool_full'), const Accepted()];
+    await review(t, h, '1');
+    await tapKey(t, 'confirm-send');
+    await again(t);
+    final prompts = h.secrets.prompts;
+    await tapKey(t, 'resend-tx1');
+    expect(h.api.posted[1], h.api.posted[0]);
+    expect(h.secrets.prompts, prompts);
+    expect(h.core.calls.where((c) => c.startsWith('transfer')), hasLength(1));
+    expect(find.byKey(const Key('done')), findsOneWidget);
+    expect(find.byKey(const Key('resent-activation')), findsNothing);
+    await endApp(t);
+  });
+
+  testWidgets('a refused activation can be sent again; the payment is said not to be', (t) async {
+    final h = Harness(keys: unopened)..api.submits = [const Refused('pool_full'), const Accepted()];
+    await review(t, h, '1');
+    await tapKey(t, 'confirm-send');
+    await again(t);
+    await tapKey(t, 'resend-open1');
+    expect(h.api.posted.map((b) => b[0]), [1, 1]);
+    expect(find.byKey(const Key('resent-activation')), findsOneWidget);
+    await endApp(t);
+  });
+
+  testWidgets('a fee far above the usual is pointed out', (t) async {
+    final h = Harness();
+    await review(t, h, '1');
+    expect(find.byKey(const Key('high-fee-note')), findsNothing);
+    await endApp(t);
+    // The server's own default price.
+    final n = netInfo();
+    final dear = Harness()
+      ..api.net = NetworkInfo(
+        chainTag: n.chainTag,
+        chainId: n.chainId,
+        nodeHeight: n.nodeHeight,
+        indexedHeight: n.indexedHeight,
+        defaultGasPrice: 101,
+        maxGasPrice: n.maxGasPrice,
+        primary: n.primary,
+        secondary: n.secondary,
+        blockInterval: 10,
+      );
+    await review(t, dear, '1');
+    expect(find.byKey(const Key('high-fee-note')), findsOneWidget);
     await endApp(t);
   });
 }

@@ -976,4 +976,52 @@ void main() {
       expect(s.stakingError, 'unreachable');
     });
   });
+
+  test('contract calls: only the very same call can be sent again', () {
+    Quote call(String data, {int gas = 1000}) => Quote(
+      to: 'c',
+      amount: 0,
+      gasPrice: 10,
+      fee: gas * 10,
+      openingFee: 0,
+      plan: const Send(),
+      contract: ContractTx(deploy: false, data: data, gas: gas),
+    );
+    PendingSend rec(SendState state, {String data = 'aa', bool failed = false}) => PendingSend(
+      hash: 'h',
+      bytes: Uint8List(1),
+      height: 1,
+      amount: 0,
+      fee: 1,
+      to: 'c',
+      isOpening: false,
+      createdAt: DateTime.utc(2026),
+      state: state,
+      kind: 'call',
+      data: data,
+      failed: failed,
+    );
+    expect(Session.canResend(rec(SendState.refused), call('aa')), true);
+    expect(Session.canResend(rec(SendState.refused), call('bb')), false);
+    expect(Session.canResend(rec(SendState.refused, data: ''), call('aa')), false, reason: 'an older record');
+    expect(Session.canResend(rec(SendState.finalized, failed: true), call('aa')), false);
+    expect(call('aa').highFee, false);
+    expect(call('aa', gas: 10000001).highFee, true, reason: 'over 1 QWD of gas at the usual price');
+  });
+
+  test('a repeat is refused before the keys are touched', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.api.submits = [const Refused('pool_full'), const Accepted()];
+    await expectLater(s.send(await s.quote(typed, '1'), 'r'), throwsA(isA<AppError>()));
+    final opens = h.core.calls.length;
+    final q = await s.quote(typed, '1');
+    await expectLater(
+      s.send(q, 'r'),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'repeat_unconfirmed')),
+    );
+    expect(h.core.calls, hasLength(opens));
+    await s.send(q, 'r', confirmed: {for (final p in s.earlierOf(q)) p.hash});
+    expect(h.api.posted, hasLength(2));
+  });
 }

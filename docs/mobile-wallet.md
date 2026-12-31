@@ -61,6 +61,18 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   app was closed in the middle) is posted again when the app is next open.
   Unresolved sends are kept per address and survive "Delete wallet", so the
   same phrase restored later still knows them.
+- **A repeat is said.** A server can say "refused", "expired" or "failed" of a
+  send it passes on all the same. While an earlier one for the same purpose
+  (recipient and amount, contract, staking position, activation, key
+  registration) may still be carried out, the review screen says so, and a new
+  one is signed only after the user ticked that both may be; the tracker
+  checks it again as it records the new one. "Send the same transaction again"
+  posts the bytes signed before, which are carried out at most once. A record
+  removed from the list is kept until it can no longer land. On the mainnet
+  that is judged by the device's clock from the height stamped into it, with
+  the room of "Block height" below (about two days); elsewhere it is 25 hours.
+  Not covered: a server that says "final" of a send no block has, and a user
+  who ticks the box.
 - **What it does not send from:** an escrow or multisig account, an account
   opened with other keys, an account whose opening key's scheme the chain has
   paused (it can receive), a key bound to another identity. Each is said in
@@ -80,7 +92,9 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   by less than that, or too low, is not noticed; for another network the app
   does not know the chain's age and takes the server's word. On every network
   a send counts as expired or cancelled only 25 hours after it was signed,
-  whatever height or status the server gives.
+  whatever height or status the server gives; on the mainnet also only once
+  the device's clock is past the window of the height stamped into it, which
+  may have been ahead (`heightPassed`).
 - **Settings file.** `qwidchain.json` in the app's private directory holds
   the server address, the bound chain tag, the address and key ids, and the
   pending sends - nothing secret. Writes are serialised and atomic; a file
@@ -467,10 +481,12 @@ address, the fees, and a phrase stored and read back through the lock check.
   under "Advanced" on the send and staking forms (`Session.gasPriceFor`: a
   whole number from 1 to the network's maximum; the account's activation, when
   one is needed, is signed at the same price). The review screen shows the
-  fee before anything is signed; a hostile server can raise the default. The
+  fee before anything is signed; a hostile server can raise the default, so a
+  price over 100 or a total fee over 1 QWD is pointed out (`Quote.highFee`). The
   price is chosen before sending only: the chain has no replacement by fee,
   so a transaction already sent cannot be sped up - a second one would pay
-  twice - and a send refused as `pool_full` is sent again at a higher price.
+  twice - and a send refused as `pool_full` can be signed again at a higher
+  price after the warning above.
 - No DEX, tokens, escrow, multisig,
   key recovery (bind/reveal), QR
   payment requests with amounts, notifications.

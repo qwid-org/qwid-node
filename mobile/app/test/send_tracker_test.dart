@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qwidchain/api/models.dart';
+import 'package:qwidchain/api/network_guard.dart';
 import 'package:qwidchain/wallet/pending_store.dart';
 import 'package:qwidchain/wallet/send_tracker.dart';
 
@@ -416,7 +417,7 @@ void main() {
     expect(r.state, SendState.refused);
     expect(await t.dismiss(r.hash), true);
     expect(t.sends, isEmpty);
-    expect((await store.load()), isEmpty);
+    expect((await store.load()).single.dismissed, true, reason: 'kept to warn before a repeat');
     api.submits = [const Accepted()];
     final p = await t.start(bytes: bytes, hash: 'h2', height: 100, amount: 5, fee: 1, to: 'r2');
     expect(p.unresolved, true);
@@ -485,5 +486,132 @@ void main() {
       ).toJson(),
     );
     expect([q.kind, q.account, q.amount], ['unstake', 7, -9]);
+  });
+
+  group('what may be carried out twice', () {
+    Future<PendingSend> pay(String hash, {Set<String> confirmed = const {}}) => t.start(
+      bytes: bytes,
+      hash: hash,
+      height: 100,
+      amount: 5,
+      fee: 1,
+      to: 'r',
+      confirmed: confirmed,
+    );
+    List<String> before() => [for (final p in t.earlier(to: 'r', amount: 5)) p.hash];
+
+    test('a refused payment is not signed again without the user knowing, dismissed or not', () async {
+      api.submits = [const Refused('pool_full'), const Accepted()];
+      await pay('a');
+      expect(before(), ['a']);
+      await expectLater(pay('b'), throwsA(isA<RepeatSend>()));
+      await t.dismiss('a');
+      expect(t.sends, isEmpty);
+      t = SendTracker(api, store, now: () => now);
+      await t.load();
+      expect(before(), ['a']);
+      await expectLater(pay('b'), throwsA(isA<RepeatSend>()));
+      expect(api.posted, hasLength(1));
+      // Another payment is not held up, and the user may insist.
+      expect(t.earlier(to: 'r', amount: 6), isEmpty);
+      expect(t.earlier(to: 'x', amount: 5), isEmpty);
+      expect((await pay('b', confirmed: {'a'})).state, SendState.pending);
+    });
+
+    test('a dismissed one is forgotten once it can no longer land', () async {
+      api.submits = [const Refused('pool_full')];
+      await pay('a');
+      await t.dismiss('a');
+      later(25 * 3600);
+      expect(before(), isEmpty);
+      final t2 = SendTracker(api, store, now: () => now);
+      await t2.load();
+      expect(await store.load(), isEmpty);
+    });
+
+    test('one that failed, says the server, counts; one carried out does not', () async {
+      await pay('a');
+      api.statuses['a'] = tx('a', 'confirmed', isFinal: true, executionStatus: 'failed');
+      await t.tick(101);
+      expect(before(), ['a']);
+      await expectLater(t.resend('a'), throwsA(isA<DuplicateSend>()), reason: 'its block has it');
+      api.statuses['b'] = tx('b', 'confirmed', isFinal: true);
+      await pay('b', confirmed: {'a'});
+      await t.tick(102);
+      expect(before(), ['a']);
+    });
+
+    test('stakes, contracts, registrations and activations by their own purpose', () async {
+      api.submits = [const Refused('pool_full')];
+      Future<void> refused(String hash, {String? kind, int? account, bool opening = false}) => t.start(
+        bytes: bytes,
+        hash: hash,
+        height: 100,
+        amount: 7,
+        fee: 1,
+        to: 'c',
+        kind: kind,
+        account: account,
+        isOpening: opening,
+      );
+      await refused('stake', kind: 'stake', account: 3);
+      await refused('call', kind: 'call');
+      await refused('key', kind: 'register_key');
+      await refused('open', opening: true);
+      String? found({String to = 'c', String? kind, int? account, bool opening = false}) => t
+          .earlier(to: to, amount: 9, kind: kind, account: account, isOpening: opening)
+          .map((p) => p.hash)
+          .join(',');
+      expect(found(kind: 'unstake', account: 3), 'stake');
+      expect(found(kind: 'stake', account: 4), '');
+      expect(found(kind: 'withdraw', account: 3), '');
+      expect(found(kind: 'call'), 'call');
+      expect(found(kind: 'call', to: 'd'), '');
+      expect(found(kind: 'register_spare'), 'key');
+      expect(found(opening: true), 'open');
+      expect(found(), '');
+    });
+
+    test('sending again posts the same bytes, and never beside another one on its way', () async {
+      api.submits = [const Refused('pool_full'), const Accepted()];
+      await pay('a');
+      await t.dismiss('a');
+      final p = await t.resend('a');
+      expect((p.state, p.reason, p.dismissed), (SendState.pending, null, false));
+      expect([for (final b in api.posted) b.toString()], [bytes.toString(), bytes.toString()]);
+      expect(t.blocksNewSendTo('r', 5), true);
+
+      api.submits = [const Refused('pool_full'), const Accepted()];
+      api.posted.clear();
+      Future<void> six(String hash, Set<String> confirmed) => t.start(
+        bytes: bytes, hash: hash, height: 100, amount: 6, fee: 1, to: 'r', confirmed: confirmed,
+      );
+      await six('c', {});
+      await six('d', {'c'});
+      await expectLater(t.resend('c'), throwsA(isA<DuplicateSend>()));
+      expect(api.posted, hasLength(2));
+    });
+
+    test('on the mainnet the clock must pass the window of the stamped height', () async {
+      DateTime at(int blocks) => DateTime.fromMillisecondsSinceEpoch((mainnetStart + blocks * 10) * 1000);
+      // Signed at block 100,000, stamped 9,000 ahead, as the guard lets pass.
+      now = at(100000);
+      expect(heightAhead(109000, now), false);
+      t = SendTracker(api, store, now: () => now, mainnet: true);
+      final p = await t.start(bytes: bytes, hash: 'm', height: 109000, amount: 5, fee: 1, to: 'r');
+      now = at(110000); // 27 hours later
+      await t.tick(200000);
+      expect(p.unresolved, true, reason: 'it can be included for another day');
+      api.statuses['m'] = tx('m', 'expired');
+      await t.tick(200000);
+      expect(p.unresolved, true);
+      now = at(109000 + 8768 + 1);
+      await t.tick(200000);
+      expect(p.state, SendState.expired);
+      // The chain may be a little behind: a repeat is warned of for longer.
+      expect(before(), ['m']);
+      now = at(130000);
+      expect(before(), isEmpty);
+    });
   });
 }
