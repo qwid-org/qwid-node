@@ -18,7 +18,6 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/contracttool"
-	"github.com/qwid-org/qwid-node/crypto"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/keyactions/dextrade"
@@ -2120,24 +2119,44 @@ func CompileSmartContract(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func GetFunctionSelector(w http.ResponseWriter, r *http.Request) {
+// EncodeContractInput is the call data of one function of an ABI with the
+// arguments as typed. Nothing is rounded or guessed: an argument that is not
+// exactly a value of its type is refused.
+func EncodeContractInput(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	var req struct {
-		Signature string `json:"signature"`
+		ABI       string `json:"abi"`
+		Function  string `json:"function"`
+		Arguments string `json:"arguments"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
+	data, err := encodeContractInput(req.ABI, req.Function, req.Arguments)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	jsonResponse(w, map[string]string{"data": hex.EncodeToString(data)})
+}
 
-	selector := crypto.Keccak256([]byte(req.Signature))[:4]
-	jsonResponse(w, map[string]string{
-		"selector": hex.EncodeToString(selector),
-	})
+func encodeContractInput(abiJSON, function, arguments string) ([]byte, error) {
+	if strings.TrimSpace(abiJSON) == "" {
+		return nil, errors.New("paste the contract's ABI first")
+	}
+	f, err := contracttool.FunctionOf(abiJSON, function)
+	if err != nil {
+		return nil, err
+	}
+	args, err := contracttool.SplitArguments(arguments)
+	if err != nil {
+		return nil, err
+	}
+	return f.Encode(args)
 }
 
 func GetDexInfo(w http.ResponseWriter, r *http.Request) {

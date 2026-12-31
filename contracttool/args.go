@@ -373,6 +373,22 @@ func parseInteger(t abi.Type, s string) (*big.Int, error) {
 	return n, nil
 }
 
+// SplitArguments reads one line of arguments, "a, b, [c,d]": separated by
+// commas, and written as the items of a list are.
+func SplitArguments(line string) ([]string, error) {
+	items, err := splitList("[" + line + "]")
+	if err != nil {
+		return nil, errors.New("the arguments cannot be told apart: separate them with commas, write a list as [a,b], " +
+			"and put text that holds a comma, a bracket or a quote in double quotes; an empty text is \"\"")
+	}
+	for _, item := range items {
+		if len(item) > 1 && item[0] == '\'' && item[len(item)-1] == '\'' {
+			return nil, fmt.Errorf("%s: put text in double quotes, not single ones", item)
+		}
+	}
+	return items, nil
+}
+
 // splitList reads "[a,b,c]": items separated by commas, lists nested, and an
 // item with a comma, a bracket or outer spaces in double quotes as in JSON.
 func splitList(s string) ([]string, error) {
