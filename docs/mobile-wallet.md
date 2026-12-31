@@ -74,6 +74,11 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   anew (a new genesis) the blocked screen also offers "Use the new network",
   behind the lock check: phrase and address stay, the old network's pending
   sends are forgotten.
+- **Block height.** On the mainnet a height the chain cannot have reached by
+  the device's clock is refused (`NetworkGuard`): nothing is signed with it and
+  no payment is taken for expired because of it. For another network the app does not know
+  the chain's age and takes the server's word. A height a day too high, or too
+  low, is not noticed.
 - **Settings file.** `qwidchain.json` in the app's private directory holds
   the server address, the bound chain tag, the address and key ids, and the
   pending sends - nothing secret. Writes are serialised and atomic; a file

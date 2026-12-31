@@ -156,6 +156,7 @@
   "errInsecureAddress": "The server address must start with https://",
   "errNoApi": "Enter the address of a QWID API server.",
   "errOtherNetwork": "This server is on another network than your wallet was set up on. Nothing will be signed for it.",
+  "errHeightAhead": "The server gives a block number the network cannot have reached yet. Nothing will be signed. Check the date and time of this device, or use another server.",
   "errWalletMismatch": "The recovery phrase stored on this phone does not give this wallet's keys.",
   "errNotAuthenticated": "The phone's lock check did not succeed.",
   "errInsufficient": "Not enough QWD for the amount and the fees.",

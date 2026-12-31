@@ -25,6 +25,19 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testhome.Run(m)) }
 
+// The app refuses the same heights: it pins the same network and start.
+func TestAppPinsTheSameMainnet(t *testing.T) {
+	b, err := os.ReadFile("../../mobile/app/lib/api/network_guard.dart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pin := range []string{"'" + mainnetTag + "'", fmt.Sprintf("mainnetStart = %d;", int64(mainnetStart))} {
+		if !strings.Contains(string(b), pin) {
+			t.Errorf("network_guard.dart does not hold %s", pin)
+		}
+	}
+}
+
 // The pinned network is the one genesis.json starts under this build, and the
 // chain parameters a wallet's gas and hold fee read are the compiled ones: an
 // API is asked for neither.

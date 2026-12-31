@@ -146,7 +146,7 @@ NetworkInfo netInfo({
   DateTime? serverTime,
 }) => NetworkInfo(
   serverTime: serverTime,
-  chainTag: tag * 32,
+  chainTag: tag.length == 2 ? tag * 32 : tag,
   chainId: 23,
   nodeHeight: height,
   indexedHeight: height,

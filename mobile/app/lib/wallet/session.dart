@@ -352,11 +352,11 @@ class Session extends ChangeNotifier {
     if (apiAddress.isEmpty) return _set(Stage.needsApi);
     try {
       api = s.apiFor(Uri.parse(apiAddress));
-      net = await NetworkGuard(api!, s.store).check();
+      net = await NetworkGuard(api!, s.store, now: s.now).check();
       await s.core.setNetwork(net!);
     } catch (e) {
       final c = _code(e);
-      // No server now, and a wallet on this phone: open it without the
+      // No server to rely on now, and a wallet on this phone: open it without the
       // network (address, receive). Nothing can be signed until a later
       // network read passed the same checks ([_network]).
       if (wallet == null ||
@@ -365,6 +365,7 @@ class Session extends ChangeNotifier {
             'busy',
             'rate_limited',
             'node_unavailable',
+            'height_ahead',
           }.contains(c)) {
         return _set(Stage.blocked, c);
       }
@@ -821,7 +822,7 @@ class Session extends ChangeNotifier {
   }
 
   Future<NetworkInfo> _network() async {
-    final n = await NetworkGuard(api!, s.store).check();
+    final n = await NetworkGuard(api!, s.store, now: s.now).check();
     // After a start without a server the core has no network yet.
     if (net == null) await s.core.setNetwork(n);
     net = n;

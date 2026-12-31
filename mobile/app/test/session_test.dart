@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qwidchain/api/models.dart';
+import 'package:qwidchain/api/network_guard.dart';
 import 'package:qwidchain/l10n/app_localizations_en.dart';
 import 'package:qwidchain/l10n/error_texts.dart';
 import 'package:qwidchain/storage/app_store.dart';
@@ -54,6 +55,31 @@ void main() {
     final o = Harness()..api.fail = 'bad_answer';
     await o.session.boot();
     expect(o.session.blockCode, 'bad_answer');
+  });
+
+  test('a height the mainnet cannot have reached signs nothing and expires nothing', () async {
+    final h = Harness()..api.net = netInfo(tag: mainnetTag, height: 360);
+    h.now = DateTime.fromMillisecondsSinceEpoch((mainnetStart + 3600) * 1000);
+    final s = await h.ready();
+    final q = await s.quote(typed, '1');
+    final sent = await s.send(q, 'r');
+    expect(sent.unresolved, true);
+    final built = h.core.calls.length;
+
+    h.api.net = netInfo(tag: mainnetTag, height: 9000000);
+    await s.refresh();
+    expect(s.refreshError, 'height_ahead');
+    expect(sent.unresolved, true, reason: 'it could be paid twice');
+    await expectLater(
+      s.send(q, 'r'),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'height_ahead')),
+    );
+    expect(h.core.calls, hasLength(built));
+
+    // At the start the wallet still opens, to show its address.
+    await s.boot();
+    expect(s.stage, Stage.locked);
+    expect(s.net, isNull);
   });
 
   test('noServerAddressAsksForOne; http is refused', () async {
