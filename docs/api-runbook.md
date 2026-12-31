@@ -142,7 +142,8 @@ can be told the node is busy.
 `POST /v1/contracts/simulate` shares those bounds but not the gas: up to three
 runs of at most 13,700,000 gas each. They end after 2 s, or when a block waits,
 at the contract's next jump; code without jumps finishes the run it is in
-(0.17 s in the test below's Mac). Neither returns more than 64 KiB. The slowest contract tried took 0.21 s a run on an Apple M4 Pro with warm
+(0.17 s in the test below's Mac). One source sending slow ones back to back can
+keep the others at "busy"; wallets then estimate the gas. Neither returns more than 64 KiB. The slowest contract tried took 0.21 s a run on an Apple M4 Pro with warm
 caches; a slower machine takes proportionally longer.
 
 `-contract-reads=false` turns the routes off (404
