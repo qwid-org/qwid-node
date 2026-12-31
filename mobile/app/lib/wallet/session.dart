@@ -395,9 +395,6 @@ class Session extends ChangeNotifier {
       _created =
           wallet != null &&
           await s.store.get('$keyCreated.${wallet!.address}') != null;
-      _openedOn = wallet == null
-          ? null
-          : await s.store.get('$keyOpened.${wallet!.address}');
     } catch (_) {
       return _set(Stage.blocked, 'store_unreadable');
     }
@@ -762,7 +759,8 @@ class Session extends ChangeNotifier {
       _sameAdoption(mine);
       _refuseSecondWallet();
       await s.store.set('$keyCreated.${w.address}', created ? '1' : null);
-      await s.store.set('$keyOpened.${w.address}', null);
+      final on = await s.store.get(keyChainTag);
+      await s.store.set('$keyOpened.${w.address}.$on', null);
       _sameAdoption(mine);
       _refuseSecondWallet();
       await saveWalletInfo(s.store, w);
@@ -778,7 +776,6 @@ class Session extends ChangeNotifier {
     wallet = w;
     tracker = sends;
     _created = created;
-    _openedOn = null;
   }
 
   /// This app made the wallet and has not seen its account open: the
@@ -787,18 +784,18 @@ class Session extends ChangeNotifier {
   /// replace - and that it is not open is the server's word.
   bool _created = false;
 
-  /// The chain tag of the network the account was seen open on. An open
-  /// account never closes, and an activation of it would drop a recovery
-  /// commitment that has not taken force yet: none is signed there again.
-  /// Restoring the wallet forgets it.
-  String? _openedOn;
+  /// Whether the account was seen open on [n]. An open account never closes,
+  /// and an activation of it would drop a recovery commitment that has not
+  /// taken force yet: none is signed there again. Restoring the wallet
+  /// forgets it.
+  Future<bool> _wasOpen(WalletInfo w, NetworkInfo n) async =>
+      await s.store.get('$keyOpened.${w.address}.${n.chainTag}') != null;
 
   /// Once [keys] say the account is open, the wallet is as a restored one.
   Future<void> _seenOpen(WalletInfo w, NetworkInfo n, KeyState? keys) async {
     if (keys == null || keys.unopened) return;
-    if (_openedOn != n.chainTag) {
-      _openedOn = n.chainTag;
-      await s.store.set('$keyOpened.${w.address}', n.chainTag);
+    if (!await _wasOpen(w, n)) {
+      await s.store.set('$keyOpened.${w.address}.${n.chainTag}', '1');
     }
     if (_created) {
       _created = false;
@@ -1015,7 +1012,7 @@ class Session extends ChangeNotifier {
       w.keyIdsFor(n.primary.name, n.secondary.name),
     );
     await _seenOpen(w, n, keys);
-    if (keys != null && keys.unopened && _openedOn == n.chainTag) {
+    if (keys != null && keys.unopened && await _wasOpen(w, n)) {
       throw const AppError('was_open');
     }
     final spendable = AccountInfo(
@@ -1503,7 +1500,7 @@ class Session extends ChangeNotifier {
       if (plan is OpenThenSend) {
         // Judged here, not above: another read may have seen the account open
         // while the user was asked for the lock.
-        if (_openedOn == n.chainTag) throw const AppError('was_open');
+        if (await _wasOpen(w, n)) throw const AppError('was_open');
         if (q.recovery && !_created) throw const AppError('fee_changed');
         onStep?.call(SendStep.activating);
         final o = await s.core.buildOpening(

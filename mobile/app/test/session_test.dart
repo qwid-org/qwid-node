@@ -857,6 +857,20 @@ void main() {
       expect(coreErrorText(AppLocalizationsEn(), 'was_open'), contains('Nothing was signed'));
     });
 
+    test('nor after another network and back', () async {
+      final h = Harness();
+      await quoted(h);
+      for (final tag in ['bb' * 32, 'aa' * 32]) {
+        h.api.net = netInfo(tag: tag);
+        await h.session.refresh();
+        await h.session.acceptNewNetwork('r');
+        await h.session.unlock('r');
+        if (tag == 'bb' * 32) await h.session.quote(typed, '1'); // open there too
+      }
+      h.api.keyState = unopened;
+      await expectLater(h.session.quote(typed, '1'), wasOpen);
+    });
+
     test('a network started anew: activated again', () async {
       final h = Harness();
       await quoted(h);

@@ -58,7 +58,7 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   (`TestActivationOfAnOpenAccountKeepsItsCommitment`). An account activated
   this way has no recovery commitment until its owner sets one with a node of
   their own ("Set recovery commitment" in the web wallet). Once the app has
-  seen the account open (`opened.<address>`, the chain tag) it signs no
+  seen the account open (`opened.<address>.<chain tag>`) it signs no
   activation on that network again (`was_open`): one would drop a commitment
   that has not taken force yet. Not covered: a restored wallet whose server
   has always hidden that its account is open. A native core
