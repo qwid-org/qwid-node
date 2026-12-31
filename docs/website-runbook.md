@@ -104,8 +104,8 @@ carry both (`address` and `addressHex`), and the explorer shows both forms of an
 ## Trusted-device cookies (`device_key`)
 
 A browser that logged in to an account successfully gets the `qwid_device` cookie (180 days, HttpOnly,
-SameSite=Strict). It is an HMAC of the account, the account's generation (its creation time) and the
-issue time under the 32 random bytes in
+SameSite=Strict). It is an HMAC of the account, its password hash, its generation (its creation time)
+and the issue time under the 32 random bytes in
 `~/.qwid/website/device_key`, which the website makes at its first start (mode 0600). A login carrying
 a valid cookie for its account skips the per-source login limiter and the account-wide failure ceiling
 (50 failures per 15 minutes, which strangers can fill with wrong passwords) and has its own bounds: 5
@@ -117,9 +117,11 @@ charged before the password is checked).
   `device_key`, start it. A new key is made; every browser falls back to the untrusted limits until
   its next successful login.
 - A `device_key` that is not exactly 32 bytes stops the start with a message saying to delete it.
-- There is no per-account revocation: a password change does not revoke the account's cookies. A
+- A password change revokes the account's cookies and ends its sessions; the browser that made the
+  change goes on with a new session. While a change is not settled (its last write failed or the
+  site stopped during it) no cookie of the account counts; its next login settles it. Without a password change there is no per-account revocation. A
   released unconfirmed sign-up's cookies are void for the account registered after it under the same
-  address (another generation). Cookies issued before this rule (version 1) are void: each browser
+  address (another generation). Cookies of versions 1 and 2, issued before these rules, are void: each browser
   falls back to the untrusted limits until its next successful login.
   A cookie only relaxes rate limits; it is no credential - every login still needs the password.
 

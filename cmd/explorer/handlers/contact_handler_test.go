@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -222,7 +223,7 @@ func TestContactRefusedWhileAllSendSlotsAreBusy(t *testing.T) {
 	})
 	body := `{"name":"A","email":"a@b.c","message":"hi"}`
 	rec := httptest.NewRecorder()
-	SendContact(rec, httptest.NewRequest(http.MethodPost, "/api/contact", strings.NewReader(body)))
+	SendContact(rec, contactRequest(body))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d, want 503 while every send slot is busy", rec.Code)
 	}
@@ -242,9 +243,82 @@ func TestContactBodyCapIsExact(t *testing.T) {
 	}{{maxContactBody, http.StatusServiceUnavailable}, {maxContactBody + 1, http.StatusBadRequest}} {
 		body := strings.Repeat(" ", c.size-len(form)) + form
 		rec := httptest.NewRecorder()
-		SendContact(rec, httptest.NewRequest(http.MethodPost, "/api/contact", strings.NewReader(body)))
+		SendContact(rec, contactRequest(body))
 		if rec.Code != c.want {
 			t.Fatalf("a %d-byte body: status %d %s, want %d", c.size, rec.Code, rec.Body, c.want)
+		}
+	}
+}
+
+func contactRequest(body string) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, "/api/contact", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
+// The visitor's address goes into Reply-To, so it is one plain mailbox: a
+// list or a display name would send our answer to somebody else as well.
+func TestContactTakesOnePlainAddress(t *testing.T) {
+	t.Setenv("SMTP_USER", "") // an accepted form ends at 503, nothing is sent
+	for email, want := range map[string]int{
+		"a@example.com":                  http.StatusServiceUnavailable,
+		"First.O'Neil+tag@Example.co.uk": http.StatusServiceUnavailable,
+		"a@example.com, b@example.org":   http.StatusBadRequest,
+		"a@example.com,b@example.org":    http.StatusBadRequest,
+		"a@example.com;b@example.org":    http.StatusBadRequest,
+		"a@example.com b@example.org":    http.StatusBadRequest,
+		"Support <b@example.org>":        http.StatusBadRequest,
+		"<b@example.org>":                http.StatusBadRequest,
+		"group: a@example.com;":          http.StatusBadRequest,
+		"a@example.com (comment)":        http.StatusBadRequest,
+		`"a, b"@example.com`:             http.StatusBadRequest,
+		"a@b@example.com":                http.StatusBadRequest,
+		"@":                              http.StatusBadRequest,
+		"a@example.com\x00":              http.StatusBadRequest,
+	} {
+		body, err := json.Marshal(map[string]string{"name": "A", "email": email, "message": "hi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		SendContact(rec, contactRequest(string(body)))
+		if rec.Code != want {
+			t.Errorf("email %q: status %d %s, want %d", email, rec.Code, rec.Body, want)
+		}
+	}
+}
+
+// Another site's page must not send mail through a visitor's browser: not
+// with a text/plain body, which needs no preflight, and not with any origin
+// CORS_ALLOWED_ORIGINS does not list.
+func TestContactRefusesOtherSites(t *testing.T) {
+	t.Setenv("SMTP_USER", "")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://qwid.org, https://www.qwid.org")
+	const sent = http.StatusServiceUnavailable // got as far as the mail settings
+	for _, c := range []struct {
+		origin, contentType string
+		want                int
+	}{
+		{"https://qwid.org", "application/json", sent},
+		{"https://www.qwid.org", "application/json; charset=utf-8", sent},
+		{"", "application/json", sent},
+		{"https://evil.example", "application/json", http.StatusForbidden},
+		{"https://evil.example", "text/plain", http.StatusForbidden},
+		{"https://qwid.org.evil.example", "application/json", http.StatusForbidden},
+		{"http://qwid.org", "application/json", http.StatusForbidden},
+		{"null", "application/json", http.StatusForbidden},
+		{"", "text/plain", http.StatusUnsupportedMediaType},
+		{"", "", http.StatusUnsupportedMediaType},
+	} {
+		r := contactRequest(`{"name":"A","email":"a@example.com","message":"hi"}`)
+		r.Header.Set("Content-Type", c.contentType)
+		if c.origin != "" {
+			r.Header.Set("Origin", c.origin)
+		}
+		rec := httptest.NewRecorder()
+		SendContact(rec, r)
+		if rec.Code != c.want {
+			t.Errorf("origin %q, type %q: status %d %s, want %d", c.origin, c.contentType, rec.Code, rec.Body, c.want)
 		}
 	}
 }

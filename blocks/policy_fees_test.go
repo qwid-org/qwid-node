@@ -16,6 +16,24 @@ type policyFeeCase struct {
 	owner, shop stageBKey
 	h           int64
 	nonce       int64
+	bound       bool // the sums are in the account record, not in the history
+}
+
+// inBothModes runs f below the activation height, where the sums come from
+// this node's history, and above it, where they are in the record.
+func inBothModes(t *testing.T, kind string, f func(*testing.T, *policyFeeCase)) {
+	for _, bound := range []bool{false, true} {
+		t.Run(map[bool]string{false: "below activation", true: "from activation"}[bound], func(t *testing.T) {
+			activation := int64(1) << 40
+			if bound {
+				activation = 1
+			}
+			t.Cleanup(SetPolicyFeeActivationForTest(activation))
+			c := newPolicyFeeCase(t, kind)
+			c.bound = bound
+			f(t, c)
+		})
+	}
 }
 
 // newPolicyFeeCase is an account holding 1,000,000 QWD: kind "multisig" (2
@@ -62,6 +80,13 @@ func (c *policyFeeCase) include(t *testing.T, tx transactionsDefinition.Transact
 	}
 	account.AddTransactionsSender(c.owner.addr.ByteValue, tx.GetHash())
 	transactionsPool.MarkTxIncluded(tx.Hash.GetBytes(), height)
+	fee, err := tx.CalcFee()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chargePolicyFee(&tx, fee, height); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (c *policyFeeCase) kept(t *testing.T, txs ...transactionsDefinition.Transaction) int {
@@ -111,7 +136,10 @@ func TestPolicyAccountCannotBurnCoinsAsGas(t *testing.T) {
 // Many smaller fees burn as much as one: a block's worth stops at the day's
 // budget, and the blocks after it count what was paid.
 func TestPolicyAccountDailyFees(t *testing.T) {
-	c := newPolicyFeeCase(t, "multisig")
+	inBothModes(t, "multisig", policyAccountDailyFees)
+}
+
+func policyAccountDailyFees(t *testing.T, c *policyFeeCase) {
 	var txs []transactionsDefinition.Transaction
 	for i := 0; i < 8; i++ {
 		txs = append(txs, c.tx(t, common.MaxGasPrice, policyMaxGas, nil)) // 100 QWD each
@@ -134,11 +162,19 @@ func TestPolicyAccountDailyFees(t *testing.T) {
 	if n := c.kept(t, next); n != 0 {
 		t.Fatal("the budget is spent, the producer includes another")
 	}
-	if err := PolicyFeeRefusal(next, at+policyFeeWindow); err == nil {
+	// The record's window ends a block before the history's.
+	last := at + policyFeeWindow
+	if c.bound {
+		last--
+	}
+	if err := PolicyFeeRefusal(next, last); err == nil {
 		t.Fatal("the fees are forgotten a block early")
 	}
-	if err := PolicyFeeRefusal(next, at+policyFeeWindow+1); err != nil {
+	if err := PolicyFeeRefusal(next, last+1); err != nil {
 		t.Fatalf("a day later: %v", err)
+	}
+	if c.bound {
+		return // services' test rewinds the record with real blocks
 	}
 	// A rewind takes the inclusion back, and with it the fees.
 	for _, tx := range txs[:5] {
@@ -152,7 +188,10 @@ func TestPolicyAccountDailyFees(t *testing.T) {
 // Whoever stole an escrow account's key may spend its day's fees. The owner
 // still cancels the transfers, as today's wallets build it, and registers a key.
 func TestSpentBudgetLeavesTheOwnerAWayOut(t *testing.T) {
-	c := newPolicyFeeCase(t, "escrow")
+	inBothModes(t, "escrow", spentBudgetLeavesTheOwnerAWayOut)
+}
+
+func spentBudgetLeavesTheOwnerAWayOut(t *testing.T, c *policyFeeCase) {
 	held := c.tx(t, 5000, 30_000, nil)
 	held.Height = c.h - 1
 	if !transactionsPool.PoolTxEscrow.AddTransaction(held, held.Hash) {
@@ -195,6 +234,15 @@ func TestSpentBudgetLeavesTheOwnerAWayOut(t *testing.T) {
 	}
 	if err := PolicyFeeRefusal(reg, c.h); err != nil {
 		t.Fatalf("the owner cannot register a key: %v", err)
+	}
+	// The frozen gas of the rule covers what today's wallets declare.
+	for name, tx := range map[string]transactionsDefinition.Transaction{"cancellation": usual, "registration": reg} {
+		if want := min(tx.GasUsageEstimate(), common.MaxGasUsage); policyDeclaredGas(&tx) < want {
+			t.Fatalf("%s: wallets declare %d gas, the rule allows %d", name, want, policyDeclaredGas(&tx))
+		}
+	}
+	if usual.GasUsage != usual.MinGasUsage()*10 {
+		t.Fatalf("a cancellation declares %d at a minimum of %d", usual.GasUsage, usual.MinGasUsage())
 	}
 }
 

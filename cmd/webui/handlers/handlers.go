@@ -19,7 +19,6 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
-	"github.com/qwid-org/qwid-node/crypto"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/keyactions/dextrade"
@@ -2239,24 +2238,28 @@ func CompileSmartContract(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func GetFunctionSelector(w http.ResponseWriter, r *http.Request) {
+// EncodeContractCall (POST /api/smartcontract/encode) is the call data of a
+// function of the pasted ABI with the typed arguments, and what it says.
+func EncodeContractCall(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		jsonError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	var req struct {
+		ABI       string `json:"abi"`
 		Signature string `json:"signature"`
+		Arguments string `json:"arguments"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-
-	selector := crypto.Keccak256([]byte(req.Signature))[:4]
-	jsonResponse(w, map[string]string{
-		"selector": hex.EncodeToString(selector),
-	})
+	data, readable, err := keyactions.EncodeContractCall(req.ABI, req.Signature, req.Arguments)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	jsonResponse(w, map[string]string{"data": hex.EncodeToString(data), "readable": readable})
 }
 
 func GetDexInfo(w http.ResponseWriter, r *http.Request) {

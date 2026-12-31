@@ -214,13 +214,22 @@ func OnMessage(addr [4]byte, m []byte) {
 		spend := gossipSpend(addr)
 		budgetSpent := false
 		budgetDropped := 0
+		copiesDropped := 0
 		for _, t := range decoded.Transactions {
 			res := admission(0)
 			if liveExpected(t.Hash.GetBytes()) {
 				// An answer to our st (AUD-FINAL I2): a live block we are
 				// applying lacks it, so it is stored even when the pool
-				// cannot take it.
+				// cannot take it. A copy that fails leaves the request
+				// open, so failures are bounded per source.
+				if !mayFailAgain(src, overProvisional) {
+					copiesDropped++
+					continue
+				}
 				res = admitSolicited(t)
+				if res == refusedSignature {
+					noteFailedCopy(src, overProvisional)
+				}
 				if res == storedSolicited {
 					solicited++
 				}
@@ -270,6 +279,9 @@ func OnMessage(addr [4]byte, m []byte) {
 				logger.GetLogger().Printf("transaction pool full: %d gossip message(s) carried transactions that do not outbid the cheapest pooled one since the last report", dropped)
 			}
 		}
+		if copiesDropped > 0 {
+			logger.Limited().Printf("tx: %d answer(s) from %s dropped unverified: too many of its copies failed", copiesDropped, tcpip.PeerLabel(addr))
+		}
 		if solicited > 0 {
 			logger.GetLogger().Printf("tx: stored %d requested body(ies) of a live block's missing transaction(s) outside the pool", solicited)
 		}
@@ -315,10 +327,12 @@ func OnMessage(addr [4]byte, m []byte) {
 		// handle without a known IP gives the zero address - an unknown
 		// source, never listed, never refused (bxSourceIP).
 		sourceIP := bxSourceIP(addr)
+		failSrc := verifyBudgetSource(addr)
 		// charge: a body of this frame was bad by itself (ruling R7);
 		// intrinsicChecks bounds the signature work spent finding out.
 		charge := false
 		intrinsicChecks := 0
+		copiesDropped := 0 // not verified: the source's failed copies (failedCopies.go)
 		var firstDecodeErr error
 		var firstDropReason string
 		var firstStoreErr error
@@ -430,6 +444,19 @@ func OnMessage(addr [4]byte, m []byte) {
 							resMutex.Unlock()
 							return
 						}
+						// A failing copy leaves these hashes open to the next
+						// one: bounded per source (failedCopies.go).
+						class := shareFull
+						if provisional {
+							class = overProvisional
+						}
+						if !mayFailAgain(failSrc, class) {
+							rearm()
+							resMutex.Lock()
+							copiesDropped++
+							resMutex.Unlock()
+							return
+						}
 						// NP-C6: verify the signature whenever the sender's public key is
 						// available (embedded in the tx, or already registered). Only skip
 						// verification when the pubkey is genuinely not yet known during
@@ -501,6 +528,9 @@ func OnMessage(addr [4]byte, m []byte) {
 							storedHashes = append(storedHashes, t.Hash)
 							resMutex.Unlock()
 							return
+						}
+						if provisional {
+							noteFailedCopy(failSrc, overProvisional)
 						}
 						// Not verified. Bad by itself - its hash and shape say so
 						// whatever our state (bodyShapeFailure for every body,
@@ -596,6 +626,9 @@ func OnMessage(addr [4]byte, m []byte) {
 							return
 						}
 						if !stored {
+							if full && !provisional {
+								noteFailedCopy(failSrc, shareFull)
+							}
 							resMutex.Lock()
 							if full {
 								rearm()
@@ -651,6 +684,9 @@ func OnMessage(addr [4]byte, m []byte) {
 		}
 		if provisionalIgnored > 0 {
 			summary += fmt.Sprintf("; %d unverified copy(ies) of a provisional body ignored", provisionalIgnored)
+		}
+		if copiesDropped > 0 {
+			summary += fmt.Sprintf("; %d dropped unverified: too many copies from this source failed", copiesDropped)
 		}
 		if provisionalFull > 0 {
 			summary += fmt.Sprintf("; %d not stored: the provisional set is full (asked for again later)", provisionalFull)
@@ -832,6 +868,12 @@ const (
 	refusedBanned
 	// refusedPolicyFee: blocks.PolicyFeeRefusal.
 	refusedPolicyFee
+	// refusedPolicyCall: blocks.PolicyCallRefusal.
+	refusedPolicyCall
+	// refusedPolicyKey: blocks.PolicyKeyRefusal.
+	refusedPolicyKey
+	// refusedUnusedAccount: blocks.UnusedAccountRefusal.
+	refusedUnusedAccount
 	storedSolicited
 )
 
@@ -895,6 +937,8 @@ func (a admission) String() string {
 		return "the transaction pool is full and the transaction's gas price does not outbid the cheapest pooled one; raise the gas price or try again later"
 	case refusedSignature:
 		return "transaction does not verify: bad signature or hash, a key not registered, or a transaction the sender may not send yet (the node log names the reason)"
+	case refusedUnusedAccount:
+		return blocks.ErrNoDexOperation.Error()
 	case refusedState:
 		return fmt.Sprintf("the current chain state does not allow this stake change, lock, reward withdrawal, cancellation or deployment "+
 			"(minimum stake %d base units, %d for an operator; an unstake leaves nothing or at least that minimum; "+
@@ -922,6 +966,12 @@ func (a admission) String() string {
 	case refusedPolicyFee:
 		return "an escrow or multisig account sends at most 100,000 gas a transaction (it runs no contracts), " +
 			"no DEX order, and pays at most 500 QWD in fees a day (8,640 blocks); lower the gas price, or send it later"
+	case refusedPolicyCall:
+		return "an escrow or multisig account cannot call a contract: the network would move the amount and never run the call; " +
+			"call it from an account without such a policy"
+	case refusedPolicyKey:
+		return "an escrow or multisig account already holds a key of this scheme, and another key cannot replace it: " +
+			"use the account's recovery phrase, or move the coins to a new account"
 	case storedSolicited:
 		return "stored for a block being applied, outside the pool"
 	}
@@ -1084,6 +1134,10 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	// (blocks.StakingRefusal, fix plan 01 C1) - the minima of a stake, a lock
 	// and the balance an unstake leaves among them, which a check here of its
 	// own used to judge as refusedBelowMinStaking.
+	if err := blocks.UnusedAccountRefusal(t); err != nil {
+		logger.Limited().Println("pool admission:", err)
+		return refusedUnusedAccount
+	}
 	if err := blocks.PoolStateRefusal(t, common.GetHeight()+1); err != nil {
 		logger.Limited().Println("pool admission:", err)
 		if errors.Is(err, blocks.ErrLockFromRestrictedAccount) {
@@ -1099,6 +1153,16 @@ func admitVerified(t transactionsDefinition.Transaction) admission {
 	if err := blocks.PolicyFeeRefusal(t, common.GetHeight()+1); err != nil {
 		logger.Limited().Println("pool admission:", err)
 		return refusedPolicyFee
+	}
+	// Execution runs no contract for such an account.
+	if err := blocks.PolicyCallRefusal(t, common.GetHeight()+1); err != nil {
+		logger.Limited().Println("pool admission:", err)
+		return refusedPolicyCall
+	}
+	// One stolen key must not replace the owner's (policyKeys.go).
+	if err := blocks.PolicyKeyRefusal(t, common.GetHeight()+1); err != nil {
+		logger.Limited().Println("pool admission:", err)
+		return refusedPolicyKey
 	}
 	// Execution skips such an order without calling the contract (audit
 	// 2026-12-05 EVM-05); the pool does not hold it.

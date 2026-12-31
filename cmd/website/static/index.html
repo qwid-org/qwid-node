@@ -141,10 +141,6 @@
                             <div class="stat-label">Difficulty</div>
                             <div class="stat-value" id="stat-difficulty">-</div>
                         </div>
-                        <div class="stat-item">
-                            <div class="stat-label">Price Oracle</div>
-                            <div class="stat-value" id="stat-price">-</div>
-                        </div>
                     </div>
                 </div>
             </div>
@@ -676,7 +672,6 @@ async function loadStats() {
         document.getElementById('stat-height').textContent = data.height;
         document.getElementById('stat-tps').textContent = (data.tps || 0).toFixed(2);
         document.getElementById('stat-difficulty').textContent = data.difficulty;
-        document.getElementById('stat-price').textContent = (data.priceOracle || 0).toFixed(4);
         document.getElementById('header-height').textContent = 'Block ' + data.height;
         const dot = document.getElementById('sync-dot');
         if (data.syncing) { dot.classList.remove('synced'); } else { dot.classList.add('synced'); }

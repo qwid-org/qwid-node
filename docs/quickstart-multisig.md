@@ -19,13 +19,15 @@ and collects the signatures.
 - **It takes a week to start.** The setting takes force 60,480 blocks, about 7 days,
   after you send it. Until then one signature moves the money, so fund the treasury
   after that, and first check the signers' addresses.
+- **It holds and pays QWD only.** The treasury cannot deploy or call contracts, trade
+  on the DEX or lock coins. Do not send tokens to it: it could not move them again.
 - **Staking is not covered.** Whoever holds the treasury's wallet can stake its coins
   without asking. They stay the treasury's own, but are not free to spend meanwhile.
 - **Fees are not covered either.** A fee is paid at once, before anyone signs, and it
   does not come back except for the unused part of the waiting fee. Whoever holds the
-  treasury's wallet can waste coins this way, but not take them. Nodes from
-  `mainnet-v1.0.1` on limit it to about 1,000 QWD a day. Give that wallet only to
-  someone you trust.
+  treasury's wallet can waste coins this way, at most about 1,000 QWD a day, but not
+  take them. From block 100,000 this limit is a rule of the network. Give that wallet
+  only to someone you trust.
 
 **You need** a node that has caught up ([run-a-node.md](run-a-node.md)), one for each
 person who signs. The phone and desktop apps can receive from a treasury, but not

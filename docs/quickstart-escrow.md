@@ -25,10 +25,12 @@ shop watches one from its own program.
   third person should decide, use a [multi-signature account](quickstart-multisig.md)
   or write a contract.
 - **Staking is not delayed.** The delay covers payments to other accounts. An
-  escrow account cannot deploy contracts or lock coins.
+  escrow account cannot deploy or call contracts, trade on the DEX or lock coins, so
+  move your tokens out before the setting takes force: afterwards they stay there.
 - **Fees are not delayed.** Each payment and each cancellation pays its fee at once.
-  Nodes from `mainnet-v1.0.1` on limit an escrow account to about 1,000 QWD of fees a
-  day, so a stolen key cannot burn it all at once.
+  An escrow account can spend at most about 1,000 QWD on fees a day, so a stolen key
+  cannot burn it all at once. From block 100,000 this is a rule of the network. Each
+  payment also counts 0.1 QWD towards the limit, for its possible cancellation.
 
 **You need** a node that has caught up ([run-a-node.md](run-a-node.md)) and its web
 wallet. The phone and desktop apps cannot send from an escrow account. A shop that

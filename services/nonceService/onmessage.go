@@ -1091,6 +1091,8 @@ func applyLiveBlock(newBlock *blocks.Block, lastBlock blocks.Block, merkleTrie *
 		return false
 	}
 	common.SetHeight(h + 1)
+	delegated, _ := account.IntDelegatedAccountFromAddress(newBlock.GetHeader().DelegatedAccount)
+	services.BlockTaken(delegated, newBlock.BlockHash, h+1)
 	return true
 }
 

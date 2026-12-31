@@ -21,6 +21,7 @@ import (
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
+	"github.com/qwid-org/qwid-node/oracles"
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/transactionsPool"
@@ -124,8 +125,8 @@ type Chain struct {
 	txs   map[common.Hash]transactionsDefinition.Transaction
 	nonce int64
 	seed  byte
-	// reveal is the seed the next block of Op reveals (nil: none committed).
-	reveal []byte
+	// rand is Op's RANDAO commitment after the last sealed block.
+	rand randao
 }
 
 // New builds the chain state on the open database (database.MainDB): the
@@ -320,9 +321,8 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 	if err != nil {
 		t.Fatal(err)
 	}
-	reveal := c.reveal
 	c.seed++
-	next := bytes.Repeat([]byte{c.seed}, 32)
+	reveal, commit := c.rand.seal(t, h, bytes.Repeat([]byte{c.seed}, 32))
 	// The difficulty controller's value on parent (stage 3E section 4) and
 	// the first second after parent's that wins at it - no lottery hook: at
 	// the floor 500 about a quarter of all seconds win.
@@ -334,6 +334,10 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 	ts, won := blocks.WinningSecond(parent, delegated, h, parent.GetBlockTimeStamp()+1, parent.GetBlockTimeStamp()+1_000_000, 0, d)
 	if !won {
 		t.Fatalf("no winning second within 10^6 seconds after block %d at difficulty %d", h-1, d)
+	}
+	price, err := oracles.BlockPrice(h, 1, nil, parent.BaseBlock.PriceOracle)
+	if err != nil {
+		t.Fatal(err)
 	}
 	bl := blocks.Block{
 		BaseBlock: blocks.BaseBlock{
@@ -351,17 +355,17 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 			BlockTimeStamp:   ts,
 			RewardPercentage: 100,
 			Supply:           parent.GetBlockSupply() + blocks.NoAttestationSettlement(parent).Minted,
-			PriceOracle:      parent.BaseBlock.PriceOracle,
+			PriceOracle:      price,
 			PriceOracleData:  []byte{},
 			RandOracleData:   []byte{},
 			RandReveal:       reveal,
 		},
 		TransactionsHashes: hashes,
 	}
-	bl.BaseBlock.RandCommit, bl.BaseBlock.RandMix, bl.BaseBlock.RandOracle = blocks.RandaoFields(parent, h, reveal, next)
+	_, bl.BaseBlock.RandMix, bl.BaseBlock.RandOracle = blocks.RandaoFields(parent, h, reveal, nil)
+	bl.BaseBlock.RandCommit = commit
 	bl.BaseBlock.BaseHeader.SignatureMessage = blocks.NonceMessage(ts, bl.GetHeader().DelegatedAccount, parent, h)
 	c.Reseal(t, &bl)
-	c.reveal = next
 	return bl
 }
 
@@ -370,9 +374,9 @@ func (c *Chain) Seal(t testing.TB, parent blocks.Block, txs ...transactionsDefin
 // Seal, so both blocks are valid on parent; its own commitment differs.
 func (c *Chain) SealSibling(t testing.TB, parent blocks.Block, txs ...transactionsDefinition.Transaction) blocks.Block {
 	t.Helper()
-	reveal := c.reveal
+	saved := c.rand
 	bl := c.Seal(t, parent, txs...)
-	c.reveal = reveal
+	c.rand = saved
 	return bl
 }
 
@@ -634,4 +638,35 @@ func Tokens(t testing.TB) int {
 		t.Fatal(err)
 	}
 	return len(m)
+}
+
+// randao is the commitment delegated account 1 holds: commit, chosen at since
+// (0: none) from seed.
+type randao struct {
+	since  int64
+	seed   []byte
+	commit common.Hash
+}
+
+// seal moves r past a block at h and returns that block's reveal and
+// commitment; fresh is the seed it uses if the block chooses one.
+func (r *randao) seal(t testing.TB, h int64, fresh []byte) (reveal []byte, commit common.Hash) {
+	t.Helper()
+	step := blocks.RandaoStepOf(1, r.since, h)
+	if step.Reveals() {
+		var held [common.HashLength]byte
+		copy(held[:], r.commit.GetBytes())
+		var ok bool
+		if reveal, ok = blocks.RandaoSeedBehind(r.seed, held); !ok {
+			t.Fatalf("block %d: no seed opens the commitment from %d", h, r.since)
+		}
+	}
+	switch step {
+	case blocks.RandaoWait:
+	case blocks.RandaoNext:
+		r.commit = common.GetHashFromBytes(reveal)
+	default:
+		*r = randao{since: h, seed: fresh, commit: blocks.RandaoNewCommitment(fresh, h)}
+	}
+	return reveal, r.commit
 }

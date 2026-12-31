@@ -211,7 +211,8 @@ var notEncoded = map[string]bool{"Address": true, "Staker": true, "TransactionsS
 // account's recovery bind epoch, KEYS-12, appended after the file was
 // frozen); the view omits them while zero too, so the file's vectors - none
 // of which starts an epoch - stay byte-identical.
-var absentWhenZero = map[string]bool{"RecoveryEpochCommit": true, "RecoveryEpochHeight": true}
+var absentWhenZero = map[string]bool{"RecoveryEpochCommit": true, "RecoveryEpochHeight": true,
+	"PolicyFeeStart": true, "PolicyFees": true, "PolicyRescueFees": true}
 
 var u128Type = reflect.TypeOf(account.U128{})
 

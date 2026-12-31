@@ -590,20 +590,29 @@ func (u *UserRegistry) PaidWithoutHash() []string {
 // the registry lock: holding it would stall every registry reader and writer
 // behind each login.
 func (u *UserRegistry) Authenticate(username, password string) (*UserEntry, bool, error) {
+	entry, viaPending, _, err := u.authenticate(username, password)
+	return entry, viaPending, err
+}
+
+// authenticate is Authenticate that also answers how many bcrypt comparisons
+// it ran: 1, or 2 for an entry with a pending hash the first did not settle.
+func (u *UserRegistry) authenticate(username, password string) (e *UserEntry, viaPending bool, checks int, err error) {
 	entry := u.GetEntry(username)
 	if entry == nil {
 		// Still run bcrypt to prevent timing attacks
 		bcrypt.CompareHashAndPassword([]byte("$2a$12$000000000000000000000000000000000000000000000000000000"), []byte(password))
-		return nil, false, fmt.Errorf("invalid credentials")
+		return nil, false, 1, fmt.Errorf("invalid credentials")
 	}
 	if bcrypt.CompareHashAndPassword([]byte(entry.PasswordHash), []byte(password)) == nil {
-		return entry, false, nil
+		return entry, false, 1, nil
 	}
-	if entry.PendingPasswordHash != "" &&
-		bcrypt.CompareHashAndPassword([]byte(entry.PendingPasswordHash), []byte(password)) == nil {
-		return entry, true, nil
+	if entry.PendingPasswordHash == "" {
+		return nil, false, 1, fmt.Errorf("invalid credentials")
 	}
-	return nil, false, fmt.Errorf("invalid credentials")
+	if bcrypt.CompareHashAndPassword([]byte(entry.PendingPasswordHash), []byte(password)) == nil {
+		return entry, true, 2, nil
+	}
+	return nil, false, 2, fmt.Errorf("invalid credentials")
 }
 
 // SetPendingPasswordHash records the hash of a rotation's new password, before

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -228,7 +227,7 @@ func securityHeaders(next http.Handler) http.Handler {
 // network figures from it - so it overrides the same-origin resource policy
 // securityHeaders applies to the rest of the site and answers every origin.
 // The contact form, where a request is a mail, answers only an origin listed
-// in CORS_ALLOWED_ORIGINS (WEB-08).
+// in CORS_ALLOWED_ORIGINS (WEB-08); handlers.ContactRefusal refuses the others.
 func setCORS(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cross-Origin-Resource-Policy", "cross-origin")
@@ -237,12 +236,8 @@ func setCORS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Add("Vary", "Origin")
-	origin := r.Header.Get("Origin")
-	for _, a := range strings.Split(os.Getenv("CORS_ALLOWED_ORIGINS"), ",") {
-		if a = strings.TrimSpace(a); a != "" && a == origin {
-			h.Set("Access-Control-Allow-Origin", origin)
-			return
-		}
+	if origin := r.Header.Get("Origin"); handlers.ContactOriginListed(origin) {
+		h.Set("Access-Control-Allow-Origin", origin)
 	}
 }
 

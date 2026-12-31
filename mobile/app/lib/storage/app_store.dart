@@ -72,6 +72,7 @@ const keyChainTag = 'chainTag';
 const keyApiBase = 'apiBase';
 const keyWallet = 'wallet';
 const keyPending = 'pending';
+const keyHeightAnchor = 'heightAnchor';
 
 Future<WalletInfo?> loadWalletInfo(AppStore s) async {
   final v = await s.get(keyWallet);

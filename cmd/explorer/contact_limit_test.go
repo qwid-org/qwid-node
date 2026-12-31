@@ -13,6 +13,7 @@ func contactPost(h http.Handler, remote, origin string) *httptest.ResponseRecord
 	r := httptest.NewRequest("POST", "http://explorer.example.test/api/contact",
 		strings.NewReader(`{"name":"a","email":"a@example.com","message":"m"}`))
 	r.RemoteAddr = remote
+	r.Header.Set("Content-Type", "application/json")
 	if origin != "" {
 		r.Header.Set("Origin", origin)
 	}
@@ -111,5 +112,18 @@ func TestContactCORSOnlyForListedOrigins(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "*" {
 		t.Fatalf("read API: ACAO %q, want *", got)
+	}
+}
+
+// A POST the handler refuses unread is no mail: another site's page, run by
+// many visitors, must not use up the site-wide mail budget.
+func TestRefusedContactPostsLeaveTheMailBudget(t *testing.T) {
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://qwid.org")
+	h := rateLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	for i := 0; i < 3*contactSiteLimit; i++ {
+		contactPost(h, fmt.Sprintf("198.51.%d.%d:40000", i/200, i%200+1), "https://evil.example")
+	}
+	if w := contactPost(h, "192.0.2.77:40000", "https://qwid.org"); w.Code != http.StatusOK {
+		t.Fatalf("a visitor of qwid.org got %d after refused posts of another site", w.Code)
 	}
 }

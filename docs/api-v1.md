@@ -82,7 +82,7 @@ A failed transaction can be included in a block and incur a fee.
 | `registration` | a key registration, account opening or commitment change |
 | `recovery` | a recovery bind or reveal |
 | `approval` | a multisig approval; `refersTo` is the transfer it approves |
-| `other` | a policy change, a policy cancel or an escrow cancellation (`refersTo` its target) |
+| `other` | a policy change, a policy cancel, an escrow cancellation (`refersTo` its target), or a transaction to delegated account 512, which moves nothing |
 
 A pending transaction is lost when the node restarts (the node's pool is not
 persisted), and a fork can remove the block of an included one without the
