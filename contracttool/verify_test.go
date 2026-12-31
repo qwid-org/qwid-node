@@ -3,6 +3,7 @@ package contracttool
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -46,7 +47,16 @@ func TestVerifySourceRefusesTheTransaction(t *testing.T) {
 	elsewhere := deployedTx([]byte{1})
 	elsewhere.ContractAddress.ByteValue[0] ^= 1
 	refused(t, "another address", elsewhere, twoContracts, "A", "this deployment creates")
-	refused(t, "reordered text", deployedTx([]byte{1}), "// \u202e\n"+twoContracts, "A", "direction of text")
+	for _, r := range "\u202e\u200b\u200c\u200d\u2060\ufeff\u00ad\u3164\ufe0f\u2028\x00\a\v\f\r" {
+		refused(t, "an unseen character", deployedTx([]byte{1}), "// \n/* only the owner *"+string(r)+"/ require(msg.sender == owner); /* */\n"+twoContracts, "A",
+			fmt.Sprintf("line 2 of the source holds the invisible character %U", r))
+	}
+	if r, _, found := unseenRune("contract C {\r\n\t// za\u017c\u00f3\u0142\u0107 \u2215 \u65e5\u672c\r\n}"); found {
+		t.Errorf("%U is refused", r)
+	}
+	if got := NonASCIILines("a\n/* x *\u2215 y\nb"); len(got) != 1 || got[0] != `2: "/* x *\u2215 y"` {
+		t.Errorf("lines outside ASCII: %q", got)
+	}
 	refused(t, "no UTF-8", deployedTx([]byte{1}), "// \xff\n"+twoContracts, "A", "UTF-8")
 }
 

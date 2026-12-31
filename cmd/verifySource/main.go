@@ -70,6 +70,12 @@ func verify(node string, hash []byte, name, dir, file string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if odd := contracttool.NonASCIILines(source); len(odd) > 0 {
+		fmt.Fprintln(os.Stderr, "Check these lines before you publish: a character in them may look like another one.")
+		for _, l := range odd {
+			fmt.Fprintln(os.Stderr, "  "+l)
+		}
+	}
 	return write(dir, v)
 }
 

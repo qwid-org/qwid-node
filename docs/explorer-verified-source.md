@@ -21,6 +21,7 @@ go run ./cmd/verifySource -tx <deployment hash> -out <dir> <file.sol>
 - `-contract Name` picks the contract when the file holds several.
 - `-node IP` is the node to ask, this machine's by default. The command trusts
   it, so use your own.
+- It reads `~/.qwid/.env` as every QWID program does; any `.env` of a node will do.
 
 The deployment must be in a block and have completed. The command compiles the
 file as `qwid deploy` and the web wallet do and compares the result with the
@@ -33,6 +34,10 @@ that contract. Otherwise it writes nothing, exits 1 and says what differs:
 | `another compiler version` | install the `solc` version it names and run it again |
 | `only the metadata differs` | same instructions, but the text is not the deployed one: a comment, a name, a space or a setting. Not verified |
 | `the code differs` | another contract, or other compiler settings |
+
+A source with invisible characters is refused: they can make a comment look like
+code. The command prints the lines with other characters outside ASCII, since one
+can look like another.
 
 Read the source before you publish it: the page shows it as it is, comments
 included. "Verified" says that the source is the contract's, not that the

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/qwid-org/qwid-node/core/abi"
@@ -29,8 +31,34 @@ type VerifiedSource struct {
 // MaxVerifiedBytes bounds the file of a VerifiedSource.
 const MaxVerifiedBytes = 4 * MaxSourceBytes
 
-// Characters that make text read in another order than it is compiled.
-const bidiControls = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+// unseenRune is the first character of source that a reader does not see as the
+// compiler does: an invisible one can keep a comment open that looks closed,
+// and a carriage return alone ends a // comment without showing a new line.
+func unseenRune(source string) (r rune, line int, found bool) {
+	line = 1
+	for i, r := range source {
+		switch {
+		case r == '\n':
+			line++
+		case r == '\t', r == '\r' && strings.HasPrefix(source[i+1:], "\n"):
+		case !unicode.IsPrint(r), unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector):
+			return r, line, true
+		}
+	}
+	return 0, 0, false
+}
+
+// NonASCIILines are the numbered lines of source with a character outside
+// ASCII: one can look like another (U+2215 like /), which only a reader can
+// judge.
+func NonASCIILines(source string) (lines []string) {
+	for i, l := range strings.Split(source, "\n") {
+		if strings.IndexFunc(l, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+			lines = append(lines, fmt.Sprintf("%d: %s", i+1, strconv.QuoteToASCII(strings.TrimSpace(l))))
+		}
+	}
+	return lines
+}
 
 // VerifySource recompiles source and compares it with tx, a deployment a block
 // holds. The contract's address is made from the creation code, so an equal
@@ -48,11 +76,11 @@ func VerifySource(tx transactionsDefinition.Transaction, source, name string) (V
 	if tx.ContractAddress.ByteValue != at.ByteValue {
 		return none, fmt.Errorf("the node names the contract %s, but this deployment creates %s", tx.ContractAddress.GetHex(), at.GetHex())
 	}
-	if strings.ContainsAny(source, bidiControls) {
-		return none, errors.New("the source holds characters that change the direction of text: it would not read as it compiles")
-	}
 	if !utf8.ValidString(source) {
 		return none, errors.New("the source is not UTF-8 text: it could not be shown as it is")
+	}
+	if r, line, found := unseenRune(source); found {
+		return none, fmt.Errorf("line %d of the source holds the invisible character %U: it would not read as it compiles", line, r)
 	}
 	cs, err := Compile(source)
 	if err != nil {
