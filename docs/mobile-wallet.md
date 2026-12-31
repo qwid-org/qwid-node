@@ -60,8 +60,10 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   their own ("Set recovery commitment" in the web wallet). Once the app has
   seen the account open (`opened.<address>.<chain tag>`) it signs no
   activation on that network again (`was_open`): one would drop a commitment
-  that has not taken force yet. Not covered: a restored wallet whose server
-  has always hidden that its account is open. A native core
+  that has not taken force yet. Deleting and restoring the wallet lifts that,
+  for a server that was wrong when it said "open"; the message says what it
+  can cost. Not covered: a restored wallet whose server hides that its
+  account is open. A native core
   without `buildOpeningWithoutRecovery` fails the send: build the core and
   the app together.
 - **No double payment.** A send is recorded before its bytes leave. Bytes

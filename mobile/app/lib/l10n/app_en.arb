@@ -168,7 +168,7 @@
   "errOpeningPending": "Your account's activation is still on its way. Try again when it is confirmed.",
   "errUnresolvedSame": "The same payment is still unresolved. Wait until it is confirmed or has expired.",
   "errSchemesUnknown": "The server names signature schemes that this version of the app does not know. No wallet was made. Update the app, or use another server.",
-  "errWasOpen": "This account was active before, and the server now says it is not. Nothing was signed. Try again later or use another server. If the earlier answer was the wrong one, delete the wallet from this device and restore it from its recovery phrase.",
+  "errWasOpen": "This account was active before, and the server now says it is not. Nothing was signed. Try again later or use another server. Only if you are sure that the account was never active: delete the wallet from this device and restore it from its recovery phrase. If it was active after all, the next activation cancels a recovery commitment less than a week old and sets the spare key back to the wallet's first one.",
   "activationNoRecovery": "This app cannot tell whether your account was activated before, so its activation sets no recovery commitment; you can set one later with a node of your own.",
   "errRepeatUnconfirmed": "An earlier transaction like this one could still be carried out. This one was not sent. Read the note above and confirm it first.",
   "repeatTitle": "This may be carried out twice",
