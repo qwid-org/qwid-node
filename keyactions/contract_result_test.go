@@ -90,3 +90,24 @@ func TestDeeplyNestedResultIsNotDecoded(t *testing.T) {
 		}
 	}
 }
+
+// Overlapping strings: every offset names the same long one.
+func TestLongResultIsNotDecoded(t *testing.T) {
+	const abiJSON = `[{"type":"function","name":"f","inputs":[],"outputs":[{"type":"string[]"}]}]`
+	result := func(n int) []byte { // n offsets, then a string of n words
+		out := []byte{}
+		add := func(v int) { out = append(out, new(big.Int).SetInt64(int64(v)).FillBytes(make([]byte, 32))...) }
+		add(32)
+		add(n)
+		for range n {
+			add(32 * n)
+		}
+		add(32 * n)
+		return append(out, make([]byte, 32*n)...)
+	}
+	for n, shown := range map[int]bool{100: true, 1000: true, 60_000: false} {
+		if _, err := ReadableResult(abiJSON, crypto.Keccak256([]byte("f()"))[:4], result(n)); (err == nil) != shown {
+			t.Errorf("%d strings: %v", n, err)
+		}
+	}
+}

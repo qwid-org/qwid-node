@@ -11,6 +11,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/abi"
+	"github.com/qwid-org/qwid-node/rpc/contractreply"
 )
 
 // ReadableResult turns what a contract call returned into text a person can
@@ -51,6 +52,9 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 	}
 	if len(output) == 0 {
 		return "", errors.New("nothing was returned: check the contract address")
+	}
+	if len(output) > contractreply.MaxReturnData { // an API or an older node may send more
+		return "", errors.New("the returned data is too long to show as text")
 	}
 	for _, out := range method.Outputs {
 		if nesting(out.Type) > 2 {
