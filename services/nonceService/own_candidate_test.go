@@ -30,6 +30,9 @@ func ownCandidate(t *testing.T, p *r4Producer, txs ...transactionsDefinition.Tra
 	t.Cleanup(tree.Destroy)
 	var s blocks.AttestationSettlement
 	bl, err := untilWinning(t, func() (blocks.Block, error) {
+		if p.beforeTry != nil {
+			p.beforeTry()
+		}
 		var bl blocks.Block
 		var err error
 		bl, s, err = services.CreateBlockFromNonceMessage([]transactionsDefinition.Transaction{p.nonce}, p.tip, tree, hashes)
@@ -131,6 +134,11 @@ func TestCheckOwnCandidateEqualsApplication(t *testing.T) {
 			}
 			var op [common.AddressLength]byte
 			copy(op[:], att.addr.GetBytes())
+			// A try without a winning second is repeated: each one starts
+			// from the attester's full stake.
+			p.beforeTry = func() {
+				account.SetStakingEntryForTest(2, account.StakingEntry{Stake: common.MinStakingForNode - 1, Staker: op, Operational: true})
+			}
 			t.Cleanup(services.SetAttestationsSelectedForTest(func(a [][]byte) [][]byte {
 				account.SetStakingEntryForTest(2, account.StakingEntry{Stake: common.MinStakingForAttester - 1, Staker: op, Operational: true})
 				return a
