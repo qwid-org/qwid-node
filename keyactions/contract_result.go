@@ -11,7 +11,6 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/abi"
-	"github.com/qwid-org/qwid-node/rpc/contractreply"
 )
 
 // ReadableResult turns what a contract call returned into text a person can
@@ -53,13 +52,12 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 	if len(output) == 0 {
 		return "", errors.New("nothing was returned: check the contract address")
 	}
-	if len(output) > contractreply.MaxReturnData { // an API or an older node may send more
-		return "", errors.New("the returned data is too long to show as text")
-	}
+	decoded := 0.0
 	for _, out := range method.Outputs {
-		if nesting(out.Type) > 2 {
-			return "", errors.New("lists nested this deep are not shown as text")
-		}
+		decoded += mostDecoded(out.Type, float64(len(output)))
+	}
+	if decoded > maxDecoded {
+		return "", errors.New("the returned data is too large to show as text")
 	}
 	values, err := method.Outputs.UnpackValues(output)
 	if err != nil || len(values) != len(method.Outputs) {
@@ -79,23 +77,26 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 	return strings.Join(lines, "\n"), nil
 }
 
-// nesting counts the lists, strings and byte strings inside one another. Each
-// level may point many times at the same bytes, so a few kilobytes from a
-// hostile contract could fill the memory: two levels stay within bounds.
-func nesting(t abi.Type) int {
+// maxDecoded bounds the memory a contract's result may take once decoded.
+const maxDecoded = 64 << 20
+
+// mostDecoded is the most bytes a value of type t can decode to from size
+// bytes. The parts of a list or a struct may all point at the same bytes, so a
+// few kilobytes from a hostile contract could otherwise fill the memory.
+func mostDecoded(t abi.Type, size float64) float64 {
 	switch t.T {
 	case abi.StringTy, abi.BytesTy:
-		return 1
-	case abi.SliceTy, abi.ArrayTy:
-		return 1 + nesting(*t.Elem)
+		return size + 64
+	case abi.SliceTy, abi.ArrayTy: // an element takes a word at least; a fixed list has room for all of its own
+		return 64 + max(size/32, float64(t.Size))*mostDecoded(*t.Elem, size)
 	case abi.TupleTy:
-		deepest := 0
+		sum := 64.0
 		for _, e := range t.TupleElems {
-			deepest = max(deepest, nesting(*e))
+			sum += mostDecoded(*e, size)
 		}
-		return deepest
+		return sum
 	}
-	return 0
+	return 64
 }
 
 // readableValue is one value of ABI type t. Text is quoted, so a contract's

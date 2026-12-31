@@ -3,6 +3,7 @@ package keyactions
 import (
 	"encoding/hex"
 	"math/big"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -79,35 +80,34 @@ func TestUnReadableResult(t *testing.T) {
 	}
 }
 
-func TestDeeplyNestedResultIsNotDecoded(t *testing.T) {
-	for typ, shown := range map[string]bool{"uint256[][]": true, "string[]": true, "uint256[][][]": false, "string[][]": false, "bytes[][2]": false} {
-		abiJSON := `[{"type":"function","name":"f","inputs":[],"outputs":[{"type":"` + typ + `"}]}]`
-		out := make([]byte, 64) // an empty list
+// The parts of a result may overlap, so its size says little of what it decodes
+// to: that is bounded before decoding.
+func TestResultTooLargeOnceDecoded(t *testing.T) {
+	texts := strings.TrimSuffix(strings.Repeat(`{"name":"s","type":"string"},`, 300), ",")
+	for i := 0; strings.Contains(texts, `"s"`); i++ {
+		texts = strings.Replace(texts, `"s"`, `"s`+strconv.Itoa(i)+`"`, 1)
+	}
+	for _, c := range []struct {
+		out   string // of the ABI
+		size  int
+		shown bool
+	}{
+		{`{"type":"uint256[]"}`, 64 << 10, true},
+		{`{"type":"string[]"}`, 32 << 10, true},
+		{`{"type":"string[]"}`, 4 << 20, false},
+		{`{"type":"uint256[][]"}`, 16 << 10, true},
+		{`{"type":"uint256[][][]"}`, 1 << 10, true},
+		{`{"type":"uint256[][][]"}`, 64 << 10, false},
+		{`{"type":"string[][]"}`, 64 << 10, false},
+		{`{"type":"uint256[1000000000][]"}`, 1 << 10, false},
+		{`{"type":"bytes[][2]"}`, 64 << 10, false},
+		{`{"type":"tuple[]","components":[` + texts + `]}`, 64 << 10, false},
+	} {
+		out := make([]byte, c.size) // empty lists
 		out[31] = 32
-		_, err := ReadableResult(abiJSON, crypto.Keccak256([]byte("f()"))[:4], out)
-		if (err == nil) != shown {
-			t.Errorf("%s: %v", typ, err)
-		}
-	}
-}
-
-// Overlapping strings: every offset names the same long one.
-func TestLongResultIsNotDecoded(t *testing.T) {
-	const abiJSON = `[{"type":"function","name":"f","inputs":[],"outputs":[{"type":"string[]"}]}]`
-	result := func(n int) []byte { // n offsets, then a string of n words
-		out := []byte{}
-		add := func(v int) { out = append(out, new(big.Int).SetInt64(int64(v)).FillBytes(make([]byte, 32))...) }
-		add(32)
-		add(n)
-		for range n {
-			add(32 * n)
-		}
-		add(32 * n)
-		return append(out, make([]byte, 32*n)...)
-	}
-	for n, shown := range map[int]bool{100: true, 1000: true, 60_000: false} {
-		if _, err := ReadableResult(abiJSON, crypto.Keccak256([]byte("f()"))[:4], result(n)); (err == nil) != shown {
-			t.Errorf("%d strings: %v", n, err)
+		_, err := ReadableResult(`[{"type":"function","name":"f","inputs":[],"outputs":[`+c.out+`]}]`, crypto.Keccak256([]byte("f()"))[:4], out)
+		if (err == nil) != c.shown {
+			t.Errorf("%.40s of %d bytes: %v", c.out, c.size, err)
 		}
 	}
 }
