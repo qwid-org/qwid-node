@@ -43,7 +43,7 @@ func TestTradeDexRefusesBadAmounts(t *testing.T) {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 
 	savedDec := tokenDisplayFunc
 	tokenDisplayFunc = func(*wallet.Wallet, common.Address) (uint8, string, error) { return 8, "TEST", nil }

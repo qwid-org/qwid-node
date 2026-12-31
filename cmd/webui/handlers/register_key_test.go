@@ -163,7 +163,7 @@ func startKeyNodeStub(t *testing.T, puba string) *keyNodeStub {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 	return n
 }
 

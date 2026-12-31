@@ -38,7 +38,7 @@ func startChannelNode(t *testing.T) *channelNode {
 		t.Fatal(err)
 	}
 	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 	go func() {
 		for {
 			var line []byte

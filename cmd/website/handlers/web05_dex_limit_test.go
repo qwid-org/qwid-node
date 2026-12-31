@@ -32,7 +32,7 @@ func stubViewNode(t *testing.T, gtbl []byte) {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 }
 
 func dexInfoRequest(t *testing.T, username string) *http.Request {

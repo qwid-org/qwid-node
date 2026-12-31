@@ -33,7 +33,7 @@ func startRecoveryNode(t *testing.T, c0 common.Address, tip int64) *recoveryNode
 	}
 	n := &recoveryNode{tip: tip, c0: c0, binds: map[[32]byte]int64{}}
 	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 	go func() {
 		for {
 			var msg []byte
