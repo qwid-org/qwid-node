@@ -77,9 +77,22 @@ func TestListItems(t *testing.T) {
 	if err != nil || len(got) != 3 || got[0] != `a,"b` || got[1] != "[1,2]" || got[2] != "c" {
 		t.Fatalf("%q, %v", got, err)
 	}
-	for _, s := range []string{"", "1,2", "[1,2", "[1,,2]", "[1]]", `["a]`, "[1,]", "[[1]"} {
+	for _, s := range []string{"", "1,2", "[1,2", "[1,,2]", "[1]]", `["a]`, "[1,]", "[[1]", `["a","b\]`, `["\]`} {
 		if got, err := splitList(s); err == nil {
 			t.Errorf("%q read as %q", s, got)
+		}
+	}
+}
+
+// A type of enormous fixed size is refused before memory is taken for it.
+func TestEnormousFixedTypeRefused(t *testing.T) {
+	for _, typ := range []string{"uint256[1000000000000]", "uint8[100000][100000]", "uint8[1000000000][]", "bytes1000000000"} {
+		f, err := FunctionOf(`[{"type":"function","name":"f","inputs":[{"name":"x","type":"`+typ+`"}],"outputs":[]}]`, "f")
+		if err != nil {
+			continue
+		}
+		if _, err = f.Encode([]string{"[1]"}); err == nil || !strings.Contains(err.Error(), "larger than any transaction") {
+			t.Errorf("%s: %v", typ, err)
 		}
 	}
 }

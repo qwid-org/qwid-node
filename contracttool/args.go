@@ -246,6 +246,9 @@ func (f Function) Encode(args []string) ([]byte, error) {
 	}
 	values := make([]any, len(args))
 	for i, a := range args {
+		if fixedBytes(in[i].Type) > maxFixedBytes {
+			return nil, fmt.Errorf("argument %d: %s is larger than any transaction can carry", i+1, in[i].Type)
+		}
 		v, err := parseValue(in[i].Type, a)
 		if err != nil {
 			name := fmt.Sprintf("argument %d", i+1)
@@ -261,6 +264,28 @@ func (f Function) Encode(args []string) ([]byte, error) {
 		return nil, err
 	}
 	return append(append([]byte{}, f.Method.ID...), packed...), nil
+}
+
+// maxFixedBytes bounds the memory an argument takes for its type alone, before
+// its text is read. The ABI is somebody's file and can name "uint8[1000000000000]".
+const maxFixedBytes = 16 << 20
+
+func fixedBytes(t abi.Type) float64 {
+	switch t.T {
+	case abi.FixedBytesTy:
+		return float64(t.Size)
+	case abi.ArrayTy:
+		return float64(t.Size) * fixedBytes(*t.Elem)
+	case abi.SliceTy: // each item is made as it is read
+		return max(32, fixedBytes(*t.Elem))
+	case abi.TupleTy:
+		sum := 0.0
+		for _, e := range t.TupleElems {
+			sum += fixedBytes(*e)
+		}
+		return sum
+	}
+	return 32
 }
 
 func typeList(in abi.Arguments) string {
@@ -430,6 +455,9 @@ func splitList(s string) ([]string, error) {
 				return nil, bad
 			}
 		}
+	}
+	if start <= len(s) { // a backslash at the end took the last item's end with it
+		return nil, bad
 	}
 	return items, nil
 }
