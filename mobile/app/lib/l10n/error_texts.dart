@@ -61,6 +61,7 @@ String coreErrorText(AppLocalizations l, String code) => switch (code) {
   'unresolved_same' => l.errUnresolvedSame,
   'fee_changed' => l.errFeeChanged,
   'schemes_unknown' => l.errSchemesUnknown,
+  'was_open' => l.errWasOpen,
   'repeat_unconfirmed' => l.errRepeatUnconfirmed,
   'stake_account_range' => l.errStakeAccountRange,
   'stake_minimum' => l.errStakeMinimum,

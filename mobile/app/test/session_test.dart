@@ -837,16 +837,37 @@ void main() {
       expect((await h.session.quote(typed, '1')).recovery, false);
     });
 
-    test('once seen open, never again with one, whatever the server says', () async {
+    final wasOpen = throwsA(isA<AppError>().having((e) => e.code, 'code', 'was_open'));
+
+    test('once seen open, no activation again, whatever the server says', () async {
+      for (final created in [true, false]) {
+        final h = Harness(created: created);
+        await quoted(h);
+        h.api.keyState = unopened;
+        await expectLater(h.session.quote(typed, '1'), wasOpen);
+        final again = Session(h.services);
+        await again.boot();
+        await again.unlock('r');
+        await expectLater(again.quote(typed, '1'), wasOpen);
+        // The way out when the server was wrong before.
+        await again.deleteWallet();
+        await again.adoptPhrase(FakeCore.phrase);
+        expect((await again.quote(typed, '1')).recovery, false);
+      }
+      expect(coreErrorText(AppLocalizationsEn(), 'was_open'), contains('Nothing was signed'));
+    });
+
+    test('a network started anew: activated again', () async {
       final h = Harness();
       await quoted(h);
-      h.api.keyState = unopened;
-      final q = await h.session.quote(typed, '1');
-      expect([q.recovery, q.openingFee], [false, 1238000]);
+      h.api
+        ..keyState = unopened
+        ..net = netInfo(tag: 'bb' * 32);
+      await h.store.set(keyChainTag, null);
       final again = Session(h.services);
       await again.boot();
       await again.unlock('r');
-      expect((await again.quote(typed, '1')).recovery, false);
+      expect((await again.quote(typed, '1')).openingFee, 1238000);
     });
 
     test('seen open between the review and the send: that activation is not signed', () async {
@@ -855,10 +876,19 @@ void main() {
       h.api.keyState = opened;
       await h.session.refresh();
       h.api.keyState = unopened;
-      await expectLater(
-        h.session.send(q, 'r'),
-        throwsA(isA<AppError>().having((e) => e.code, 'code', 'fee_changed')),
-      );
+      await expectLater(h.session.send(q, 'r'), wasOpen);
+      expect(h.api.posted, isEmpty);
+    });
+
+    test('seen open while the lock is asked: that activation is not signed', () async {
+      final h = Harness(keys: unopened);
+      final q = await quoted(h);
+      h.secrets.onRead = () async {
+        h.api.keyState = opened;
+        await h.session.refresh();
+      };
+      await expectLater(h.session.send(q, 'r'), wasOpen);
+      expect(h.core.calls.where((c) => c.startsWith('opening')), isEmpty);
       expect(h.api.posted, isEmpty);
     });
   });
@@ -903,7 +933,17 @@ void main() {
       expect(h.session.wallet!.address, h.core.info.address);
     });
 
-    test('another network: its own schemes', () async {
+    test('another network named by the server: refused all the same', () async {
+      final h = Harness(withWallet: false, otherSchemes: false)..api.net = net('aa' * 32);
+      await h.session.boot();
+      await expectLater(
+        h.session.adoptPhrase(FakeCore.phrase, created: true),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'schemes_unknown')),
+      );
+      expect(h.core.calls, isNot(contains('open')));
+    });
+
+    test('a build for test networks: their own schemes', () async {
       final h = Harness(withWallet: false)..api.net = net('aa' * 32);
       h.api.keysByAddress['addr-ML-DSA-44-MAYO-2'] = unopened;
       h.api.keysByAddress[h.core.info.address] = unopened;

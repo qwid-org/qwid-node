@@ -2,6 +2,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:qwidchain/api/models.dart';
 import 'package:qwidchain/desktop/shell.dart';
 import 'package:qwidchain/screens/contracts.dart';
 import 'package:qwidchain/screens/history.dart';
@@ -27,8 +28,9 @@ Future<void> sized(WidgetTester t, double w, double h) async {
 }
 
 /// The open wallet at the first window's size.
-Future<Desk> open(WidgetTester t) async {
+Future<Desk> open(WidgetTester t, {KeyState keys = opened}) async {
   final d = Desk();
+  d.h.api.keyState = keys;
   await d.pump(t);
   await sized(t, 1100, 760);
   await d.unlock(t);
@@ -197,9 +199,8 @@ void main() {
   });
 
   testWidgets('while a payment is sent nothing else opens', (t) async {
-    final d = await open(t);
     // The account's activation is not confirmed: the send waits.
-    d.h.api.keyState = unopened;
+    final d = await open(t, keys: unopened);
     await review(t);
     await confirm(t);
     expect(d.session.sending, isTrue);

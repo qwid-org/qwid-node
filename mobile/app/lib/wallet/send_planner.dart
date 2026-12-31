@@ -228,13 +228,15 @@ List<(String, String)> identityCandidates(NetworkInfo net) => [
     for (final s in {net.secondary.name, defaultSecondaryScheme}) (p, s),
 ];
 
-/// Whether a wallet may be made or restored on [net]. On the mainnet only
-/// under the schemes this release names: an identity made under others would
-/// be another address, on the word of the server alone.
-bool knownSchemes(NetworkInfo net) =>
-    net.chainTag != mainnetTag ||
-    (net.primary.name == defaultPrimaryScheme &&
-        net.secondary.name == defaultSecondaryScheme);
+/// Whether a wallet may be made or restored on [net]: only under the schemes
+/// this release names. An identity made under others would be another address,
+/// on the word of the server alone. Which network it is, is the server's word
+/// too, so only a build for test networks ([others]) takes other schemes, and
+/// never on the mainnet.
+bool knownSchemes(NetworkInfo net, {bool others = false}) =>
+    others && net.chainTag != mainnetTag ||
+    net.primary.name == defaultPrimaryScheme &&
+    net.secondary.name == defaultSecondaryScheme;
 
 /// Decides which registration, if any, is on offer. Signs nothing.
 ///

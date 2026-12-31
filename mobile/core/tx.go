@@ -180,8 +180,9 @@ func (w *Wallet) Opening(gasPrice, height, sendingTime, nonce int64) (*Tx, error
 }
 
 // OpeningWithoutRecovery is Opening without the recovery commitment. An
-// account that is already open keeps the commitment it has, which this
-// wallet, restored from a phrase, may not know.
+// account that is already open keeps the commitment in force, which this
+// wallet, restored from a phrase, may not know; one still waiting out its
+// week is dropped, so the app signs none once it has seen the account open.
 func (w *Wallet) OpeningWithoutRecovery(gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
 	return w.opening(nil, gasPrice, height, sendingTime, nonce)
 }

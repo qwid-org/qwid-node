@@ -100,6 +100,13 @@ func TestActivationOfAnOpenAccountKeepsItsCommitment(t *testing.T) {
 	if got.EffectiveRecoveryCommit(c.Tip.GetHeader().Height+common.RecoveryCommitMaturityBlocks) != first {
 		t.Fatalf("the chain no longer takes the wallet's own commitment - is OpeningWithoutRecovery still needed? %+v", got)
 	}
+
+	// It keeps only the commitment in force: one still waiting is dropped,
+	// so the app signs no activation once it has seen the account open.
+	got = next(w.OpeningWithoutRecovery(10, h, now, 3))
+	if got.EffectiveRecoveryCommit(c.Tip.GetHeader().Height+common.RecoveryCommitMaturityBlocks) != later {
+		t.Fatalf("a waiting commitment: %+v", got)
+	}
 }
 
 func TestOpeningWithoutRecoveryParity(t *testing.T) {

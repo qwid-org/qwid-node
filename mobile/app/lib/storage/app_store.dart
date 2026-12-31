@@ -78,6 +78,9 @@ const keyPending = 'pending';
 /// seen open. Absent for a restored one.
 const keyCreated = 'created';
 
+/// With the address: the chain tag of the network its account was seen open on.
+const keyOpened = 'opened';
+
 Future<WalletInfo?> loadWalletInfo(AppStore s) async {
   final v = await s.get(keyWallet);
   if (v == null) return null;

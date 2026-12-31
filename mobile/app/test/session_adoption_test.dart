@@ -44,6 +44,7 @@ class _Rig {
     api = _Api(h.api);
     s = Session(
       Services(
+        otherSchemes: true,
         core: h.core,
         secrets: desktop
             ? PasswordSecretStore(vault, (p) async {

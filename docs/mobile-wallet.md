@@ -57,7 +57,11 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   have a later commitment than the wallet's first
   (`TestActivationOfAnOpenAccountKeepsItsCommitment`). An account activated
   this way has no recovery commitment until its owner sets one with a node of
-  their own ("Set recovery commitment" in the web wallet). A native core
+  their own ("Set recovery commitment" in the web wallet). Once the app has
+  seen the account open (`opened.<address>`, the chain tag) it signs no
+  activation on that network again (`was_open`): one would drop a commitment
+  that has not taken force yet. Not covered: a restored wallet whose server
+  has always hidden that its account is open. A native core
   without `buildOpeningWithoutRecovery` fails the send: build the core and
   the app together.
 - **No double payment.** A send is recorded before its bytes leave. Bytes
@@ -133,13 +137,16 @@ completes it (the keys under the network's schemes, else a search of the
 protocol's roster; a phrase that gives the stored keys under none is
 `wallet_mismatch` and the record stays).
 
-On the mainnet the app makes or restores a wallet only while the server names
+The app makes or restores a wallet only while the server names
 the two schemes this release knows (`knownSchemes`: Falcon-padded-512 and
 MAYO-2); any other pair is `schemes_unknown`, before a key is derived. The
 pair decides the address, and a server must not choose it. After the chain
 votes a replacement the pinned names no longer match: creating and restoring
-on the mainnet then need an app release that knows the new pair. A wallet
-already in the app goes on as below, and other networks are not pinned.
+then need an app release that knows the new pair. A wallet already in the app
+goes on as below. The rule holds on every network, since which one it is, is
+the server's word too.
+A build for test networks (`--dart-define=QWID_OTHER_SCHEMES=true`) takes
+other schemes there, never on the mainnet.
 
 What the wallet can do follows from the account's key state on chain
 (`planSend`, `planKeys` in `lib/wallet/send_planner.dart`):

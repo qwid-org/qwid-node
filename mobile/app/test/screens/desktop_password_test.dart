@@ -90,6 +90,7 @@ class Desk {
     ask = passwordDialog(navigator);
     session = Session(
       Services(
+        otherSchemes: true,
         core: h.core,
         secrets: PasswordSecretStore(vault, (p) => ask(p)),
         store: h.store,
@@ -794,6 +795,7 @@ void main() {
       final store = _FullStore();
       final s = Session(
         Services(
+          otherSchemes: true,
           core: d.h.core,
           secrets: d.session.s.secrets,
           store: store,
@@ -912,6 +914,7 @@ void main() {
           Uint8List.fromList(utf8.encode(p.choose ? fresh : good));
       final s = Session(
         Services(
+          otherSchemes: true,
           core: d.h.core,
           secrets: PasswordSecretStore(d.vault, (p) {
             asked.add(p.choose ? 'new' : 'old');

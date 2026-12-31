@@ -498,6 +498,9 @@ class FakeSecrets implements SecretStore {
   bool allow = true;
   bool deviceLock = true;
   int prompts = 0;
+
+  /// Runs while the user is asked for the lock.
+  Future<void> Function()? onRead;
   @override
   Future<bool> deviceLockSet() async => deviceLock;
   @override
@@ -525,6 +528,7 @@ class FakeSecrets implements SecretStore {
   Future<Uint8List> readPhrase(String reason) async {
     if (lost || stored == null) throw const PhraseLost();
     await authenticate(reason);
+    await onRead?.call();
     return Uint8List.fromList(stored!);
   }
 
@@ -557,6 +561,7 @@ class Harness {
     bool created = true,
     int balance = 500000000,
     KeyState? keys = opened,
+    bool otherSchemes = true,
   }) {
     api.acct = AccountInfo(
       address: core.info.address,
@@ -586,6 +591,7 @@ class Harness {
       random: Random(7),
       pollInterval: const Duration(seconds: 5),
       openingWait: const Duration(seconds: 30),
+      otherSchemes: otherSchemes,
     );
     session = Session(services);
   }
