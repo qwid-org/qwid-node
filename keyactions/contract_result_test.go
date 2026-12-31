@@ -100,6 +100,9 @@ func TestResultTooLargeOnceDecoded(t *testing.T) {
 		{`{"type":"uint256[][][]"}`, 64 << 10, false},
 		{`{"type":"string[][]"}`, 64 << 10, false},
 		{`{"type":"uint256[1000000000][]"}`, 1 << 10, false},
+		{`{"type":"bytes1000000000"}`, 1 << 10, false},
+		{`{"type":"bytes60000[]"}`, 64 << 10, false},
+		{`{"type":"bytes32[]"}`, 64 << 10, true},
 		{`{"type":"bytes[][2]"}`, 64 << 10, false},
 		{`{"type":"tuple[]","components":[` + texts + `]}`, 64 << 10, false},
 	} {

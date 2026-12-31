@@ -87,6 +87,8 @@ func mostDecoded(t abi.Type, size float64) float64 {
 	switch t.T {
 	case abi.StringTy, abi.BytesTy:
 		return size + 64
+	case abi.FixedBytesTy: // the parser takes any size, also "bytes1000000000"
+		return float64(t.Size) + 64
 	case abi.SliceTy, abi.ArrayTy: // an element takes a word at least; a fixed list has room for all of its own
 		return 64 + max(size/32, float64(t.Size))*mostDecoded(*t.Elem, size)
 	case abi.TupleTy:
