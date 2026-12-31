@@ -161,7 +161,8 @@ do by lying:
   of your own.
 - **It can raise the fee you are shown**: by the gas it says a contract needs, or
   by calling your account an escrow or multisig account. Look at the fee before
-  `y`. With `-yes` a fee over ten times the usual one is refused; a real escrow or
+  `y`. With `-yes` a fee over ten times the usual one (for a contract: the
+  estimate above, itself ten times the least) is refused; a real escrow or
   multisig account therefore sends without `-yes`.
 - **It can make a transaction fail for its fee**, with a gas figure that is too low.
 - **It can lie about the outcome**: say "refused" or "not in a block" and send the

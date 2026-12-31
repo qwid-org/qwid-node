@@ -41,6 +41,12 @@ func TestSolImportDetection(t *testing.T) {
 
 // TestSanitizeSolcError verifies WH-H1: the temp directory path is stripped from
 // compiler output.
+func TestSanitizeSolcErrorDropsControlCharacters(t *testing.T) {
+	if got := sanitizeSolcError("a.sol:1:\n\t\x1b[2J\rsent: \u202e\u009bé", "/tmp/x"); got != "a.sol:1:\n\t[2Jsent: é" {
+		t.Fatalf("%q", got)
+	}
+}
+
 func TestSanitizeSolcError(t *testing.T) {
 	tmpDir := "/tmp/qwid-solc-12345"
 	raw := tmpDir + "/contract.sol:3:1: Error: something bad\n" + tmpDir + " referenced"

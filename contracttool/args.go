@@ -377,6 +377,9 @@ func parseValue(t abi.Type, s string) (reflect.Value, error) {
 }
 
 func parseInteger(t abi.Type, s string) (*big.Int, error) {
+	if t.Size < 8 || t.Size > 256 || t.Size%8 != 0 { // the ABI parser takes any size, also "uint9999999999999"
+		return nil, fmt.Errorf("%s is no type of the ABI", t)
+	}
 	n, ok := new(big.Int), false
 	switch {
 	case decimalRE.MatchString(s):
@@ -402,16 +405,21 @@ func parseInteger(t abi.Type, s string) (*big.Int, error) {
 // commas, and written as the items of a list are.
 func SplitArguments(line string) ([]string, error) {
 	items, err := splitList("[" + line + "]")
+	if q := singleQuoted(""); errors.As(err, &q) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errors.New("the arguments cannot be told apart: separate them with commas, write a list as [a,b], " +
 			"and put text that holds a comma, a bracket or a quote in double quotes; an empty text is \"\"")
 	}
-	for _, item := range items {
-		if len(item) > 1 && item[0] == '\'' && item[len(item)-1] == '\'' {
-			return nil, fmt.Errorf("%s: put text in double quotes, not single ones", item)
-		}
-	}
 	return items, nil
+}
+
+// singleQuoted is an item in single quotes, which would become part of the text.
+type singleQuoted string
+
+func (q singleQuoted) Error() string {
+	return string(q) + ": put text in double quotes, not single ones"
 }
 
 // splitList reads "[a,b,c]": items separated by commas, lists nested, and an
@@ -437,10 +445,14 @@ func splitList(s string) ([]string, error) {
 			}
 			if item[0] == '"' {
 				var text string
-				if json.Unmarshal([]byte(item), &text) != nil {
+				// JSON puts U+FFFD, without an error, where it cannot read a character.
+				if json.Unmarshal([]byte(item), &text) != nil ||
+					strings.Count(text, "\uFFFD") > strings.Count(item, "\uFFFD")+strings.Count(strings.ToLower(item), `\ufffd`) {
 					return nil, bad
 				}
 				item = text
+			} else if len(item) > 1 && item[0] == '\'' && item[len(item)-1] == '\'' {
+				return nil, singleQuoted(item)
 			}
 			items, start = append(items, item), i+1
 		case quoted && s[i] == '\\':

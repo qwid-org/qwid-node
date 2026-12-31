@@ -80,11 +80,7 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 	if len(output) == 0 {
 		return "", errors.New("nothing was returned: check the contract address")
 	}
-	decoded := 0.0
-	for _, out := range method.Outputs {
-		decoded += mostDecoded(out.Type, float64(len(output)))
-	}
-	if decoded > maxDecoded {
+	if DecodesTooLarge(method.Outputs, len(output)) {
 		return "", errors.New("the returned data is too large to show as text")
 	}
 	values, err := method.Outputs.UnpackValues(output)
@@ -107,6 +103,15 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 
 // maxDecoded bounds the memory a contract's result may take once decoded.
 const maxDecoded = 64 << 20
+
+// DecodesTooLarge reports whether size bytes could decode to more than that.
+func DecodesTooLarge(args abi.Arguments, size int) bool {
+	decoded := 0.0
+	for _, a := range args {
+		decoded += mostDecoded(a.Type, float64(size))
+	}
+	return decoded > maxDecoded
+}
 
 // mostDecoded is the most bytes a value of type t can decode to from size
 // bytes. The parts of a list or a struct may all point at the same bytes, so a

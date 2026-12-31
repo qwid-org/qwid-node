@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/qwid-org/qwid-node/core/abi"
+	"github.com/qwid-org/qwid-node/keyactions"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
@@ -122,6 +123,9 @@ func encodes(in abi.Arguments, data []byte) (ok bool) {
 			ok = false
 		}
 	}()
+	if keyactions.DecodesTooLarge(in, len(data)) {
+		return false
+	}
 	values, err := in.Unpack(data)
 	if err != nil {
 		return false

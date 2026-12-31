@@ -85,6 +85,33 @@ func TestListItems(t *testing.T) {
 }
 
 // A type of enormous fixed size is refused before memory is taken for it.
+// TestListItemsKeepTheirText: an item is taken as typed or refused, never changed.
+func TestListItemsKeepTheirText(t *testing.T) {
+	for _, s := range []string{`['a','b']`, `["\ud800"]`, "[\"\xff\"]"} {
+		if got, err := splitList(s); err == nil {
+			t.Errorf("%q read as %q", s, got)
+		}
+	}
+	for s, want := range map[string]string{`["'a'"]`: "'a'", "[\"\uFFFD\"]": "\uFFFD", `["\uFFFD"]`: "\uFFFD", `["\\ufffd"]`: `\ufffd`, `["\ud83d\ude00"]`: "\U0001F600"} {
+		if got, err := splitList(s); err != nil || len(got) != 1 || got[0] != want {
+			t.Errorf("%q read as %q, %v", s, got, err)
+		}
+	}
+}
+
+// TestIntegerSizes: the ABI parser takes integers of any size; the chain has 8 to 256 bits.
+func TestIntegerSizes(t *testing.T) {
+	for typ, ok := range map[string]bool{"uint8": true, "int256": true, "uint512": false, "uint12": false, "uint9999999999999": false, "int2147483648": false} {
+		f, err := FunctionOf(`[{"type":"function","name":"f","inputs":[{"name":"x","type":"`+typ+`"}],"outputs":[]}]`, "f")
+		if err == nil {
+			_, err = f.Encode([]string{"5"})
+		}
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", typ, err)
+		}
+	}
+}
+
 func TestEnormousFixedTypeRefused(t *testing.T) {
 	for _, typ := range []string{"uint256[1000000000000]", "uint8[100000][100000]", "uint8[1000000000][]", "bytes1000000000"} {
 		f, err := FunctionOf(`[{"type":"function","name":"f","inputs":[{"name":"x","type":"`+typ+`"}],"outputs":[]}]`, "f")
