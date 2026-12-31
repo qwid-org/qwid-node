@@ -149,5 +149,5 @@ func difference(deployed, code []byte, c Contract) error {
 			return fmt.Errorf("only the metadata differs: %s has the same instructions, but its source text (a comment, a name, a space) or a setting is not the one that was deployed", c.Name)
 		}
 	}
-	return fmt.Errorf("the code differs: %s is another contract, or was compiled with other settings (here: EVM version %s, optimizer off)", c.Name, evmVersion)
+	return fmt.Errorf("the code differs: %s is another contract, its source was changed, or it was compiled with other settings (here: EVM version %s, optimizer off)", c.Name, evmVersion)
 }
