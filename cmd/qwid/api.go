@@ -413,7 +413,7 @@ func (a *api) submit(tx transactionsDefinition.Transaction) error {
 	case e.http == http.StatusBadRequest, e.http == http.StatusRequestEntityTooLarge, e.http == http.StatusTooManyRequests,
 		e.http == http.StatusUnprocessableEntity && e.Code == "tx_rejected" && e.Resend:
 		return apiSays{fmt.Sprintf("transaction %s: the API says it was not taken (%v). That is no proof: an API that lies can still pass it on "+
-			"for about a day. Ask a node or another API about it before you send anything in its place, or both may be carried out", hash, err)}
+			"for a day or a few. Ask a node or another API about it before you send anything in its place, or both may be carried out", hash, err)}
 	}
 	return unknown(err.Error())
 }
