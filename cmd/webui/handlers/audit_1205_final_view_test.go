@@ -51,7 +51,7 @@ func TestCallSmartContractShowsViewError(t *testing.T) {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 
 	body := `{"address":"0x00000000000000000000000000000000000000aa","inputData":"01"}`
 	req := httptest.NewRequest("POST", "/api/smartcontract/call", strings.NewReader(body))

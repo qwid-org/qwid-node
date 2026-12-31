@@ -28,7 +28,7 @@ func stubDexNode(t *testing.T, dex account.DexView) chan struct{} {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 	return calls
 }
 

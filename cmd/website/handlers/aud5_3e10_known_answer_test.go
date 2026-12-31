@@ -89,7 +89,7 @@ func TestKnownAnswerFailureRefusesSigningKeepsViews(t *testing.T) {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 
 	want := "this liboqs does not implement " + failing + " as the pinned release does - install liboqs 0.13.0 and restart"
 	if _, _, err := SetCurrentEncryptions(); err == nil || err.Error() != want {

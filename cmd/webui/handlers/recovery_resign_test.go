@@ -23,7 +23,7 @@ func TestRecoveryRevealResumesAfterResign(t *testing.T) {
 	var mu sync.Mutex
 	var trans []string
 	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 	go func() {
 		for {
 			var msg []byte

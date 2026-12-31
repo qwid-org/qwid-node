@@ -61,7 +61,7 @@ func newViewNode(t *testing.T, acc account.Account, pend []byte) *viewNode {
 			}
 		}
 	}()
-	t.Cleanup(func() { n.once.Do(func() { close(n.stop) }) })
+	t.Cleanup(func() { n.once.Do(func() { n.stop <- struct{}{} }) })
 	return n
 }
 

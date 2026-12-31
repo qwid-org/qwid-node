@@ -42,7 +42,7 @@ func nodeAnswers(t *testing.T, reply func(op string, line []byte) []byte) {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 }
 
 // markupIn returns the first string of a JSON reply that could open a tag,

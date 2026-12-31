@@ -76,7 +76,7 @@ func cancelStub(t *testing.T, location string) func() []string {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()
