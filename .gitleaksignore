@@ -1,0 +1,9 @@
+# Looked at one by one; only these exact findings are passed over. A manual CI run
+# scans the whole history and stops at them otherwise.
+# Checksums of a database in a test report:
+a23807d79678edbccf5020bfc89684c59a801b78:audit/AUD5_3F_E2E_EVIDENCE.md:generic-api-key:90
+a23807d79678edbccf5020bfc89684c59a801b78:audit/AUD5_3F_E2E_EVIDENCE.md:generic-api-key:178
+a23807d79678edbccf5020bfc89684c59a801b78:audit/AUD5_3F_E2E_EVIDENCE.md:generic-api-key:182
+a23807d79678edbccf5020bfc89684c59a801b78:audit/AUD5_3F_E2E_EVIDENCE.md:generic-api-key:186
+# A made-up AWS key ID in a comment (it says EXAMPLE):
+6488b9708b9f7f3d6ab8f010570d17e8e19b9b23:cmd/explorer/handlers/contact_handler_test.go:aws-access-token:10
