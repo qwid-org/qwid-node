@@ -65,7 +65,7 @@ qwid read   [flags] <contract> <function> [arguments]
 ```
 
 **Flags go before the first argument.** One written later is refused, never
-taken for an argument of the contract; write `--` before the arguments if one
+taken for an argument of the contract; write `--` before the file or the address if one
 really is called like a flag. A negative number needs nothing special.
 
 - **deploy** compiles the file with the `solc` on the PATH, as the web wallet

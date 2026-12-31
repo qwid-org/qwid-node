@@ -25,6 +25,9 @@ func TestParseContractArgs(t *testing.T) {
 	if r, err = parseArgs([]string{"deploy", "-contract", "A", "a.sol", "1"}); err != nil || r.source != "a.sol" || r.contractName != "A" || len(r.args) != 1 {
 		t.Fatalf("%+v, %v", r, err)
 	}
+	if _, err := parseArgs([]string{"deploy", "a.sol", "--", "-gas"}); err == nil {
+		t.Error("a -- after the file became an argument of the contract")
+	}
 	if r, err = parseArgs([]string{"deploy", "-bin", "a.bin", "--", "-gas"}); err != nil || r.binFile != "a.bin" || len(r.args) != 1 || r.args[0] != "-gas" {
 		t.Fatalf("%+v, %v", r, err)
 	}

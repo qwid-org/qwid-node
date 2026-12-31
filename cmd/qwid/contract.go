@@ -38,9 +38,12 @@ func (r *request) contractArgs(fs *flag.FlagSet, typed []string) error {
 	rest := fs.Args()
 	if first := len(typed) - len(rest) - 1; typed[first] != "--" {
 		for _, a := range rest {
+			if a == "--" {
+				return errors.New("-- comes too late: write it before the file or the contract's address")
+			}
 			name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
 			if strings.HasPrefix(a, "-") && fs.Lookup(name) != nil {
-				return fmt.Errorf("%s comes too late: flags go before the first argument (write -- before the arguments if it is one of them)", a)
+				return fmt.Errorf("%s comes too late: flags go before the first argument (if it is an argument of the contract, write -- before the file or the contract's address)", a)
 			}
 		}
 	}
