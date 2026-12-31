@@ -769,6 +769,9 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 			err = acceptedGas(&tx, req.Gas)
 		} else {
 			note, err = setContractGas(&tx, clientrpc.Call(SignMessage(wl, simulateRequest(tx))))
+			if err != nil && req.Quote {
+				note, err = failingNote(err), nil
+			}
 		}
 		if err != nil {
 			jsonError(w, err.Error(), http.StatusUnprocessableEntity)

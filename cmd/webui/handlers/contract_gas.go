@@ -37,8 +37,15 @@ func simulateRequest(tx transactionsDefinition.Transaction) []byte {
 	return append(line, tx.TxData.OptData...)
 }
 
+// failingNote is what a quote says of a contract whose trial failed. The user
+// may still send it: the next block has another random value, and maybe another
+// state, than the trial.
+func failingNote(err error) string {
+	return "WARNING: " + err.Error() + " so far. If you send it anyway, it will most likely fail again and cost the whole fee."
+}
+
 // setContractGas declares the gas the node's trial run needed. A contract that
-// fails is refused: sent, it would only cost its fee. When the node could not
+// fails is an error: sent, it would most likely only cost its fee. When the node could not
 // try it (busy, or without SIMU) tx keeps its estimate and note says so.
 func setContractGas(tx *transactionsDefinition.Transaction, reply []byte) (note string, err error) {
 	r, perr := contractreply.Parse(contractreply.SIMU, reply)
