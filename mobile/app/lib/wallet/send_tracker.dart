@@ -231,11 +231,18 @@ class SendTracker {
     return true;
   });
 
-  /// The activations that are final and went through.
-  Set<String> get finalOpenings => {
-    for (final p in _all)
-      if (p.isOpening && p.state == SendState.finalized && !p.failed) p.hash,
-  };
+  static bool _finalOpening(PendingSend p) =>
+      p.isOpening && p.state == SendState.finalized && !p.failed;
+
+  /// An activation is final and went through.
+  bool get hasFinalOpening => _all.any(_finalOpening);
+
+  /// The wallet is restored: what its activation showed counts no more.
+  Future<void> forgetFinalOpenings() => _serial(() async {
+    if (!hasFinalOpening) return;
+    _all.removeWhere(_finalOpening);
+    await _save();
+  });
 
   /// An activation is on its way or in a block that a fork can still undo.
   bool get openingUnderway => _all.any(

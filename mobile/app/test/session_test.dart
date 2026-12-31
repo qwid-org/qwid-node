@@ -901,6 +901,35 @@ void main() {
       expect((await h.session.quote(typed, '1')).openingFee, greaterThan(0));
     });
 
+    test('its own activation final, the app stopped before it was marked: no second one', () async {
+      final h = Harness(keys: unopened);
+      await quoted(h);
+      await h.session.tracker!.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+      h.api.statuses['open1'] = tx('open1', 'confirmed', isFinal: true);
+      await h.session.tracker!.tick(h.api.net.nodeHeight);
+      final again = Session(h.services);
+      await again.boot();
+      await again.unlock('r');
+      await expectLater(again.quote(typed, '1'), wasOpen);
+    });
+
+    test('a deleted wallet\'s late answer leaves the next wallet its recovery commitment', () async {
+      final h = Harness(keys: unopened);
+      await quoted(h);
+      await h.session.tracker!.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+      h.api.statuses['open1'] = tx('open1', 'confirmed', isFinal: true);
+      final slow = Completer<void>();
+      h.api.statusWait = slow.future;
+      final round = h.session.refresh();
+      await pumpEventQueue();
+      await h.session.deleteWallet();
+      h.core.info = WalletInfo(address: 'ee' * 20, primaryKeyId: 'p2', secondaryKeyId: 's2');
+      await h.session.adoptPhrase(FakeCore.phrase, created: true);
+      slow.complete();
+      await round;
+      expect((await h.session.quote(typed, '1')).recovery, true);
+    });
+
     test('an old activation is sent again only when it is the one shown, and never to an open account', () async {
       final h = Harness(keys: unopened);
       h.api.submits = [const Refused('pool_full')];
@@ -1400,6 +1429,42 @@ void main() {
     final again = Session(h.services);
     await again.boot();
     expect(again.tracker!.sends, hasLength(2));
+  });
+
+  test('two starts at once: no earlier tracker can write over a new payment', () async {
+    for (var gap = 0; gap < 40; gap++) {
+      final h = Harness();
+      final s = await h.ready();
+      await s.send(await s.quote(typed, '1'), 'r');
+      final seen = {s.tracker!};
+      var starting = true;
+      s.boot();
+      for (var i = 0; i < gap; i++) {
+        await null;
+        if (s.tracker != null) seen.add(s.tracker!);
+      }
+      s.boot().whenComplete(() => starting = false);
+      for (var i = 0; starting || i < 200; i++) {
+        await null;
+        if (s.tracker != null) seen.add(s.tracker!);
+      }
+      final slow = Completer<void>();
+      h.api.statusWait = slow.future;
+      final late = [
+        for (final t in seen)
+          if (t != s.tracker) t.tick(h.api.net.nodeHeight),
+      ];
+      await pumpEventQueue();
+      h.api.statusWait = null;
+      await s.unlock('r');
+      final q = await s.quote(typed, '2');
+      await s.send(q, 'r', confirmed: {for (final p in s.earlierOf(q)) p.hash});
+      slow.complete();
+      await Future.wait(late);
+      final again = Session(h.services);
+      await again.boot();
+      expect(again.tracker!.sends, hasLength(2), reason: 'gap $gap');
+    }
   });
 
   test('an unreadable record of a send blocks with its reason', () async {

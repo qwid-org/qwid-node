@@ -348,8 +348,19 @@ class Session extends ChangeNotifier {
 
   /// Self-test, server, network check - in that order, before anything can
   /// be signed. Any failure blocks the app with its reason.
-  Future<void> boot() async {
+  ///
+  /// One at a time: a second one that began before the first had its tracker
+  /// would leave that tracker writing over the records of its own.
+  Future<void> boot() {
     _adoption++;
+    final r = _booting.then((_) => _boot());
+    _booting = r.catchError((_) {});
+    return r;
+  }
+
+  Future<void> _booting = Future.value();
+
+  Future<void> _boot() async {
     _set(Stage.starting);
     try {
       await s.core.selfTest();
@@ -760,6 +771,7 @@ class Session extends ChangeNotifier {
       _refuseSecondWallet();
       await s.store.set('$keyCreated.${w.address}', created ? '1' : null);
       final on = await s.store.get(keyChainTag);
+      await sends.forgetFinalOpenings();
       await s.store.set('$keyOpened.${w.address}.$on', null);
       _sameAdoption(mine);
       _refuseSecondWallet();
@@ -798,23 +810,24 @@ class Session extends ChangeNotifier {
   }
 
   /// One round over the sends. An activation of this wallet that became final
-  /// opened the account, whatever is said of its keys: once, as it happens,
-  /// since a restored wallet has the record still.
+  /// opened the account, whatever is said of its keys. Asked every round, as
+  /// the app may have stopped before it was marked; restoring the wallet
+  /// forgets the record with the mark.
   Future<void> _tick(NetworkInfo n) async {
     final t = tracker!, w = wallet!;
-    final before = t.finalOpenings;
     await t.tick(n.nodeHeight);
-    if (t.finalOpenings.difference(before).isNotEmpty) await _markOpen(w, n);
+    if (t.hasFinalOpening) await _markOpen(w, n);
   }
 
   Future<void> _markOpen(WalletInfo w, NetworkInfo n) async {
     if (!await _wasOpen(w, n)) {
       await s.store.set('$keyOpened.${w.address}.${n.chainTag}', '1');
     }
-    if (_created) {
-      _created = false;
+    if (await s.store.get('$keyCreated.${w.address}') != null) {
       await s.store.set('$keyCreated.${w.address}', null);
     }
+    // The answer may be a deleted wallet's.
+    if (wallet?.address == w.address) _created = false;
   }
 
   /// The identities the phrase may be, each with what the chain holds for
