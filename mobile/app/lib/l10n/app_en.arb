@@ -494,8 +494,8 @@
   "errContractData": "The contract data must be hexadecimal digits, and not longer than the network allows.",
   "errContractResult": "What the contract returned does not match the types you gave.",
   "errGasRange": "The gas is below what this transaction needs at least, or above the network's limit.",
-  "errContractRefused": "The contract would fail, so nothing was sent.",
-  "errContractRefusedBecause": "The contract would fail, so nothing was sent. Reason: {reason}",
+  "errContractRefused": "The contract refuses this. Nothing was sent.",
+  "errContractRefusedBecause": "The contract refuses this. Nothing was sent. Reason: {reason}",
   "@errContractRefusedBecause": {
     "placeholders": {
       "reason": {

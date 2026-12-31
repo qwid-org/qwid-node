@@ -799,9 +799,12 @@ class Session extends ChangeNotifier {
   /// Whether the account was seen open on [n]. An open account never closes,
   /// and an activation of it would drop a recovery commitment that has not
   /// taken force yet: none is signed there again. Restoring the wallet
-  /// forgets it.
-  Future<bool> _wasOpen(WalletInfo w, NetworkInfo n) async =>
-      await s.store.get('$keyOpened.${w.address}.${n.chainTag}') != null;
+  /// forgets it. Its own final activation counts before a round marked it.
+  Future<bool> _wasOpen(WalletInfo w, NetworkInfo n) async {
+    final t = tracker;
+    return t != null && t.tag == n.chainTag && t.hasFinalOpening ||
+        await s.store.get('$keyOpened.${w.address}.${n.chainTag}') != null;
+  }
 
   /// Once [keys] say the account is open, the wallet is as a restored one.
   Future<void> _seenOpen(WalletInfo w, NetworkInfo n, KeyState? keys) async {
@@ -820,9 +823,8 @@ class Session extends ChangeNotifier {
   }
 
   Future<void> _markOpen(WalletInfo w, NetworkInfo n) async {
-    if (!await _wasOpen(w, n)) {
-      await s.store.set('$keyOpened.${w.address}.${n.chainTag}', '1');
-    }
+    final key = '$keyOpened.${w.address}.${n.chainTag}';
+    if (await s.store.get(key) == null) await s.store.set(key, '1');
     if (await s.store.get('$keyCreated.${w.address}') != null) {
       await s.store.set('$keyCreated.${w.address}', null);
     }
@@ -960,22 +962,32 @@ class Session extends ChangeNotifier {
     return n;
   }
 
-  /// Balance, history and the pending sends, once.
+  /// Balance, history and the pending sends, once. An answer that comes after
+  /// the wallet or the server was changed is dropped.
   Future<void> refresh() async {
-    final w = wallet;
-    if (w == null || api == null) return;
+    final w = wallet, a = api;
+    if (w == null || a == null) return;
+    bool late() => wallet?.address != w.address || !identical(api, a);
     try {
       final n = await _network();
+      if (late()) return;
       await _tick(n);
-      account = await api!.account(w.address);
+      if (late()) return;
+      final acct = await a.account(w.address);
+      if (late()) return;
+      account = acct;
       await _readKeys(n);
-      final page = await api!.history(w.address);
+      if (late()) return;
+      final page = await a.history(w.address);
+      if (late()) return;
       history = page.transactions;
       historyNext = page.next;
       refreshError = '';
     } on OtherNetwork {
+      if (late()) return;
       return _set(Stage.blocked, 'other_network');
     } catch (e) {
+      if (late()) return;
       refreshError = _code(e);
     }
     notifyListeners();
@@ -1094,16 +1106,22 @@ class Session extends ChangeNotifier {
   /// Reads positions and validators. A failure keeps what was read before
   /// and names the error.
   Future<void> refreshStaking() async {
-    final w = wallet;
-    if (w == null || api == null) return;
+    final w = wallet, a = api;
+    if (w == null || a == null) return;
+    bool late() => wallet?.address != w.address || !identical(api, a);
     try {
       await _network();
-      staking = await api!.staking(w.address);
-      validators = await api!.validators();
+      final positions = await a.staking(w.address);
+      final all = await a.validators();
+      if (late()) return;
+      staking = positions;
+      validators = all;
       stakingError = '';
     } on OtherNetwork {
+      if (late()) return;
       return _set(Stage.blocked, 'other_network');
     } catch (e) {
+      if (late()) return;
       stakingError = _code(e);
     }
     notifyListeners();

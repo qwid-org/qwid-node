@@ -126,7 +126,8 @@ class StoredPendingStore implements PendingStore {
   /// Earlier versions kept the sends without the chain tag. The network bound
   /// first after the upgrade takes them over. That it is the one they were made
   /// on is the server's word, so any other starts with them as refused ones:
-  /// they warn there, and neither block a payment nor are posted.
+  /// they warn there, and neither block a payment nor are posted. A final
+  /// activation stays with the first: it says nothing of an account elsewhere.
   static Future<void> migrate(AppStore s, String address, String tag) async {
     final old = await s.get('$keyPending.$address');
     final key = '$keyPending.$address.$tag';
@@ -136,8 +137,10 @@ class StoredPendingStore implements PendingStore {
       for (final j in jsonDecode(old) as List<dynamic>)
         PendingSend.fromJson(j as Map<String, dynamic>),
     ];
+    final count = all.length;
+    all.removeWhere((p) => p.isOpening && p.state == SendState.finalized);
     final live = all.where((p) => !SendTracker.ended(p)).toList();
-    if (live.isEmpty) return;
+    if (live.isEmpty && all.length == count) return;
     for (final p in live) {
       p
         ..state = SendState.refused

@@ -962,6 +962,48 @@ void main() {
       await expectLater(h.session.quote(typed, '1'), wasOpen);
     });
 
+    test('a final activation kept by an earlier version: no word on the account of a new network', () async {
+      for (final bound in [true, false]) {
+        final h = Harness(keys: unopened);
+        final s = await h.ready();
+        await s.tracker!.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+        h.api.statuses['open1'] = tx('open1', 'confirmed', isFinal: true);
+        await s.tracker!.tick(100);
+        final key = '$keyPending.${s.wallet!.address}';
+        h.store.values[key] = h.store.values.remove('$key.${'aa' * 32}')!;
+        final up = Session(h.services); // the upgraded app
+        if (bound) {
+          await up.boot();
+          await up.unlock('r');
+        }
+        h.api.statuses.clear();
+        h.api.net = netInfo(tag: 'bb' * 32);
+        bound ? await up.refresh() : await up.boot();
+        await up.acceptNewNetwork('r');
+        await up.unlock('r');
+        await up.refresh();
+        expect((await up.quote(typed, '1')).openingFee, greaterThan(0), reason: 'bound $bound');
+      }
+    });
+
+    test('its own activation final, the first round after a stop still waiting: no second one', () async {
+      final h = Harness(keys: unopened);
+      final s = await h.ready();
+      await s.tracker!.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+      h.api.statuses['open1'] = tx('open1', 'confirmed', isFinal: true);
+      await s.tracker!.tick(100);
+      await s.tracker!.start(bytes: Uint8List.fromList([9]), hash: 'other', height: 100, amount: 1, fee: 1, to: 'zz', isOpening: false);
+      final again = Session(h.services);
+      await again.boot();
+      final slow = Completer<void>();
+      h.api.statusWait = slow.future;
+      final unlocked = again.unlock('r');
+      await pumpEventQueue();
+      await expectLater(again.quote(typed, '1'), wasOpen);
+      slow.complete();
+      await unlocked;
+    });
+
     test('a network started anew: activated again', () async {
       final h = Harness();
       await quoted(h);
@@ -1467,6 +1509,40 @@ void main() {
     }
   });
 
+  test('a late refresh of a deleted wallet shows nothing under the next one', () async {
+    final h = Harness();
+    final s = await h.ready();
+    await s.tracker!.start(bytes: Uint8List.fromList([9]), hash: 'other', height: 100, amount: 1, fee: 1, to: 'zz', isOpening: false);
+    h.api.balanceByAddress['ee' * 20] = 7;
+    final slow = Completer<void>();
+    h.api.statusWait = slow.future;
+    final round = s.refresh();
+    await pumpEventQueue();
+    await s.deleteWallet();
+    h.core.info = WalletInfo(address: 'ee' * 20, primaryKeyId: 'p2', secondaryKeyId: 's2');
+    await s.adoptPhrase(FakeCore.phrase, created: true);
+    slow.complete();
+    await round;
+    expect(s.account?.balance, anyOf(isNull, 7));
+  });
+
+  test('a late answer of the server left behind does not block the new network', () async {
+    for (final staking in [false, true]) {
+      final h = Harness();
+      final s = await h.ready();
+      final slow = _SlowNetwork(h.api.net);
+      s.api = slow;
+      final round = staking ? s.refreshStaking() : s.refresh();
+      await pumpEventQueue();
+      h.api.net = netInfo(tag: 'bb' * 32);
+      await s.setApiAddress('https://new.example', newNetwork: 'r');
+      await s.unlock('r');
+      slow.answer.complete();
+      await round;
+      expect(s.stage, Stage.ready);
+    }
+  });
+
   test('an unreadable record of a send blocks with its reason', () async {
     final h = Harness();
     final s = await h.ready();
@@ -1492,4 +1568,15 @@ void main() {
     await again.refresh();
     expect(again.tracker!.sends, hasLength(1));
   });
+}
+
+class _SlowNetwork extends FakeApi {
+  _SlowNetwork(this.old);
+  final NetworkInfo old;
+  final answer = Completer<void>();
+  @override
+  Future<NetworkInfo> network() async {
+    await answer.future;
+    return old;
+  }
 }
