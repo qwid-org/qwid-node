@@ -134,11 +134,10 @@ qwid deploy  -api https://api.example.org lottery.sol
 
 The address must be `https://`, or `http://` on this machine; redirects are not
 followed. A computer that never ran a node needs one settings file and a wallet
-first. Do not run the first command on a node's machine: it would replace the
-node's settings.
+first. The first command does nothing where the settings file exists already.
 
 ```bash
-mkdir -p ~/.qwid && printf 'DELEGATED_ACCOUNT=1\nREWARD_PERCENTAGE=0\nHEIGHT_OF_NETWORK=0\n' > ~/.qwid/.env
+mkdir -p ~/.qwid && [ ! -e ~/.qwid/.env ] && printf 'DELEGATED_ACCOUNT=1\nREWARD_PERCENTAGE=0\nHEIGHT_OF_NETWORK=0\n' > ~/.qwid/.env
 go run ./cmd/generateNewWallet -genesis
 ```
 
