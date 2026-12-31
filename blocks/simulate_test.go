@@ -121,6 +121,8 @@ func (c simChain) held(t *testing.T) held {
 // Whatever a simulation does and however it ends, nothing of it stays: on a
 // persisted state and on one with writes waiting for their persist point.
 func TestSimulationLeavesNothing(t *testing.T) {
+	defer func(d time.Duration) { simulationTimeLimit = d }(simulationTimeLimit)
+	simulationTimeLimit = time.Minute // under the race detector a full-gas run can take seconds
 	c := newSimChain(t)
 	fresh := addrWord(0x5E)
 	broke := c.call("fill()", 0)

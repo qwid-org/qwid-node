@@ -15,13 +15,15 @@ import (
 )
 
 const (
-	// simulationTimeLimit bounds how long one simulation holds common.BlockMutex:
-	// well under the 5 s a producer looks back for its winning second.
-	simulationTimeLimit = 2 * time.Second
 	// simulationPoll is how often a running simulation looks for a waiting
 	// block.
 	simulationPoll = 5 * time.Millisecond
 )
+
+// simulationTimeLimit bounds how long one simulation holds common.BlockMutex:
+// well under the 5 s a producer looks back for its winning second.
+// A test on a slow machine raises it.
+var simulationTimeLimit = 2 * time.Second
 
 var errSimulationTooLong = fmt.Errorf("%s: more than %v", contractreply.TooSlow, simulationTimeLimit)
 
