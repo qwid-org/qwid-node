@@ -36,7 +36,7 @@ class HomeScreen extends StatelessWidget {
     final wide = DesktopShell.maybeOf(context)?.wide ?? false;
     final unresolved = [
       for (final p in s.tracker?.sends ?? const <PendingSend>[])
-        if (p.unresolved || p.state == SendState.refused) p,
+        if (p.unresolved || (p.state == SendState.refused && !p.hidden)) p,
     ];
     return Scaffold(
       appBar: AppBar(

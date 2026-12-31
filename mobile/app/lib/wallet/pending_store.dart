@@ -24,6 +24,7 @@ class PendingSend {
     this.nextPostAt,
     this.kind,
     this.account,
+    this.hidden = false,
   });
 
   final String hash;
@@ -56,6 +57,10 @@ class PendingSend {
   bool everUnanswered;
   bool everAccepted;
 
+  /// The user removed it from the list while a block could still take it: it
+  /// is only kept to warn before the same payment is signed again.
+  bool hidden;
+
   /// The API's refusal reason, kept also when the send stays unresolved.
   String? reason;
   int confirmations;
@@ -86,6 +91,7 @@ class PendingSend {
     'nextPostAt': nextPostAt?.toUtc().toIso8601String(),
     'kind': kind,
     'account': account,
+    'hidden': hidden,
   };
 
   factory PendingSend.fromJson(Map<String, dynamic> j) => PendingSend(
@@ -108,6 +114,7 @@ class PendingSend {
         : DateTime.parse(j['nextPostAt'] as String),
     kind: j['kind'] as String?,
     account: j['account'] as int?,
+    hidden: (j['hidden'] as bool?) ?? false,
   );
 }
 

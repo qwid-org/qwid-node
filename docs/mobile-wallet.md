@@ -61,6 +61,21 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   app was closed in the middle) is posted again when the app is next open.
   Unresolved sends are kept per address and survive "Delete wallet", so the
   same phrase restored later still knows them.
+- **A refusal is only the server's word.** A dishonest server can answer
+  "refused" (or call a send expired), keep the signed bytes and send them
+  later. Until no block can take them any more (8,768 blocks above the stamped
+  height, about a day), another payment to the same recipient, whatever its
+  amount, or another operation on the same staking position is signed only
+  after the user ticks that both may count. A refused send the user removes
+  from the list leaves the screen, and the warning stays.
+- **The server's height is bounded by time** (`wallet/height_guard.dart`). It
+  is stamped into every transaction, and no block takes one before its stamp.
+  The first height seen on a network is believed; after that it may grow 5%
+  faster than one block per block interval, plus 720 blocks. Nothing is signed
+  above that ("The server names a block height that is too high"), and such a
+  height ends no send. Saving a server address in Settings believes its height
+  anew: the way out when the first server seen was far behind the chain, or
+  when this device's clock was wrong. Not covered: a false first height.
 - **What it does not send from:** an escrow or multisig account, an account
   opened with other keys, an account whose opening key's scheme the chain has
   paused (it can receive), a key bound to another identity. Each is said in

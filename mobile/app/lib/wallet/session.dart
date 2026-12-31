@@ -11,6 +11,7 @@ import '../core/qwid_core.dart';
 import '../storage/app_store.dart';
 import '../storage/secret_store.dart';
 import 'elapsed.dart';
+import 'height_guard.dart';
 import 'pending_store.dart';
 import 'send_planner.dart';
 import 'send_tracker.dart';
@@ -409,6 +410,7 @@ class Session extends ChangeNotifier {
       if (w != null) await s.store.set('$keyPending.${w.address}', null);
     }
     await s.store.set(keyApiBase, u.toString());
+    await HeightGuard.forget(s.store);
     await boot();
   }
 
@@ -784,11 +786,36 @@ class Session extends ChangeNotifier {
     return v < 0 ? 0 : v;
   }
 
+  int _bound = 0;
+
+  /// The server's height, as far as it is believed.
+  int _height(NetworkInfo n) => n.nodeHeight > _bound ? _bound : n.nodeHeight;
+
+  /// The height to stamp into a transaction. Nothing is signed at one that is
+  /// too far ahead for the time that passed ([HeightGuard]).
+  int _stamp(NetworkInfo n) {
+    if (n.nodeHeight > _bound) throw const AppError('height_ahead');
+    return n.nodeHeight;
+  }
+
+  /// Whether the user must accept that [q] may be paid twice, because an
+  /// earlier one like it may still land.
+  bool needsRepeatConsent(Quote q) =>
+      q.registration == null &&
+      (tracker?.needsRepeatConsent(
+            to: q.to,
+            kind: q.kind,
+            account: q.account,
+          ) ??
+          false);
+
   Future<NetworkInfo> _network() async {
     final n = await NetworkGuard(api!, s.store).check();
     // After a start without a server the core has no network yet.
     if (net == null) await s.core.setNetwork(n);
     net = n;
+    _bound = await HeightGuard(s.store, s.now).bound(n);
+    tracker?.noteHeight(_height(n));
     final at = n.serverTime;
     _clockSkew = at == null ? null : s.now().difference(at);
     return n;
@@ -800,7 +827,7 @@ class Session extends ChangeNotifier {
     if (w == null || api == null) return;
     try {
       final n = await _network();
-      await tracker!.tick(n.nodeHeight);
+      await tracker!.tick(_height(n));
       account = await api!.account(w.address);
       await _readKeys(n);
       final page = await api!.history(w.address);
@@ -993,7 +1020,8 @@ class Session extends ChangeNotifier {
     Quote q,
     String reason, {
     void Function(SendStep)? onStep,
-  }) => send(q, reason, onStep: onStep);
+    bool repeat = false,
+  }) => send(q, reason, onStep: onStep, repeat: repeat);
 
   /// Checks the recipient and amount and says what the send costs.
   /// Throws [AppError] for input the core refuses or a server that cannot
@@ -1040,10 +1068,12 @@ class Session extends ChangeNotifier {
   /// Signs and sends what [q] quoted, after the device's lock check. For an
   /// unopened account: the activation first, then - once the chain shows
   /// the key in force - the transfer. Returns the transfer's record.
+  /// [repeat]: the user accepted what [needsRepeatConsent] asks.
   Future<PendingSend> send(
     Quote q,
     String reason, {
     void Function(SendStep)? onStep,
+    bool repeat = false,
   }) async {
     if (!q.canSend) throw AppError((q.plan as dynamic).reason as String);
     // One send at a time: a second one, started while the first waits for an
@@ -1053,7 +1083,7 @@ class Session extends ChangeNotifier {
     try {
       return q.registration != null
           ? await _sendRegistration(q, reason)
-          : await _send(q, reason, onStep);
+          : await _send(q, reason, onStep, repeat);
     } finally {
       _sending = false;
     }
@@ -1082,6 +1112,7 @@ class Session extends ChangeNotifier {
     Quote q,
     String reason,
     void Function(SendStep)? onStep,
+    bool repeat,
   ) async {
     final at = _stretch;
     final w = wallet!;
@@ -1100,6 +1131,10 @@ class Session extends ChangeNotifier {
       );
       if (plan is CannotSend) throw AppError(plan.reason);
       if (plan is TryAgain) throw AppError(plan.reason);
+      _stamp(n);
+      if (!repeat && needsRepeatConsent(q)) {
+        throw const AppError('may_still_land');
+      }
       if (plan is OpenThenSend && q.openingFee == 0) {
         throw const AppError('fee_changed');
       }
@@ -1120,7 +1155,7 @@ class Session extends ChangeNotifier {
         onStep?.call(SendStep.activating);
         final o = await s.core.buildOpening(
           gasPrice: q.gasPrice,
-          height: n.nodeHeight,
+          height: _stamp(n),
           sendingTime: _unix(),
           nonce: _nonce(),
         );
@@ -1154,7 +1189,7 @@ class Session extends ChangeNotifier {
             continue;
           }
           n = await _network();
-          await tracker!.tick(n.nodeHeight);
+          await tracker!.tick(_height(n));
           if (rec.state == SendState.refused ||
               rec.state == SendState.expired) {
             throw AppError(rec.reason ?? 'refused', refusal: true);
@@ -1183,7 +1218,7 @@ class Session extends ChangeNotifier {
               to: q.to,
               amount: q.amount,
               gasPrice: q.gasPrice,
-              height: n.nodeHeight,
+              height: _stamp(n),
               sendingTime: _unix(),
               nonce: _nonce(),
             )
@@ -1192,7 +1227,7 @@ class Session extends ChangeNotifier {
               account: q.account!,
               amount: q.amount,
               gasPrice: q.gasPrice,
-              height: n.nodeHeight,
+              height: _stamp(n),
               sendingTime: _unix(),
               nonce: _nonce(),
             );
@@ -1206,6 +1241,7 @@ class Session extends ChangeNotifier {
         to: q.to,
         kind: q.kind?.name,
         account: q.account,
+        repeat: repeat,
       );
       notifyListeners();
       if (rec.state == SendState.refused) {
@@ -1219,6 +1255,8 @@ class Session extends ChangeNotifier {
       throw const AppError('other_network');
     } on DuplicateSend {
       throw AppError(q.kind == null ? 'unresolved_same' : 'stake_pending');
+    } on MayStillLand {
+      throw const AppError('may_still_land');
     } catch (e) {
       throw AppError(_code(e));
     } finally {
@@ -1321,6 +1359,7 @@ class Session extends ChangeNotifier {
       };
       if (!same) throw const AppError('key_state_changed');
       if (available < q.fee) throw const AppError('insufficient');
+      _stamp(n);
       final vouched = offer is OfferNewKey;
       final slotPrimary = switch (offer) {
         OfferSpare(:final slotPrimary) => slotPrimary,
@@ -1340,7 +1379,7 @@ class Session extends ChangeNotifier {
         vouched: vouched,
         slotPrimary: slotPrimary,
         gasPrice: q.gasPrice,
-        height: n.nodeHeight,
+        height: _stamp(n),
         sendingTime: _unix(),
         nonce: _nonce(),
       );

@@ -58,6 +58,8 @@ String coreErrorText(AppLocalizations l, String code) => switch (code) {
   'keys_unavailable' => l.errKeysUnavailable,
   'opening_pending' => l.errOpeningPending,
   'unresolved_same' => l.errUnresolvedSame,
+  'may_still_land' => l.errMayStillLand,
+  'height_ahead' => l.errHeightAhead,
   'fee_changed' => l.errFeeChanged,
   'stake_account_range' => l.errStakeAccountRange,
   'stake_minimum' => l.errStakeMinimum,
@@ -149,6 +151,8 @@ const knownErrorCodes = [
   'keys_unavailable',
   'opening_pending',
   'unresolved_same',
+  'may_still_land',
+  'height_ahead',
   'fee_changed',
 ];
 
