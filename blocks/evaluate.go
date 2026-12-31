@@ -364,18 +364,11 @@ func DexOrderRefusal(tx transactionsDefinition.Transaction) error {
 	if n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient); err != nil || n <= 512 {
 		return nil
 	}
-	_, ok, err := registeredToken(tx.ContractAddress)
-	// Pool admission and the producer filter: a read-only use outside block
-	// application, which must not grow the read cache (one record per
-	// distinct contract named).
-	StateMutex.Lock()
-	derr := State.DropCleanReads()
-	StateMutex.Unlock()
-	if err == nil && derr != nil {
-		err = fmt.Errorf("%w: %v", ErrLocalStorage, derr)
-	}
+	// As of the last persist point, without StateMutex: judging a candidate's
+	// orders one by one must not wait for an RPC view or a simulation each time.
+	_, ok, err := PersistedToken(tx.ContractAddress)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: token lookup of %x: %v", ErrLocalStorage, tx.ContractAddress.GetBytes(), err)
 	}
 	if !ok {
 		return fmt.Errorf("DEX order %x names %x, which is not a registered token",

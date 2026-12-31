@@ -70,7 +70,7 @@ func TestContractReadRefusals(t *testing.T) {
 	if r := e.do("POST", readPath(1), `{"data":"0x`+strings.Repeat("00", contractreply.MaxCallData)+`"}`); r.Code != 200 {
 		t.Fatalf("the most calldata: %d %s", r.Code, r.Raw)
 	}
-	for err, want := range map[error]string{node.ErrBusy: "busy", fmt.Errorf("%w: x", node.ErrNoAnswer): "node_unavailable", errors.New("secret detail"): "node_unavailable"} {
+	for err, want := range map[error]string{node.ErrBusy: "busy", node.ErrTooSlow: "too_slow", fmt.Errorf("%w: x", node.ErrNoAnswer): "node_unavailable", errors.New("secret detail"): "node_unavailable"} {
 		e.f.OnRead = func([20]byte, []byte) (contractreply.Reply, error) { return contractreply.Reply{}, err }
 		if r := e.do("POST", readPath(1), `{"data":"0x"}`); r.Code != 503 || r.errCode() != want || strings.Contains(r.Raw, "secret") {
 			t.Errorf("%v: %d %s", err, r.Code, r.Raw)

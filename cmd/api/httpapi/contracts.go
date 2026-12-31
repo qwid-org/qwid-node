@@ -153,6 +153,10 @@ func (sv *server) answerContract(w http.ResponseWriter, gasField string, run fun
 		busy()
 		return
 	}
+	if errors.Is(err, node.ErrTooSlow) {
+		writeError(w, http.StatusServiceUnavailable, "too_slow", "the node ran out of time trying this transaction, and most likely will again: choose the gas yourself")
+		return
+	}
 	if err != nil {
 		nodeDown(w)
 		return

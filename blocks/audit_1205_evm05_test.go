@@ -184,6 +184,9 @@ func TestDexOrderForUnregisteredContractRefused(t *testing.T) {
 	StateMutex.Lock()
 	State.RegisterNewToken(addr, "T", "T", 8, 0)
 	StateMutex.Unlock()
+	if err := PersistState(10); err != nil { // as every applied block does
+		t.Fatal(err)
+	}
 	if err := DexOrderRefusal(tx); err != nil {
 		t.Fatalf("a DEX order naming a registered token is refused: %v", err)
 	}

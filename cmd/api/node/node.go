@@ -60,6 +60,9 @@ var ErrNoAnswer = errors.New("node gave no answer")
 // ErrBusy: the node applies a block or already runs contract reads.
 var ErrBusy = errors.New("the node is busy")
 
+// ErrTooSlow: a simulation ran out of the node's time. No verdict.
+var ErrTooSlow = errors.New("the simulation ran out of time")
+
 // ErrMalformed: the bytes given to Submit are not exactly one well-formed
 // transaction. Nothing was sent.
 var ErrMalformed = errors.New("not one well-formed transaction")
@@ -105,6 +108,9 @@ func parseContract(tag string, reply []byte) (contractreply.Reply, error) {
 		return contractreply.Reply{}, ErrBusy
 	}
 	r, err := contractreply.Parse(tag, reply)
+	if err != nil && strings.Contains(string(reply), contractreply.TooSlow) {
+		return r, ErrTooSlow
+	}
 	if err != nil {
 		return r, fmt.Errorf("%w: %v", ErrNoAnswer, err)
 	}

@@ -87,6 +87,14 @@ func TestThrottledBoundsConcurrentCalls(t *testing.T) {
 
 // A busy node, an older node and a node fault are no verdict on a contract.
 func TestParseContract(t *testing.T) {
+	if _, err := parseContract(contractreply.SIMU, []byte("SIMU: "+contractreply.TooSlow+": more than 2s")); !errors.Is(err, ErrTooSlow) {
+		t.Fatalf("a simulation out of time: %v", err)
+	}
+	// What a contract returns is no word of the node's.
+	r := contractreply.Reply{Status: contractreply.Reverted, Data: []byte(contractreply.TooSlow)}
+	if got, err := parseContract(contractreply.SIMU, r.Encode(contractreply.SIMU)); err != nil || got.Status != contractreply.Reverted {
+		t.Fatalf("a contract that says it: %+v %v", got, err)
+	}
 	if _, err := parseContract(contractreply.CVEW, []byte(common.RPCViewBusyReply)); !errors.Is(err, ErrBusy) {
 		t.Fatal(err)
 	}

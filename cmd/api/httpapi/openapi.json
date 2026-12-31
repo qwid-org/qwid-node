@@ -951,6 +951,7 @@
          "rate_limited",
          "internal_error",
          "node_unavailable",
+         "too_slow",
          "outcome_unknown",
          "busy",
          "disabled"

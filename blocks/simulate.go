@@ -23,7 +23,7 @@ const (
 	simulationPoll = 5 * time.Millisecond
 )
 
-var errSimulationTooLong = fmt.Errorf("the simulation took longer than %v", simulationTimeLimit)
+var errSimulationTooLong = fmt.Errorf("%s: more than %v", contractreply.TooSlow, simulationTimeLimit)
 
 // SimulateTransaction runs the contract call or deployment tx - unsigned; its
 // sender, recipient, amount, nonce and OptData count - as the next block would,
@@ -37,7 +37,8 @@ var errSimulationTooLong = fmt.Errorf("the simulation took longer than %v", simu
 //
 // Holding common.BlockMutex makes it the only simulation and keeps every RPC
 // view out, so it needs no slot of its own and takes none of theirs. It gives
-// way to a block: one that waits stops the run (ErrRPCViewBusy).
+// way to a block: one that waits stops the run at its next jump, and code
+// without jumps at its end (ErrRPCViewBusy).
 func SimulateTransaction(tx transactionsDefinition.Transaction) (r contractreply.Reply, err error) {
 	if transactionsPool.SweepWaiting() || !common.BlockMutex.TryLockForView() {
 		return r, ErrRPCViewBusy
@@ -122,8 +123,7 @@ func simulate(tx transactionsDefinition.Transaction, bl Block) (ret []byte, gas 
 // simulateOnce mirrors EvaluateSC's run of tx on an EVM of its own (the
 // package-level VM belongs to block application) and undoes it on every exit.
 // It ends where EvaluateSC calls finishExecution: that writes the store beyond
-// the journal's reach. StateMutex is held for this one run, so a producer
-// computing its state root waits for one run at most.
+// the journal's reach. StateMutex is held for this one run.
 func simulateOnce(tx transactionsDefinition.Transaction, bl Block, deadline time.Time) (ret []byte, used uint64, err error) {
 	origin := tx.TxParam.Sender
 	blockCtx := vm.BlockContext{

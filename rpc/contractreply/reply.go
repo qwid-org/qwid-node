@@ -19,6 +19,15 @@ const (
 // MaxCallData is the most calldata a request may carry.
 const MaxCallData = 65536
 
+// MaxReturnData is the most a reply carries of what a contract returned: a run
+// can return megabytes for next to nothing. A deployment returns its code, less
+// than half of this.
+const MaxReturnData = 65536
+
+// TooSlow is in the node's reply to a simulation that ran out of time. No
+// verdict on the contract, and another try will most likely end the same way.
+const TooSlow = "the simulation ran out of time"
+
 // The tags of the replies to a read and to a simulation.
 const (
 	CVEW = "CV"

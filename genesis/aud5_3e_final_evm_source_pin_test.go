@@ -33,7 +33,7 @@ var updateEVMSourcePin = flag.Bool("update-evm-source-pin", false,
 // The EVMRules value the source pins were taken for, and the pins.
 const (
 	pinnedEVMRulesForSources   = "merge+berlin-acl+eip3860+eip6780+modexp-3e+ecrecover-fails+bn256-geth-1.17.11+dex-transfer-result"
-	pinnedEVMSourceHash        = "c00ea8e78ea8cd9bf99536f26e0676dd35b85d17a4a4cd6852a56352e673bc49"
+	pinnedEVMSourceHash        = "eb9f4e4cffa6fbe3b2b89faf740feb61383fbbc71b6695259c1d4489e1f070c0"
 	pinnedEVMLibrarySourceHash = "a6e71aaf22c8ee33bc7418264a57dab3ac0945520fb88d5a440bb2fc59e9a24b"
 )
 

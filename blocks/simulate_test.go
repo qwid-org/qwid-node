@@ -456,3 +456,45 @@ func TestSimulationGivesWayAndCleansUp(t *testing.T) {
 		t.Fatalf("afterwards: %+v %v", r, err)
 	}
 }
+
+// A run can return megabytes for a few gas; the reply never carries them.
+func TestContractReplyIsBounded(t *testing.T) {
+	c := newSimChain(t)
+	returns := func(op byte, n int) transactionsDefinition.Transaction { // PUSH3 n PUSH1 0 op
+		return evmDeployTx(c.x.addr, []byte{0x62, byte(n >> 16), byte(n >> 8), byte(n), 0x60, 0, op}, 0, 2)
+	}
+	const revert = 0xfd
+	r, err := SimulateTransaction(returns(revert, contractreply.MaxReturnData))
+	if err != nil || r.Status != contractreply.Reverted || len(r.Data) != contractreply.MaxReturnData {
+		t.Fatalf("at the bound: status %d, %d bytes, %v", r.Status, len(r.Data), err)
+	}
+	for _, n := range []int{contractreply.MaxReturnData + 1, 2_640_000} {
+		r, err := SimulateTransaction(returns(revert, n))
+		if err != nil || r.Status != contractreply.Failed || r.Gas != 0 || !strings.Contains(string(r.Data), "more than the 65536") {
+			t.Fatalf("%d bytes: status %d, gas %d, %.90q, %v", n, r.Status, r.Gas, r.Data, err)
+		}
+	}
+	for _, err := range []error{nil, vm.ErrExecutionReverted} {
+		if r, _ := contractRun(make([]byte, contractreply.MaxReturnData+1), 5, 1, err); r.Status != contractreply.Failed || len(r.Data) > 200 {
+			t.Fatalf("%v: status %d with %d bytes", err, r.Status, len(r.Data))
+		}
+	}
+}
+
+// Judging a candidate's DEX orders waits for no simulation and no RPC view.
+func TestDexOrderRefusalTakesNoStateMutex(t *testing.T) {
+	c := newSimChain(t)
+	done := make(chan error, 1)
+	StateMutex.Lock()
+	go func() { done <- DexOrderRefusal(dexBuyOrder(c.x.addr, c.at)) }()
+	select {
+	case err := <-done:
+		StateMutex.Unlock()
+		if err == nil || errors.Is(err, ErrLocalStorage) {
+			t.Fatalf("an unregistered token: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		StateMutex.Unlock()
+		t.Fatal("it waits for StateMutex")
+	}
+}

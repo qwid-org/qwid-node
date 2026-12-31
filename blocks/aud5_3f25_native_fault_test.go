@@ -58,6 +58,8 @@ func TestNativeFaultOnlyAffectsReadersOfTheFailedRecords(t *testing.T) {
 	b.BaseBlock.BaseHeader.Height = 1
 	b.BaseBlock.BaseHeader.StateRoot = root
 	order := transactionsDefinition.Transaction{TxData: transactionsDefinition.TxData{Recipient: common.GetDelegatedAccountAddress(515)}, ContractAddress: token}
+	storeTipBlock(t, 1)
+	require.NoError(t, PersistState(1))
 	fault.Enabled.Store(true)
 	require.NoError(t, VerifyStateRoot(b))
 	require.NoError(t, DexOrderRefusal(order))
