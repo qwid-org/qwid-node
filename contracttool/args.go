@@ -118,7 +118,7 @@ var (
 	// abiTypeRE is an elementary type and its array brackets. abi.NewType
 	// matches a type anywhere in the text ("uint256amount" passes as uint256),
 	// which would silently name another function.
-	abiTypeRE = regexp.MustCompile(`^(address|bool|string|bytes|bytes([1-9]|[12][0-9]|3[0-2])|u?int([0-9]+))(\[[0-9]*\])*$`)
+	abiTypeRE = regexp.MustCompile(`^(address|bool|string|bytes|bytes([1-9]|[12][0-9]|3[0-2])|u?int([0-9]+))(\[[0-9]*\]){0,16}$`)
 )
 
 func fromSignature(text string) (f Function, err error) {
@@ -415,7 +415,8 @@ func SplitArguments(line string) ([]string, error) {
 	return items, nil
 }
 
-// singleQuoted is an item in single quotes, which would become part of the text.
+// singleQuoted is an item with a single quote at an end, which would become part
+// of the text.
 type singleQuoted string
 
 func (q singleQuoted) Error() string {
@@ -451,7 +452,8 @@ func splitList(s string) ([]string, error) {
 					return nil, bad
 				}
 				item = text
-			} else if len(item) > 1 && item[0] == '\'' && item[len(item)-1] == '\'' {
+			} else if item[0] == '\'' || item[len(item)-1] == '\'' {
+				// One quote is enough: 'a,b' was already cut at its comma.
 				return nil, singleQuoted(item)
 			}
 			items, start = append(items, item), i+1

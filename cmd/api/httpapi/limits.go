@@ -20,6 +20,9 @@ const (
 	depositLimit = 60
 	// contractLimit is lower: each request makes the node run a contract.
 	contractLimit = 30
+	// simulateLimit is lower still: up to three runs of a whole transaction's
+	// gas. A wallet asks once per transaction.
+	simulateLimit = 10
 
 	limitWindow = 60 // seconds
 	limitKeys   = 50000
@@ -37,10 +40,11 @@ const (
 	classSubmit
 	classDeposit
 	classContract
+	classSimulate
 	classes
 )
 
-var classLimit = [classes]int{readLimit, submitLimit, depositLimit, contractLimit}
+var classLimit = [classes]int{readLimit, submitLimit, depositLimit, contractLimit, simulateLimit}
 
 // limiter counts requests per key in fixed windows. A table full of live
 // keys refuses a new key (fails closed); tracked keys go on. One source

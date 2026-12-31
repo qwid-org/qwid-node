@@ -143,10 +143,8 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		"multiSignNumber": acc.MultiSignNumber,
 		"sentCount":       acc.SentCount,
 		"receivedCount":   acc.ReceivedCount,
+		"hasSource":       hasSource(parsed),
 		"transactions":    transactions,
-	}
-	if src := verifiedSource(parsed); src != nil {
-		resp["verifiedSource"] = src
 	}
 	jsonResponse(w, resp)
 }

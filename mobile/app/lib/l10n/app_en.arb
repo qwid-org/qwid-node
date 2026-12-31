@@ -209,6 +209,7 @@
       }
     }
   },
+  "highFeeConfirm": "I have checked the fee and want to pay it",
   "errFeeChanged": "The fee changed while preparing the transaction. It was not sent. Try again.",
   "refPoolFull": "The network is full right now. Try again later.",
   "refInsufficientFunds": "The network refused it: not enough QWD.",

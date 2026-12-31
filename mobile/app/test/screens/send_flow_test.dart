@@ -329,6 +329,11 @@ void main() {
       );
     await review(t, dear, '1');
     expect(find.byKey(const Key('high-fee-note')), findsOneWidget);
+    await tapKey(t, 'confirm-send');
+    expect(dear.api.posted, isEmpty, reason: 'one tap does not agree to the fee');
+    await tapKey(t, 'high-fee-confirm');
+    await tapKey(t, 'confirm-send');
+    expect(dear.api.posted.length, 1);
     await endApp(t);
   });
 }

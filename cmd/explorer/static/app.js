@@ -331,6 +331,15 @@ async function renderAccount(addr) {
     try {
         const acc = await api('/api/account?address=' + encodeURIComponent(addr));
 
+        let sourceHtml = '';
+        if (acc.hasSource) {
+            try {
+                sourceHtml = verifiedSourceHtml(await api('/api/source?address=' + encodeURIComponent(acc.address)));
+            } catch(e) {
+                sourceHtml = '<div class="card"><h3>Contract Source</h3>The source could not be loaded: ' + esc(e.message) + '</div>';
+            }
+        }
+
         let stakingHtml = '';
         if (acc.stakingDetails && acc.stakingDetails.length > 0) {
             stakingHtml = `
@@ -390,7 +399,7 @@ async function renderAccount(addr) {
                 <div class="detail-row"><div class="detail-label">Sent TXs</div><div class="detail-value">${esc(acc.sentCount || 0)}</div></div>
                 <div class="detail-row"><div class="detail-label">Received TXs</div><div class="detail-value">${esc(acc.receivedCount || 0)}</div></div>
             </div>
-            ${verifiedSourceHtml(acc.verifiedSource)}
+            ${sourceHtml}
             ${stakingHtml}
             ${txHtml}
         `;

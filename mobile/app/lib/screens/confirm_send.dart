@@ -29,6 +29,9 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
   /// The earlier sends the user agreed to sign beside, by hash.
   Set<String> _confirmed = const {};
 
+  /// The user agreed to a fee far above the usual.
+  bool _feeAgreed = false;
+
   /// What was sent is the activation again, not what this screen reviews.
   bool _activation = false;
 
@@ -281,6 +284,15 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
                 key: const Key('high-fee-note'),
                 style: _warning(context),
               ),
+              if (q.canSend && _step == null)
+                CheckboxListTile(
+                  key: const Key('high-fee-confirm'),
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: _feeAgreed,
+                  onChanged: (v) => setState(() => _feeAgreed = v == true),
+                  title: Text(l.highFeeConfirm),
+                ),
             ],
             if (earlier.isNotEmpty) ...[
               gap,
@@ -324,7 +336,7 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
             else if (q.canSend)
               FilledButton(
                 key: const Key('confirm-send'),
-                onPressed: agreed ? _send : null,
+                onPressed: agreed && (!q.highFee || _feeAgreed) ? _send : null,
                 child: Text(l.confirmSend),
               ),
           ],

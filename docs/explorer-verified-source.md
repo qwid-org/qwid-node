@@ -53,7 +53,8 @@ EXPLORER_SOURCE_DIR=<dir> explorer 127.0.0.1 8090
 
 Without the variable no source is shown. The file is read at each view, so a new
 one needs no restart; delete a file to take its source off the page. `GET
-/api/account` carries it as `verifiedSource`. A file that cannot be read, is over
+/api/source?address=<address>` answers it, at most 20 times a minute per source
+address, and `hasSource` in `/api/account` says whether there is a file. A file that cannot be read, is over
 2 MiB or names another contract is logged and not shown.
 
 ## What cannot be verified

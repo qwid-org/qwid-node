@@ -222,6 +222,15 @@ void main() {
     expect(p.state, SendState.pending);
   });
 
+  test('a stored wait of years does not hold the send', () async {
+    api.submits = [const Busy(Duration(days: 36500)), const Accepted()];
+    final p = await start();
+    later(1);
+    await t.tick(101);
+    expect(api.posted.length, 2);
+    expect(p.state, SendState.pending);
+  });
+
   test('unreadableStatusDecidesNothing', () async {
     final p = await start();
     api.statusFails = true;

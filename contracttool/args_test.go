@@ -87,7 +87,7 @@ func TestListItems(t *testing.T) {
 // A type of enormous fixed size is refused before memory is taken for it.
 // TestListItemsKeepTheirText: an item is taken as typed or refused, never changed.
 func TestListItemsKeepTheirText(t *testing.T) {
-	for _, s := range []string{`['a','b']`, `["\ud800"]`, "[\"\xff\"]"} {
+	for _, s := range []string{`['a','b']`, `['a,b']`, `['a, b]`, `[a, b']`, `["\ud800"]`, "[\"\xff\"]"} {
 		if got, err := splitList(s); err == nil {
 			t.Errorf("%q read as %q", s, got)
 		}
@@ -321,5 +321,18 @@ func TestCompileIsStopped(t *testing.T) {
 	compileTimeout = 100 * time.Millisecond
 	if _, err := Compile("contract A {}"); err == nil || !strings.Contains(err.Error(), "took more than") {
 		t.Fatalf("a compiler that does not end: %v", err)
+	}
+}
+
+// The ABI parser recurses once per bracket pair: enough of them end the process.
+func TestDeeplyNestedTypeRefused(t *testing.T) {
+	for depth, ok := range map[int]bool{16: true, 17: false, 100000: false} {
+		typ := "uint256" + strings.Repeat("[]", depth)
+		if _, err := ParseABI(`[{"type":"function","name":"f","inputs":[{"name":"x","type":"` + typ + `"}],"outputs":[]}]`); (err == nil) != ok {
+			t.Errorf("an ABI with %d levels: refused %v", depth, err != nil)
+		}
+		if _, err := FunctionOf("", "f("+typ+")"); (err == nil) != ok {
+			t.Errorf("a signature with %d levels: refused %v", depth, err != nil)
+		}
 	}
 }

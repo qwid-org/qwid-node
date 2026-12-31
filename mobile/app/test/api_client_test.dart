@@ -204,6 +204,10 @@ void main() {
       (r) async => err(429, 'rate_limited', headers: {'retry-after': '17'}),
     );
     expect((busy as Busy).retryAfter, const Duration(seconds: 17));
+    for (final s in ['301', '3153600000', '9223372036854775807']) {
+      final long = await post((r) async => err(429, 'rate_limited', headers: {'retry-after': s}));
+      expect((long as Busy).retryAfter, maxBusyWait, reason: s);
+    }
     expect(
       ((await post((r) async => err(429, 'rate_limited'))) as Busy).retryAfter,
       const Duration(seconds: 30),

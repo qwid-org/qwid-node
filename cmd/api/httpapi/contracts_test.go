@@ -145,10 +145,11 @@ func TestContractSimulate(t *testing.T) {
 	}
 	var got []asked
 	answer := contractreply.Reply{Gas: 45_000, Height: 9, Data: []byte{0xab}}
-	e.f.OnSimulate = func(sender, recipient [20]byte, amount, nonce int64, data []byte) (contractreply.Reply, error) {
+	run := func(sender, recipient [20]byte, amount, nonce int64, data []byte) (contractreply.Reply, error) {
 		got = append(got, asked{sender, recipient, amount, nonce, string(data)})
 		return answer, nil
 	}
+	e.f.OnSimulate = run
 	const path = "/v1/contracts/simulate"
 	r := e.do("POST", path, `{"sender":"`+txtAddr(1)+`","recipient":"`+txtAddr(2)+`","amount":"9007199254740993","nonce":"7","data":"0x01"}`)
 	if r.Code != 200 || r.Body["status"] != "ok" || r.Body["output"] != "0xab" || r.Body["reason"] != "" || r.Body["gas"] != "45000" || r.Body["height"] != 9.0 {
@@ -186,6 +187,10 @@ func TestContractSimulate(t *testing.T) {
 		{`{` + from + `,"data":"0x` + strings.Repeat("00", params.MaxInitCodeSize+1) + `"}`, 413},
 		{`{` + from + `,` + to + `,"data":"0x` + strings.Repeat("00", contractreply.MaxCallData+1) + `"}`, 413},
 	} {
+		if i%simulateLimit == 0 { // a new minute
+			e = newEnv(t, Config{})
+			e.f.OnSimulate = run
+		}
 		if r := e.do("POST", path, c.body); r.Code != c.code {
 			t.Errorf("case %d: %d %.200s", i, r.Code, r.Raw)
 		}
@@ -198,6 +203,15 @@ func TestContractSimulate(t *testing.T) {
 	}
 	if r := e.do("POST", path, `{`+from+`,"data":"0x01"}`); r.Code != 503 || r.errCode() != "busy" {
 		t.Fatalf("%d %s", r.Code, r.Raw)
+	}
+	fresh := newEnv(t, Config{})
+	for i := range simulateLimit + 1 {
+		if r := fresh.do("POST", path, `{}`); (r.Code == 429) != (i == simulateLimit) {
+			t.Fatalf("simulation %d: %d", i+1, r.Code)
+		}
+	}
+	if r := fresh.do("POST", readPath(1), `{}`); r.Code == 429 {
+		t.Error("contract reads share the simulations' limit")
 	}
 	off := newEnv(t, Config{NoContractReads: true})
 	if r := off.do("POST", path, `{`+from+`,"data":"0x01"}`); r.Code != 404 || r.errCode() != "disabled" {

@@ -112,7 +112,7 @@ block it is writing, and the index closes.
 ## Limits and API keys
 
 Per source address per minute: 120 reads, 10 submissions, 60 deposit queries,
-30 contract calls (IPv6: per /64, and per /48 at four times). A table holds 50,000 sources and,
+30 contract reads, 10 contract simulations (IPv6: per /64, and per /48 at four times). A table holds 50,000 sources and,
 full, refuses new ones with 429 until the minute ends.
 
 An API key raises a consumer's limits tenfold and counts it by key instead of
@@ -139,8 +139,9 @@ node answers busy instead of running one while it applies a block or a block
 waits. While a public call runs, a wallet on the same node reading a contract
 can be told the node is busy.
 
-`POST /v1/contracts/simulate` shares those bounds but not the gas: up to three
-runs of at most 13,700,000 gas each. They end after 2 s, or when a block waits,
+`POST /v1/contracts/simulate` shares those bounds but for two: 10 a minute per
+source, and up to three runs of at most 13,700,000 gas each, none
+started after 0.1 s. They end after 2 s, or when a block waits,
 at the contract's next jump; code without jumps finishes the run it is in
 (0.17 s in the test below's Mac). One source sending slow ones back to back can
 keep the others at "busy"; wallets then estimate the gas. Neither returns more than 64 KiB. The slowest contract tried took 0.21 s a run on an Apple M4 Pro with warm

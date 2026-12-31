@@ -225,7 +225,13 @@ class ApiClient {
         return const Refused('malformed');
       case 429:
         final s = int.tryParse(r.headers['retry-after'] ?? '');
-        return Busy(Duration(seconds: s == null || s < 1 ? 30 : s));
+        return Busy(
+          s == null || s < 1
+              ? const Duration(seconds: 30)
+              : s < maxBusyWait.inSeconds
+              ? Duration(seconds: s)
+              : maxBusyWait,
+        );
       default:
         return const Unknown();
     }

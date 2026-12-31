@@ -25,14 +25,23 @@ String errorText(AppLocalizations l, Object e) => switch (e) {
 
 String qwd(AppLocalizations l, int units) => l.amountQwd(formatAmount(units));
 
-/// Text a contract or the server wrote: in quotes, on one line, without
-/// characters that are invisible, reorder it or look like the closing quote, so it cannot pass for the app's.
-String quoted(String s) => jsonEncode(
-  s.replaceAll(
-    RegExp(r'[\p{C}\p{Zl}\p{Zp}\u3164\u115F\u1160\uFFA0\u2800\u034F\u180B-\u180F\uFE00-\uFE0F“-‟]', unicode: true),
-    '\uFFFD',
-  ),
-);
+/// Text a contract or the server wrote: in quotes, on one line, with everything
+/// but plain ASCII and Latin, Greek and Cyrillic letters as \uXXXX (the core's
+/// quoteText). Other characters can look like the closing quote, be invisible or
+/// reorder the line, and so pass for the app's own words.
+String quoted(String s) {
+  final cut = s.length > 256;
+  final text = jsonEncode(cut ? s.substring(0, 256) : s).replaceAllMapped(
+    RegExp(
+      r'[^\x20-\x7E\p{Lu}\p{Ll}]|[\u0590-\u1DFF\u2000-\u{10FFFF}]',
+      unicode: true,
+    ),
+    (m) => m[0]!.codeUnits
+        .map((c) => '\\u${c.toRadixString(16).padLeft(4, '0')}')
+        .join(),
+  );
+  return cut ? '$text...' : text;
+}
 
 /// "1a78b81c…6dbce63e"
 String shortAddress(String a) =>

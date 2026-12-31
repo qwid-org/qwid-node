@@ -468,6 +468,9 @@ class Refused extends SubmitResult {
   final String reason;
 }
 
+/// The longest a server can make the app wait before it posts again.
+const maxBusyWait = Duration(minutes: 5);
+
 /// 429: too many requests from this address.
 class Busy extends SubmitResult {
   const Busy(this.retryAfter);

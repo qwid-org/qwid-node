@@ -25,22 +25,25 @@ func putSource(t *testing.T, name string, v contracttool.VerifiedSource) {
 	}
 }
 
-func TestAccountShowsVerifiedSource(t *testing.T) {
+func TestVerifiedSource(t *testing.T) {
 	a, text, hx := testAddr()
 	asked := answerCalls(t, a)
 	t.Cleanup(func() { SourceDir = "" })
 	view := func(in string) (int, any) {
-		code, m, _ := get(GetAccount, "/api/account?address="+in)
-		return code, m["verifiedSource"]
+		code, m, _ := get(GetSource, "/api/source?address="+in)
+		if code != 200 {
+			return code, nil
+		}
+		return code, any(m)
 	}
-	if code, v := view(text); code != 200 || v != nil {
+	if code, v := view(text); code != 404 || v != nil {
 		t.Fatalf("no directory set: %d %v", code, v)
 	}
 	SourceDir = filepath.Join(t.TempDir(), "sources")
 	if err := os.Mkdir(SourceDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if code, v := view(text); code != 200 || v != nil {
+	if code, v := view(text); code != 404 || v != nil {
 		t.Fatalf("no file: %d %v", code, v)
 	}
 	rec := contracttool.VerifiedSource{Address: hx, Name: "A", Source: hostileSource, ABI: json.RawMessage(`[]`), Compiler: "0.8.24"}
@@ -54,6 +57,10 @@ func TestAccountShowsVerifiedSource(t *testing.T) {
 
 	// Nothing but an address reaches the directory, or the node.
 	putSource(t, "../secret.json", rec)
+	// The account's page says there is one, without carrying it.
+	if code, m, raw := get(GetAccount, "/api/account?address="+text); code != 200 || m["hasSource"] != true || strings.Contains(raw, "alert(1)") {
+		t.Errorf("the account: %d %v", code, m["hasSource"])
+	}
 	n := len(*asked)
 	for _, in := range []string{"../secret", "..%2Fsecret", "..%2F..%2Fsecret.json", hx + "%2F..%2F..%2Fsecret", hx + ".json", hx + "%00", "%2Fetc%2Fpasswd", ""} {
 		if code, v := view(in); code != 400 || v != nil {
@@ -68,19 +75,19 @@ func TestAccountShowsVerifiedSource(t *testing.T) {
 	other := rec
 	other.Address = strings.Repeat("ab", 20)
 	putSource(t, hx+".json", other)
-	if code, v := view(text); code != 200 || v != nil {
+	if code, v := view(text); code != 404 || v != nil {
 		t.Errorf("another contract's file: %d %v", code, v)
 	}
 	big := rec
 	big.Source = strings.Repeat("x", contracttool.MaxVerifiedBytes)
 	putSource(t, hx+".json", big)
-	if code, v := view(text); code != 200 || v != nil {
+	if code, v := view(text); code != 404 || v != nil {
 		t.Errorf("a file over the bound: %d", code)
 	}
 	if err := os.WriteFile(filepath.Join(SourceDir, hx+".json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, v := view(text); code != 200 || v != nil {
+	if code, v := view(text); code != 404 || v != nil {
 		t.Errorf("a broken file: %d %v", code, v)
 	}
 }

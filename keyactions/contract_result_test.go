@@ -35,6 +35,7 @@ func TestReadableResult(t *testing.T) {
 		{"bytes4", `{"type":"bytes4","name":""}`, "deadbeef" + strings.Repeat("0", 56), "0xdeadbeef"},
 		{"string", `{"type":"string","name":""}`, word("20") + text("Zażółć"), `"Zażółć"`},
 		{"string with a line break", `{"type":"string","name":""}`, word("20") + text("a\nowner: b"), `"a\nowner: b"`},
+		{"string with look-alike quotes", `{"type":"string","name":""}`, word("20") + text("a” ＂ ok"), `"a\u201d \uff02 ok"`},
 		{"named and unnamed", `{"type":"uint64","name":"pot"},{"type":"bool","name":""}`, word("5") + word("0"), "pot: 5\n2: false"},
 		{"addresses", `{"type":"address[]","name":""}`, word("20") + word("2") + word(addr) + word(""), "[" + who + ", none (the zero address)]"},
 		{"struct", `{"type":"tuple","name":"r","components":[{"type":"address","name":"winner"},{"type":"uint256","name":"pot"}]}`, word(addr) + word("7"), "r: {winner: " + who + ", pot: 7}"},

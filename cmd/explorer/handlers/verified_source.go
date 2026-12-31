@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 
@@ -37,6 +38,31 @@ func verifiedSource(addr [common.AddressLength]byte) *contracttool.VerifiedSourc
 		return nil
 	}
 	return v
+}
+
+// hasSource says whether GetSource has a file to answer for addr.
+func hasSource(addr [common.AddressLength]byte) bool {
+	if SourceDir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(SourceDir, hex.EncodeToString(addr[:])+".json"))
+	return err == nil
+}
+
+// GetSource answers the verified source of one contract. It is apart from
+// GetAccount for its size, up to MaxVerifiedBytes, and has a limit of its own.
+func GetSource(w http.ResponseWriter, r *http.Request) {
+	addr, err := common.ParseAddressAny(r.URL.Query().Get("address"))
+	if err != nil {
+		jsonError(w, "Invalid address: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	v := verifiedSource(addr)
+	if v == nil {
+		jsonError(w, "No verified source", http.StatusNotFound)
+		return
+	}
+	jsonResponse(w, v)
 }
 
 func readVerifiedSource(path string) (*contracttool.VerifiedSource, error) {

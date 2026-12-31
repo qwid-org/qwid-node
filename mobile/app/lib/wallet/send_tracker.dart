@@ -432,7 +432,10 @@ class SendTracker {
         p.nextPostAt = _now();
       }
       final old = _over(p);
-      final due = p.nextPostAt != null && !_now().isBefore(p.nextPostAt!);
+      // A wait longer than any this app sets was stored by an earlier version
+      // that took the server's word for it, or the device's clock went back.
+      final wait = p.nextPostAt?.difference(_now());
+      final due = wait != null && (wait <= Duration.zero || wait > maxBusyWait);
       if (p.state == SendState.sending) {
         if (due) await _post(p);
         // Bytes that were never answered may still be known to the node.
