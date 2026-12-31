@@ -1023,7 +1023,11 @@ class Session extends ChangeNotifier {
       height: acct.height,
       hasPolicy: acct.hasPolicy,
     );
-    final openingPending = !ignoreOpening && tracker!.pendingOpening != null;
+    // One in a block still counts while the server says "unopened".
+    final openingPending =
+        !ignoreOpening &&
+        (tracker!.pendingOpening != null ||
+            (keys?.unopened ?? false) && tracker!.openingUnderway);
     if (kind != null) {
       final st = await api!.staking(w.address);
       staking = st;
@@ -1380,7 +1384,7 @@ class Session extends ChangeNotifier {
       (p.state == SendState.refused || p.state == SendState.expired) &&
       (p.isOpening
           // The one the review shows: with a recovery commitment or without.
-          ? p.fee == q.openingFee
+          ? p.recovery == q.recovery && p.fee == q.openingFee
           : p.kind == _kindOf(q) &&
               p.account == q.account &&
               p.amount == q.signedAmount &&
@@ -1526,6 +1530,7 @@ class Session extends ChangeNotifier {
           fee: o.fee,
           to: w.address,
           isOpening: true,
+          recovery: q.recovery,
           confirmed: confirmed,
         );
         notifyListeners();

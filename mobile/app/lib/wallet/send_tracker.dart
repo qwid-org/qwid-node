@@ -290,6 +290,7 @@ class SendTracker {
     int? account,
     String contract = '',
     String data = '',
+    bool? recovery,
     Set<String> confirmed = const {},
   }) => _serial(() async {
     await load();
@@ -315,6 +316,7 @@ class SendTracker {
       account,
       contract,
       data,
+      recovery,
     );
   });
 
@@ -330,6 +332,7 @@ class SendTracker {
     int? account,
     String contract,
     String data,
+    bool? recovery,
   ) async {
     final p = PendingSend(
       hash: hash,
@@ -344,6 +347,7 @@ class SendTracker {
       account: account,
       contract: contract,
       data: data,
+      recovery: recovery,
     );
     _all.insert(0, p);
     try {

@@ -28,6 +28,7 @@ class PendingSend {
     this.contract = '',
     this.data = '',
     this.dismissed = false,
+    this.recovery,
   });
 
   final String hash;
@@ -55,6 +56,10 @@ class PendingSend {
   /// The call data or the initcode of a contract transaction, hex digits; ''
   /// for any other and for records of the app before it was kept.
   final String data;
+
+  /// An activation's: it sets the wallet's recovery commitment. Null for any
+  /// other and for records of the app before it was kept.
+  final bool? recovery;
 
   /// The user removed it from the list. It is kept until it can no longer
   /// land, to warn before the same is signed again.
@@ -109,6 +114,7 @@ class PendingSend {
     'contract': contract,
     'data': data,
     'dismissed': dismissed,
+    'recovery': recovery,
   };
 
   factory PendingSend.fromJson(Map<String, dynamic> j) => PendingSend(
@@ -135,6 +141,7 @@ class PendingSend {
     contract: (j['contract'] as String?) ?? '',
     data: (j['data'] as String?) ?? '',
     dismissed: (j['dismissed'] as bool?) ?? false,
+    recovery: j['recovery'] as bool?,
   );
 }
 

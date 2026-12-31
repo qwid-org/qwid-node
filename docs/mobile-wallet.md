@@ -63,7 +63,8 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   that has not taken force yet. Deleting and restoring the wallet lifts that,
   for a server that was wrong when it said "open"; the message says what it
   can cost. Not covered: a restored wallet whose server hides that its
-  account is open. A native core
+  account is open, nor a wallet made here and activated in another program
+  that changed its commitment since. A native core
   without `buildOpeningWithoutRecovery` fails the send: build the core and
   the app together.
 - **No double payment.** A send is recorded before its bytes leave. Bytes
