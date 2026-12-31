@@ -1024,4 +1024,68 @@ void main() {
     await s.send(q, 'r', confirmed: {for (final p in s.earlierOf(q)) p.hash});
     expect(h.api.posted, hasLength(2));
   });
+
+  final unconfirmed = throwsA(isA<AppError>().having((e) => e.code, 'code', 'repeat_unconfirmed'));
+
+  test('refused, then a smaller amount to the same recipient: said all the same', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.api.submits = [const Refused('insufficient_funds'), const Accepted()];
+    await expectLater(s.send(await s.quote(typed, '1'), 'r'), throwsA(isA<AppError>()));
+    final q = await s.quote(typed, '0.99');
+    await expectLater(s.send(q, 'r'), unconfirmed);
+    expect(h.api.posted, hasLength(1));
+    expect(Session.canResend(s.earlierOf(q).single, q), false, reason: 'it pays another amount');
+  });
+
+  for (final unresolved in [true, false]) {
+    for (final how in ['accepted', 'by its address', 'after a removal']) {
+      test('another network and back, $how (unresolved: $unresolved): the earlier payment is known', () async {
+        final h = Harness();
+        final s = await h.ready();
+        h.api.submits = [unresolved ? const Accepted() : const Refused('pool_full')];
+        await s.send(await s.quote(typed, '1'), 'r').then((_) {}, onError: (_) {});
+        for (final tag in ['bb' * 32, 'aa' * 32]) {
+          h.api.net = netInfo(tag: tag);
+          await s.refresh();
+          expect(s.blockCode, 'other_network');
+          if (how == 'accepted') await s.acceptNewNetwork('r');
+          if (how == 'by its address') await s.setApiAddress('https://new.example', newNetwork: 'r');
+          if (how == 'after a removal') {
+            await s.deleteWallet();
+            await s.adoptPhrase(FakeCore.phrase);
+          } else {
+            await s.unlock('r');
+          }
+          expect(h.store.values[keyChainTag], tag);
+          expect(s.tracker!.sends, hasLength(tag == 'aa' * 32 ? 1 : 0));
+        }
+        final q = await s.quote(typed, '1');
+        if (unresolved) {
+          expect((q.plan as CannotSend).reason, 'unresolved_same');
+        } else {
+          await expectLater(s.send(q, 'r'), unconfirmed);
+        }
+        expect(h.api.posted, hasLength(1));
+      });
+    }
+  }
+
+  test('sends kept by an earlier version stay with the network it was bound to', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.api.submits = [const Refused('pool_full')];
+    await s.send(await s.quote(typed, '1'), 'r').then((_) {}, onError: (_) {});
+    final key = '$keyPending.${s.wallet!.address}';
+    h.store.values[key] = h.store.values.remove('$key.${'aa' * 32}')!;
+    h.api.net = netInfo(tag: 'bb' * 32);
+    final again = Session(h.services);
+    await again.boot();
+    await again.acceptNewNetwork('r');
+    expect(again.tracker!.sends, isEmpty);
+    h.api.net = netInfo(tag: 'aa' * 32);
+    await again.refresh();
+    await again.acceptNewNetwork('r');
+    expect(again.tracker!.sends, hasLength(1));
+  });
 }

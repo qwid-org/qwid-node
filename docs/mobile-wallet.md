@@ -63,16 +63,19 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   same phrase restored later still knows them.
 - **A repeat is said.** A server can say "refused", "expired" or "failed" of a
   send it passes on all the same. While an earlier one for the same purpose
-  (recipient and amount, contract, staking position, activation, key
-  registration) may still be carried out, the review screen says so, and a new
+  (a payment to the same recipient whatever the amount, the same contract, a
+  stake or unstake, a reward withdrawal, activation, key registration) may
+  still be carried out, the review screen says so, and a new
   one is signed only after the user ticked that both may be; the tracker
   checks it again as it records the new one. "Send the same transaction again"
   posts the bytes signed before, which are carried out at most once. A record
   removed from the list is kept until it can no longer land. On the mainnet
   that is judged by the device's clock from the height stamped into it, with
   the room of "Block height" below (about two days); elsewhere it is 25 hours.
-  Not covered: a server that says "final" of a send no block has, and a user
-  who ticks the box.
+  Sends are kept per network: a server that names another one and later the
+  first again does not clear them. Not covered: a server that says "final" of
+  a send no block has, a payment to another recipient instead, and a user who
+  ticks the box.
 - **What it does not send from:** an escrow or multisig account, an account
   opened with other keys, an account whose opening key's scheme the chain has
   paused (it can receive), a key bound to another identity. Each is said in
@@ -84,8 +87,8 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   and "Change server"; a new server address is stored only if it answers
   with the network the wallet is bound to. After the network was started
   anew (a new genesis) the blocked screen also offers "Use the new network",
-  behind the lock check: phrase and address stay, the old network's pending
-  sends are forgotten.
+  behind the lock check: phrase and address stay, and the old network's
+  sends stay with it.
 - **Block height.** On the mainnet a height the chain cannot have reached by
   the device's clock is refused (`NetworkGuard`): nothing is signed with it.
   The room is a day of blocks and 1% of the chain's age, so a height too high

@@ -152,8 +152,8 @@ void main() {
         expect(r.h.core.calls, ['open', 'close']);
       });
 
-      test('removed on another network: a desktop forgets the pending sends, '
-          'a phone keeps them', () async {
+      test('removed on another network: the pending sends stay with the network '
+          'they were made on', () async {
         final r = _Rig(desktop: desktop, withWallet: true);
         final s = r.s;
         final sends = '$keyPending.${'ab' * 20}';
@@ -162,7 +162,8 @@ void main() {
         await s.boot();
         expect(s.blockCode, 'other_network');
         await s.deleteWallet();
-        expect(r.store.values[sends], desktop ? isNull : isNotNull);
+        expect(r.store.values[sends], isNull);
+        expect(r.store.values['$sends.${'bb' * 32}'], isNotNull);
         expect(s.stage, Stage.noWallet);
       });
     });

@@ -498,7 +498,7 @@ void main() {
       to: 'r',
       confirmed: confirmed,
     );
-    List<String> before() => [for (final p in t.earlier(to: 'r', amount: 5)) p.hash];
+    List<String> before() => [for (final p in t.earlier(to: 'r')) p.hash];
 
     test('a refused payment is not signed again without the user knowing, dismissed or not', () async {
       api.submits = [const Refused('pool_full'), const Accepted()];
@@ -512,9 +512,8 @@ void main() {
       expect(before(), ['a']);
       await expectLater(pay('b'), throwsA(isA<RepeatSend>()));
       expect(api.posted, hasLength(1));
-      // Another payment is not held up, and the user may insist.
-      expect(t.earlier(to: 'r', amount: 6), isEmpty);
-      expect(t.earlier(to: 'x', amount: 5), isEmpty);
+      // Another recipient is not held up, and the user may insist.
+      expect(t.earlier(to: 'x'), isEmpty);
       expect((await pay('b', confirmed: {'a'})).state, SendState.pending);
     });
 
@@ -543,7 +542,7 @@ void main() {
 
     test('stakes, contracts, registrations and activations by their own purpose', () async {
       api.submits = [const Refused('pool_full')];
-      Future<void> refused(String hash, {String? kind, int? account, bool opening = false}) => t.start(
+      Future<void> refused(String hash, {String? kind, bool opening = false}) => t.start(
         bytes: bytes,
         hash: hash,
         height: 100,
@@ -551,20 +550,19 @@ void main() {
         fee: 1,
         to: 'c',
         kind: kind,
-        account: account,
+        account: 3,
         isOpening: opening,
       );
-      await refused('stake', kind: 'stake', account: 3);
+      await refused('stake', kind: 'stake');
       await refused('call', kind: 'call');
       await refused('key', kind: 'register_key');
       await refused('open', opening: true);
-      String? found({String to = 'c', String? kind, int? account, bool opening = false}) => t
-          .earlier(to: to, amount: 9, kind: kind, account: account, isOpening: opening)
+      String? found({String to = 'c', String? kind, bool opening = false}) => t
+          .earlier(to: to, kind: kind, isOpening: opening)
           .map((p) => p.hash)
           .join(',');
-      expect(found(kind: 'unstake', account: 3), 'stake');
-      expect(found(kind: 'stake', account: 4), '');
-      expect(found(kind: 'withdraw', account: 3), '');
+      expect(found(kind: 'unstake'), 'stake');
+      expect(found(kind: 'withdraw'), '');
       expect(found(kind: 'call'), 'call');
       expect(found(kind: 'call', to: 'd'), '');
       expect(found(kind: 'register_spare'), 'key');

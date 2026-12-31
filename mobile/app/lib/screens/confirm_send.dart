@@ -102,6 +102,8 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
       ),
       key: Key('repeat-${p.hash}'),
     ),
+    if (p.amount != 0) LabeledRow(l.amountRow, qwd(l, p.amount.abs())),
+    LabeledRow(l.feeRow, qwd(l, p.fee), key: Key('repeat-fee-${p.hash}')),
     if (Session.canResend(p, widget.quote)) ...[
       gap,
       OutlinedButton(

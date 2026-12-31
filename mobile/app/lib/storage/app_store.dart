@@ -105,13 +105,24 @@ Future<void> saveWalletInfo(AppStore s, WalletInfo? w) => s.set(
         }),
 );
 
-/// One wallet's pending sends in the app store, under its address: deleting
-/// the wallet from the phone does not forget what it may still pay, so the
-/// same phrase restored later cannot sign an unresolved payment again.
+/// One wallet's pending sends on one network in the app store, under its
+/// address and the chain tag: neither deleting the wallet from the phone nor
+/// moving it to another network and back forgets what it may still pay, so no
+/// unresolved payment is signed again.
 class StoredPendingStore implements PendingStore {
-  StoredPendingStore(this._s, String address) : _key = '$keyPending.$address';
+  StoredPendingStore(this._s, String address, String tag)
+    : _key = '$keyPending.$address.$tag';
   final AppStore _s;
   final String _key;
+
+  /// Earlier versions kept the sends without the chain tag, [tag]'s only.
+  static Future<void> migrate(AppStore s, String address, String tag) async {
+    final old = await s.get('$keyPending.$address');
+    if (old == null) return;
+    await s.set('$keyPending.$address.$tag', old);
+    await s.set('$keyPending.$address', null);
+  }
+
   @override
   Future<List<PendingSend>> load() async {
     final v = await _s.get(_key);

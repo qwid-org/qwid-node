@@ -278,6 +278,7 @@ void main() {
     await review(t, h, '1');
     await tapKey(t, 'confirm-send');
     await again(t);
+    expect(find.byKey(const Key('repeat-fee-tx1')), findsOneWidget);
     final prompts = h.secrets.prompts;
     await tapKey(t, 'resend-tx1');
     expect(h.api.posted[1], h.api.posted[0]);

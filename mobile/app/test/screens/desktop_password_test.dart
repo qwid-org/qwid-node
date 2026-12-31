@@ -437,6 +437,7 @@ void main() {
       await StoredPendingStore(
         d.h.store,
         d.h.core.info.address,
+        'aa' * 32,
       ).save([pending()]);
       await d.pump(t);
       await tapKey(t, 'forgot-password');
@@ -553,7 +554,7 @@ void main() {
       t,
     ) async {
       final d = Desk();
-      final sends = StoredPendingStore(d.h.store, d.h.core.info.address);
+      final sends = StoredPendingStore(d.h.store, d.h.core.info.address, 'aa' * 32);
       await sends.save([pending()]);
       await d.pump(t);
       await tapKey(t, 'remove-wallet');
@@ -1120,6 +1121,7 @@ void main() {
     await StoredPendingStore(
       d.h.store,
       d.h.core.info.address,
+      'ff' * 32,
     ).save([pending()]);
     d.h.store.values[keyChainTag] = 'ff' * 32;
     await d.pump(t);

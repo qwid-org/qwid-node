@@ -121,16 +121,18 @@ class SendTracker {
       !_over(p, surely: true);
 
   /// The records that a new transaction for the same purpose may repeat,
-  /// removed ones included, newest first.
+  /// removed ones included, newest first. The amount and the staking account
+  /// do not count: a server that says "refused" chooses the reason, and with
+  /// it what the user changes before trying again.
   List<PendingSend> earlier({
     required String to,
-    required int amount,
     bool isOpening = false,
     String? kind,
-    int? account,
   }) => [
     for (final p in _all)
-      if (_mayStillLand(p) && _same(p, to, amount, isOpening, kind, account)) p,
+      if (_mayStillLand(p) &&
+          _same(p, to, p.amount, isOpening, kind, p.account))
+        p,
   ];
 
   /// [p] serves the purpose of a transaction with these fields: two of them
@@ -264,13 +266,7 @@ class SendTracker {
     if (_blocks(to, amount, isOpening, kind, account)) {
       throw const DuplicateSend();
     }
-    final before = earlier(
-      to: to,
-      amount: amount,
-      isOpening: isOpening,
-      kind: kind,
-      account: account,
-    );
+    final before = earlier(to: to, isOpening: isOpening, kind: kind);
     if (before.any((p) => !confirmed.contains(p.hash))) {
       throw const RepeatSend();
     }

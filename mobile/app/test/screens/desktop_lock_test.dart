@@ -409,7 +409,7 @@ void main() {
       final bytes = api.tried!;
       expect(d.h.api.posted, isEmpty);
       expect(
-        d.h.store.values['$keyPending.${dying.wallet!.address}'],
+        d.h.store.values['$keyPending.${dying.wallet!.address}.${'aa' * 32}'],
         isNotNull,
       );
 

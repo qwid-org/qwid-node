@@ -406,14 +406,23 @@ class Session extends ChangeNotifier {
     _set(wallet == null ? Stage.noWallet : Stage.locked);
   }
 
+  /// The chain tag [w] is bound to, with its sends stored under it: called
+  /// before the binding changes, so that they stay with their network. Not
+  /// known: taken as the mainnet, which is judged the stricter.
+  Future<String> _keepSends(WalletInfo w) async {
+    final tag = await s.store.get(keyChainTag) ?? mainnetTag;
+    await StoredPendingStore.migrate(s.store, w.address, tag);
+    return tag;
+  }
+
   /// The sends recorded for [w].
   Future<SendTracker> _trackerOf(WalletInfo w) async {
+    final tag = await _keepSends(w);
     final t = SendTracker(
       api!,
-      StoredPendingStore(s.store, w.address),
+      StoredPendingStore(s.store, w.address, tag),
       now: s.now,
-      // Not known: judged as the mainnet's, which is the stricter.
-      mainnet: (await s.store.get(keyChainTag) ?? mainnetTag) == mainnetTag,
+      mainnet: tag == mainnetTag,
     );
     await t.load();
     return t;
@@ -433,10 +442,12 @@ class Session extends ChangeNotifier {
     // Stored only when it answers, and with the network the wallet is bound
     // to: a typo or another network's server must not lock the app out.
     var other = false;
+    var tag = '';
     try {
       final n = await s.apiFor(u).network();
       final bound = await s.store.get(keyChainTag);
       other = bound != null && bound != n.chainTag;
+      tag = n.chainTag;
       if (other && newNetwork == null) {
         throw const AppError('other_network');
       }
@@ -452,9 +463,7 @@ class Session extends ChangeNotifier {
       } catch (e) {
         throw AppError(_code(e));
       }
-      await s.store.set(keyChainTag, null);
-      final w = wallet ?? await loadWalletInfo(s.store);
-      if (w != null) await s.store.set('$keyPending.${w.address}', null);
+      await _bind(tag);
     }
     await s.store.set(keyApiBase, u.toString());
     await boot();
@@ -462,17 +471,31 @@ class Session extends ChangeNotifier {
 
   /// After the network was started anew (a new genesis): binds the wallet to
   /// the network the server answers now, behind the device's lock check. The
-  /// phrase and the address stay; nothing of the old network carries over.
+  /// phrase and the address stay. What was sent on the old network stays with
+  /// it: the same answer could come from a server that lies, and goes back to
+  /// the old network next.
   Future<void> acceptNewNetwork(String reason) async {
     try {
       await s.secrets.authenticate(reason);
     } catch (e) {
       throw AppError(_code(e));
     }
-    await s.store.set(keyChainTag, null);
-    final w = wallet ?? await loadWalletInfo(s.store);
-    if (w != null) await s.store.set('$keyPending.${w.address}', null);
+    final String tag;
+    try {
+      tag = (await api!.network()).chainTag;
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+    await _bind(tag);
     await boot();
+  }
+
+  /// Binds to [tag] at once: a wallet bound to no network could not say whose
+  /// sends it has.
+  Future<void> _bind(String tag) async {
+    final w = wallet ?? await loadWalletInfo(s.store);
+    if (w != null) await _keepSends(w);
+    await s.store.set(keyChainTag, tag);
   }
 
   Future<String> newPhrase() async {
@@ -1262,14 +1285,9 @@ class Session extends ChangeNotifier {
   /// What [q] may repeat: earlier transactions that did not go through, says
   /// the server, and may still (see [SendTracker.earlier]).
   List<PendingSend> earlierOf(Quote q) => [
-    ...?tracker?.earlier(
-      to: q.to,
-      amount: q.signedAmount,
-      kind: _kindOf(q),
-      account: q.account,
-    ),
+    ...?tracker?.earlier(to: q.to, kind: _kindOf(q)),
     if (q.openingFee > 0)
-      ...?tracker?.earlier(to: q.to, amount: 0, isOpening: true),
+      ...?tracker?.earlier(to: q.to, isOpening: true),
   ];
 
   /// Whether sending [p] again does what [q] would, or activates its account.
@@ -1278,6 +1296,7 @@ class Session extends ChangeNotifier {
       (p.state == SendState.refused || p.state == SendState.expired) &&
       (p.isOpening ||
           p.kind == _kindOf(q) &&
+              p.account == q.account &&
               p.amount == q.signedAmount &&
               p.data == (q.contract?.data ?? ''));
 
@@ -1795,15 +1814,10 @@ class Session extends ChangeNotifier {
     _endRequests();
     await s.core.closeWallet().catchError((_) {});
     try {
+      if (wallet != null) await _keepSends(wallet!);
       await s.secrets.delete();
       await saveWalletInfo(s.store, null);
       await s.store.set(keyChainTag, null);
-      final w = wallet;
-      if (s.desktop && w != null && blockCode == 'other_network') {
-        // The wallet restored next is of the new network, as after
-        // [acceptNewNetwork]: what was signed for the old one is void there.
-        await s.store.set('$keyPending.${w.address}', null);
-      }
     } catch (e) {
       throw AppError(_code(e));
     }
