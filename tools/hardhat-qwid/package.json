@@ -1,6 +1,7 @@
 {
   "name": "hardhat-qwid",
   "version": "0.1.0",
+  "private": true,
   "description": "Deploy Hardhat contracts on QWID with the qwid command",
   "license": "MIT",
   "type": "module",
