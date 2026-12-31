@@ -603,6 +603,8 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleVOID(byt, reply)
 	case "CRED":
 		handleCRED(byt, reply)
+	case "INCL":
+		handleINCL(byt, reply)
 	case "TIPS":
 		// The sequence is read before the height. A rewind that finishes
 		// between the two reads publishes the lower height with the sequence
@@ -743,6 +745,31 @@ func handleVOID(line []byte, reply *[]byte) {
 		*reply = []byte(fmt.Sprintf("VOID: the void record has %d bytes", len(record)))
 	default:
 		*reply = append([]byte("CX"), record...)
+	}
+}
+
+// handleINCL answers the height of the block of our chain that carries a
+// transaction (payload: its 32-byte hash): "IH" and the height, 8 bytes
+// little-endian; "IH" alone when no block of ours does; any other reply is a
+// non-answer: a text starting "INCL:", always longer than an answer. DETS
+// gives the transaction's own height, which is the one it was signed for.
+func handleINCL(line []byte, reply *[]byte) {
+	if len(line) != common.HashLength {
+		*reply = []byte("INCL: needs a 32-byte transaction hash")
+		return
+	}
+	height, found, err := transactionsPool.LookupIncludedTxHeight(line)
+	if err == nil && !found {
+		height = 0 // genesis writes no IX
+		found, err = genesisTransaction(line)
+	}
+	switch {
+	case err != nil:
+		*reply = []byte(fmt.Sprintf("INCL: cannot read the transaction index: %v", err))
+	case !found:
+		*reply = []byte("IH")
+	default:
+		*reply = append([]byte("IH"), common.GetByteInt64(height)...)
 	}
 }
 

@@ -60,6 +60,20 @@ function locationBadge(loc) {
     return '<span class="badge">' + esc(loc) + '</span>';
 }
 
+// statusBadge is a transaction's badge: "Confirmed" alone would hide that the
+// contract it called failed.
+function statusBadge(tx) {
+    if (tx.executionStatus === 'failed') return '<span class="badge badge-sent">Failed</span>';
+    return locationBadge(tx.location);
+}
+
+// txHeight names the block that carries the transaction. Without one (still
+// pending, or a node that does not say) it is the height it was signed at.
+function txHeight(tx) {
+    if (tx.blockHeight === undefined) return {label: 'Signed at Height', html: esc(tx.height)};
+    return {label: 'Block Height', html: '<a href="#/block/' + esc(tx.blockHeight) + '">' + esc(tx.blockHeight) + '</a>'};
+}
+
 async function api(path) {
     const resp = await fetch(API + path);
     if (!resp.ok) {
@@ -250,7 +264,11 @@ async function renderTx(hash) {
     try {
         const tx = await api('/api/tx?hash=' + encodeURIComponent(hash));
 
+        const at = txHeight(tx);
         let extra = '';
+        if (tx.executionStatus === 'failed') {
+            extra += `<div class="detail-row"><div class="detail-label">Failure</div><div class="detail-value breakall">${esc(tx.executionReason || 'no reason recorded')}. The fee was paid; the amount stayed with the sender.</div></div>`;
+        }
         if (tx.optData) {
             extra += `<div class="detail-row"><div class="detail-label">Contract Data</div><div class="detail-value mono breakall">${esc(tx.optData)}</div></div>`;
         }
@@ -270,8 +288,8 @@ async function renderTx(hash) {
             <div class="card">
                 <h3>Transaction Details</h3>
                 <div class="detail-row"><div class="detail-label">Hash</div><div class="detail-value mono">${esc(tx.hash)}</div></div>
-                <div class="detail-row"><div class="detail-label">Status</div><div class="detail-value">${locationBadge(tx.location)}</div></div>
-                <div class="detail-row"><div class="detail-label">Block Height</div><div class="detail-value"><a href="#/block/${esc(tx.height)}">${esc(tx.height)}</a></div></div>
+                <div class="detail-row"><div class="detail-label">Status</div><div class="detail-value">${statusBadge(tx)}</div></div>
+                <div class="detail-row"><div class="detail-label">${at.label}</div><div class="detail-value">${at.html}</div></div>
                 <div class="detail-row"><div class="detail-label">Timestamp</div><div class="detail-value">${formatTime(tx.timestamp)}</div></div>
                 <div class="detail-row"><div class="detail-label">Sender</div><div class="detail-value mono"><a href="#/account/${esc(tx.sender)}">${esc(tx.sender)}</a></div></div>
                 <div class="detail-row"><div class="detail-label">Recipient</div><div class="detail-value mono"><a href="#/account/${esc(tx.recipient)}">${esc(tx.recipient)}</a></div></div>
@@ -344,11 +362,11 @@ async function renderAccount(addr) {
                             const isSent = tx.type === 'sent';
                             const counterparty = isSent ? tx.recipient : tx.sender;
                             return `<tr>
-                                <td><span class="badge ${isSent ? 'badge-sent' : 'badge-received'}">${esc(tx.type)}</span></td>
+                                <td><span class="badge ${isSent ? 'badge-sent' : 'badge-received'}">${esc(tx.type)}</span>${tx.executionStatus === 'failed' ? ' ' + statusBadge(tx) : ''}</td>
                                 <td class="mono"><a class="truncate" href="#/tx/${esc(tx.hash)}">${esc(truncHash(tx.hash, 6))}</a></td>
                                 <td class="mono"><a class="truncate" href="#/account/${esc(counterparty)}">${esc(truncHash(counterparty, 6))}</a></td>
                                 <td>${formatAmount(tx.amount)} QWD</td>
-                                <td><a href="#/block/${esc(tx.height)}">${esc(tx.height)}</a></td>
+                                <td>${txHeight(tx).html}</td>
                                 <td>${tx.timestamp ? timeAgo(tx.timestamp) : '-'}</td>
                             </tr>`;
                         }).join('')}

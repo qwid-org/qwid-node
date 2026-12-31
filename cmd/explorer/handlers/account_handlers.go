@@ -82,7 +82,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 				tx := transactionsDefinition.Transaction{}
 				tx, _, err := tx.GetFromBytes(txReply[3+locLen:])
 				if err == nil {
-					transactions = append(transactions, map[string]interface{}{
+					entry := map[string]interface{}{
 						"type":         "sent",
 						"hash":         tx.Hash.GetHex(),
 						"recipient":    tx.TxData.Recipient.Text(),
@@ -90,7 +90,9 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 						"amount":       account.Int64toFloat64(tx.TxData.Amount),
 						"height":       tx.Height,
 						"timestamp":    tx.TxParam.SendingTime,
-					})
+					}
+					putInclusion(entry, tx, string(txReply[3:3+locLen]))
+					transactions = append(transactions, entry)
 				}
 			}
 		}
@@ -109,7 +111,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 				tx := transactionsDefinition.Transaction{}
 				tx, _, err := tx.GetFromBytes(txReply[3+locLen:])
 				if err == nil {
-					transactions = append(transactions, map[string]interface{}{
+					entry := map[string]interface{}{
 						"type":      "received",
 						"hash":      tx.Hash.GetHex(),
 						"sender":    tx.TxParam.Sender.Text(),
@@ -117,7 +119,9 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 						"amount":    account.Int64toFloat64(tx.TxData.Amount),
 						"height":    tx.Height,
 						"timestamp": tx.TxParam.SendingTime,
-					})
+					}
+					putInclusion(entry, tx, string(txReply[3:3+locLen]))
+					transactions = append(transactions, entry)
 				}
 			}
 		}
