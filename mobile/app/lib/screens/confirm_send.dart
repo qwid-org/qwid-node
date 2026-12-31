@@ -226,6 +226,11 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
                       l.activationNote,
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
+                    if (!q.recovery)
+                      Text(
+                        l.activationNoRecovery,
+                        key: const Key('no-recovery-note'),
+                      ),
                   ],
                   const Divider(),
                   LabeledRow(

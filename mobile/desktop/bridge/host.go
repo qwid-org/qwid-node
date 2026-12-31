@@ -187,6 +187,20 @@ func buildRegistration(build registration) method {
 
 type stakeOp func(w *qwidmobile.Wallet, account int, amount, gasPrice, height, sendingTime, nonce int64) (*qwidmobile.SignedTx, error)
 
+func buildOpening(build func(w *qwidmobile.Wallet, gasPrice, height, sendingTime, nonce int64) (*qwidmobile.SignedTx, error)) method {
+	return func(h *Host, args, _, _ []byte) (any, error) {
+		w, err := h.openedWallet()
+		if err != nil {
+			return nil, err
+		}
+		var p, height, t, nonce int64
+		if err := object(args, map[string]any{"gasPrice": &p, "height": &height, "sendingTime": &t, "nonce": &nonce}); err != nil {
+			return nil, err
+		}
+		return transaction(build(w, p, height, t, nonce))
+	}
+}
+
 func buildStakeOp(build stakeOp) method {
 	return func(h *Host, args, _, _ []byte) (any, error) {
 		w, err := h.openedWallet()
@@ -339,20 +353,11 @@ var methods = map[string]method{
 		}
 		return transaction(w.BuildTransfer(to, amount, p, height, t, nonce))
 	},
-	"buildOpening": func(h *Host, args, _, _ []byte) (any, error) {
-		w, err := h.openedWallet()
-		if err != nil {
-			return nil, err
-		}
-		var p, height, t, nonce int64
-		if err := object(args, map[string]any{"gasPrice": &p, "height": &height, "sendingTime": &t, "nonce": &nonce}); err != nil {
-			return nil, err
-		}
-		return transaction(w.BuildOpening(p, height, t, nonce))
-	},
-	"buildStake":    buildStakeOp((*qwidmobile.Wallet).BuildStake),
-	"buildUnstake":  buildStakeOp((*qwidmobile.Wallet).BuildUnstake),
-	"buildWithdraw": buildStakeOp((*qwidmobile.Wallet).BuildWithdraw),
+	"buildOpening":                buildOpening((*qwidmobile.Wallet).BuildOpening),
+	"buildOpeningWithoutRecovery": buildOpening((*qwidmobile.Wallet).BuildOpeningWithoutRecovery),
+	"buildStake":                  buildStakeOp((*qwidmobile.Wallet).BuildStake),
+	"buildUnstake":                buildStakeOp((*qwidmobile.Wallet).BuildUnstake),
+	"buildWithdraw":               buildStakeOp((*qwidmobile.Wallet).BuildWithdraw),
 	"openingFee": ofGasPrice(func(h *Host, p int64) (any, error) {
 		w, err := h.openedWallet()
 		if err != nil {

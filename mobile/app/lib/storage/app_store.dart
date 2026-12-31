@@ -74,6 +74,10 @@ const keyApiBase = 'apiBase';
 const keyWallet = 'wallet';
 const keyPending = 'pending';
 
+/// With the address: this app made the wallet and its account has not been
+/// seen open. Absent for a restored one.
+const keyCreated = 'created';
+
 Future<WalletInfo?> loadWalletInfo(AppStore s) async {
   final v = await s.get(keyWallet);
   if (v == null) return null;

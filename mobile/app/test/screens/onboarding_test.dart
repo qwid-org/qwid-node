@@ -9,7 +9,7 @@ import 'pump.dart';
 
 void main() {
   testWidgets('create: the phrase is shown on a secure screen and typed back before it is stored', (t) async {
-    final h = Harness(withWallet: false);
+    final h = Harness(withWallet: false, keys: unopened);
     await pumpApp(t, h);
     await tapKey(t, 'create');
     expect(h.core.secure, true, reason: 'the phrase screen is kept out of screenshots');
@@ -35,6 +35,7 @@ void main() {
     await tapKey(t, 'confirm-continue');
     expect(String.fromCharCodes(h.secrets.stored!), FakeCore.phrase);
     expect(find.byKey(const Key('address')), findsOneWidget);
+    expect(h.store.values['$keyCreated.${h.core.info.address}'], '1');
     expect(find.text(shortAddress(fakeAddressText('ab' * 20))), findsOneWidget);
     expect(h.core.secure, false);
     await endApp(t);
@@ -55,6 +56,7 @@ void main() {
     await tapKey(t, 'restore-action');
     expect(find.byKey(const Key('balance')), findsOneWidget);
     expect(find.text('5 QWD'), findsOneWidget);
+    expect(h.store.values['$keyCreated.${h.core.info.address}'], isNull);
     await endApp(t);
   });
 

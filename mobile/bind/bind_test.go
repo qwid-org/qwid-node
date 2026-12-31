@@ -53,6 +53,10 @@ func TestBindEqualsVectors(t *testing.T) {
 	if err != nil || op.TxHash() != x.Opening.Hash || w.OpeningFee(x.Opening.GasPrice) != x.Opening.Fee {
 		t.Fatal("opening differs from the vectors", err)
 	}
+	bare, err := w.BuildOpeningWithoutRecovery(x.Opening.GasPrice, x.Opening.Height, x.Opening.SendingTime, x.Opening.Nonce)
+	if err != nil || bare.TxHash() == op.TxHash() || bare.Fee() != op.Fee()-2000*x.Opening.GasPrice {
+		t.Fatal("the opening without a recovery commitment", err)
+	}
 	for _, s := range []struct {
 		v     core.VectorTx
 		build func(account int, amount, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error)

@@ -209,6 +209,15 @@ void main() {
       ),
       o,
     );
+    final bare = await core.buildOpening(
+      gasPrice: o['gasPrice'] as int,
+      height: o['height'] as int,
+      sendingTime: o['sendingTime'] as int,
+      nonce: o['nonce'] as int,
+      recovery: false,
+    );
+    expect(bare.hash, isNot(o['hash']));
+    expect(bare.fee, (o['fee'] as int) - 2000 * (o['gasPrice'] as int));
     for (final kind in StakeKind.values) {
       final s = v(kind.name);
       check(

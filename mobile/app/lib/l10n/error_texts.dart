@@ -60,6 +60,7 @@ String coreErrorText(AppLocalizations l, String code) => switch (code) {
   'opening_pending' => l.errOpeningPending,
   'unresolved_same' => l.errUnresolvedSame,
   'fee_changed' => l.errFeeChanged,
+  'schemes_unknown' => l.errSchemesUnknown,
   'repeat_unconfirmed' => l.errRepeatUnconfirmed,
   'stake_account_range' => l.errStakeAccountRange,
   'stake_minimum' => l.errStakeMinimum,

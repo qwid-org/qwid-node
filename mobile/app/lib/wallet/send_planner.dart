@@ -1,4 +1,5 @@
 import '../api/models.dart';
+import '../api/network_guard.dart';
 
 /// The wallet as the core gives it.
 ///
@@ -226,6 +227,14 @@ List<(String, String)> identityCandidates(NetworkInfo net) => [
   for (final p in {net.primary.name, defaultPrimaryScheme})
     for (final s in {net.secondary.name, defaultSecondaryScheme}) (p, s),
 ];
+
+/// Whether a wallet may be made or restored on [net]. On the mainnet only
+/// under the schemes this release names: an identity made under others would
+/// be another address, on the word of the server alone.
+bool knownSchemes(NetworkInfo net) =>
+    net.chainTag != mainnetTag ||
+    (net.primary.name == defaultPrimaryScheme &&
+        net.secondary.name == defaultSecondaryScheme);
 
 /// Decides which registration, if any, is on offer. Signs nothing.
 ///

@@ -359,14 +359,15 @@ class FakeCore implements QwidCore {
     required int height,
     required int sendingTime,
     required int nonce,
+    bool recovery = true,
   }) async {
     if (!open) throw const CoreError('wallet_closed');
-    calls.add('opening @$height');
+    calls.add('opening${recovery ? '' : ' without recovery'} @$height');
     gasPrices.add(gasPrice);
     return SignedTx(
       bytes: Uint8List.fromList([1]),
       hash: 'open1',
-      fee: openingFee_,
+      fee: openingFee_ - (recovery ? 0 : 2000 * gasPrice),
       gas: 0,
       height: height,
     );
@@ -553,6 +554,7 @@ class Harness {
 
   Harness({
     bool withWallet = true,
+    bool created = true,
     int balance = 500000000,
     KeyState? keys = opened,
   }) {
@@ -567,6 +569,7 @@ class Harness {
       secrets.stored = Uint8List.fromList(FakeCore.phrase.codeUnits);
       store.values[keyWallet] =
           '{"address":"${core.info.address}","primaryKeyId":"p1","secondaryKeyId":"s1"}';
+      if (created) store.values['$keyCreated.${core.info.address}'] = '1';
     }
     services = Services(
       core: core,

@@ -48,6 +48,18 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   then - once the API shows the key in force - the transfer. Both fees are
   shown before the lock check. When the key state cannot be read (503)
   nothing is opened and nothing is sent.
+  The recovery commitment goes in only for a wallet this app made and whose
+  account it has not yet seen open (`created.<address>` in the app store). Any
+  other - restored, or recorded by an earlier version - is activated without
+  one, for 2,000 gas less, and the review screen says so: the chain takes an
+  activation of an account that is already open as a change of its
+  commitments, whether it is open is the server's word, and the account may
+  have a later commitment than the wallet's first
+  (`TestActivationOfAnOpenAccountKeepsItsCommitment`). An account activated
+  this way has no recovery commitment until its owner sets one with a node of
+  their own ("Set recovery commitment" in the web wallet). A native core
+  without `buildOpeningWithoutRecovery` fails the send: build the core and
+  the app together.
 - **No double payment.** A send is recorded before its bytes leave. Bytes
   whose post got no answer may have reached the network: the SAME bytes are
   posted again (5 s doubling to 2 min) and followed by hash; a refusal that
@@ -120,6 +132,14 @@ of an earlier app version has no names: the first authenticated phrase read
 completes it (the keys under the network's schemes, else a search of the
 protocol's roster; a phrase that gives the stored keys under none is
 `wallet_mismatch` and the record stays).
+
+On the mainnet the app makes or restores a wallet only while the server names
+the two schemes this release knows (`knownSchemes`: Falcon-padded-512 and
+MAYO-2); any other pair is `schemes_unknown`, before a key is derived. The
+pair decides the address, and a server must not choose it. After the chain
+votes a replacement the pinned names no longer match: creating and restoring
+on the mainnet then need an app release that knows the new pair. A wallet
+already in the app goes on as below, and other networks are not pinned.
 
 What the wallet can do follows from the account's key state on chain
 (`planSend`, `planKeys` in `lib/wallet/send_planner.dart`):

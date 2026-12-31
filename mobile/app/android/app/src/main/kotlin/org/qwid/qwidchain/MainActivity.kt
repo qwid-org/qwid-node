@@ -140,6 +140,8 @@ class MainActivity : FlutterFragmentActivity() {
                 long(call, "height"), long(call, "sendingTime"), long(call, "nonce")))
             "buildOpening" -> tx((wallet ?: throw Exception("wallet_closed: no wallet")).buildOpening(
                 long(call, "gasPrice"), long(call, "height"), long(call, "sendingTime"), long(call, "nonce")))
+            "buildOpeningWithoutRecovery" -> tx((wallet ?: throw Exception("wallet_closed: no wallet")).buildOpeningWithoutRecovery(
+                long(call, "gasPrice"), long(call, "height"), long(call, "sendingTime"), long(call, "nonce")))
             "buildStake", "buildUnstake", "buildWithdraw" -> {
                 val w = wallet ?: throw Exception("wallet_closed: no wallet")
                 val n = long(call, "account")

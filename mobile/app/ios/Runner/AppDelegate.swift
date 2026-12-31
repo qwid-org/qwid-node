@@ -261,6 +261,12 @@ private final class CoreChannel {
         try open().buildOpening(
           try int(m, "gasPrice"), height: try int(m, "height"),
           sendingTime: try int(m, "sendingTime"), nonce: try int(m, "nonce")))
+    case "buildOpeningWithoutRecovery":
+      let m = try args(call)
+      return tx(
+        try open().buildOpeningWithoutRecovery(
+          try int(m, "gasPrice"), height: try int(m, "height"),
+          sendingTime: try int(m, "sendingTime"), nonce: try int(m, "nonce")))
     case "buildStake", "buildUnstake", "buildWithdraw":
       let m = try args(call)
       let w = try open()

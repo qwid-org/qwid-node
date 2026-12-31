@@ -785,6 +785,143 @@ void main() {
     expect(h.core.calls, ['open', 'opening @100', 'close']);
   });
 
+  group('the activation of a wallet', () {
+    Future<Quote> quoted(Harness h) async {
+      await h.session.boot();
+      if (h.session.stage == Stage.locked) await h.session.unlock('r');
+      return h.session.quote(typed, '1');
+    }
+
+    Future<void> sends(Harness h, Quote q, String opening) async {
+      h.api.submits = [const Refused('insufficient_funds')];
+      await expectLater(h.session.send(q, 'r'), throwsA(isA<AppError>()));
+      expect(h.core.calls.where((c) => c.startsWith('opening')), [opening]);
+    }
+
+    test('made in this app: with its recovery commitment, also after a restart', () async {
+      final h = Harness(withWallet: false, keys: unopened);
+      await h.session.boot();
+      await h.session.adoptPhrase(FakeCore.phrase, created: true);
+      expect((await h.session.quote(typed, '1')).recovery, true);
+      final again = Session(h.services);
+      await again.boot();
+      await again.unlock('r');
+      final q = await again.quote(typed, '1');
+      expect([q.recovery, q.openingFee], [true, 1258000]);
+      h.api.submits = [const Refused('insufficient_funds')];
+      await expectLater(again.send(q, 'r'), throwsA(isA<AppError>()));
+      expect(h.core.calls, contains('opening @100'));
+    });
+
+    test('restored: without one, 2,000 gas less', () async {
+      final h = Harness(withWallet: false, keys: unopened);
+      await h.session.boot();
+      await h.session.adoptPhrase(FakeCore.phrase);
+      final q = await h.session.quote(typed, '1');
+      expect([q.recovery, q.openingFee], [false, 1238000]);
+      await sends(h, q, 'opening without recovery @100');
+    });
+
+    test('a record that does not say counts as restored', () async {
+      final h = Harness(created: false, keys: unopened);
+      final q = await quoted(h);
+      expect([q.recovery, q.openingFee], [false, 1238000]);
+      await sends(h, q, 'opening without recovery @100');
+    });
+
+    test('made here, deleted and restored: without one', () async {
+      final h = Harness(keys: unopened);
+      expect((await quoted(h)).recovery, true);
+      await h.session.deleteWallet();
+      await h.session.adoptPhrase(FakeCore.phrase);
+      expect((await h.session.quote(typed, '1')).recovery, false);
+    });
+
+    test('once seen open, never again with one, whatever the server says', () async {
+      final h = Harness();
+      await quoted(h);
+      h.api.keyState = unopened;
+      final q = await h.session.quote(typed, '1');
+      expect([q.recovery, q.openingFee], [false, 1238000]);
+      final again = Session(h.services);
+      await again.boot();
+      await again.unlock('r');
+      expect((await again.quote(typed, '1')).recovery, false);
+    });
+
+    test('seen open between the review and the send: that activation is not signed', () async {
+      final h = Harness(keys: unopened);
+      final q = await quoted(h);
+      h.api.keyState = opened;
+      await h.session.refresh();
+      h.api.keyState = unopened;
+      await expectLater(
+        h.session.send(q, 'r'),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'fee_changed')),
+      );
+      expect(h.api.posted, isEmpty);
+    });
+  });
+
+  group('the schemes of a wallet made or restored', () {
+    NetworkInfo net(String tag, {String primary = 'ML-DSA-44', String secondary = 'MAYO-2'}) => NetworkInfo(
+      chainTag: tag,
+      chainId: 1,
+      nodeHeight: 100,
+      indexedHeight: 100,
+      defaultGasPrice: 10,
+      maxGasPrice: 100000,
+      primary: SchemeInfo(primary, false, 1312),
+      secondary: SchemeInfo(secondary, true, 4912),
+      blockInterval: 10,
+    );
+
+    for (final (name, n) in [
+      ('primary', net(mainnetTag)),
+      ('secondary', net(mainnetTag, primary: 'Falcon-padded-512', secondary: 'MAYO-3')),
+    ]) {
+      test('mainnet, another $name: refused before a key is derived', () async {
+        final h = Harness(withWallet: false)..now = DateTime.utc(2026, 12, 25)..api.net = n;
+        await h.session.boot();
+        for (final created in [true, false]) {
+          await expectLater(
+            h.session.adoptPhrase(FakeCore.phrase, created: created),
+            throwsA(isA<AppError>().having((e) => e.code, 'code', 'schemes_unknown')),
+          );
+        }
+        expect(h.secrets.stored, isNull);
+        expect(h.session.wallet, isNull);
+        expect(h.core.calls, isNot(contains('open')));
+        expect(coreErrorText(AppLocalizationsEn(), 'schemes_unknown'), contains('Update the app'));
+      });
+    }
+
+    test('mainnet, the default schemes: made', () async {
+      final h = Harness(withWallet: false)..now = DateTime.utc(2026, 12, 25)..api.net = netInfo(tag: mainnetTag);
+      await h.session.boot();
+      await h.session.adoptPhrase(FakeCore.phrase, created: true);
+      expect(h.session.wallet!.address, h.core.info.address);
+    });
+
+    test('another network: its own schemes', () async {
+      final h = Harness(withWallet: false)..api.net = net('aa' * 32);
+      h.api.keysByAddress['addr-ML-DSA-44-MAYO-2'] = unopened;
+      h.api.keysByAddress[h.core.info.address] = unopened;
+      h.api.balanceByAddress['addr-ML-DSA-44-MAYO-2'] = 0;
+      h.api.balanceByAddress[h.core.info.address] = 0;
+      await h.session.boot();
+      await h.session.adoptPhrase(FakeCore.phrase);
+      expect(h.session.wallet!.primaryScheme, 'ML-DSA-44');
+    });
+
+    test('mainnet, a wallet already here stays usable', () async {
+      final h = Harness()..now = DateTime.utc(2026, 12, 25)..api.net = net(mainnetTag);
+      await h.ready();
+      expect(h.session.stage, Stage.ready);
+      expect(h.session.wallet!.address, h.core.info.address);
+    });
+  });
+
   test(
     'an opening whose real fee differs from the quote is not posted',
     () async {

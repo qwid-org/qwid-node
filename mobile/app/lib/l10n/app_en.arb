@@ -167,6 +167,8 @@
   "errKeysUnavailable": "The account's state could not be read. Nothing was sent. Try again.",
   "errOpeningPending": "Your account's activation is still on its way. Try again when it is confirmed.",
   "errUnresolvedSame": "The same payment is still unresolved. Wait until it is confirmed or has expired.",
+  "errSchemesUnknown": "The server names signature schemes that this version of the app does not know for the QWID network. No wallet was made. Update the app, or use another server.",
+  "activationNoRecovery": "This wallet was not made in this app, so its activation sets no recovery commitment; you can set one later with a node of your own.",
   "errRepeatUnconfirmed": "An earlier transaction like this one could still be carried out. This one was not sent. Read the note above and confirm it first.",
   "repeatTitle": "This may be carried out twice",
   "repeatRefused": "You signed one like it on {date}, and the server said it was refused or expired. A server can be wrong or lie about that: the earlier one could still be carried out, beside a new one.",

@@ -94,11 +94,15 @@ abstract class QwidCore {
     required int sendingTime,
     required int nonce,
   });
+
+  /// The account's activation. Without [recovery] it leaves the recovery
+  /// commitment out and costs 2,000 gas less than [openingFee].
   Future<SignedTx> buildOpening({
     required int gasPrice,
     required int height,
     required int sendingTime,
     required int nonce,
+    bool recovery = true,
   });
 
   /// A stake into, an unstake from or a reward withdrawal from delegated
@@ -311,7 +315,9 @@ abstract class CallingQwidCore implements QwidCore {
     required int height,
     required int sendingTime,
     required int nonce,
-  }) => invokeTx('buildOpening', {
+    bool recovery = true,
+    // A method of its own: a core that does not have it fails.
+  }) => invokeTx(recovery ? 'buildOpening' : 'buildOpeningWithoutRecovery', {
     'gasPrice': gasPrice,
     'height': height,
     'sendingTime': sendingTime,

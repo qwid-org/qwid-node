@@ -37,10 +37,18 @@ void main() {
     await endApp(t);
   });
 
+  testWidgets('first send of a restored wallet: the review says that no recovery commitment is set', (t) async {
+    await review(t, Harness(created: false, keys: unopened), '1');
+    expect(find.byKey(const Key('no-recovery-note')), findsOneWidget);
+    expect(find.text('0.01238 QWD'), findsOneWidget);
+    await endApp(t);
+  });
+
   testWidgets('first send: the activation fee is shown too; the transfer waits for the key', (t) async {
     final h = Harness(keys: unopened);
     await review(t, h, '1');
     expect(find.byKey(const Key('activation-row')), findsOneWidget);
+    expect(find.byKey(const Key('no-recovery-note')), findsNothing);
     expect(find.text('0.01258 QWD'), findsOneWidget);
     expect(find.text('1.01558 QWD'), findsOneWidget);
     await t.tap(find.byKey(const Key('confirm-send')));

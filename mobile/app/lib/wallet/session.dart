@@ -116,6 +116,7 @@ class Quote {
     required this.gasPrice,
     required this.fee,
     required this.openingFee,
+    this.recovery = true,
     required this.plan,
     this.kind,
     this.account,
@@ -146,6 +147,9 @@ class Quote {
 
   /// 0 unless the account is activated first.
   final int openingFee;
+
+  /// The activation sets the wallet's recovery commitment.
+  final bool recovery;
   final SendPlan plan;
 
   /// As the chain sees it: negative for an unstake and a withdrawal.
@@ -383,6 +387,9 @@ class Session extends ChangeNotifier {
     try {
       await tracker?.retire();
       tracker = wallet == null ? null : await _trackerOf(wallet!);
+      _created =
+          wallet != null &&
+          await s.store.get('$keyCreated.${wallet!.address}') != null;
     } catch (_) {
       return _set(Stage.blocked, 'store_unreadable');
     }
@@ -599,8 +606,13 @@ class Session extends ChangeNotifier {
   }
 
   /// [reason] is shown by the lock check that seals the phrase.
-  Future<void> adoptPhrase(String words, {String reason = ''}) async =>
-      _restore(_normal(words), reason, _beginAdoption());
+  /// [created]: the words are new, made by [newPhrase].
+  Future<void> adoptPhrase(
+    String words, {
+    String reason = '',
+    bool created = false,
+  }) async =>
+      _restore(_normal(words), reason, _beginAdoption(), created: created);
 
   /// [sealed]: the phrase came from the store and is not written again.
   /// Overwrites [phrase].
@@ -609,6 +621,7 @@ class Session extends ChangeNotifier {
     String reason,
     int mine, {
     bool sealed = false,
+    bool created = false,
   }) async {
     try {
       if (!await s.secrets.deviceLockSet()) {
@@ -639,6 +652,7 @@ class Session extends ChangeNotifier {
         reason,
         mine,
         sealed: sealed,
+        created: created && onChain.isEmpty,
       );
     } on AppError {
       rethrow;
@@ -706,6 +720,7 @@ class Session extends ChangeNotifier {
     String reason,
     int mine, {
     required bool sealed,
+    bool created = false,
   }) async {
     if (!sealed) {
       // An ended adoption may still be sealing, and must not do so last.
@@ -738,6 +753,9 @@ class Session extends ChangeNotifier {
       await resolveText(w.address);
       _sameAdoption(mine);
       _refuseSecondWallet();
+      await s.store.set('$keyCreated.${w.address}', created ? '1' : null);
+      _sameAdoption(mine);
+      _refuseSecondWallet();
       await saveWalletInfo(s.store, w);
       _sameAdoption(mine);
     } catch (_) {
@@ -750,6 +768,20 @@ class Session extends ChangeNotifier {
     foundVault = FoundVault.none;
     wallet = w;
     tracker = sends;
+    _created = created;
+  }
+
+  /// This app made the wallet and has not seen its account open: the
+  /// recovery commitment the wallet knows, its first, is the right one. An
+  /// account that is open may have a later one, which an activation must not
+  /// replace - and that it is not open is the server's word.
+  bool _created = false;
+
+  /// Once [keys] say the account is open, the wallet is as a restored one.
+  Future<void> _seenOpen(WalletInfo w, KeyState? keys) async {
+    if (!_created || keys == null || keys.unopened) return;
+    _created = false;
+    await s.store.set('$keyCreated.${w.address}', null);
   }
 
   /// The identities the phrase may be, each with what the chain holds for
@@ -762,6 +794,7 @@ class Session extends ChangeNotifier {
   ) async {
     final n = await _network();
     _sameAdoption(mine);
+    if (!knownSchemes(n)) throw const AppError('schemes_unknown');
     await s.core.setNetwork(n);
     final pairs = identityCandidates(n);
     final out = <RestoreCandidate>[];
@@ -918,12 +951,16 @@ class Session extends ChangeNotifier {
   /// The activation's fee, from the live scheme (as the core computes it:
   /// 30,000 gas and 100 per byte of the key as it travels - 4 bytes of
   /// length, the scheme's name, the key (protocol 3G-1) - and of its 40
-  /// bytes of data). [send] refuses to post an opening whose real fee
-  /// differs.
-  static int openingFeeFor(NetworkInfo n, int gasPrice) {
+  /// bytes of data, 20 without the recovery commitment). [send] refuses to
+  /// post an opening whose real fee differs.
+  static int openingFeeFor(
+    NetworkInfo n,
+    int gasPrice, {
+    bool recovery = true,
+  }) {
     final live = n.primary.paused ? n.secondary : n.primary;
     final named = 4 + utf8.encode(live.name).length + live.publicKeyBytes;
-    return (30000 + 100 * (named + 40)) * gasPrice;
+    return (30000 + 100 * (named + (recovery ? 40 : 20))) * gasPrice;
   }
 
   Future<SendPlan> _plan(
@@ -955,6 +992,7 @@ class Session extends ChangeNotifier {
       w.address,
       w.keyIdsFor(n.primary.name, n.secondary.name),
     );
+    await _seenOpen(w, keys);
     final spendable = AccountInfo(
       address: acct.address,
       balance: available,
@@ -1049,7 +1087,8 @@ class Session extends ChangeNotifier {
       final n = await _network();
       final gp = gasPriceFor(n, gasPriceText);
       final fee = await s.core.transferFee(gp);
-      final opening = openingFeeFor(n, gp);
+      final recovery = _created;
+      final opening = openingFeeFor(n, gp, recovery: recovery);
       final to = delegatedAddress(
         kind == StakeKind.withdraw ? stakeAccount + 256 : stakeAccount,
       );
@@ -1069,6 +1108,7 @@ class Session extends ChangeNotifier {
         gasPrice: gp,
         fee: fee,
         openingFee: plan is OpenThenSend ? opening : 0,
+        recovery: recovery,
         plan: plan,
         kind: kind,
         account: stakeAccount,
@@ -1108,7 +1148,8 @@ class Session extends ChangeNotifier {
       final n = await _network();
       final gp = gasPriceFor(n, gasPriceText);
       final fee = await s.core.transferFee(gp);
-      final opening = openingFeeFor(n, gp);
+      final recovery = _created;
+      final opening = openingFeeFor(n, gp, recovery: recovery);
       final plan = await _plan(n, to, amount, fee, opening);
       return Quote(
         to: to,
@@ -1117,6 +1158,7 @@ class Session extends ChangeNotifier {
         gasPrice: gp,
         fee: fee,
         openingFee: plan is OpenThenSend ? opening : 0,
+        recovery: recovery,
         plan: plan,
       );
     } on AppError {
@@ -1218,7 +1260,8 @@ class Session extends ChangeNotifier {
       }
       final n = await _network();
       final gp = gasPriceFor(n, gasPriceText);
-      final opening = openingFeeFor(n, gp);
+      final recovery = _created;
+      final opening = openingFeeFor(n, gp, recovery: recovery);
       // What the account's state rules out is said before anything is tried.
       var plan = await _plan(
         n,
@@ -1270,6 +1313,7 @@ class Session extends ChangeNotifier {
         gasPrice: gp,
         fee: fee,
         openingFee: openingFee,
+        recovery: recovery,
         plan: plan,
         contract: ContractTx(
           deploy: deploy,
@@ -1408,14 +1452,15 @@ class Session extends ChangeNotifier {
         q.to,
         q.amount,
         q.fee,
-        openingFeeFor(n, q.gasPrice),
+        openingFeeFor(n, q.gasPrice, recovery: q.recovery),
         kind: q.kind,
         stakeAccount: q.account,
         contract: q.contract != null,
       );
       if (plan is CannotSend) throw AppError(plan.reason);
       if (plan is TryAgain) throw AppError(plan.reason);
-      if (plan is OpenThenSend && q.openingFee == 0) {
+      if (plan is OpenThenSend &&
+          (q.openingFee == 0 || (q.recovery && !_created))) {
         throw const AppError('fee_changed');
       }
 
@@ -1438,6 +1483,7 @@ class Session extends ChangeNotifier {
           height: n.nodeHeight,
           sendingTime: _unix(),
           nonce: _nonce(),
+          recovery: q.recovery,
         );
         if (o.fee != q.openingFee) throw const AppError('fee_changed');
         final rec = await tracker!.start(
@@ -1578,6 +1624,7 @@ class Session extends ChangeNotifier {
       w.address,
       w.keyIdsFor(n.primary.name, n.secondary.name),
     );
+    await _seenOpen(w, keyState);
     return keyOffer = planKeys(
       net: n,
       keys: keyState,

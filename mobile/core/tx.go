@@ -176,15 +176,24 @@ func (w *Wallet) Opening(gasPrice, height, sendingTime, nonce int64) (*Tx, error
 	if err != nil {
 		return nil, err
 	}
+	return w.opening(c[:], gasPrice, height, sendingTime, nonce)
+}
+
+// OpeningWithoutRecovery is Opening without the recovery commitment. An
+// account that is already open keeps the commitment it has, which this
+// wallet, restored from a phrase, may not know.
+func (w *Wallet) OpeningWithoutRecovery(gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
+	return w.opening(nil, gasPrice, height, sendingTime, nonce)
+}
+
+func (w *Wallet) opening(commitment []byte, gasPrice, height, sendingTime, nonce int64) (*Tx, error) {
 	live := w.liveSlot()
 	if w.replaced(live) {
 		// The node takes a key only of its slot's scheme as of the parent.
 		return nil, errf(CodeSchemeReplaced, "the network replaced the scheme of this account's opening key")
 	}
 	key, partner := w.identity[live], w.identity[1-live].id
-	var one [20]byte
-	one[1] = 1 // common.GetDelegatedAccountAddress(1), as keyactions.Build sets it
-	return w.build(fields{recipient: recoveryCommitAddress, optData: append(partner[:], c[:]...), key: key, delegatedForLocking: one},
+	return w.build(fields{recipient: recoveryCommitAddress, optData: append(partner[:], commitment...), key: key, delegatedForLocking: delegatedOne()},
 		gasPrice, height, sendingTime, nonce)
 }
 
