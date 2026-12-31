@@ -40,7 +40,7 @@ Rules for sending QWD:
 
 ## Run a node
 
-- [Become an operator](https://qwid.org/operator.html): attest blocks and earn rewards; the foundation gives the 1,000 QWD stake to the first 50 operators
+- [Become an operator](https://qwid.org/operator.html): attest blocks and earn rewards; the QWID project gives the 1,000 QWD stake to the first 50 operators
 - [Steps and requirements](https://qwid.org/#run-a-node)
 - [Node guide](https://raw.githubusercontent.com/qwid-org/qwid-node/main/docs/run-a-node.md): from an empty Ubuntu 24.04 server to a running node
 - [README](https://raw.githubusercontent.com/qwid-org/qwid-node/main/README.md): building, settings, operation

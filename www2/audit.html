@@ -233,7 +233,7 @@ a:hover{text-decoration:underline}
 <div class="audit-banner">
 <div>
 <div class="audit-title">Internal Security Reviews</div>
-<div class="audit-meta">May – December 2026  ·  Status as of December 24, 2026  ·  github.com/qwid-org/qwid-node</div>
+<div class="audit-meta">May – December 2026  ·  Status as of January 5, 2027  ·  github.com/qwid-org/qwid-node</div>
 <div class="audit-meta" style="margin-top:.4rem">Conducted internally with AI assistance — not a third-party audit.</div>
 </div>
 <div class="audit-stats">
@@ -246,7 +246,8 @@ a:hover{text-decoration:underline}
 <h2>Summary</h2>
 <p>The QWID code went through twelve rounds of internal security review between May and December 2026. The rounds found serious defects, including critical ones, and the code was changed in response. Later rounds re-tested earlier fixes and searched the whole codebase again.</p>
 <p><strong>The two whole-code passes of December 19, 2026 found no way to forge a signature, steal funds, create coins outside the rules or make honest nodes disagree about the state.</strong> They reported one high-severity defect, which could have made a block fail. It was fixed before the mainnet genesis was signed.</p>
-<p><strong>What the green check mark on our homepage means:</strong> as of December 24, 2026 we know of no vulnerability in the running network that is waiting for a fix. It does not cover limits we have accepted, which are listed below, or minor defects that we do not class as vulnerabilities.</p>
+<p><strong>What the green check mark on our homepage means:</strong> as of January 5, 2027 we know of no vulnerability in the running network that is waiting for a fix. It does not cover limits we have accepted, which are listed below, or minor defects that we do not class as vulnerabilities.</p>
+<p><strong>Security update released:</strong> <a href="https://github.com/qwid-org/qwid-node/releases/tag/mainnet-v1.1.0">mainnet-v1.1.0</a> is an update of the QWID node and wallets. Its new network rules are active since block 100,000. Every node must run it: an older version stops following the network at that block.</p>
 <p>The points we know about and have not removed are listed under <a href="#limits">Known limits</a>.</p>
 <h2>Review rounds</h2>
 <div class="table-scroll"><table>
