@@ -104,7 +104,7 @@ cd ~/qwid-node && go build -o ~/qwid/ ./cmd/qwid
 
 Each command tries the contract first, shows the fee and asks before it sends,
 then waits for the result. On the test chain write `devnet/devnet.sh qwid` in
-place of `~/qwid/qwid`; `devnet/test.sh` there plays this whole page by itself.
+place of `~/qwid/qwid` and leave out `register`, its wallets are ready; `devnet/test.sh` there plays this whole page by itself.
 No node? Add `-api https://…`: see
 [cli-wallet.md](cli-wallet.md#without-a-node). All options: [cli-wallet.md](cli-wallet.md#contracts).
 

@@ -36,7 +36,11 @@ read_ "$c" 'ticketsSold()(uint256)'; [ "$(last)" = 2 ] || fail "2 tickets were s
 read_ "$c" 'closeBlock()(uint256)'; close=$(last)
 q call -yes "$c" 'draw()'; [ $code = 1 ] || fail "an early draw must be refused"
 case "$err" in *"Nothing was sent"*) ;; *) fail "the early draw was sent" ;; esac
-until [ "$(height)" -gt $((close + 2)) ]; do sleep 3; done
+tries=0
+until [ "$(height || true)" -gt $((close + 2)) ] 2> /dev/null; do
+  tries=$((tries + 1)); [ $tries -le 200 ] || fail "the chain stopped before block $close"
+  sleep 3
+done
 q call -yes "$c" 'draw()'; [ $code = 0 ] || fail draw
 read_ "$c" 'lastWinner()(address)'; winner=$(last)
 for w in 1 2; do
