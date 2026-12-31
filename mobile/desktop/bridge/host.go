@@ -164,7 +164,7 @@ func transaction(t *qwidmobile.SignedTx, err error) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"bytes": t.Bytes(), "hash": t.TxHash(), "fee": t.Fee(), "gas": t.Gas(), "height": t.Height()}, nil
+	return map[string]any{"bytes": t.Bytes(), "hash": t.TxHash(), "fee": t.Fee(), "gas": t.Gas(), "height": t.Height(), "contract": t.Contract()}, nil
 }
 
 type registration func(w *qwidmobile.Wallet, slotPrimary bool, gasPrice, height, sendingTime, nonce int64) (*qwidmobile.SignedTx, error)

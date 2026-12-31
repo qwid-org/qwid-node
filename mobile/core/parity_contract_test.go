@@ -5,11 +5,13 @@ package core_test
 import (
 	"bytes"
 	"encoding/hex"
+	"math"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/contracttool"
 	"github.com/qwid-org/qwid-node/mobile/core"
 	"github.com/qwid-org/qwid-node/params"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
@@ -91,6 +93,33 @@ func TestContractGasMatchesNode(t *testing.T) {
 	}
 	if capped == 0 || reserved == 0 {
 		t.Fatalf("not covered: %d capped, %d with the view reserve", capped, reserved)
+	}
+}
+
+// The app shows this address, not the server's.
+func TestDeployedAddressMatchesNode(t *testing.T) {
+	common.SetChainTagForTest(t, testTag)
+	w, err := core.OpenWallet(testNet(t, false), []byte(phrases[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	var sender common.Address
+	a := w.Address()
+	sender.Init(a[:])
+	for _, nonce := range []int64{0, 1, 0x7f, 0x80, 0xff, 0x100, 0x8000, 1 << 40, math.MaxInt64} {
+		for _, amount := range []int64{0, 1, 250000000} {
+			tx, err := w.Deploy(tokenBin(t), amount, core.MaxContractGas, 10, 5000, 1797100000, nonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := contracttool.DeployedAddress(sender, tokenBin(t), amount, nonce); tx.Contract != want.ByteValue {
+				t.Errorf("nonce %d, amount %d: %x, the node's %x", nonce, amount, tx.Contract, want.ByteValue)
+			}
+		}
+	}
+	if tx, err := w.CallContract([20]byte(bytes.Repeat([]byte{7}, 20)), []byte{1}, 0, core.MaxContractGas, 10, 5000, 1797100000, 1); err != nil || tx.Contract != [20]byte{} {
+		t.Fatalf("a call names a new contract: %v %v", tx, err)
 	}
 }
 

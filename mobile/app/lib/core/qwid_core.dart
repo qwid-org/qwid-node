@@ -21,12 +21,16 @@ class SignedTx {
     required this.fee,
     required this.gas,
     required this.height,
+    this.contract = '',
   });
   final Uint8List bytes;
   final String hash;
   final int fee;
   final int gas;
   final int height;
+
+  /// The address a deployment will create, computed by the core; else ''.
+  final String contract;
 }
 
 /// The wallet core: keys from a phrase, signed transfers and openings. The
@@ -206,6 +210,7 @@ SignedTx signedTxOf(Map<Object?, Object?> m, Uint8List bytes) => SignedTx(
   fee: m['fee'] as int,
   gas: m['gas'] as int,
   height: m['height'] as int,
+  contract: m['contract'] as String,
 );
 
 /// The answer of openWallet.

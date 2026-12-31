@@ -410,6 +410,7 @@ class FakeCore implements QwidCore {
       fee: gas * gasPrice,
       gas: gas,
       height: height,
+      contract: to == null ? 'qwd2computed' : '',
     );
   }
 

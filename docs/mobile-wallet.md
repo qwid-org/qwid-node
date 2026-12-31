@@ -253,7 +253,10 @@ Rules:
   addresses). Whether another address holds a contract the core cannot know; a
   read that returns nothing says so.
 - A call that failed in its block is shown as failed, with the contract's
-  reason; a deployment's page shows the new contract's address.
+  reason in quotes. A deployment's page shows the new contract's address as the
+  core computed it when it signed (`deployedAddress`), never the server's; one
+  this device has no record of (signed elsewhere, or over a week ago) shows the
+  server's, with a note that says so.
 
 The transactions are built by `mobile/core/contract.go`, pinned to the node's
 encoding and gas rules by `parity_contract_test.go` and by vectors the core

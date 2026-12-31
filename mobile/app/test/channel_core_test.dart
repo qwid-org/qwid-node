@@ -240,9 +240,9 @@ void main() {
           'sendingTime': 5,
           'nonce': 6,
         },
-        {'bytes': phrase, 'hash': 'h', 'fee': 6, 'gas': 2, 'height': 4},
+        {'bytes': phrase, 'hash': 'h', 'fee': 6, 'gas': 2, 'height': 4, 'contract': 'c'},
       );
-      expect((t.hash, t.fee), ('h', 6));
+      expect((t.hash, t.fee, t.contract), ('h', 6, 'c'));
       expect(t.bytes, phrase);
     }
   });
@@ -291,6 +291,7 @@ void main() {
       'fee': 1,
       'gas': 2,
       'height': 3,
+      'contract': '',
     };
     Future<void> check(
       Future<SignedTx> Function() call,

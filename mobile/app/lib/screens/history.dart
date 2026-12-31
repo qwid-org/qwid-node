@@ -25,7 +25,7 @@ class HistoryScreen extends StatelessWidget {
               TxTile(
                 t,
                 onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => TxDetailScreen(t)),
+                  MaterialPageRoute<void>(builder: (_) => TxDetailScreen(s, t)),
                 ),
               ),
             ErrorLine(

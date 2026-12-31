@@ -28,6 +28,9 @@ type Tx struct {
 	Gas    int64    // the gas it declares
 	Fee    int64    // Gas x gas price, in base units
 	Height int64    // the height stamped into it
+
+	// Contract is the address a deployment will create, else zero.
+	Contract [20]byte
 }
 
 // fields is what the two shapes vary in a transaction.

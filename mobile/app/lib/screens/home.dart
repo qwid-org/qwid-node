@@ -221,7 +221,7 @@ class HomeScreen extends StatelessWidget {
                 child: Text(l.noActivity),
               ),
             for (final t in s.history.take(5))
-              TxTile(t, onTap: () => _go(context, TxDetailScreen(t))),
+              TxTile(t, onTap: () => _go(context, TxDetailScreen(s, t))),
             if (!wide && (s.history.length > 5 || s.historyNext.isNotEmpty))
               TextButton(
                 key: const Key('history'),

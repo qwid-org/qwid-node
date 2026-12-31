@@ -408,6 +408,7 @@
   "contractActDeploy": "Deploy",
   "contractDeploy": "Deploy contract",
   "contractAddress": "Contract",
+  "contractAddressUnchecked": "This address comes from the server; this device could not check it. Before you send coins to it, compare it with the explorer.",
   "contractFunction": "Function",
   "contractFunctionNote": "For example transfer(address,uint256). Lists and structs are not supported here: paste ready call data (0x…) instead.",
   "contractFunctionReadNote": "With what it returns in a second pair of brackets, for example balanceOf(address)(uint256). Ready call data (0x…) works too.",

@@ -77,27 +77,33 @@ String _directionText(AppLocalizations l, TxInfo t) => switch (t.direction) {
 
 /// A transaction of the history.
 class TxDetailScreen extends StatelessWidget {
-  const TxDetailScreen(this.t, {super.key});
+  const TxDetailScreen(this.session, this.t, {super.key});
+  final Session session;
   final TxInfo t;
   @override
   Widget build(BuildContext context) {
     final l = tr(context);
+    // The address this device computed when it signed the deployment.
+    final own = (session.tracker?.sends ?? const [])
+        .where((p) => p.hash == t.hash)
+        .map((p) => p.contract)
+        .firstWhere((_) => true, orElse: () => '');
     return Scaffold(
       appBar: AppBar(title: Text(l.txTitle)),
       body: ListView(
         padding: pagePadding,
         children: [
-          LabeledRow(
-            l.stateLabel,
-            txStateText(l, t),
-            strong: true,
-          ),
+          LabeledRow(l.stateLabel, txStateText(l, t), strong: true),
           if (t.executionStatus == 'failed' && t.state == 'confirmed')
             Text(l.failedNote),
           if (t.executionReason.isNotEmpty)
-            LabeledRow(l.contractReason, t.executionReason),
-          if (t.contractAddress.isNotEmpty)
+            LabeledRow(l.contractReason, quoted(t.executionReason)),
+          if (own.isNotEmpty && t.executionStatus != 'failed')
+            LabeledRow(l.contractAddress, own)
+          else if (own.isEmpty && t.contractAddress.isNotEmpty) ...[
             LabeledRow(l.contractAddress, t.contractAddress),
+            Text(l.contractAddressUnchecked),
+          ],
           LabeledRow(l.amountRow, qwd(l, t.amount)),
           LabeledRow(l.feeRow, qwd(l, t.fee)),
           LabeledRow(
@@ -152,6 +158,11 @@ class PendingDetailScreen extends StatelessWidget {
                     Text(l.unresolvedNote, key: const Key('unresolved-note')),
                   LabeledRow(l.amountRow, qwd(l, p.amount)),
                   LabeledRow(l.feeRow, qwd(l, p.fee)),
+                  if (p.contract.isNotEmpty &&
+                      !failed &&
+                      (p.state == SendState.confirmed ||
+                          p.state == SendState.finalized))
+                    LabeledRow(l.contractAddress, p.contract),
                   if (p.to.isNotEmpty)
                     LabeledRow(l.toLabel, session.textOf(p.to)),
                   LabeledRow(l.confirmationsLabel, '${p.confirmations}'),

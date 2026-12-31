@@ -1122,7 +1122,9 @@ class Session extends ChangeNotifier {
       rethrow;
     } catch (e) {
       // An older server answers 404 with another code.
-      if (e is ApiException && e.status == 404) throw const AppError('disabled');
+      if (e is ApiException && e.status == 404) {
+        throw const AppError('disabled');
+      }
       throw AppError(_code(e));
     }
   }
@@ -1196,7 +1198,8 @@ class Session extends ChangeNotifier {
         }
       } on ApiException catch (e) {
         // A server that does not run contracts, ran out of time or stays busy.
-        final passing = e.status == 503 && (e.code == 'too_slow' || e.code == 'busy');
+        final passing =
+            e.status == 503 && (e.code == 'too_slow' || e.code == 'busy');
         if (e.status != 404 && !passing) rethrow;
         tried = false;
       }
@@ -1420,6 +1423,7 @@ class Session extends ChangeNotifier {
         to: q.to,
         kind: c != null ? (c.deploy ? 'deploy' : 'call') : q.kind?.name,
         account: q.account,
+        contract: t.contract,
       );
       notifyListeners();
       if (rec.state == SendState.refused) {

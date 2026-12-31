@@ -1,6 +1,11 @@
 package core
 
-import "bytes"
+import (
+	"bytes"
+	"encoding/binary"
+
+	"golang.org/x/crypto/sha3"
+)
 
 // Contract transactions: a deployment (no recipient, the initcode as data) and
 // a call (a contract, its calldata). The EVM runs on exactly the gas declared
@@ -68,7 +73,36 @@ func (w *Wallet) Deploy(initcode []byte, amount, gas, gasPrice, height, sendingT
 	if len(initcode) > MaxInitCode {
 		return nil, errf(CodeTxField, "the contract's code is %d bytes, at most %d are allowed", len(initcode), MaxInitCode)
 	}
-	return w.contractTx([20]byte{}, initcode, amount, gas, gasPrice, height, sendingTime, nonce)
+	tx, err := w.contractTx([20]byte{}, initcode, amount, gas, gasPrice, height, sendingTime, nonce)
+	if err == nil {
+		tx.Contract = deployedAddress(w.address, initcode, amount, nonce)
+	}
+	return tx, err
+}
+
+// deployedAddress is where the chain puts the contract of a deployment
+// (contracttool.DeployedAddress): the server's word is not needed for it.
+func deployedAddress(sender [20]byte, initcode []byte, amount, nonce int64) (a [20]byte) {
+	var salt [32]byte
+	binary.LittleEndian.PutUint64(salt[:], uint64(amount))
+	inner := keccak256([]byte{0xff}, sender[:], salt[:], keccak256(initcode))[12:]
+	// The RLP list of the address - in the node a struct of the 20 bytes and a
+	// flag that is true here, so a list itself - and the nonce.
+	n := bytes.TrimLeft(binary.BigEndian.AppendUint64(nil, uint64(nonce)), "\x00")
+	if len(n) != 1 || n[0] >= 0x80 {
+		n = append([]byte{0x80 + byte(len(n))}, n...)
+	}
+	item := append(append([]byte{0xc0 + 22, 0x80 + 20}, inner...), 1)
+	copy(a[:], keccak256([]byte{0xc0 + byte(len(item)+len(n))}, item, n)[12:])
+	return a
+}
+
+func keccak256(parts ...[]byte) []byte {
+	h := sha3.NewLegacyKeccak256()
+	for _, p := range parts {
+		h.Write(p)
+	}
+	return h.Sum(nil)
 }
 
 // CallContract builds and signs a call of contract with calldata, sending it

@@ -174,6 +174,10 @@ void main() {
     void check(SignedTx tx, Map<String, dynamic> v) {
       final hash = v['hash'] as String;
       if (hash.isNotEmpty) expect(tx.hash, hash);
+      expect(
+        tx.contract,
+        identical(v, wallet['deploy']) ? startsWith('qwd2') : '',
+      );
       expect((tx.fee, tx.gas, tx.height), (v['fee'], v['gas'], v['height']));
       final hex = tx.bytes
           .map((b) => b.toRadixString(16).padLeft(2, '0'))

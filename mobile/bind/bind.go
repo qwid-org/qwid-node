@@ -151,6 +151,15 @@ func (t *SignedTx) Fee() int64     { return t.t.Fee }
 func (t *SignedTx) Gas() int64     { return t.t.Gas }
 func (t *SignedTx) Height() int64  { return t.t.Height }
 
+// Contract is the address (qwd2…) a deployment will create, computed here; ""
+// for any other transaction.
+func (t *SignedTx) Contract() string {
+	if t.t.Contract == [20]byte{} {
+		return ""
+	}
+	return core.AddressText(t.t.Contract)
+}
+
 // BuildTransfer signs a transfer of amount base units.
 func (w *Wallet) BuildTransfer(recipientHex string, amount, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
 	to, err := core.ParseHexAddress(recipientHex)

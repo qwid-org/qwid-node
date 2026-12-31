@@ -157,6 +157,7 @@ private final class CoreChannel {
       "fee": NSNumber(value: t.fee()),
       "gas": NSNumber(value: t.gas()),
       "height": NSNumber(value: t.height()),
+      "contract": t.contract(),
     ]
   }
 

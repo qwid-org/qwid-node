@@ -144,6 +144,7 @@ class SendTracker {
     bool isOpening = false,
     String? kind,
     int? account,
+    String contract = '',
   }) => _serial(() async {
     await load();
     // Checked here, in one step with the insert: two callers cannot both
@@ -168,6 +169,7 @@ class SendTracker {
       isOpening,
       kind,
       account,
+      contract,
     );
   });
 
@@ -181,6 +183,7 @@ class SendTracker {
     bool isOpening,
     String? kind,
     int? account,
+    String contract,
   ) async {
     final p = PendingSend(
       hash: hash,
@@ -193,6 +196,7 @@ class SendTracker {
       createdAt: _now(),
       kind: kind,
       account: account,
+      contract: contract,
     );
     _all.insert(0, p);
     await _store.save(_all);

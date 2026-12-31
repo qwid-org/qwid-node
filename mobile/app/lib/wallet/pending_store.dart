@@ -25,6 +25,7 @@ class PendingSend {
     this.kind,
     this.account,
     this.failed = false,
+    this.contract = '',
   });
 
   final String hash;
@@ -45,6 +46,9 @@ class PendingSend {
   /// opening (and for records of the app before staking).
   final String? kind;
   final int? account;
+
+  /// The address a deployment creates, computed by the wallet; else ''.
+  final String contract;
 
   /// What it may still take from the balance: a release takes nothing, as
   /// the node's pool counts it.
@@ -92,6 +96,7 @@ class PendingSend {
     'kind': kind,
     'account': account,
     'failed': failed,
+    'contract': contract,
   };
 
   factory PendingSend.fromJson(Map<String, dynamic> j) => PendingSend(
@@ -115,6 +120,7 @@ class PendingSend {
     kind: j['kind'] as String?,
     account: j['account'] as int?,
     failed: (j['failed'] as bool?) ?? false,
+    contract: (j['contract'] as String?) ?? '',
   );
 }
 

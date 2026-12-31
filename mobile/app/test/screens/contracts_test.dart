@@ -1,6 +1,7 @@
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:qwidchain/api/models.dart';
+import 'package:qwidchain/screens/tx_detail.dart';
 
 import '../fakes.dart';
 import 'pump.dart';
@@ -192,6 +193,20 @@ void main() {
     expect(find.text('Deploy contract'), findsOneWidget);
     await tap(t, 'pending-deploy1');
     expect(find.text('TO'), findsNothing, reason: 'a deployment has no recipient');
+    expect(find.text('qwd2computed'), findsNothing, reason: 'no contract is there yet');
+    // The server names another address: the wallet shows its own.
+    h.api.statuses['deploy1'] = tx('deploy1', 'confirmed', executionStatus: 'completed', contractAddress: 'qwd2evil');
+    await h.session.tracker!.tick(101);
+    await h.session.refresh();
+    await t.pumpAndSettle();
+    expect(find.text('qwd2computed'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    final shown = TxDetailScreen(h.session, h.api.statuses['deploy1']!);
+    Navigator.of(t.element(find.byType(Scaffold).first)).push(MaterialPageRoute<void>(builder: (_) => shown));
+    await t.pumpAndSettle();
+    expect(find.text('qwd2computed'), findsOneWidget);
+    expect(find.text('qwd2evil'), findsNothing);
     await endApp(t);
   });
 
@@ -240,7 +255,7 @@ void main() {
     final h = Harness();
     h.api.pages = [
       HistoryPage([
-        tx('h1', 'confirmed', direction: 'sent', kind: 'contract', recipient: contract, executionStatus: 'failed', executionReason: 'out of gas'),
+        tx('h1', 'confirmed', direction: 'sent', kind: 'contract', recipient: contract, executionStatus: 'failed', executionReason: 'out of gas\n\u202Etrust'),
         tx('h2', 'confirmed', direction: 'sent', kind: 'contract', recipient: '0' * 40, executionStatus: 'completed', contractAddress: 'qwd2new'),
       ], ''),
     ];
@@ -249,11 +264,12 @@ void main() {
     expect(find.text('Contract call'), findsOneWidget);
     expect(find.text('Deploy contract'), findsOneWidget);
     await tap(t, 'tx-h1');
-    expect(find.text('out of gas'), findsOneWidget);
+    expect(find.text('"out of gas\uFFFD\uFFFDtrust"'), findsOneWidget);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     await tap(t, 'tx-h2');
     expect(find.text('qwd2new'), findsOneWidget);
+    expect(find.textContaining('comes from the server'), findsOneWidget);
     await endApp(t);
   });
 }
