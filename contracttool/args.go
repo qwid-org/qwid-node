@@ -13,6 +13,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/abi"
+	"github.com/qwid-org/qwid-node/keyactions"
 )
 
 // Function is a contract function (or constructor) to encode arguments for.
@@ -48,10 +49,8 @@ func ParseABI(text string) (parsed abi.ABI, err error) {
 			err = errors.New("the ABI cannot be read")
 		}
 	}()
-	// Names and types are printed before the user confirms. Solidity writes them
-	// in plain ASCII, and JSON can hold a control character only as an escape.
-	if strings.ContainsFunc(text, func(r rune) bool { return r == '\\' || r > '~' || r < ' ' && !strings.ContainsRune("\n\r\t", r) }) {
-		return parsed, errors.New("the ABI holds characters no ABI needs (an escape, or not plain ASCII)")
+	if err = keyactions.ABITextRefusal(text); err != nil {
+		return parsed, err
 	}
 	if parsed, err = abi.JSON(strings.NewReader(text)); err != nil {
 		return parsed, fmt.Errorf("the ABI cannot be read: %w", err)

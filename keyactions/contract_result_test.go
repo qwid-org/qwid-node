@@ -114,3 +114,13 @@ func TestResultTooLargeOnceDecoded(t *testing.T) {
 		}
 	}
 }
+
+// A name of the ABI is printed beside the value: it must not forge a line.
+func TestReadableResultRefusesForgedNames(t *testing.T) {
+	for _, name := range []string{`locked: false\\nowner`, "\u202etnuoma", `\\u202etnuoma`} {
+		_, err := ReadableResult(`[{"type":"function","name":"f","inputs":[],"outputs":[{"name":"`+name+`","type":"uint256"}]}]`, crypto.Keccak256([]byte("f()"))[:4], make([]byte, 32))
+		if err == nil || !strings.Contains(err.Error(), "characters no ABI needs") {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+}

@@ -13,6 +13,16 @@ import (
 	"github.com/qwid-org/qwid-node/core/abi"
 )
 
+// ABITextRefusal refuses an ABI whose names could pass for other text: wallets
+// print them, also before the user confirms. Solidity writes them in plain
+// ASCII, and JSON can hold a control character only as an escape.
+func ABITextRefusal(text string) error {
+	if strings.ContainsFunc(text, func(r rune) bool { return r == '\\' || r > '~' || r < ' ' && !strings.ContainsRune("\n\r\t", r) }) {
+		return errors.New("the ABI holds characters no ABI needs (an escape, or not plain ASCII)")
+	}
+	return nil
+}
+
 // ReadableResult turns what a contract call returned into text a person can
 // read: one line per returned value, by the types of the ABI. The function is
 // the one the call data names (its first 4 bytes), whatever the front end
@@ -28,6 +38,9 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 	}()
 	if strings.TrimSpace(abiJSON) == "" {
 		return "", errors.New("load the contract's ABI to see the value")
+	}
+	if err := ABITextRefusal(abiJSON); err != nil {
+		return "", err
 	}
 	parsed, err := abi.JSON(strings.NewReader(abiJSON))
 	if err != nil {
