@@ -37,6 +37,10 @@ contract Sim {
     function rich() external { s[34]++; if (gasleft() < 5000000) s[35]++; }
     function burn() external { while (true) s[0]++; }
     function spin() external pure { while (true) {} }
+    function ctx() external returns (uint256, uint256, uint256, uint256) {
+        (, bytes memory p) = address(0x100).call(""); (, bytes memory r) = address(0x101).call("");
+        return (block.number, block.prevrandao, uint256(bytes32(p)), uint256(bytes32(r)));
+    }
     function env() external { (, bytes memory p) = address(0x100).call(""); s[33] = uint256(keccak256(p)) ^ block.prevrandao ^ block.number; }
 }`
 
@@ -242,6 +246,26 @@ func TestSimulatedGasSucceedsInABlock(t *testing.T) {
 
 // Without a smaller figure that ran the same way, or without time to look for
 // one, the quote is the maximum, which the first run proved.
+// A contract sees the next block: its number, the tip's hash as PREVRANDAO, the
+// tip's price and random value.
+func TestSimulationRunsInTheNextBlock(t *testing.T) {
+	c := newSimChain(t)
+	var tip Block
+	tip.BaseBlock.BaseHeader.Height = 4321
+	tip.BaseBlock.BaseHeader.PreviousHash[0] = 0x55
+	tip.BlockHash[0], tip.BlockHash[31] = 0xAA, 0x07
+	tip.BaseBlock.PriceOracle, tip.BaseBlock.RandOracle = 1234567, 7654321
+	ret, _, err := simulate(c.call("ctx()", 0), blockAfter(tip))
+	if err != nil || len(ret) != 4*32 {
+		t.Fatalf("%x, %v", ret, err)
+	}
+	for i, want := range []*big.Int{big.NewInt(4322), new(big.Int).SetBytes(tip.BlockHash.GetBytes()), big.NewInt(1234567), big.NewInt(7654321)} {
+		if got := new(big.Int).SetBytes(ret[32*i : 32*i+32]); got.Cmp(want) != 0 {
+			t.Errorf("value %d is %x, want %x", i, got, want)
+		}
+	}
+}
+
 func TestSimulatedGasFallsBackToTheMaximum(t *testing.T) {
 	c := newSimChain(t)
 	defer func() { simulateAfterRunHook = nil }()

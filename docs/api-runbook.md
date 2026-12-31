@@ -32,7 +32,7 @@ go run ./cmd/api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/ind
   returning only a tag requires a matching `-genesis` file. Without a trusted
   ID, startup fails instead of assuming 23.
 - The node and the API upgrade together: the API needs the node's `TIPS`,
-  `BHAT`, `CRED` and `CVEW` commands.
+  `BHAT`, `CRED`, `CVEW` and `SIMU` commands.
 
 `docs/systemd/qwid-api.service` runs it under systemd as a user of its own; its
 head lists the steps. The program stops without a `~/.qwid/.env` in its user's

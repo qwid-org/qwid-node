@@ -839,7 +839,7 @@
     }
    },
    "ContractsBusy": {
-    "description": "busy: a contract call is already running or the node is applying a block, try again in a moment. node_unavailable: the node did not answer.",
+    "description": "busy: a contract call is already running or the node is applying a block, try again in a moment. too_slow: the node ran out of its 2 s; trying again will most likely not help. node_unavailable: the node did not answer.",
     "content": {
      "application/json": {
       "schema": {
