@@ -7,6 +7,7 @@ import '../wallet/pending_store.dart';
 import '../wallet/send_tracker.dart';
 import '../wallet/session.dart';
 import 'common.dart';
+import 'contracts.dart';
 import 'history.dart';
 import 'key_status.dart';
 import 'receive.dart';
@@ -197,6 +198,14 @@ class HomeScreen extends StatelessWidget {
                 icon: const Icon(Icons.savings_outlined, size: 18),
                 label: Text(l.stakingTitle),
               ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                key: const Key('contracts'),
+                onPressed: () =>
+                    _go(context, ContractsScreen(s), name: 'contracts'),
+                icon: const Icon(Icons.description_outlined, size: 18),
+                label: Text(l.contractsTitle),
+              ),
             ],
             const SizedBox(height: 24),
             Eyebrow(l.recentActivity),
@@ -263,6 +272,8 @@ class PendingTile extends StatelessWidget {
       icon: Icons.schedule,
       title: SendTracker.registrationKinds.contains(p.kind)
           ? registrationText(l, vouched: p.kind == 'register_key')
+          : SendTracker.contractKinds.contains(p.kind)
+          ? (p.kind == 'deploy' ? l.contractDeploy : l.contractCall)
           : p.kind != null
           ? stakingText(l, p.amount, p.to)
           : p.isOpening

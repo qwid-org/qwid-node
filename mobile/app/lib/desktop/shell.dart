@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
 import '../screens/common.dart';
+import '../screens/contracts.dart';
 import '../screens/history.dart';
 import '../screens/home.dart';
 import '../screens/receive.dart';
@@ -24,6 +25,7 @@ enum ShellEntry {
   send(Icons.north_east),
   receive(Icons.south_west),
   staking(Icons.savings_outlined),
+  contracts(Icons.description_outlined),
   history(Icons.schedule),
   settings(Icons.settings_outlined);
 
@@ -35,6 +37,7 @@ enum ShellEntry {
     send => l.send,
     receive => l.receive,
     staking => l.stakingTitle,
+    contracts => l.contractsTitle,
     history => l.history,
     settings => l.settings,
   };
@@ -44,6 +47,7 @@ enum ShellEntry {
     send => SendScreen(s),
     receive => ReceiveScreen(s.addressText),
     staking => StakingScreen(s),
+    contracts => ContractsScreen(s),
     history => HistoryScreen(s),
     settings => SettingsScreen(s),
   };

@@ -67,6 +67,15 @@ String coreErrorText(AppLocalizations l, String code) => switch (code) {
   'withdraw_too_much' => l.errWithdrawTooMuch,
   'no_position' => l.errNoPosition,
   'stake_pending' => l.errStakePending,
+  'abi_function' => l.errAbiFunction,
+  'abi_arguments' => l.errAbiArguments,
+  'contract_data' => l.errContractData,
+  'contract_result' => l.errContractResult,
+  'gas_range' => l.errGasRange,
+  'contract_refused' => l.errContractRefused,
+  'contract_pending' => l.errContractPending,
+  'disabled' => l.errDisabled,
+  'too_slow' => l.errTooSlow,
   _ => l.errGeneric,
 };
 
@@ -150,6 +159,15 @@ const knownErrorCodes = [
   'opening_pending',
   'unresolved_same',
   'fee_changed',
+  'abi_function',
+  'abi_arguments',
+  'contract_data',
+  'contract_result',
+  'gas_range',
+  'contract_refused',
+  'contract_pending',
+  'disabled',
+  'too_slow',
 ];
 
 /// Every reason [refusalText] has a text of its own for.

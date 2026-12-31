@@ -198,30 +198,77 @@ func (w *Wallet) BuildWithdraw(account int, amount, gasPrice, height, sendingTim
 	return signed(w.w.WithdrawRewards(account, amount, gasPrice, height, sendingTime, nonce))
 }
 
-// BuildDeploy signs the deployment of initcode, declaring gas and sending the
-// new contract amount base units. Its fee is gas x gasPrice.
-func (w *Wallet) BuildDeploy(initcode []byte, amount, gas, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
-	return signed(w.w.Deploy(initcode, amount, gas, gasPrice, height, sendingTime, nonce))
+// hexData reads contract data, which crosses as hex digits like an address.
+func hexData(s string) ([]byte, error) {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		return nil, &core.Error{Code: core.CodeContractData, Detail: "contract data is hex digits"}
+	}
+	return b, nil
 }
 
-// BuildContractCall signs a call of a contract (40 hex digits) with calldata,
-// declaring gas and sending it amount base units. Its fee is gas x gasPrice.
-func (w *Wallet) BuildContractCall(contractHex string, calldata []byte, amount, gas, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+// BuildDeploy signs the deployment of initcode (hex, EncodeDeploy), declaring
+// gas and sending the new contract amount base units. Its fee is gas x gasPrice.
+func (w *Wallet) BuildDeploy(dataHex string, amount, gas, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	data, err := hexData(dataHex)
+	if err != nil {
+		return nil, err
+	}
+	return signed(w.w.Deploy(data, amount, gas, gasPrice, height, sendingTime, nonce))
+}
+
+// BuildContractCall signs a call of a contract (40 hex digits) with call data
+// (hex, EncodeCall), declaring gas and sending it amount base units. Its fee is
+// gas x gasPrice.
+func (w *Wallet) BuildContractCall(contractHex, dataHex string, amount, gas, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
 	to, err := core.ParseHexAddress(contractHex)
 	if err != nil {
 		return nil, err
 	}
-	return signed(w.w.CallContract(to, calldata, amount, gas, gasPrice, height, sendingTime, nonce))
+	data, err := hexData(dataHex)
+	if err != nil {
+		return nil, err
+	}
+	return signed(w.w.CallContract(to, data, amount, gas, gasPrice, height, sendingTime, nonce))
+}
+
+// EncodeCall is the call data, in hex, of a function a person wrote
+// ("transfer(address,uint256)", or ready call data as 0x…) with its arguments,
+// one per line.
+func EncodeCall(function, arguments string) (string, error) {
+	b, err := core.EncodeCall(function, arguments)
+	return hex.EncodeToString(b), err
+}
+
+// EncodeDeploy is the initcode, in hex: a contract's bytecode and the arguments
+// of its constructor, one per line, by the constructor's types.
+func EncodeDeploy(bytecode, types, arguments string) (string, error) {
+	b, err := core.EncodeDeploy(bytecode, types, arguments)
+	return hex.EncodeToString(b), err
+}
+
+// DecodeResult reads what a function returned (hex), one value per line, by the
+// types in the second pair of brackets of its signature; "" when it has none.
+func DecodeResult(function, outputHex string) (string, error) {
+	b, err := hexData(outputHex)
+	if err != nil {
+		return "", err
+	}
+	return core.DecodeResult(function, b)
 }
 
 // ContractMinGas is the least gas a deployment of data (deploy), or a call
 // with it, may declare.
-func ContractMinGas(deploy bool, data []byte) int64 { return core.ContractMinGas(deploy, data) }
+func ContractMinGas(deploy bool, dataHex string) (int64, error) {
+	b, err := hexData(dataHex)
+	return core.ContractMinGas(deploy, b), err
+}
 
 // ContractGasEstimate is a guess from the size of data alone, for when the API
 // cannot simulate. It can be too low.
-func ContractGasEstimate(deploy bool, data []byte) int64 {
-	return core.ContractGasEstimate(deploy, data)
+func ContractGasEstimate(deploy bool, dataHex string) (int64, error) {
+	b, err := hexData(dataHex)
+	return core.ContractGasEstimate(deploy, b), err
 }
 
 // ContractMaxGas is the most gas one transaction may declare.

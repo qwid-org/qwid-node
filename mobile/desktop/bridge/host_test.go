@@ -118,11 +118,7 @@ func transferArgs(x core.VectorTx) map[string]any {
 // without a contract.
 func contractArgs(t *testing.T, x core.VectorTx) map[string]any {
 	t.Helper()
-	data, err := hex.DecodeString(x.Data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := map[string]any{"data": data, "amount": x.Amount, "gas": x.Gas, "gasPrice": x.GasPrice,
+	m := map[string]any{"data": x.Data, "amount": x.Amount, "gas": x.Gas, "gasPrice": x.GasPrice,
 		"height": x.Height, "sendingTime": x.SendingTime, "nonce": x.Nonce}
 	if x.To != "" {
 		m["to"] = x.To
@@ -150,10 +146,7 @@ func TestMethodsMatchAndroid(t *testing.T) {
 			android[strings.Trim(strings.TrimSpace(name), `"`)] = true
 		}
 	}
-	// The contract methods have no screen yet; the phone's channel gets them
-	// with its own.
-	added := []string{"buildDeploy", "buildContractCall", "contractGas",
-		"setHome", "vaultState", "vaultSeal", "vaultOpen", "vaultChange", "vaultClear"}
+	added := []string{"setHome", "vaultState", "vaultSeal", "vaultOpen", "vaultChange", "vaultClear"}
 	var want, got []string
 	for name := range android {
 		want = append(want, name)
@@ -277,9 +270,19 @@ func TestContractMethods(t *testing.T) {
 	if gas["estimate"] != x.Call.Gas {
 		t.Fatal("contractGas of the call:", gas)
 	}
+	var result string
+	call(t, h, "encodeCall", map[string]any{"function": "f(uint8,string)", "arguments": "7\nżółw"}, "", &result)
+	call(t, h, "decodeResult", map[string]any{"function": "f()(uint8,string)", "output": result[8:]}, "", &result)
+	if result != "7\n\"żółw\"" {
+		t.Fatal("a value did not come back as it was encoded:", result)
+	}
+	call(t, h, "encodeDeploy", map[string]any{"code": "0x6001", "types": "", "arguments": ""}, "", &result)
+	if result != "6001" {
+		t.Fatal("initcode:", result)
+	}
 	// The longest code crosses whole.
 	args := contractArgs(t, x.Deploy)
-	args["data"], args["gas"] = make([]byte, core.MaxInitCode), core.MaxContractGas
+	args["data"], args["gas"] = strings.Repeat("00", core.MaxInitCode), core.MaxContractGas
 	var got txResult
 	call(t, h, "buildDeploy", args, "", &got)
 	if len(got.Bytes) < core.MaxInitCode {
@@ -291,11 +294,11 @@ func TestContractMethods(t *testing.T) {
 		args[name] = value
 		fails(t, h, method, encode(t, args), "", "", code)
 	}
-	refused("buildDeploy", x.Deploy, "data", make([]byte, core.MaxInitCode+1), "tx_field")
+	refused("buildDeploy", x.Deploy, "data", strings.Repeat("00", core.MaxInitCode+1), "tx_field")
 	refused("buildDeploy", x.Deploy, "gas", x.Deploy.Gas-1, "tx_field")
-	refused("buildDeploy", x.Deploy, "data", "not base64!", "internal")
+	refused("buildDeploy", x.Deploy, "data", "not hex!", "contract_data")
 	refused("buildDeploy", x.Deploy, "to", x.Call.To, "internal")
-	refused("buildContractCall", x.Call, "data", []byte{}, "tx_field")
+	refused("buildContractCall", x.Call, "data", "", "tx_field")
 	refused("buildContractCall", x.Call, "amount", -1, "amount_range")
 	refused("buildContractCall", x.Call, "to", strings.Repeat("0", 40), "recipient_reserved")
 	refused("buildContractCall", x.Call, "to", "0x"+x.Call.To, "recipient_format")

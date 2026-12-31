@@ -124,6 +124,15 @@ class SendTracker {
   bool get blocksRegistration =>
       _all.any((p) => p.unresolved && registrationKinds.contains(p.kind));
 
+  /// The kinds of a contract transaction's record.
+  static const contractKinds = {'call', 'deploy'};
+
+  /// A call of contract [to] ('' for a deployment) that is not resolved: a
+  /// second one signed now could do the same thing twice.
+  bool blocksContract(String to) => _all.any(
+    (p) => p.unresolved && contractKinds.contains(p.kind) && p.to == to,
+  );
+
   /// Records the signed transaction, THEN posts it.
   Future<PendingSend> start({
     required Uint8List bytes,
@@ -141,6 +150,8 @@ class SendTracker {
     // pass.
     final blocked = registrationKinds.contains(kind)
         ? blocksRegistration
+        : contractKinds.contains(kind)
+        ? blocksContract(to)
         : kind != null
         ? blocksStakeOp(StakeKind.values.byName(kind), account!)
         : isOpening
@@ -273,6 +284,7 @@ class SendTracker {
       switch (s.state) {
         case 'confirmed':
           p.state = s.isFinal ? SendState.finalized : SendState.confirmed;
+          p.failed = s.executionStatus == 'failed';
           p.nextPostAt = null;
         case 'cancelled' || 'expired':
           p.state = SendState.expired;
@@ -292,6 +304,7 @@ class SendTracker {
           p.reason = null;
         } else if (s.state == 'confirmed') {
           p.confirmations = s.confirmations;
+          p.failed = s.executionStatus == 'failed';
           if (s.isFinal) p.state = SendState.finalized;
         }
         changed = true;

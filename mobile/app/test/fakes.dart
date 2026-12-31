@@ -101,6 +101,29 @@ class FakeApi implements ApiClient {
     return stakingInfo;
   }
 
+  /// Answers of a contract read and of trial runs, in order; the last one
+  /// repeats, and an [ApiException] among them is thrown.
+  List<Object> contractAnswers = [const ContractAnswer(ok: true, gas: 50000)];
+  final contractAsks = <String>[];
+  Future<ContractAnswer> _contract(String ask) async {
+    contractAsks.add(ask);
+    final a =
+        contractAnswers[min(contractAsks.length, contractAnswers.length) - 1];
+    if (a is ApiException) throw a;
+    return a as ContractAnswer;
+  }
+
+  @override
+  Future<ContractAnswer> readContract(String contract, String data) =>
+      _contract('read $contract $data');
+  @override
+  Future<ContractAnswer> simulate({
+    required String from,
+    required String? to,
+    required int amount,
+    required String data,
+  }) => _contract('try ${to ?? 'new'} $amount $data');
+
   @override
   Future<HistoryPage> history(
     String address, {
@@ -144,6 +167,8 @@ TxInfo tx(
   String kind = 'transfer',
   String recipient = 'r',
   String executionStatus = 'unknown',
+  String executionReason = '',
+  String contractAddress = '',
 }) => TxInfo(
   hash: hash,
   kind: kind,
@@ -157,6 +182,8 @@ TxInfo tx(
   isFinal: isFinal,
   direction: direction,
   executionStatus: executionStatus,
+  executionReason: executionReason,
+  contractAddress: contractAddress,
 );
 
 /// A core that signs nothing real and records what it was asked.
@@ -361,6 +388,53 @@ class FakeCore implements QwidCore {
       gas: 30000,
       height: height,
     );
+  }
+
+  @override
+  Future<SignedTx> buildContractTx({
+    required String? to,
+    required String data,
+    required int amount,
+    required int gas,
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  }) async {
+    if (!open) throw const CoreError('wallet_closed');
+    calls.add('${to ?? 'new'} $data $amount gas $gas @$height');
+    gasPrices.add(gasPrice);
+    return SignedTx(
+      bytes: Uint8List.fromList([5]),
+      hash: to == null ? 'deploy1' : 'call1',
+      fee: gas * gasPrice,
+      gas: gas,
+      height: height,
+    );
+  }
+
+  @override
+  Future<({int min, int estimate, int max})> contractGas({
+    required bool deploy,
+    required String data,
+  }) async => (min: 20000, estimate: 200000, max: 13700000);
+  String encoded = 'c0de';
+  @override
+  Future<String> encodeCall(String function, String arguments) async {
+    if (!function.contains('(')) throw const CoreError('abi_function');
+    return encoded;
+  }
+
+  @override
+  Future<String> encodeDeploy(
+    String code,
+    String types,
+    String arguments,
+  ) async => code;
+  @override
+  Future<String> decodeResult(String function, String output) async {
+    if (output == 'bad0') throw const CoreError('contract_result');
+    return function.endsWith(')(uint256)') ? '42' : '';
   }
 
   /// The gas price of every transaction built, in order.

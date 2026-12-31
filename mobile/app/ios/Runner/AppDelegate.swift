@@ -274,6 +274,40 @@ private final class CoreChannel {
       default:
         return tx(try w.buildWithdraw(n, amount: a, gasPrice: p, height: h, sendingTime: t, nonce: x))
       }
+    case "buildDeploy":
+      let m = try args(call)
+      return tx(
+        try open().buildDeploy(
+          text(m, "data"), amount: try int(m, "amount"), gas: try int(m, "gas"),
+          gasPrice: try int(m, "gasPrice"), height: try int(m, "height"),
+          sendingTime: try int(m, "sendingTime"), nonce: try int(m, "nonce")))
+    case "buildContractCall":
+      let m = try args(call)
+      return tx(
+        try open().buildContractCall(
+          text(m, "to"), dataHex: text(m, "data"), amount: try int(m, "amount"), gas: try int(m, "gas"),
+          gasPrice: try int(m, "gasPrice"), height: try int(m, "height"),
+          sendingTime: try int(m, "sendingTime"), nonce: try int(m, "nonce")))
+    case "contractGas":
+      let m = try args(call)
+      let deploy = try flag(m, "deploy")
+      var least: Int64 = 0
+      var estimate: Int64 = 0
+      _ = try checked { QwidmobileContractMinGas(deploy, text(m, "data"), &least, $0) }
+      _ = try checked { QwidmobileContractGasEstimate(deploy, text(m, "data"), &estimate, $0) }
+      return [
+        "min": NSNumber(value: least), "estimate": NSNumber(value: estimate),
+        "max": NSNumber(value: QwidmobileContractMaxGas()),
+      ]
+    case "encodeCall":
+      let m = try args(call)
+      return try checked { QwidmobileEncodeCall(text(m, "function"), text(m, "arguments"), $0) }
+    case "encodeDeploy":
+      let m = try args(call)
+      return try checked { QwidmobileEncodeDeploy(text(m, "code"), text(m, "types"), text(m, "arguments"), $0) }
+    case "decodeResult":
+      let m = try args(call)
+      return try checked { QwidmobileDecodeResult(text(m, "function"), text(m, "output"), $0) }
     case "openingFee":
       return NSNumber(value: try open().openingFee((call.arguments as? NSNumber)?.int64Value ?? 0))
     case "transferFee":

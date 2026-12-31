@@ -24,6 +24,7 @@ class PendingSend {
     this.nextPostAt,
     this.kind,
     this.account,
+    this.failed = false,
   });
 
   final String hash;
@@ -39,8 +40,9 @@ class PendingSend {
   final int fee;
   final String to;
 
-  /// 'stake', 'unstake' or 'withdraw' with the delegated [account]; null for
-  /// a transfer or an opening (and for records of the app before staking).
+  /// 'stake', 'unstake' or 'withdraw' with the delegated [account]; 'call' or
+  /// 'deploy' ([to] is then ''); a registration's; null for a transfer or an
+  /// opening (and for records of the app before staking).
   final String? kind;
   final int? account;
 
@@ -59,6 +61,9 @@ class PendingSend {
   /// The API's refusal reason, kept also when the send stays unresolved.
   String? reason;
   int confirmations;
+
+  /// A block holds it and its contract failed: it did nothing but pay.
+  bool failed;
   int attempts;
 
   /// When the bytes are posted next; null: no post is due.
@@ -86,6 +91,7 @@ class PendingSend {
     'nextPostAt': nextPostAt?.toUtc().toIso8601String(),
     'kind': kind,
     'account': account,
+    'failed': failed,
   };
 
   factory PendingSend.fromJson(Map<String, dynamic> j) => PendingSend(
@@ -108,6 +114,7 @@ class PendingSend {
         : DateTime.parse(j['nextPostAt'] as String),
     kind: j['kind'] as String?,
     account: j['account'] as int?,
+    failed: (j['failed'] as bool?) ?? false,
   );
 }
 

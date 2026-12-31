@@ -66,6 +66,8 @@ String directionText(AppLocalizations l, TxInfo t) => t.kind != 'staking'
     : l.histLockSent;
 
 String _directionText(AppLocalizations l, TxInfo t) => switch (t.direction) {
+  'sent' || 'self' when t.kind == 'contract' =>
+    t.deploys ? l.contractDeploy : l.contractCall,
   'sent' =>
     t.kind == 'transfer' || t.kind.isEmpty ? l.directionSent : l.kindOpening,
   'received' => l.directionReceived,
@@ -92,16 +94,21 @@ class TxDetailScreen extends StatelessWidget {
           ),
           if (t.executionStatus == 'failed' && t.state == 'confirmed')
             Text(l.failedNote),
+          if (t.executionReason.isNotEmpty)
+            LabeledRow(l.contractReason, t.executionReason),
+          if (t.contractAddress.isNotEmpty)
+            LabeledRow(l.contractAddress, t.contractAddress),
           LabeledRow(l.amountRow, qwd(l, t.amount)),
           LabeledRow(l.feeRow, qwd(l, t.fee)),
           LabeledRow(
             l.fromLabel,
             t.senderText.isEmpty ? t.sender : t.senderText,
           ),
-          LabeledRow(
-            l.toLabel,
-            t.recipientText.isEmpty ? t.recipient : t.recipientText,
-          ),
+          if (!t.deploys)
+            LabeledRow(
+              l.toLabel,
+              t.recipientText.isEmpty ? t.recipient : t.recipientText,
+            ),
           if (t.height >= 0) LabeledRow(l.heightLabel, '${t.height}'),
           LabeledRow(l.confirmationsLabel, '${t.confirmations}'),
           LabeledRow(l.hashLabel, t.hash),
@@ -131,15 +138,17 @@ class PendingDetailScreen extends StatelessWidget {
                 children: [
                   LabeledRow(
                     l.stateLabel,
-                    sendStateText(l, p.state),
+                    p.failed ? l.stateFailed : sendStateText(l, p.state),
                     strong: true,
                   ),
+                  if (p.failed) Text(l.failedNote),
                   if (p.reason != null) ErrorLine(refusalText(l, p.reason!)),
                   if (p.unresolved && p.everUnanswered)
                     Text(l.unresolvedNote, key: const Key('unresolved-note')),
                   LabeledRow(l.amountRow, qwd(l, p.amount)),
                   LabeledRow(l.feeRow, qwd(l, p.fee)),
-                  LabeledRow(l.toLabel, session.textOf(p.to)),
+                  if (p.to.isNotEmpty)
+                    LabeledRow(l.toLabel, session.textOf(p.to)),
                   LabeledRow(l.confirmationsLabel, '${p.confirmations}'),
                   LabeledRow(l.hashLabel, p.hash),
                   if (SendTracker.ended(p)) ...[

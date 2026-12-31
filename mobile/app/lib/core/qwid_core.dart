@@ -109,6 +109,42 @@ abstract class QwidCore {
     required int sendingTime,
     required int nonce,
   });
+
+  /// The deployment of [data], or its call at contract [to] (40 hex digits;
+  /// null deploys). [data] is hex digits from [encodeDeploy] or [encodeCall];
+  /// the fee is [gas] x [gasPrice], whatever the code uses.
+  Future<SignedTx> buildContractTx({
+    required String? to,
+    required String data,
+    required int amount,
+    required int gas,
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  });
+
+  /// The least gas such a transaction may declare, a guess from its size
+  /// alone (it can be too low), and the most.
+  Future<({int min, int estimate, int max})> contractGas({
+    required bool deploy,
+    required String data,
+  });
+
+  /// The call data (hex digits) of a function as a person writes it,
+  /// "transfer(address,uint256)", with its [arguments] one per line; or
+  /// [function] itself when it is ready call data (0x…). Throws [CoreError]
+  /// with abi_function, abi_arguments or contract_data.
+  Future<String> encodeCall(String function, String arguments);
+
+  /// The initcode (hex digits) of a contract's bytecode and its constructor's
+  /// arguments, one per line, by the constructor's [types]. As [encodeCall].
+  Future<String> encodeDeploy(String code, String types, String arguments);
+
+  /// What a call of [function] returned, one value per line, by the types in
+  /// its second pair of brackets, "balanceOf(address)(uint256)"; '' when it
+  /// names none. Throws contract_result when the data does not match them.
+  Future<String> decodeResult(String function, String output);
   Future<int> transferFee(int gasPrice);
   Future<int> openingFee(int gasPrice);
   Future<void> closeWallet();
@@ -294,6 +330,62 @@ abstract class CallingQwidCore implements QwidCore {
     'sendingTime': sendingTime,
     'nonce': nonce,
   });
+
+  @override
+  Future<SignedTx> buildContractTx({
+    required String? to,
+    required String data,
+    required int amount,
+    required int gas,
+    required int gasPrice,
+    required int height,
+    required int sendingTime,
+    required int nonce,
+  }) => invokeTx(to == null ? 'buildDeploy' : 'buildContractCall', {
+    'to': ?to,
+    'data': data,
+    'amount': amount,
+    'gas': gas,
+    'gasPrice': gasPrice,
+    'height': height,
+    'sendingTime': sendingTime,
+    'nonce': nonce,
+  });
+
+  @override
+  Future<({int min, int estimate, int max})> contractGas({
+    required bool deploy,
+    required String data,
+  }) async {
+    final m = await invoke<Map<Object?, Object?>>('contractGas', {
+      'deploy': deploy,
+      'data': data,
+    });
+    return (
+      min: m['min'] as int,
+      estimate: m['estimate'] as int,
+      max: m['max'] as int,
+    );
+  }
+
+  @override
+  Future<String> encodeCall(String function, String arguments) =>
+      invoke<String>('encodeCall', {
+        'function': function,
+        'arguments': arguments,
+      });
+
+  @override
+  Future<String> encodeDeploy(String code, String types, String arguments) =>
+      invoke<String>('encodeDeploy', {
+        'code': code,
+        'types': types,
+        'arguments': arguments,
+      });
+
+  @override
+  Future<String> decodeResult(String function, String output) =>
+      invoke<String>('decodeResult', {'function': function, 'output': output});
 
   @override
   Future<int> transferFee(int gasPrice) => invoke<int>('transferFee', gasPrice);

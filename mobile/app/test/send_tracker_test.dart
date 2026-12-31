@@ -44,6 +44,25 @@ void main() {
     expect((await store.load()).single.hash, 'h1');
   });
 
+  test('a contract that failed in its block is kept as failed', () async {
+    final p = await t.start(
+      bytes: bytes,
+      hash: 'h1',
+      height: 100,
+      amount: 0,
+      fee: 1,
+      to: '',
+      kind: 'deploy',
+    );
+    expect(t.blocksContract(''), isTrue);
+    expect(t.blocksContract('r'), isFalse);
+    api.statuses['h1'] = tx('h1', 'confirmed', executionStatus: 'failed');
+    await t.tick(101);
+    expect((p.state, p.failed), (SendState.confirmed, true));
+    expect(t.blocksContract(''), isFalse);
+    expect((await store.load()).single.failed, isTrue);
+  });
+
   test('acceptedIsPendingThenConfirmedThenFinal', () async {
     final p = await start();
     expect(p.state, SendState.pending);

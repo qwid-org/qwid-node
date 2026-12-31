@@ -11,6 +11,8 @@ AppLocalizations tr(BuildContext c) => AppLocalizations.of(c)!;
 
 /// The text for whatever a call threw.
 String errorText(AppLocalizations l, Object e) => switch (e) {
+  AppError(code: 'contract_refused', :final detail) =>
+    detail.isEmpty ? l.errContractRefused : l.errContractRefusedBecause(detail),
   AppError(:final code, :final refusal) =>
     refusal ? refusalText(l, code) : coreErrorText(l, code),
   CoreError(:final code) => coreErrorText(l, code),

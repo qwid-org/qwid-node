@@ -343,6 +343,8 @@ class TxInfo {
     required this.isFinal,
     required this.direction,
     this.executionStatus = 'unknown',
+    this.executionReason = '',
+    this.contractAddress = '',
   });
 
   final String hash;
@@ -373,6 +375,16 @@ class TxInfo {
   /// confirmed and [isFinal] true.
   final String executionStatus;
 
+  /// Why a failed one failed. The contract writes it: plain text, not ours.
+  final String executionReason;
+
+  /// The contract a completed deployment created, as the API writes it for
+  /// people; '' for anything else.
+  final String contractAddress;
+
+  /// A contract transaction to no address: it creates the contract.
+  bool get deploys => kind == 'contract' && recipient == '0' * 40;
+
   factory TxInfo.fromJson(Map<String, dynamic> j) => TxInfo(
     hash: j['hash'] as String,
     kind: (j['kind'] as String?) ?? '',
@@ -388,6 +400,39 @@ class TxInfo {
     isFinal: (j['final'] as bool?) ?? false,
     direction: (j['direction'] as String?) ?? '',
     executionStatus: (j['executionStatus'] as String?) ?? 'unknown',
+    executionReason: (j['executionReason'] as String?) ?? '',
+    contractAddress: (j['contractAddress'] as String?) ?? '',
+  );
+}
+
+/// What a contract answered to a read, or to a trial run of a transaction.
+class ContractAnswer {
+  const ContractAnswer({
+    required this.ok,
+    this.output = '',
+    this.reason = '',
+    this.gas = 0,
+  });
+
+  /// False: it refused or failed, and [reason] says why (the contract's text).
+  final bool ok;
+
+  /// The returned data, hex digits.
+  final String output;
+  final String reason;
+
+  /// The gas to declare, after a trial run that went through; else 0.
+  final int gas;
+
+  factory ContractAnswer.fromJson(Map<String, dynamic> j) => ContractAnswer(
+    ok: switch (j['status']) {
+      'ok' => true,
+      'reverted' || 'failed' => false,
+      _ => throw const FormatException('status'),
+    },
+    output: (j['output'] as String).substring(2),
+    reason: j['reason'] as String,
+    gas: _amount(j['gas']),
   );
 }
 

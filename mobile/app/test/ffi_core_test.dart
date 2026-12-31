@@ -245,6 +245,32 @@ void main() {
         r['fee'],
       );
     }
+    for (final name in ['deploy', 'call']) {
+      final c = v(name);
+      final data = c['data'] as String;
+      check(
+        await core.buildContractTx(
+          to: name == 'call' ? c['to'] as String : null,
+          data: data,
+          amount: (c['amount'] as int?) ?? 0,
+          gas: c['gas'] as int,
+          gasPrice: c['gasPrice'] as int,
+          height: c['height'] as int,
+          sendingTime: c['sendingTime'] as int,
+          nonce: c['nonce'] as int,
+        ),
+        c,
+      );
+      final gas = await core.contractGas(deploy: name == 'deploy', data: data);
+      expect([gas.min, gas.estimate], contains(c['gas']));
+      expect(gas.max, 13700000);
+    }
+    final call = await core.encodeCall('f(uint8,string)', '7\nżółw');
+    expect(
+      await core.decodeResult('f()(uint8,string)', call.substring(8)),
+      '7\n"żółw"',
+    );
+    expect(await core.encodeDeploy('0x6001', '', ''), '6001');
     expect(await core.transferFee(10), t['fee']);
     expect(await core.openingFee(10), o['fee']);
   });

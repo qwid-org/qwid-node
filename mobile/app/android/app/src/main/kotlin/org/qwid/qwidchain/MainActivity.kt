@@ -151,6 +151,22 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> w.buildWithdraw(n, a, p, h, t, x)
                 })
             }
+            "buildDeploy" -> tx((wallet ?: throw Exception("wallet_closed: no wallet")).buildDeploy(
+                call.argument<String>("data"), long(call, "amount"), long(call, "gas"), long(call, "gasPrice"),
+                long(call, "height"), long(call, "sendingTime"), long(call, "nonce")))
+            "buildContractCall" -> tx((wallet ?: throw Exception("wallet_closed: no wallet")).buildContractCall(
+                call.argument<String>("to"), call.argument<String>("data"), long(call, "amount"), long(call, "gas"),
+                long(call, "gasPrice"), long(call, "height"), long(call, "sendingTime"), long(call, "nonce")))
+            "contractGas" -> {
+                val deploy = call.argument<Boolean>("deploy")!!
+                val data = call.argument<String>("data")
+                mapOf("min" to Qwidmobile.contractMinGas(deploy, data),
+                    "estimate" to Qwidmobile.contractGasEstimate(deploy, data), "max" to Qwidmobile.contractMaxGas())
+            }
+            "encodeCall" -> Qwidmobile.encodeCall(call.argument<String>("function"), call.argument<String>("arguments"))
+            "encodeDeploy" -> Qwidmobile.encodeDeploy(
+                call.argument<String>("code"), call.argument<String>("types"), call.argument<String>("arguments"))
+            "decodeResult" -> Qwidmobile.decodeResult(call.argument<String>("function"), call.argument<String>("output"))
             "openingFee" -> (wallet ?: throw Exception("wallet_closed: no wallet")).openingFee((call.arguments as Number).toLong())
             "transferFee" -> Qwidmobile.transferFee((call.arguments as Number).toLong())
             "closeWallet" -> { wallet?.close(); wallet = null; null }

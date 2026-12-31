@@ -135,10 +135,7 @@ func run(args []string) error {
 		if rerr != nil {
 			return fmt.Errorf("cannot read the data file")
 		}
-		data, derr := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(string(text)), "0x"))
-		if derr != nil {
-			return fmt.Errorf("the data file does not hold hex")
-		}
+		data := strings.TrimPrefix(strings.TrimSpace(string(text)), "0x")
 		var units int64
 		if *amount != "" {
 			if units, err = qwidmobile.ParseAmount(*amount); err != nil {
@@ -146,7 +143,9 @@ func run(args []string) error {
 			}
 		}
 		if *gas == 0 {
-			*gas = qwidmobile.ContractGasEstimate(cmd == "deploy", data)
+			if *gas, err = qwidmobile.ContractGasEstimate(cmd == "deploy", data); err != nil {
+				return err
+			}
 		}
 		if cmd == "deploy" {
 			tx, err = w.BuildDeploy(data, units, *gas, *gasPrice, *height, now, nonce)
