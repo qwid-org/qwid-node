@@ -36,12 +36,16 @@ start)
     -p "127.0.0.1:$PORT:8091" -v $NAME:/data $NAME > /dev/null
   for _ in $(seq 60); do
     running || { docker logs --tail 20 $NAME >&2; die "the node stopped"; }
-    # A block past genesis: the chain runs.
-    network | grep -Eq '"nodeHeight": ?[1-9]' && exec "$0" status
+    # A new block: the chain runs, also one that was stopped.
+    height=$(network | sed -n 's/.*"nodeHeight": *\([0-9]*\).*/\1/p')
+    if [ -n "$height" ]; then
+      first=${first:-$height}
+      [ "$height" -gt "$first" ] && exec "$0" status
+    fi
     sleep 1
   done
   docker logs --tail 20 $NAME >&2
-  die "no block after 60 seconds"
+  die "no new block after 60 seconds"
   ;;
 status)
   need
@@ -71,13 +75,19 @@ qwid)
   tty=-i; [ -t 0 ] && [ -t 1 ] && tty=-it
   # The files in this folder reach the container as a copy, read by the compiler.
   docker exec $NAME sh -c 'rm -rf /work/*'
+  args=() file=
   for f in "$@"; do
-    case "$f" in *.sol|*.bin|*.abi|*.json) [ -f "$f" ] && docker exec -i $NAME sh -c 'cat > "/work/$1"' - "$(basename "$f")" < "$f" ;; esac
-  done
-  args=()
-  for f in "$@"; do
-    case "$f" in *.sol|*.bin|*.abi|*.json) [ -f "$f" ] && f=$(basename "$f") ;; esac
-    args+=("$f")
+    flag=
+    case "$f" in
+      -abi=*|--abi=*|-bin=*|--bin=*|-source=*|--source=*) flag=${f%%=*}= f=${f#*=} file=1 ;;
+      *.sol) file=1 ;;
+    esac
+    if [ -n "$file" ] && [ -f "$f" ]; then
+      docker exec -i $NAME sh -c 'cat > "/work/$1"' - "$(basename "$f")" < "$f"
+      f=$(basename "$f")
+    fi
+    case "$f" in -abi|--abi|-bin|--bin|-source|--source) file=1 ;; *) file= ;; esac
+    args+=("$flag$f")
   done
   # The last -wallet wins, so "-wallet 2" of the user's replaces ours.
   exec docker exec $tty $NAME qwid "$cmd" -wallet 1 -password-file /data/pass ${args[@]+"${args[@]}"}
