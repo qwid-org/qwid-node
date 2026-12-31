@@ -857,6 +857,40 @@ void main() {
       expect(coreErrorText(AppLocalizationsEn(), 'was_open'), contains('Nothing was signed'));
     });
 
+    test('its own activation on its way or undone by a fork: waited for', () async {
+      final h = Harness(keys: unopened);
+      await quoted(h);
+      final t = h.session.tracker!;
+      await t.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+      for (final state in ['pending', 'confirmed']) {
+        h.api.statuses['open1'] = tx('open1', state);
+        h.api.keyState = opened;
+        await h.session.refresh();
+        h.api.keyState = unopened;
+        final q = await h.session.quote(typed, '1');
+        expect((q.plan as TryAgain).reason, 'opening_pending', reason: state);
+      }
+      h.api.statuses['open1'] = tx('open1', 'confirmed', isFinal: true);
+      await h.session.refresh();
+      await expectLater(h.session.quote(typed, '1'), wasOpen);
+    });
+
+    test('an old activation is sent again only when it is the one shown, and never to an open account', () async {
+      final h = Harness(keys: unopened);
+      h.api.submits = [const Refused('pool_full')];
+      final q = await quoted(h);
+      await h.session.send(q, 'r').then((_) {}, onError: (_) {});
+      final p = h.session.earlierOf(q).firstWhere((p) => p.isOpening);
+      expect(Session.canResend(p, q), true);
+      final other = PendingSend.fromJson({...p.toJson(), 'fee': p.fee + 20000});
+      expect(Session.canResend(other, q), false);
+      h.api.keyState = opened;
+      await h.session.refresh();
+      final posted = h.api.posted.length;
+      await expectLater(h.session.resend(p), wasOpen);
+      expect(h.api.posted, hasLength(posted));
+    });
+
     test('nor after another network and back', () async {
       final h = Harness();
       await quoted(h);

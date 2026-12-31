@@ -1013,6 +1013,8 @@ class Session extends ChangeNotifier {
     );
     await _seenOpen(w, n, keys);
     if (keys != null && keys.unopened && await _wasOpen(w, n)) {
+      // Our own activation, and a node that is a block behind or a fork.
+      if (tracker!.openingUnderway) return const TryAgain('opening_pending');
       throw const AppError('was_open');
     }
     final spendable = AccountInfo(
@@ -1376,8 +1378,10 @@ class Session extends ChangeNotifier {
   /// Not one a block already carried out as failed.
   static bool canResend(PendingSend p, Quote q) =>
       (p.state == SendState.refused || p.state == SendState.expired) &&
-      (p.isOpening ||
-          p.kind == _kindOf(q) &&
+      (p.isOpening
+          // The one the review shows: with a recovery commitment or without.
+          ? p.fee == q.openingFee
+          : p.kind == _kindOf(q) &&
               p.account == q.account &&
               p.amount == q.signedAmount &&
               p.data == (q.contract?.data ?? ''));
@@ -1387,7 +1391,10 @@ class Session extends ChangeNotifier {
     if (_sending) throw const AppError('send_in_progress');
     _sending = true;
     try {
-      await _network();
+      final n = await _network();
+      if (p.isOpening && await _wasOpen(wallet!, n)) {
+        throw const AppError('was_open');
+      }
       final rec = await tracker!.resend(p.hash);
       if (rec.state == SendState.refused) {
         throw AppError(rec.reason ?? 'refused', refusal: true);

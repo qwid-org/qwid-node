@@ -231,6 +231,13 @@ class SendTracker {
     return true;
   });
 
+  /// An activation is on its way or in a block that a fork can still undo.
+  bool get openingUnderway => _all.any(
+    (p) =>
+        p.isOpening &&
+        (p.unresolved || p.state == SendState.confirmed && !p.failed),
+  );
+
   PendingSend? get pendingOpening {
     for (final p in _all) {
       if (p.isOpening && p.unresolved) return p;
