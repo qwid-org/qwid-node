@@ -474,4 +474,19 @@ void main() {
       ),
     );
   });
+
+  test('a chain tag in another spelling is no answer', () async {
+    const tag =
+        'ed237cb38880f6761413a7245a5516a2f4e7ece72ecb54498efe5b5f32edf809';
+    for (final bad in [tag.toUpperCase(), '0x$tag', '$tag\\n', tag.substring(2)]) {
+      final c = client(
+        (_) async => http.Response(networkJson.replaceFirst(tag, bad), 200),
+      );
+      await expectLater(
+        c.network(),
+        throwsA(isA<ApiException>().having((e) => e.code, 'code', 'bad_answer')),
+        reason: bad,
+      );
+    }
+  });
 }

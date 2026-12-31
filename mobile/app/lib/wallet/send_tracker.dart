@@ -9,6 +9,11 @@ import 'pending_store.dart';
 /// (MaxTransactionAgeBlocks + MaxForkRewindDepth).
 const neverIncludableAfter = 8768;
 
+/// Those blocks take a little over a day. Before this time has passed on the
+/// device no server is believed that a send can no longer land: the height
+/// and the status are its word, and the user would pay again.
+const neverIncludableTime = Duration(hours: 25);
+
 const _firstRepost = Duration(seconds: 5);
 const _maxRepost = Duration(minutes: 2);
 
@@ -256,6 +261,7 @@ class SendTracker {
         p.everUnanswered = true;
         p.nextPostAt = _now();
       }
+      final old = _now().difference(p.createdAt) >= neverIncludableTime;
       final due = p.nextPostAt != null && !_now().isBefore(p.nextPostAt!);
       if (p.state == SendState.sending) {
         if (due) await _post(p);
@@ -271,7 +277,7 @@ class SendTracker {
         continue; // unreadable now: decide nothing
       }
       if (s == null) {
-        if (nodeHeight > p.height + neverIncludableAfter) {
+        if (old && nodeHeight > p.height + neverIncludableAfter) {
           p.state = SendState.expired;
           p.nextPostAt = null;
         } else if (p.state == SendState.pending &&
@@ -290,7 +296,7 @@ class SendTracker {
           p.state = s.isFinal ? SendState.finalized : SendState.confirmed;
           p.failed = s.executionStatus == 'failed';
           p.nextPostAt = null;
-        case 'cancelled' || 'expired':
+        case 'cancelled' || 'expired' when old:
           p.state = SendState.expired;
           p.nextPostAt = null;
         default:

@@ -163,11 +163,26 @@ void main() {
     final p = await start();
     later(5);
     await t.tick(101);
+    await t.tick(100 + 8769);
+    expect(p.unresolved, true, reason: 'no day has passed: a false height');
+    later(25 * 3600);
     await t.tick(100 + 8768);
     expect(p.unresolved, true);
     await t.tick(100 + 8769);
     expect(p.state, SendState.expired);
     expect(t.blocksNewSendTo('r', 5), false);
+  });
+
+  test('a server cannot call a fresh send cancelled or expired', () async {
+    for (final said in ['cancelled', 'expired']) {
+      final p = await start();
+      api.statuses['h1'] = tx('h1', said);
+      await t.tick(101);
+      expect(p.unresolved, true, reason: said);
+      later(25 * 3600);
+      await t.tick(9200);
+      expect(p.state, SendState.expired, reason: said);
+    }
   });
 
   test('notFoundAfterAcceptReposts', () async {
@@ -259,6 +274,7 @@ void main() {
     api.onSubmit = null;
     api.submits = [const Refused('height_window')];
     final t2 = SendTracker(api, store, now: () => now);
+    later(25 * 3600);
     await t2.tick(100 + 8769);
     await t2.tick(100 + 8769);
     expect(t2.sends.single.state, SendState.expired);

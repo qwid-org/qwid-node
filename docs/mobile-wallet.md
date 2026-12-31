@@ -75,10 +75,12 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   behind the lock check: phrase and address stay, the old network's pending
   sends are forgotten.
 - **Block height.** On the mainnet a height the chain cannot have reached by
-  the device's clock is refused (`NetworkGuard`): nothing is signed with it and
-  no payment is taken for expired because of it. For another network the app does not know
-  the chain's age and takes the server's word. A height a day too high, or too
-  low, is not noticed.
+  the device's clock is refused (`NetworkGuard`): nothing is signed with it.
+  The room is a day of blocks and 1% of the chain's age, so a height too high
+  by less than that, or too low, is not noticed; for another network the app
+  does not know the chain's age and takes the server's word. On every network
+  a send counts as expired or cancelled only 25 hours after it was signed,
+  whatever height or status the server gives.
 - **Settings file.** `qwidchain.json` in the app's private directory holds
   the server address, the bound chain tag, the address and key ids, and the
   pending sends - nothing secret. Writes are serialised and atomic; a file
