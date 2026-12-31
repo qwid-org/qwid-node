@@ -135,7 +135,9 @@ func TestRewindsForADeadBlockEnd(t *testing.T) {
 				if i == 200 {
 					t.Fatal("setup: no block of ours loses to the dead one")
 				}
-				bad, own = c.SealSibling(t, tip, tx), c.SealSibling(t, tip)
+				// Both hold the same ticket; the reward share changes our hash.
+				own.BaseBlock.RewardPercentage = int16(101 + i)
+				c.Reseal(t, &own)
 			}
 			withN01Node(t)
 			withFreshMissingTx(t)

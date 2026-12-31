@@ -1,7 +1,6 @@
 package blocks
 
 import (
-	"bytes"
 	"encoding/binary"
 	"fmt"
 
@@ -28,9 +27,15 @@ import (
 //	  RandMix    = mixHash(parentMix, H, RandReveal)
 //	  RandOracle = randFromMix(RandMix)
 //
-// The seed was fixed before the producer could know the parent mix, and the
-// reveal is checked against the chain's record, so its only lever is whether
-// to produce at all: one bit per block, paid for with the block reward.
+// That is the rule below policyFeeActivation. It leaves the producer of two
+// blocks in a row a free choice: it picks the second one's seed knowing the
+// mix that seed is folded into, so it can try seeds until the next lottery is
+// its own again, and so on for good. From policyFeeActivation on the seeds of
+// an account are a chain fixed in advance (randao_chain.go).
+//
+// The reveal is checked against the chain's record, so the producer's
+// remaining lever is whether to produce at all: one bit per block, paid for
+// with the block reward.
 // RandOracle is derived from the block's OWN mix, so a transaction cannot be
 // placed knowing the value it will see.
 //
@@ -150,25 +155,13 @@ func verifyRandaoReveal(newBlock Block) error {
 	if n < 1 || n > 255 {
 		return fmt.Errorf("wrong delegated account for RANDAO")
 	}
-	commit, commitHeight := account.GetRandCommit(n)
-	reveal := newBlock.BaseBlock.RandReveal
-	if !RevealDue(commitHeight, height) {
-		if len(reveal) != 0 {
-			return fmt.Errorf("RANDAO reveal without a live commitment")
-		}
-		return nil
-	}
-	if len(reveal) == 0 {
-		return fmt.Errorf("the delegated account committed at height %d and must reveal", commitHeight)
-	}
-	if !bytes.Equal(RandaoCommitment(reveal).GetBytes(), commit[:]) {
-		return fmt.Errorf("RANDAO reveal does not open the delegated account's commitment from height %d", commitHeight)
-	}
-	return nil
+	commit, since := account.GetRandCommit(n)
+	return RandaoRefusal(n, commit, since, height, newBlock.BaseBlock.RandReveal, newBlock.BaseBlock.RandCommit)
 }
 
 // applyRandaoCommit records the block's commitment as its delegated
-// account's live one. Part of block application.
+// account's live one, under the height its seed was chosen at: this block's,
+// or that of the chain of seeds it continues. Part of block application.
 func applyRandaoCommit(block Block) error {
 	height := block.GetHeader().Height
 	if height == 0 {
@@ -180,5 +173,9 @@ func applyRandaoCommit(block Block) error {
 	}
 	var commit [common.HashLength]byte
 	copy(commit[:], block.BaseBlock.RandCommit.GetBytes())
-	return account.SetRandCommit(n, commit, height)
+	_, since := account.GetRandCommit(n)
+	if RandaoStepOf(n, since, height).choosesSeed() {
+		since = height
+	}
+	return account.SetRandCommit(n, commit, since)
 }
