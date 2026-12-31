@@ -231,6 +231,12 @@ class SendTracker {
     return true;
   });
 
+  /// The activations that are final and went through.
+  Set<String> get finalOpenings => {
+    for (final p in _all)
+      if (p.isOpening && p.state == SendState.finalized && !p.failed) p.hash,
+  };
+
   /// An activation is on its way or in a block that a fork can still undo.
   bool get openingUnderway => _all.any(
     (p) =>

@@ -794,6 +794,20 @@ class Session extends ChangeNotifier {
   /// Once [keys] say the account is open, the wallet is as a restored one.
   Future<void> _seenOpen(WalletInfo w, NetworkInfo n, KeyState? keys) async {
     if (keys == null || keys.unopened) return;
+    await _markOpen(w, n);
+  }
+
+  /// One round over the sends. An activation of this wallet that became final
+  /// opened the account, whatever is said of its keys: once, as it happens,
+  /// since a restored wallet has the record still.
+  Future<void> _tick(NetworkInfo n) async {
+    final t = tracker!, w = wallet!;
+    final before = t.finalOpenings;
+    await t.tick(n.nodeHeight);
+    if (t.finalOpenings.difference(before).isNotEmpty) await _markOpen(w, n);
+  }
+
+  Future<void> _markOpen(WalletInfo w, NetworkInfo n) async {
     if (!await _wasOpen(w, n)) {
       await s.store.set('$keyOpened.${w.address}.${n.chainTag}', '1');
     }
@@ -939,7 +953,7 @@ class Session extends ChangeNotifier {
     if (w == null || api == null) return;
     try {
       final n = await _network();
-      await tracker!.tick(n.nodeHeight);
+      await _tick(n);
       account = await api!.account(w.address);
       await _readKeys(n);
       final page = await api!.history(w.address);
@@ -1553,7 +1567,7 @@ class Session extends ChangeNotifier {
             continue;
           }
           n = await _network();
-          await tracker!.tick(n.nodeHeight);
+          await _tick(n);
           if (rec.state == SendState.refused ||
               rec.state == SendState.expired) {
             throw AppError(rec.reason ?? 'refused', refusal: true);

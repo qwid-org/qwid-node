@@ -887,6 +887,20 @@ void main() {
       expect((await h.session.quote(typed, '1')).canSend, true);
     });
 
+    test('its own activation final, the account never said to be open: no second one', () async {
+      final h = Harness(keys: unopened);
+      await quoted(h);
+      await h.session.tracker!.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+      h.api.statuses['open1'] = tx('open1', 'confirmed', isFinal: true);
+      await h.session.refresh();
+      await expectLater(h.session.quote(typed, '1'), wasOpen);
+      // The way out when the server lied, with the record still there.
+      await h.session.deleteWallet();
+      await h.session.adoptPhrase(FakeCore.phrase);
+      await h.session.refresh();
+      expect((await h.session.quote(typed, '1')).openingFee, greaterThan(0));
+    });
+
     test('an old activation is sent again only when it is the one shown, and never to an open account', () async {
       final h = Harness(keys: unopened);
       h.api.submits = [const Refused('pool_full')];
