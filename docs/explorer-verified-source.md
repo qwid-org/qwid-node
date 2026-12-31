@@ -36,8 +36,8 @@ that contract. Otherwise it writes nothing, exits 1 and says what differs:
 | `the code differs` | another contract, or other compiler settings |
 
 A source with invisible characters is refused: they can make a comment look like
-code. The command prints the lines with other characters outside ASCII, since one
-can look like another.
+code. For other characters outside ASCII, which can look like another, the command
+prints their lines and writes nothing until you add `-allow-non-ascii`.
 
 Read the source before you publish it: the page shows it as it is, comments
 included. "Verified" says that the source is the contract's, not that the

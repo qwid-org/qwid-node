@@ -27,8 +27,9 @@ func main() {
 	name := flag.String("contract", "", "the contract's name, when the file holds several")
 	node := flag.String("node", "127.0.0.1", "the node to ask")
 	out := flag.String("out", "", "directory to write to: the explorer's EXPLORER_SOURCE_DIR")
+	allowNonASCII := flag.Bool("allow-non-ascii", false, "publish a source with characters outside ASCII, whose lines you have read")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: verifySource -tx <deployment hash> [-contract Name] [-node IP] -out <dir> <file.sol>")
+		fmt.Fprintln(os.Stderr, "usage: verifySource -tx <deployment hash> [-contract Name] [-node IP] [-allow-non-ascii] -out <dir> <file.sol>")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -37,7 +38,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	path, err := verify(*node, hash, *name, *out, flag.Arg(0))
+	path, err := verify(*node, hash, *name, *out, flag.Arg(0), *allowNonASCII)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "NOT verified, nothing written:", err)
 		os.Exit(1)
@@ -45,7 +46,7 @@ func main() {
 	fmt.Println("source verified:", path)
 }
 
-func verify(node string, hash []byte, name, dir, file string) (string, error) {
+func verify(node string, hash []byte, name, dir, file string, allowNonASCII bool) (string, error) {
 	source, err := readSource(file)
 	if err != nil {
 		return "", err
@@ -71,9 +72,11 @@ func verify(node string, hash []byte, name, dir, file string) (string, error) {
 		return "", err
 	}
 	if odd := contracttool.NonASCIILines(source); len(odd) > 0 {
-		fmt.Fprintln(os.Stderr, "Check these lines before you publish: a character in them may look like another one.")
 		for _, l := range odd {
 			fmt.Fprintln(os.Stderr, "  "+l)
+		}
+		if !allowNonASCII {
+			return "", errors.New("the code matches, but the lines above hold characters that may look like others: read them, then add -allow-non-ascii")
 		}
 	}
 	return write(dir, v)
