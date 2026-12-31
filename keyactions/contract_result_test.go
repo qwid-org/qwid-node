@@ -78,3 +78,15 @@ func TestUnReadableResult(t *testing.T) {
 		t.Errorf("no outputs: %q, %v", got, err)
 	}
 }
+
+func TestDeeplyNestedResultIsNotDecoded(t *testing.T) {
+	for typ, shown := range map[string]bool{"uint256[][]": true, "string[]": true, "uint256[][][]": false, "string[][]": false, "bytes[][2]": false} {
+		abiJSON := `[{"type":"function","name":"f","inputs":[],"outputs":[{"type":"` + typ + `"}]}]`
+		out := make([]byte, 64) // an empty list
+		out[31] = 32
+		_, err := ReadableResult(abiJSON, crypto.Keccak256([]byte("f()"))[:4], out)
+		if (err == nil) != shown {
+			t.Errorf("%s: %v", typ, err)
+		}
+	}
+}

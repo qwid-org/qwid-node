@@ -52,6 +52,11 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 	if len(output) == 0 {
 		return "", errors.New("nothing was returned: check the contract address")
 	}
+	for _, out := range method.Outputs {
+		if nesting(out.Type) > 2 {
+			return "", errors.New("lists nested this deep are not shown as text")
+		}
+	}
 	values, err := method.Outputs.UnpackValues(output)
 	if err != nil || len(values) != len(method.Outputs) {
 		return "", errors.New("the returned data does not match the ABI")
@@ -68,6 +73,25 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 		}
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// nesting counts the lists, strings and byte strings inside one another. Each
+// level may point many times at the same bytes, so a few kilobytes from a
+// hostile contract could fill the memory: two levels stay within bounds.
+func nesting(t abi.Type) int {
+	switch t.T {
+	case abi.StringTy, abi.BytesTy:
+		return 1
+	case abi.SliceTy, abi.ArrayTy:
+		return 1 + nesting(*t.Elem)
+	case abi.TupleTy:
+		deepest := 0
+		for _, e := range t.TupleElems {
+			deepest = max(deepest, nesting(*e))
+		}
+		return deepest
+	}
+	return 0
 }
 
 // readableValue is one value of ABI type t. Text is quoted, so a contract's
