@@ -97,7 +97,7 @@ func TestEncodeRefuses(t *testing.T) {
 		{"f((uint256,uint256))", "[1,2]"},
 		{"f()", "1"}, {"f(uint256)"},
 		// No function signature, or one that would name another function.
-		{"f"}, {""}, {"f("}, {"(uint256)", "1"}, {"f(uint256 amount)", "1"}, {"f(uint256;uint8)", "1", "2"},
+		{"function f(uint256)", "1"}, {"f (uint256)", "1"}, {"f"}, {""}, {"f("}, {"(uint256)", "1"}, {"f(uint256 amount)", "1"}, {"f(uint256;uint8)", "1", "2"},
 		{"f(uint7)", "1"}, {"f(uint512)", "1"}, {"f(uint08)", "1"}, {"f(bytes33)", "0x"}, {"f(amount)", "1"}, {"f(uint256)uint256", "1"},
 	} {
 		if got, err := encode(t, "", c[0], c[1:]...); err == nil {
@@ -127,6 +127,11 @@ func TestFunctionOfAnABI(t *testing.T) {
 	}
 	if _, err := FunctionOf("not json", "f"); err == nil {
 		t.Fatal("a broken ABI was read")
+	}
+	for _, bad := range []string{`uint256\u001bc\nREAD ME`, "uint256\x7f", "uint256\u202e"} {
+		if _, err := FunctionOf(`[{"type":"function","name":"f","inputs":[{"name":"n","type":"`+bad+`"}],"outputs":[]}]`, "f"); err == nil {
+			t.Errorf("an ABI with the type %q was read", bad)
+		}
 	}
 }
 

@@ -48,6 +48,11 @@ func ParseABI(text string) (parsed abi.ABI, err error) {
 			err = errors.New("the ABI cannot be read")
 		}
 	}()
+	// Names and types are printed before the user confirms. Solidity writes them
+	// in plain ASCII, and JSON can hold a control character only as an escape.
+	if strings.ContainsFunc(text, func(r rune) bool { return r == '\\' || r > '~' || r < ' ' && !strings.ContainsRune("\n\r\t", r) }) {
+		return parsed, errors.New("the ABI holds characters no ABI needs (an escape, or not plain ASCII)")
+	}
 	if parsed, err = abi.JSON(strings.NewReader(text)); err != nil {
 		return parsed, fmt.Errorf("the ABI cannot be read: %w", err)
 	}
@@ -130,6 +135,10 @@ func fromSignature(text string) (f Function, err error) {
 	open := strings.Index(text, "(")
 	if open < 1 {
 		return bad("without the contract's ABI the full signature is needed")
+	}
+	// abi.ParseSelector drops spaces: "function f()" would name "functionf()".
+	if strings.ContainsAny(text[:open], " \t\r\n") {
+		return bad("the function's name holds a space")
 	}
 	sig, returns := text, ""
 	depth := 0

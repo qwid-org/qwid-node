@@ -106,6 +106,11 @@ really is called like a flag. A negative number needs nothing special.
   `-no-wait` returns at once. The address of a deployment is computed by the
   wallet and shown before you confirm; should the node report another, the
   command says so and exits with 3.
+- The result is that of the newest block, which the network can still replace
+  within seconds. The transaction may then have to be sent again, and a failed one
+  may yet succeed. Before a script sends coins to a contract it has just deployed,
+  or repeats a failed call, let it wait a minute and check with `read` or on the
+  explorer.
 - **read** is free and sends nothing. The node answers it for a program on its
   own machine only.
 
