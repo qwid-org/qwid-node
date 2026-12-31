@@ -35,7 +35,7 @@ func TestSetContractGas(t *testing.T) {
 		"busy":            {[]byte(common.RPCViewBusyReply), 777, "guess", ""},
 		"an older node":   {[]byte("Invalid signature"), 777, "guess", ""},
 		"no answer":       {nil, 777, "guess", ""},
-		"reverted":        {sim(contractreply.Reverted, 0, reason), 777, "", "execution reverted: zero. Nothing was sent"},
+		"reverted":        {sim(contractreply.Reverted, 0, reason), 777, "", "execution reverted: \"zero\". Nothing was sent"},
 		"failed":          {sim(contractreply.Failed, 0, []byte("out of gas")), 777, "", "out of gas"},
 	} {
 		got := tx
@@ -49,6 +49,24 @@ func TestSetContractGas(t *testing.T) {
 		got := tx
 		if err := acceptedGas(&got, gas); (err == nil) != ok || (ok && got.GasUsage != gas) {
 			t.Errorf("accepted gas %d: %d %v", gas, got.GasUsage, err)
+		}
+	}
+}
+
+func TestTrySimulateAsksABusyNodeAgain(t *testing.T) {
+	saved := simulateRetry
+	simulateRetry = 0
+	t.Cleanup(func() { simulateRetry = saved })
+	for busy, want := range map[int]int{0: 1, 2: 3, 99: 4} {
+		asked := 0
+		reply := trySimulate(func() []byte {
+			if asked++; asked <= busy {
+				return []byte(common.RPCViewBusyReply)
+			}
+			return []byte("SM")
+		})
+		if asked != want || (string(reply) == "SM") != (busy < 4) {
+			t.Errorf("busy %d times: asked %d, reply %q", busy, asked, reply)
 		}
 	}
 }

@@ -768,7 +768,7 @@ func SendTransaction(w http.ResponseWriter, r *http.Request) {
 		if req.Gas != 0 {
 			err = acceptedGas(&tx, req.Gas)
 		} else {
-			note, err = setContractGas(&tx, clientrpc.Call(SignMessage(wl, simulateRequest(tx))))
+			note, err = setContractGas(&tx, trySimulate(func() []byte { return clientrpc.Call(SignMessage(wl, simulateRequest(tx))) }))
 			if err != nil && req.Quote {
 				note, err = failingNote(err), nil
 			}

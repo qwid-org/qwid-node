@@ -3,6 +3,7 @@ package handlers
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
@@ -37,6 +38,20 @@ func simulateRequest(tx transactionsDefinition.Transaction) []byte {
 	return append(line, tx.TxData.OptData...)
 }
 
+// trySimulate asks for the trial again a few times while the node is busy with
+// a block or another contract.
+func trySimulate(ask func() []byte) (reply []byte) {
+	for i := 0; i < 4; i++ {
+		if reply = ask(); string(reply) != common.RPCViewBusyReply {
+			break
+		}
+		time.Sleep(simulateRetry)
+	}
+	return reply
+}
+
+var simulateRetry = 500 * time.Millisecond
+
 // failingNote is what a quote says of a contract whose trial failed. The user
 // may still send it: the next block has another random value, and maybe another
 // state, than the trial.
@@ -51,7 +66,7 @@ func setContractGas(tx *transactionsDefinition.Transaction, reply []byte) (note 
 	r, perr := contractreply.Parse(contractreply.SIMU, reply)
 	switch {
 	case perr != nil || (r.Status == contractreply.OK && (r.Gas < tx.MinGasUsage() || r.Gas > common.MaxGasUsage)):
-		return "The node could not try the contract, so the gas is a guess from its size and can be too low.", nil
+		return "The node could not try the contract, so the gas is a guess from its size: often much more than needed, sometimes too little.", nil
 	case r.Status == contractreply.OK:
 		tx.GasUsage = r.Gas
 		return "", nil
@@ -60,7 +75,7 @@ func setContractGas(tx *transactionsDefinition.Transaction, reply []byte) (note 
 	if r.Status == contractreply.Failed {
 		why = string(r.Data)
 	} else if m := blocks.RevertReason(r.Data); m != "" {
-		why += ": " + m
+		why += fmt.Sprintf(": %q", m) // the contract wrote it
 	}
 	return "", fmt.Errorf("tried without sending it, the contract fails: %s. Nothing was sent", why)
 }
