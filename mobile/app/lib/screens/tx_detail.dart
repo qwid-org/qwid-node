@@ -129,6 +129,11 @@ class PendingDetailScreen extends StatelessWidget {
     builder: (context, _) {
       final l = tr(context);
       final p = session.tracker!.sends.where((x) => x.hash == hash).firstOrNull;
+      // A fork can undo the block the call failed in.
+      final failed =
+          p != null &&
+          p.failed &&
+          (p.state == SendState.confirmed || p.state == SendState.finalized);
       return Scaffold(
         appBar: AppBar(title: Text(l.txTitle)),
         body: p == null
@@ -138,10 +143,10 @@ class PendingDetailScreen extends StatelessWidget {
                 children: [
                   LabeledRow(
                     l.stateLabel,
-                    p.failed ? l.stateFailed : sendStateText(l, p.state),
+                    failed ? l.stateFailed : sendStateText(l, p.state),
                     strong: true,
                   ),
-                  if (p.failed) Text(l.failedNote),
+                  if (failed) Text(l.failedNote),
                   if (p.reason != null) ErrorLine(refusalText(l, p.reason!)),
                   if (p.unresolved && p.everUnanswered)
                     Text(l.unresolvedNote, key: const Key('unresolved-note')),

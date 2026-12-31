@@ -436,6 +436,14 @@
   },
   "contractFeeNote": "The whole fee is paid whether or not the contract uses all the gas, and also when it fails. Call only contracts you trust: this app cannot check what a contract does.",
   "contractUntriedNote": "The server could not try this transaction first. It may fail and still cost the fee. If you did not set the gas yourself, it is a guess from the size of the data and can be too low.",
+  "contractLowGasNote": "Your gas is below the {gas} the server's trial asked for, a margin included. With too little gas the contract fails and the whole fee is lost.",
+  "@contractLowGasNote": {
+    "placeholders": {
+      "gas": {
+        "type": "int"
+      }
+    }
+  },
   "contractReason": "Reason",
   "errAbiFunction": "The app cannot read this function or its types. Write it as name(types), for example transfer(address,uint256).",
   "errAbiArguments": "The arguments do not fit the types. Write one per line, in the function's order: an address as qwd2…, whole numbers, true or false, bytes as 0x…",

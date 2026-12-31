@@ -84,6 +84,7 @@ class ContractTx {
     this.function = '',
     this.arguments = '',
     this.tried = true,
+    this.needed = 0,
   });
   final bool deploy;
 
@@ -98,6 +99,9 @@ class ContractTx {
   /// The server ran it first and it went through; false: it could not run it,
   /// and unless the user named the gas, [gas] is a guess.
   final bool tried;
+
+  /// The gas the trial asked for when the user named less, else 0.
+  final int needed;
 }
 
 /// What a send would cost and whether it can be made. Signs nothing.
@@ -1175,6 +1179,7 @@ class Session extends ChangeNotifier {
       if (plan is TryAgain) throw AppError(plan.reason);
       var gas = typed ?? bounds.estimate;
       var tried = true;
+      var needed = 0;
       try {
         final a = await _askContract(
           () => api!.simulate(
@@ -1184,10 +1189,15 @@ class Session extends ChangeNotifier {
             data: data,
           ),
         );
-        if (typed == null) gas = a.gas;
+        if (typed == null) {
+          gas = a.gas;
+        } else if (typed < a.gas) {
+          needed = a.gas;
+        }
       } on ApiException catch (e) {
-        // A server that does not run contracts, or ran out of time.
-        if (e.status != 404 && e.code != 'too_slow') rethrow;
+        // A server that does not run contracts, ran out of time or stays busy.
+        final passing = e.status == 503 && (e.code == 'too_slow' || e.code == 'busy');
+        if (e.status != 404 && !passing) rethrow;
         tried = false;
       }
       if (gas < bounds.min || gas > bounds.max) {
@@ -1214,6 +1224,7 @@ class Session extends ChangeNotifier {
           function: (deploy ? types : function).trim(),
           arguments: arguments.trimRight(),
           tried: tried,
+          needed: needed,
         ),
       );
     } on AppError {

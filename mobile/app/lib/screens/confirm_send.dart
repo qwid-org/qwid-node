@@ -177,6 +177,13 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
             if (q.contract case final c?) ...[
               gap,
               Text(l.contractFeeNote),
+              if (c.needed > 0) ...[
+                gap,
+                Text(
+                  l.contractLowGasNote(c.needed),
+                  key: const Key('low-gas-note'),
+                ),
+              ],
               if (!c.tried) ...[
                 gap,
                 Text(l.contractUntriedNote, key: const Key('untried-note')),

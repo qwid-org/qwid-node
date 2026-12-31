@@ -236,8 +236,7 @@ func vaultError(err error) error {
 	return &core.Error{Code: code, Detail: err.Error()}
 }
 
-// methods are those of MainActivity.kt's handle, then the contract methods, which
-// Android does not have yet, setHome and the vault's.
+// methods are those of MainActivity.kt's handle, then setHome and the vault's.
 var methods = map[string]method{
 	"selfTest": func(_ *Host, args, _, _ []byte) (any, error) {
 		if err := none(args); err != nil {

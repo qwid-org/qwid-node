@@ -87,11 +87,15 @@ void main() {
   });
 
   testWidgets('a server that cannot try it: a guess, said so; a typed gas is used and bounded', (t) async {
-    for (final e in [const ApiException('disabled', 404), const ApiException('too_slow', 503)]) {
+    for (final e in [const ApiException('disabled', 404), const ApiException('too_slow', 503), const ApiException('busy', 503)]) {
       final h = Harness();
       h.api.contractAnswers = [e];
       await openContracts(t, h, 'call');
       await tap(t, 'contract-go');
+      for (var i = 0; i < 6; i++) {
+        await t.pump(const Duration(seconds: 1));
+      }
+      await t.pumpAndSettle();
       expect(find.byKey(const Key('untried-note')), findsOneWidget);
       expect(find.text('200000'), findsOneWidget);
       await endApp(t);
@@ -107,6 +111,15 @@ void main() {
     await type(t, 'contract-gas', '60000');
     await tap(t, 'contract-go');
     expect(find.text('60000'), findsOneWidget);
+    expect(find.byKey(const Key('low-gas-note')), findsNothing);
+    await endApp(t);
+    final low = Harness();
+    low.api.contractAnswers = [const ContractAnswer(ok: true, gas: 559947)];
+    await openContracts(t, low, 'call');
+    await type(t, 'contract-gas', '60000');
+    await tap(t, 'contract-go');
+    expect(find.text('60000'), findsOneWidget);
+    expect(find.textContaining('559947'), findsOneWidget);
     await endApp(t);
   });
 
