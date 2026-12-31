@@ -16,6 +16,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
+	"github.com/qwid-org/qwid-node/cmd/qwid/answers"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto/oqs"
 	"github.com/qwid-org/qwid-node/keyactions"
@@ -29,11 +30,8 @@ import (
 )
 
 func main() {
-	// The log's lines go to stderr: stdout is the answer, which scripts read.
-	stdout := os.Stdout
-	os.Stdout = os.Stderr
 	logger.InitLogger()
-	os.Stdout = stdout
+	os.Stdout = answers.Stdout
 	defer logger.CloseLogger()
 	r, err := parseArgs(os.Args[1:])
 	if err != nil {
