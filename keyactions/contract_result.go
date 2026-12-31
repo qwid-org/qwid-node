@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,13 +16,27 @@ import (
 
 // ABITextRefusal refuses an ABI whose names could pass for other text: wallets
 // print them, also before the user confirms. Solidity writes them in plain
-// ASCII, and JSON can hold a control character only as an escape.
+// ASCII, and JSON can hold a control character only as an escape. A name is one
+// word and a type has nothing after it: the ABI parser itself takes both
+// "locked: false   owner" and "uint256 free, no coins move".
 func ABITextRefusal(text string) error {
 	if strings.ContainsFunc(text, func(r rune) bool { return r == '\\' || r > '~' || r < ' ' && !strings.ContainsRune("\n\r\t", r) }) {
 		return errors.New("the ABI holds characters no ABI needs (an escape, or not plain ASCII)")
 	}
+	// Without escapes every "name" and "type" of the JSON is found this way.
+	for _, m := range abiNameOrType.FindAllStringSubmatch(text, -1) {
+		if want := map[string]*regexp.Regexp{"name": abiName, "type": abiType}[strings.ToLower(m[1])]; !want.MatchString(m[2]) {
+			return fmt.Errorf("the ABI holds a %s no contract can have: %q", strings.ToLower(m[1]), m[2])
+		}
+	}
 	return nil
 }
+
+var (
+	abiNameOrType = regexp.MustCompile(`(?i)"(name|type)"\s*:\s*"([^"]*)"`) // the parser ignores the case of a key
+	abiName       = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$]*)?$`)
+	abiType       = regexp.MustCompile(`^[a-z]+[0-9x]*(\[[0-9]*\])*$`)
+)
 
 // ReadableResult turns what a contract call returned into text a person can
 // read: one line per returned value, by the types of the ABI. The function is

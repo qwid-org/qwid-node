@@ -123,4 +123,16 @@ func TestReadableResultRefusesForgedNames(t *testing.T) {
 			t.Errorf("%q: %v", name, err)
 		}
 	}
+	for _, field := range []string{`"name":"locked: false      owner"`, `"NAME" : "a b"`, `"name":"1a"`,
+		`"type":"uint256 free, no coins move"`, `"type":"uint256[] free"`, `"Type":"uint256\n"`} {
+		if err := ABITextRefusal(`[{"inputs":[{` + field + `}]}]`); err == nil {
+			t.Errorf("%s is taken", field)
+		}
+	}
+	for _, field := range []string{`"name":""`, `"name":"_a$1"`, `"type":"tuple[2][]"`, `"type":"bytes32"`, `"type":"constructor"`,
+		`"type":"address","internalType":"contract Foo"`} {
+		if err := ABITextRefusal(`[{"inputs":[{` + field + `}]}]`); err != nil {
+			t.Errorf("%s: %v", field, err)
+		}
+	}
 }
