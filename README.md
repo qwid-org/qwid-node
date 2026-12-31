@@ -633,13 +633,15 @@ If you don't have Qt5 installed, skip the Qt-based commands (`cmd/gui`,
 
     go test $(go list ./... | grep -vE '/cmd/gui|/cmd/sendingTransaction')
 
-Continuous integration (`.github/workflows/ci.yml`) runs `go build`, `go vet`
-and `go test` on every push and pull request to `main` and `dev`. It builds
+Continuous integration (`.github/workflows/ci.yml`) runs `go build`, `go vet`,
+`go test`, `go test -race` and `govulncheck` on every push and pull request to
+`main` and `dev`, in parallel parts; the check `test` passes only if every part
+did. A newer push to a pull request cancels its older run. It builds
 RocksDB v10.4.2 (static) and liboqs 0.13.0 (shared) from source into a cached
 prefix, sets the matching `CGO_CFLAGS`/`CGO_LDFLAGS`/`PKG_CONFIG_PATH`, and
 builds the desktop wallet with Qt WebEngine and skips packages using the legacy therecipe/qt bindings. It installs solc 0.8.24, so the test that compiles
 `smartContracts/contract.sol` runs there (under `CI` a missing solc fails it;
-locally it skips). A second job scans every pushed range of commits for
+locally it skips). Another job scans every pushed range of commits for
 secrets with gitleaks (`.gitleaks.toml`: the default rules, less the public
 test vectors).
 

@@ -4,6 +4,7 @@ name: CI
 # and runs `go test` over the whole module except legacy therecipe/qt packages
 # (github.com/therecipe/qt needs a full Qt build toolchain that is impractical in
 # CI). The native libs are cached, so only the first run pays the RocksDB compile.
+# The work is split into parallel parts; the job `test` passes only if all did.
 
 on:
   push:
@@ -11,6 +12,12 @@ on:
   pull_request:
     branches: [main, dev]
   workflow_dispatch:
+
+# A pull request keeps only its newest run. Every push to main or dev and every
+# manual run is a group of its own, so none of them is ever cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   DEPS_PREFIX: ${{ github.workspace }}/qwid-deps
@@ -21,8 +28,21 @@ env:
   LIBOQS_COMMIT: "21b3f8b0fadbb19e2c6a5df0f165c953ead164e1"
 
 jobs:
-  test:
+  parts:
+    name: ${{ matrix.part }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - tests
+          - race
+          # cmd/website/handlers alone takes about 18 min under -race, so its
+          # tests are split: "i/n" is the i-th of n shares; list all n.
+          - race-website 1/4
+          - race-website 2/4
+          - race-website 3/4
+          - race-website 4/4
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -82,7 +102,19 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.12'
-          cache: true
+          cache: false # setup-go has one cache per go.sum: the first part to end would fill it
+
+      # Two caches, without and with race builds. Only a push to main or dev saves
+      # them, each from the part that builds the most: a repository has 10 GB.
+      - name: Restore Go modules and build cache
+        id: cache-go
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-1.26.12-${{ runner.os }}-${{ matrix.part == 'tests' && 'plain' || 'race' }}-${{ hashFiles('go.sum') }}
+          restore-keys: go-1.26.12-${{ runner.os }}-${{ matrix.part == 'tests' && 'plain' || 'race' }}-
 
       - name: Install solc 0.8.24 (TestTokenSourceRefusesNegativeAmounts)
         # LEDGER-05: the test compiles smartContracts/contract.sol and fails
@@ -117,6 +149,7 @@ jobs:
 
       - name: Build and test (including the Qt WebEngine wallet)
         env:
+          PART: ${{ matrix.part }}
           CGO_CFLAGS: "-isystem ${{ env.DEPS_PREFIX }}/include"
           CGO_LDFLAGS: "-L${{ env.DEPS_PREFIX }}/lib -lrocksdb -lstdc++ -lm -lz -lsnappy -llz4 -lzstd -lbz2 -lpthread -ldl"
           PKG_CONFIG_PATH: "${{ env.DEPS_PREFIX }}/lib/pkgconfig"
@@ -124,28 +157,72 @@ jobs:
         run: |
           set -euo pipefail
           go version
-          go mod tidy -diff
+          website=github.com/qwid-org/qwid-node/cmd/website/handlers
           # Exclude every package whose (transitive) deps include therecipe/qt —
           # those need the generated legacy Qt bindings.
           go list -f '{{.ImportPath}}{{range .Deps}} {{.}}{{end}}' ./... \
             | grep -v 'github.com/therecipe/qt' \
             | awk '{print $1}' > ci-pkgs.txt
-          echo "Testing $(wc -l < ci-pkgs.txt) packages (Qt packages excluded):"
-          # shellcheck disable=SC2046
-          go build $(cat ci-pkgs.txt)
-          go vet $(cat ci-pkgs.txt)
-          test_log="$RUNNER_TEMP/go-test.log"
-          if ! go test -count=1 $(cat ci-pkgs.txt) 2>&1 | tee "$test_log"; then
-            echo 'Go test failures:'
-            grep -aE -A 8 '^[[:blank:]]*--- FAIL:|^panic:|^fatal error:|^FAIL[[:blank:]]' "$test_log" || true
-            exit 1
-          fi
-          # The race detector slows the password hashing of the website's tests
-          # (Argon2, bcrypt) several times: cmd/website/handlers alone runs about
-          # 11.5 min on four fast cores, past go test's default 10 min a package.
-          go test -race -count=1 -timeout 45m $(cat ci-pkgs.txt)
-          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          govulncheck $(cat ci-pkgs.txt)
+          echo "$PART: $(wc -l < ci-pkgs.txt) packages in all (Qt packages excluded)"
+          case "$PART" in
+            tests)
+              go mod tidy -diff
+              # shellcheck disable=SC2046
+              go build $(cat ci-pkgs.txt)
+              go vet $(cat ci-pkgs.txt)
+              test_log="$RUNNER_TEMP/go-test.log"
+              if ! go test -count=1 $(cat ci-pkgs.txt) 2>&1 | tee "$test_log"; then
+                echo 'Go test failures:'
+                grep -aE -A 8 '^[[:blank:]]*--- FAIL:|^panic:|^fatal error:|^FAIL[[:blank:]]' "$test_log" || true
+                exit 1
+              fi
+              go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+              govulncheck $(cat ci-pkgs.txt)
+              ;;
+            race)
+              # Every package but the one the race-website parts run.
+              grep -vxF "$website" ci-pkgs.txt > race-pkgs.txt
+              go test -race -count=1 -timeout 45m $(cat race-pkgs.txt)
+              ;;
+            race-website*)
+              # The race detector slows the password hashing of the website's
+              # tests (Argon2, bcrypt) several times. The names come from the
+              # test binary, so a new test is in exactly one share.
+              share=${PART#* }
+              go test -race -list . "$website" | tee "$RUNNER_TEMP/website-tests.txt"
+              names=$(LC_ALL=C sort "$RUNNER_TEMP/website-tests.txt" \
+                | awk -v i="${share%/*}" -v n="${share#*/}" 'NF == 1 && /^(Test|Fuzz|Example)/ && k++ % n == i - 1' \
+                | paste -sd '|' -)
+              if [ -z "$names" ]; then
+                echo "no tests in share $share of $website" >&2
+                exit 1
+              fi
+              echo "share $share: $names"
+              go test -race -count=1 -timeout 45m -run "^($names)\$" "$website"
+              ;;
+            *)
+              echo "unknown part $PART" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Save Go modules and build cache
+        if: github.event_name == 'push' && steps.cache-go.outputs.cache-hit != 'true' && (matrix.part == 'tests' || matrix.part == 'race')
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.cache-go.outputs.cache-primary-key }}
+
+  test:
+    # One result for all parts: a failed, cancelled or skipped part fails it.
+    # Only a run that was cancelled as a whole (a newer push) leaves it out.
+    needs: parts
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.parts.result }}" = success
 
   secrets:
     # HOSTSUPPLY-02: gitleaks over every pushed range (a pull request: its
