@@ -144,8 +144,10 @@ const defaultAge = int64(3000)
 func NewAged(t *testing.T, age int64) *Chain { return newChain(t, nil, nil, age) }
 
 // NewSeeded fixes both account addresses for state-root regression vectors.
+// It has twice the room of New: one of its tests seals 300 blocks, which take
+// 2,900 to 3,000 seconds.
 func NewSeeded(t *testing.T) *Chain {
-	return newChain(t, bytes.Repeat([]byte{1}, 64), bytes.Repeat([]byte{2}, 64), defaultAge)
+	return newChain(t, bytes.Repeat([]byte{1}, 64), bytes.Repeat([]byte{2}, 64), 2*defaultAge)
 }
 
 func newChain(t *testing.T, operatorSeed, senderSeed []byte, age int64) *Chain {
