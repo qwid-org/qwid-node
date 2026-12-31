@@ -47,6 +47,8 @@ func TestCallDataMatchesTerminalWallet(t *testing.T) {
 		{"f(bytes4,int8,int8,bytes32)", []string{"0x01020304", "-128", "127", "0x" + strings.Repeat("0e", 32)}, true},
 		{"f(bytes)", []string{"0x"}, true},
 		{"f(uint8)", []string{"256"}, false},
+		{"function f(uint8)", []string{"1"}, false},
+		{"f (uint8)", []string{"1"}, false},
 		{"f(uint8)", []string{"-1"}, false},
 		{"f(int8)", []string{"128"}, false},
 		{"f(uint256)", []string{"1.5"}, false},

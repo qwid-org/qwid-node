@@ -74,7 +74,12 @@ func parseTypes(list string) ([]abiType, error) {
 }
 
 func parseSignature(text string) (name string, in, out []abiType, err error) {
-	m := signatureRE.FindStringSubmatch(strings.ReplaceAll(strings.TrimSpace(text), " ", ""))
+	text = strings.TrimSpace(text)
+	// Without its spaces "function f()" would name another function, "functionf()".
+	if before, _, _ := strings.Cut(text, "("); strings.Contains(before, " ") {
+		return "", nil, nil, errf(CodeABIFunction, "the function's name holds a space")
+	}
+	m := signatureRE.FindStringSubmatch(strings.ReplaceAll(text, " ", ""))
 	if m == nil {
 		return "", nil, nil, errf(CodeABIFunction, "not a function: name(types)")
 	}

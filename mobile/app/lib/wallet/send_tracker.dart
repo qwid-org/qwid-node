@@ -306,6 +306,10 @@ class SendTracker {
           p.confirmations = s.confirmations;
           p.failed = s.executionStatus == 'failed';
           if (s.isFinal) p.state = SendState.finalized;
+        } else {
+          // Its block was undone and the node holds it again.
+          p.state = SendState.pending;
+          p.confirmations = s.confirmations;
         }
         changed = true;
       } on ApiException {

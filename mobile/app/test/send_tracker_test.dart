@@ -61,6 +61,14 @@ void main() {
     expect((p.state, p.failed), (SendState.confirmed, true));
     expect(t.blocksContract(''), isFalse);
     expect((await store.load()).single.failed, isTrue);
+    // A fork undoes the block: a second one could be carried out beside it.
+    api.statuses['h1'] = tx('h1', 'pending');
+    await t.tick(102);
+    expect(p.state, SendState.pending);
+    expect(t.blocksContract(''), isTrue);
+    api.statuses['h1'] = tx('h1', 'confirmed');
+    await t.tick(103);
+    expect((p.state, p.failed), (SendState.confirmed, false));
   });
 
   test('acceptedIsPendingThenConfirmedThenFinal', () async {
