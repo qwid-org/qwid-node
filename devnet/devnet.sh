@@ -27,7 +27,7 @@ docker info > /dev/null 2>&1 || die "Docker is not running"
 
 case "${1:-}" in
 start)
-  if running; then echo "already running"; exec "$0" status; fi
+  if running; then echo "already running"; exec "$REPO/devnet/devnet.sh" status; fi
   [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] ||
     echo "note: the image is built from the last commit, without your uncommitted changes"
   git -C "$REPO" archive --format=tar HEAD | docker build -q -t $NAME -f devnet/Dockerfile - > /dev/null
@@ -40,7 +40,7 @@ start)
     height=$(network | sed -n 's/.*"nodeHeight": *\([0-9]*\).*/\1/p')
     if [ -n "$height" ]; then
       first=${first:-$height}
-      [ "$height" -gt "$first" ] && exec "$0" status
+      [ "$height" -gt "$first" ] && exec "$REPO/devnet/devnet.sh" status
     fi
     sleep 1
   done
