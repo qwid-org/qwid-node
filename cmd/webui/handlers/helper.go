@@ -91,7 +91,7 @@ func TestAndSetEncryption() {
 		logger.GetLogger().Println("HELO test: invalid response")
 		return
 	}
-	usePrimary := reply[2] == 0
+	usePrimary := reply[2] == '0' // the character: Hi0 or Hi1
 
 	if usePrimary {
 		common.SetEncryption(common.SigName(), common.PubKeyLength(), common.PrivateKeyLength(), common.SignatureLength(), false, true)
