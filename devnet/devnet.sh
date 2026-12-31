@@ -54,6 +54,8 @@ qwid)
   shift
   [ $# -gt 0 ] || die "which command? For example: devnet/devnet.sh qwid balance"
   cmd=$1; shift
+  # These wallets' password is public: they must not sign for another network.
+  for f in "$@"; do case "$f" in -api|--api|-api=*|--api=*|-node|--node|-node=*|--node=*) die "$f is not for the test chain: use your own qwid" ;; esac; done
   tty=-i; [ -t 0 ] && [ -t 1 ] && tty=-it
   # The files in this folder reach the container as a copy, read by the compiler.
   docker exec $NAME sh -c 'rm -rf /work/*'
