@@ -1078,14 +1078,36 @@ void main() {
     await s.send(await s.quote(typed, '1'), 'r').then((_) {}, onError: (_) {});
     final key = '$keyPending.${s.wallet!.address}';
     h.store.values[key] = h.store.values.remove('$key.${'aa' * 32}')!;
+    // Deleted under that version, too: the server names the network anew.
+    h.store.values.remove(keyChainTag);
     h.api.net = netInfo(tag: 'bb' * 32);
     final again = Session(h.services);
     await again.boot();
-    await again.acceptNewNetwork('r');
-    expect(again.tracker!.sends, isEmpty);
+    expect(h.store.values[keyChainTag], 'bb' * 32);
     h.api.net = netInfo(tag: 'aa' * 32);
     await again.refresh();
     await again.acceptNewNetwork('r');
+    expect(again.tracker!.sends, hasLength(1));
+    // Not copied over what was recorded since.
+    h.store.values['$key.${'aa' * 32}'] = '[]';
+    await again.boot();
+    expect(again.tracker!.sends, isEmpty);
+  });
+
+  test('a start without server or network: the sends of the network that answers later', () async {
+    final h = Harness();
+    final s = await h.ready();
+    await s.send(await s.quote(typed, '1'), 'r');
+    final key = '$keyPending.${s.wallet!.address}.${'aa' * 32}';
+    expect(h.store.values[key], isNotNull);
+    h.store.values.remove(keyChainTag);
+    h.api.fail = 'unreachable';
+    final again = Session(h.services);
+    await again.boot();
+    expect(again.tracker!.sends, isEmpty);
+    h.api.fail = null;
+    await again.unlock('r');
+    await again.refresh();
     expect(again.tracker!.sends, hasLength(1));
   });
 }

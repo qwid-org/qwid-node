@@ -115,12 +115,14 @@ class StoredPendingStore implements PendingStore {
   final AppStore _s;
   final String _key;
 
-  /// Earlier versions kept the sends without the chain tag, [tag]'s only.
+  /// Earlier versions kept the sends without the chain tag. Which network they
+  /// were made on is the server's word, so every network starts with them and
+  /// the old key stays: on the wrong one they only warn once too often.
   static Future<void> migrate(AppStore s, String address, String tag) async {
     final old = await s.get('$keyPending.$address');
-    if (old == null) return;
-    await s.set('$keyPending.$address.$tag', old);
-    await s.set('$keyPending.$address', null);
+    final key = '$keyPending.$address.$tag';
+    if (old == null || await s.get(key) != null) return;
+    await s.set(key, old);
   }
 
   @override

@@ -71,7 +71,9 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   posts the bytes signed before, which are carried out at most once. A record
   removed from the list is kept until it can no longer land. On the mainnet
   that is judged by the device's clock from the height stamped into it, with
-  the room of "Block height" below (about two days); elsewhere it is 25 hours.
+  the room of "Block height" below (about two days in the
+  chain's first months, six after a year, since the room grows with its age);
+  elsewhere it is 25 hours.
   Sends are kept per network: a server that names another one and later the
   first again does not clear them. Not covered: a server that says "final" of
   a send no block has, a payment to another recipient instead, and a user who

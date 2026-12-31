@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../api/models.dart';
 import '../desktop/shell.dart';
 import '../l10n/app_localizations.dart';
 import '../theme.dart';
@@ -102,6 +103,11 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
       ),
       key: Key('repeat-${p.hash}'),
     ),
+    for (final k in StakeKind.values)
+      if (k.name == p.kind) ...[
+        LabeledRow(l.operationRow, stakeKindText(l, k)),
+        LabeledRow(l.accountRow, l.accountN(p.account!)),
+      ],
     if (p.amount != 0) LabeledRow(l.amountRow, qwd(l, p.amount.abs())),
     LabeledRow(l.feeRow, qwd(l, p.fee), key: Key('repeat-fee-${p.hash}')),
     if (Session.canResend(p, widget.quote)) ...[

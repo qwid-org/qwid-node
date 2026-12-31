@@ -423,6 +423,7 @@ class Session extends ChangeNotifier {
       StoredPendingStore(s.store, w.address, tag),
       now: s.now,
       mainnet: tag == mainnetTag,
+      tag: tag,
     );
     await t.load();
     return t;
@@ -860,6 +861,11 @@ class Session extends ChangeNotifier {
     // After a start without a server the core has no network yet.
     if (net == null) await s.core.setNetwork(n);
     net = n;
+    // Opened before the wallet was bound to a network: that one's sends.
+    if (tracker != null && tracker!.tag != n.chainTag) {
+      final t = await _trackerOf(wallet!);
+      if (tracker?.tag != t.tag) tracker = t;
+    }
     final at = n.serverTime;
     _clockSkew = at == null ? null : s.now().difference(at);
     return n;

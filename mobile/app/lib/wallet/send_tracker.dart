@@ -42,11 +42,15 @@ class SendTracker {
     this._store, {
     DateTime Function()? now,
     this.mainnet = false,
+    this.tag = '',
   }) : _now = now ?? DateTime.now;
 
   /// The heights are the mainnet's, so the device's clock can judge them. On
   /// another network only the time since the signing counts.
   final bool mainnet;
+
+  /// The chain tag of the network the sends were made on.
+  final String tag;
 
   final ApiClient _api;
   final PendingStore _store;

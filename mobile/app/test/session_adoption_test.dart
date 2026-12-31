@@ -162,7 +162,6 @@ void main() {
         await s.boot();
         expect(s.blockCode, 'other_network');
         await s.deleteWallet();
-        expect(r.store.values[sends], isNull);
         expect(r.store.values['$sends.${'bb' * 32}'], isNotNull);
         expect(s.stage, Stage.noWallet);
       });
