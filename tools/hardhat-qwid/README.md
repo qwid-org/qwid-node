@@ -29,7 +29,7 @@ npx hardhat qwid-deploy --qwid "qwid -api https://… -wallet 1" Counter 7
 ```
 
 Constructor arguments follow the contract's name; write `--` before the first
-one that starts with `-`. The exit status is that of `qwid`.
+one that starts with `-`. The exit status is that of `qwid`, and 3 when it was killed.
 
 It only deploys. Hardhat's own network, tests and console do not talk to QWID,
 which has no Ethereum JSON-RPC: use `qwid call` and `qwid read`.

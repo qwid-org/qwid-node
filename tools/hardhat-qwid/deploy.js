@@ -36,7 +36,8 @@ export default async function ({ contract, args, qwid }, hre) {
     const run = spawnSync(command, ["deploy", ...flags, "-bin", join(dir, "code.bin"), "-abi", join(dir, "code.abi"), "--", ...args],
       { stdio: "inherit" });
     if (run.error) throw new HardhatPluginError("hardhat-qwid", `cannot run ${command}: ${run.error.message}`);
-    process.exitCode = run.status ?? 1;
+    // Killed by a signal: it may have sent the deployment already.
+    process.exitCode = run.status ?? 3;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
