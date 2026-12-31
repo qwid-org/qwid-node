@@ -29,7 +29,11 @@ import (
 )
 
 func main() {
+	// The log's lines go to stderr: stdout is the answer, which scripts read.
+	stdout := os.Stdout
+	os.Stdout = os.Stderr
 	logger.InitLogger()
+	os.Stdout = stdout
 	defer logger.CloseLogger()
 	r, err := parseArgs(os.Args[1:])
 	if err != nil {
