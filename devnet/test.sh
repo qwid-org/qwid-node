@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 port=${DEVNET_PORT:-18091}
 via=()
 if [ "${1:-api}" = api ]; then
-  tag=$(curl -fsS "http://127.0.0.1:$port/v1/network" | sed 's/.*"chainTag":"\([0-9a-f]*\)".*/\1/')
+  tag=$(curl -fsS --max-time 5 "http://127.0.0.1:$port/v1/network" | sed 's/.*"chainTag":"\([0-9a-f]*\)".*/\1/')
   via=(-api http://127.0.0.1:8091 -chain-tag "$tag")
 fi
 errors=$(mktemp); trap 'rm -f "$errors"' EXIT
@@ -26,7 +26,7 @@ q() {
 fail() { printf '%s\n' "$out" "$err" | tail -20; echo "FAILED: $*" >&2; exit 1; }
 last() { printf '%s\n' "$out" | tail -1 | awk '{print $1}'; }
 read_() { q read "$@"; [ $code = 0 ] || fail "read $*"; }
-height() { curl -fsS "http://127.0.0.1:$port/v1/network" | sed 's/.*"nodeHeight":\([0-9]*\).*/\1/'; }
+height() { curl -fsS --max-time 5 "http://127.0.0.1:$port/v1/network" | sed 's/.*"nodeHeight":\([0-9]*\).*/\1/'; }
 
 q deploy -yes smartContracts/lottery.sol; [ $code = 0 ] || fail deploy
 c=$(printf '%s\n' "$out" | awk '/^contract address/ {print $3}')
