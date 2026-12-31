@@ -82,9 +82,9 @@ transactions the same way, with amount `0`:
 1. `draw()` picks the winner. `lastWinner()` shows who it is.
 2. `claim()`, sent by the winner, pays out the pot.
 
-The wallet tries every call before it asks you to sign. One that comes too early
-is refused with the contract's own words, `execution reverted: too early`, and
-costs nothing.
+The wallet tries every call before it asks you to sign. For one that comes too
+early it warns with the contract's own words, `execution reverted: too early`:
+press **Cancel** and it costs nothing. Sent all the same, it costs the fee.
 
 ## The same from a terminal
 
