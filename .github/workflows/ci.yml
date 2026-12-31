@@ -190,9 +190,17 @@ jobs:
               # test binary, so a new test is in exactly one share.
               share=${PART#* }
               go test -race -list . "$website" | tee "$RUNNER_TEMP/website-tests.txt"
-              names=$(LC_ALL=C sort "$RUNNER_TEMP/website-tests.txt" \
-                | awk -v i="${share%/*}" -v n="${share#*/}" 'NF == 1 && /^(Test|Fuzz|Example)/ && k++ % n == i - 1' \
-                | paste -sd '|' -)
+              # What the program prints at its start ends without a line break and
+              # can stand right before a name.
+              sed 's/^}//' "$RUNNER_TEMP/website-tests.txt" \
+                | awk 'NF == 1 && /^(Test|Fuzz|Example)/' | LC_ALL=C sort > names.txt
+              # A name lost here would shift the shares: tests of one would run nowhere.
+              want=$(cat cmd/website/handlers/*_test.go | grep -E '^func (Test|Fuzz|Example)' | grep -vc '^func TestMain(')
+              if [ "$(grep -c . names.txt)" != "$want" ]; then
+                echo "listed $(grep -c . names.txt) tests of $website, its files hold $want" >&2
+                exit 1
+              fi
+              names=$(awk -v i="${share%/*}" -v n="${share#*/}" 'NR % n == i % n' names.txt | paste -sd '|' -)
               if [ -z "$names" ]; then
                 echo "no tests in share $share of $website" >&2
                 exit 1
@@ -217,9 +225,9 @@ jobs:
 
   test:
     # One result for all parts: a failed, cancelled or skipped part fails it.
-    # Only a run that was cancelled as a whole (a newer push) leaves it out.
+    # Always run: GitHub takes a skipped check for a passed one.
     needs: parts
-    if: ${{ !cancelled() }}
+    if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
       - run: test "${{ needs.parts.result }}" = success
