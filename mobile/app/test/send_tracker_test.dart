@@ -291,6 +291,18 @@ void main() {
     expect(api.posted.length, 2);
   });
 
+  test('anUndoneBlockForgetsTheOldRefusal', () async {
+    await start();
+    api.statuses['h1'] = tx('h1', 'confirmed', confirmations: 1);
+    later(5);
+    await t.tick(101);
+    t.sends.single.reason = 'fee_too_low';
+    api.statuses['h1'] = tx('h1', 'pending');
+    await t.tick(102);
+    expect(t.sends.single.state, SendState.pending);
+    expect(t.sends.single.reason, isNull);
+  });
+
   test('survivesRestart', () async {
     api.submits = [const Unknown()];
     await start();

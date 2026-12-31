@@ -98,10 +98,17 @@ class TxDetailScreen extends StatelessWidget {
             Text(l.failedNote),
           if (t.executionReason.isNotEmpty)
             LabeledRow(l.contractReason, quoted(t.executionReason)),
-          if (own.isNotEmpty && t.executionStatus != 'failed')
+          if (own.isNotEmpty &&
+              t.state == 'confirmed' &&
+              t.executionStatus == 'completed')
             LabeledRow(l.contractAddress, own)
           else if (own.isEmpty && t.contractAddress.isNotEmpty) ...[
-            LabeledRow(l.contractAddress, t.contractAddress),
+            LabeledRow(
+              l.contractAddress,
+              RegExp(r'^qwd2[a-z0-9]{38}$').hasMatch(t.contractAddress)
+                  ? t.contractAddress
+                  : quoted(t.contractAddress),
+            ),
             Text(l.contractAddressUnchecked),
           ],
           LabeledRow(l.amountRow, qwd(l, t.amount)),

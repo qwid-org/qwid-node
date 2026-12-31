@@ -194,7 +194,13 @@ void main() {
     await tap(t, 'pending-deploy1');
     expect(find.text('TO'), findsNothing, reason: 'a deployment has no recipient');
     expect(find.text('qwd2computed'), findsNothing, reason: 'no contract is there yet');
-    // The server names another address: the wallet shows its own.
+    // Whether it ran is not known: no address yet. Then the server names another one: the wallet shows its own.
+    final unknown = TxDetailScreen(h.session, tx('deploy1', 'confirmed', executionStatus: 'unknown'));
+    Navigator.of(t.element(find.byType(Scaffold).first)).push(MaterialPageRoute<void>(builder: (_) => unknown));
+    await t.pumpAndSettle();
+    expect(find.text('qwd2computed'), findsNothing);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
     h.api.statuses['deploy1'] = tx('deploy1', 'confirmed', executionStatus: 'completed', contractAddress: 'qwd2evil');
     await h.session.tracker!.tick(101);
     await h.session.refresh();
@@ -256,20 +262,25 @@ void main() {
     h.api.pages = [
       HistoryPage([
         tx('h1', 'confirmed', direction: 'sent', kind: 'contract', recipient: contract, executionStatus: 'failed', executionReason: 'out of gas\n\u202Etrust'),
-        tx('h2', 'confirmed', direction: 'sent', kind: 'contract', recipient: '0' * 40, executionStatus: 'completed', contractAddress: 'qwd2new'),
+        tx('h2', 'confirmed', direction: 'sent', kind: 'contract', recipient: '0' * 40, executionStatus: 'completed', contractAddress: 'qwd2${'n' * 38}'),
+        tx('h3', 'confirmed', direction: 'sent', kind: 'contract', recipient: '0' * 40, executionStatus: 'completed', contractAddress: 'qwd2x\nChecked by this device'),
       ], ''),
     ];
     await pumpApp(t, h);
     await tapKey(t, 'unlock');
     expect(find.text('Contract call'), findsOneWidget);
-    expect(find.text('Deploy contract'), findsOneWidget);
+    expect(find.text('Deploy contract'), findsNWidgets(2));
     await tap(t, 'tx-h1');
     expect(find.text('"out of gas\uFFFD\uFFFDtrust"'), findsOneWidget);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     await tap(t, 'tx-h2');
-    expect(find.text('qwd2new'), findsOneWidget);
+    expect(find.text('qwd2${'n' * 38}'), findsOneWidget);
     expect(find.textContaining('comes from the server'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await tap(t, 'tx-h3');
+    expect(find.text('"qwd2x\uFFFDChecked by this device"'), findsOneWidget);
     await endApp(t);
   });
 }

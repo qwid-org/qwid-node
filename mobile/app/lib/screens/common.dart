@@ -26,10 +26,10 @@ String errorText(AppLocalizations l, Object e) => switch (e) {
 String qwd(AppLocalizations l, int units) => l.amountQwd(formatAmount(units));
 
 /// Text a contract or the server wrote: in quotes, on one line, without
-/// characters that are invisible or reorder it, so it cannot pass for the app's.
+/// characters that are invisible, reorder it or look like the closing quote, so it cannot pass for the app's.
 String quoted(String s) => jsonEncode(
   s.replaceAll(
-    RegExp(r'[\p{C}\p{Zl}\p{Zp}\u3164\u115F\u1160\uFFA0]', unicode: true),
+    RegExp(r'[\p{C}\p{Zl}\p{Zp}\u3164\u115F\u1160\uFFA0\u2800\u034F\u180B-\u180F\uFE00-\uFE0F“-‟]', unicode: true),
     '\uFFFD',
   ),
 );

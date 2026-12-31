@@ -314,6 +314,7 @@ class SendTracker {
           // Its block was undone and the node holds it again.
           p.state = SendState.pending;
           p.confirmations = s.confirmations;
+          p.reason = null; // an old refusal would stop it being sent again
         }
         changed = true;
       } on ApiException {
