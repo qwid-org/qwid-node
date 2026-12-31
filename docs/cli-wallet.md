@@ -53,7 +53,10 @@ terminal), `-yes`, `-api URL` and `-chain-tag T` ([without a node](#without-a-no
   it again, or it may be paid twice.
 
 Exit status: 0 done, 1 refused (nothing was taken) or the contract failed (the
-fee was), 2 wrong command line, 3 sent and the outcome is not known.
+fee was), 2 wrong command line, 3 sent and the outcome is not known. With `-api`
+a signed transaction that was handed to the API never ends with 1: its "refused"
+or "failed" is what the API says, not what the chain did, so it ends with 3. A
+script must not send another transaction in its place on that word.
 
 ## Contracts
 
@@ -165,7 +168,7 @@ do by lying:
   transaction on later, for a day or a few. A height the mainnet cannot have
   reached by your computer's clock is refused, since a transaction made for it
   could be kept for months; for another network the height is shown. After
-  a "refused" (exit status 1) or another outcome you doubt, ask a node or another
+  a "refused" (exit status 3) or another outcome you doubt, ask a node or another
   API about the hash before you send anything in its place. That they do not know
   it is no proof within those days: the API may still be holding it.
 - **It can show a false balance, a false result of `read` or a false

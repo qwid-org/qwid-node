@@ -402,10 +402,10 @@ func TestAPISubmissionOutcomes(t *testing.T) {
 		reply func(http.ResponseWriter)
 		exit  int
 	}{
-		"refused":            {says(422, `{"error":{"code":"tx_rejected","reason":"pool_full","message":"full","resend":true}}`), 1},
+		"refused":            {says(422, `{"error":{"code":"tx_rejected","reason":"pool_full","message":"full","resend":true}}`), 3},
 		"refused, no resend": {says(422, `{"error":{"code":"tx_rejected","message":"full"}}`), 3},
-		"malformed":          {says(400, `{"error":{"code":"bad_request","message":"x"}}`), 1},
-		"rate limit":         {says(429, `{"error":{"code":"rate_limited","message":"x"}}`), 1},
+		"malformed":          {says(400, `{"error":{"code":"bad_request","message":"x"}}`), 3},
+		"rate limit":         {says(429, `{"error":{"code":"rate_limited","message":"x"}}`), 3},
 		"outcome unknown":    {says(504, `{"error":{"code":"outcome_unknown","message":"x","resend":false}}`), 3},
 		"a proxy's error":    {says(502, `<html>`), 3},
 		"not found":          {says(404, `{}`), 3},

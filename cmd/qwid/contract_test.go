@@ -180,17 +180,21 @@ func TestAwaitExecution(t *testing.T) {
 		err  error
 		want int // exit status, 0 for success
 		says string
+		api  string
 	}{
 		"completed":             {st: executionStatus{included: true, result: "completed", contract: at}},
 		"completed, not sure":   {sent: unsure, st: executionStatus{included: true, result: "completed", contract: at}},
 		"another address":       {st: executionStatus{included: true, result: "completed", contract: wrong}, want: 3, says: "Do not use it"},
 		"failed":                {st: executionStatus{included: true, result: "failed", reason: "execution reverted: no\x1b[2J"}, want: 1, says: `no\x1b[2J`},
+		"failed, says an API":   {st: executionStatus{included: true, result: "failed", reason: "no"}, want: 3, says: "the API says", api: "https://api.test"},
+		"refused by an API":     {sent: apiSays{"refused"}, st: executionStatus{included: true, result: "completed"}, want: 3, says: "refused", api: "https://api.test"},
 		"no result":             {st: executionStatus{included: true}, want: 3},
 		"never included":        {want: 3, says: "look it up"},
 		"no answer":             {err: errors.New("Timeout"), want: 3},
 		"refused":               {sent: errors.New("rejected"), st: executionStatus{included: true, result: "completed"}, want: 1, says: "rejected"},
 		"not sure, never found": {sent: unsure, want: 3},
 	} {
+		r.api = c.api
 		err := awaitExecution(r, tx, c.sent, func(common.Hash) (executionStatus, error) { return c.st, c.err })
 		if (err == nil) != (c.want == 0) || (err != nil && exitStatus(err) != c.want) {
 			t.Errorf("%s: %v", name, err)
