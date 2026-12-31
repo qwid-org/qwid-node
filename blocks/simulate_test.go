@@ -244,8 +244,6 @@ func TestSimulatedGasSucceedsInABlock(t *testing.T) {
 	}
 }
 
-// Without a smaller figure that ran the same way, or without time to look for
-// one, the quote is the maximum, which the first run proved.
 // A contract sees the next block: its number, the tip's hash as PREVRANDAO, the
 // tip's price and random value.
 func TestSimulationRunsInTheNextBlock(t *testing.T) {
@@ -266,6 +264,8 @@ func TestSimulationRunsInTheNextBlock(t *testing.T) {
 	}
 }
 
+// Without a smaller figure that ran the same way, or without time to look for
+// one, the quote is the maximum, which the first run proved.
 func TestSimulatedGasFallsBackToTheMaximum(t *testing.T) {
 	c := newSimChain(t)
 	defer func() { simulateAfterRunHook = nil }()
