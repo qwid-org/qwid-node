@@ -97,6 +97,8 @@ really is called like a flag. A negative number needs nothing special.
   (`-force` sends it all the same).
 - `-gas N` is the gas to declare. **All of it is paid, used or not, also when
   the contract fails.** The default is what the trial run needed and a margin.
+  It is an estimate: the chain moves on before the block, and a contract can tell
+  a trial from a block and act differently.
   Where no trial can be made (an older node, an API with it switched off) the
   command says so and declares ten times the least a transaction of that size
   may.
