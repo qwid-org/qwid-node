@@ -164,8 +164,9 @@ do by lying:
   transaction on later, for a day or a few. A height the mainnet cannot have
   reached by your computer's clock is refused, since a transaction made for it
   could be kept for months; for another network the height is shown. After
-  an outcome you doubt, ask a node or another API about the hash before you send
-  anything in its place.
+  a "refused" (exit status 1) or another outcome you doubt, ask a node or another
+  API about the hash before you send anything in its place. That they do not know
+  it is no proof within those days: the API may still be holding it.
 - **It can show a false balance, a false result of `read` or a false
   `completed`.** Do not base a payment on them alone. The address of a contract you
   deploy is computed on your computer, never taken from the API.
