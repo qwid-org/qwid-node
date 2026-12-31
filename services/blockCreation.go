@@ -463,7 +463,7 @@ func BroadcastBlock(bl blocks.Block) {
 
 // randaoForBlock produces this node's RANDAO fields for its block at height on
 // top of lastBlock (S4-06): it opens the commitment the chain holds for it, if
-// one is due, and commits to the seed of this height. A node that cannot open
+// one is due, and makes the commitment its step asks for (blocks.RandaoStepOf). A node that cannot open
 // its commitment - its wallet secret changed - cannot produce until the
 // commitment lapses; a block without the reveal would be rejected anyway.
 func randaoForBlock(w *wallet.Wallet, lastBlock blocks.Block, height int64) (reveal []byte, commit, mix common.Hash, rand int64, err error) {
@@ -482,23 +482,35 @@ var ErrRandaoSeedUnavailable = errors.New("cannot derive this node's RANDAO seed
 // randaoForBlockOf is randaoForBlock for delegated account n.
 func randaoForBlockOf(w *wallet.Wallet, n int, lastBlock blocks.Block, height int64) (reveal []byte, commit, mix common.Hash, rand int64, err error) {
 	held, heldAt := account.GetRandCommit(n)
-	if blocks.RevealDue(heldAt, height) {
+	fail := func(err error) ([]byte, common.Hash, common.Hash, int64, error) {
+		return nil, common.Hash{}, common.Hash{}, 0, err
+	}
+	step := blocks.RandaoStepOf(n, heldAt, height)
+	if step.Reveals() {
 		seed, serr := w.RandaoSeed(heldAt)
 		if serr != nil {
-			return nil, common.Hash{}, common.Hash{}, 0, fmt.Errorf("%w (reveal of height %d): %w", ErrRandaoSeedUnavailable, heldAt, serr)
+			return fail(fmt.Errorf("%w (reveal of height %d): %w", ErrRandaoSeedUnavailable, heldAt, serr))
 		}
-		if !bytes.Equal(blocks.RandaoCommitment(seed).GetBytes(), held[:]) {
-			return nil, common.Hash{}, common.Hash{}, 0, fmt.Errorf(
+		var ok bool
+		if reveal, ok = blocks.RandaoSeedBehind(seed, held); !ok {
+			return fail(fmt.Errorf(
 				"cannot open this node's RANDAO commitment from height %d (wallet secret changed?): "+
-					"it can produce again from height %d", heldAt, heldAt+common.RandaoCommitExpiry+1)
+					"it can produce again from height %d", heldAt, blocks.RandaoFreeFrom(n, heldAt)))
 		}
-		reveal = seed
 	}
-	next, err := w.RandaoSeed(height)
-	if err != nil {
-		return nil, common.Hash{}, common.Hash{}, 0, fmt.Errorf("%w (commitment at height %d): %w", ErrRandaoSeedUnavailable, height, err)
+	switch step {
+	case blocks.RandaoWait:
+		commit = common.GetHashFromBytes(held[:])
+	case blocks.RandaoNext:
+		commit = common.GetHashFromBytes(reveal)
+	default:
+		next, serr := w.RandaoSeed(height)
+		if serr != nil {
+			return fail(fmt.Errorf("%w (commitment at height %d): %w", ErrRandaoSeedUnavailable, height, serr))
+		}
+		commit = blocks.RandaoNewCommitment(next, height)
 	}
-	commit, mix, rand = blocks.RandaoFields(lastBlock, height, reveal, next)
+	_, mix, rand = blocks.RandaoFields(lastBlock, height, reveal, nil)
 	return reveal, commit, mix, rand, nil
 }
 

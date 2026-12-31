@@ -1,7 +1,8 @@
 # RAND oracle: from subset-grinding to RANDAO
 
 **Status:** Fixed (S4-06, 2026-10-02) by a producer commit-reveal accumulator
-(RANDAO). Residual bias: one bit per block (a producer may decline to produce).
+(RANDAO). Changed again from block 100,000
+(report of 31 December 2026, below). Residual bias: one bit per block (a producer may decline to produce).
 **Source:** whitepaper-vs-implementation review (`review_2.txt`, finding #6) and
 audit S4-06 / S3-08 (`audit/AUDIT_S4_tx_state_2026-10-02.md`).
 
@@ -47,14 +48,42 @@ Seeds are derived, never stored: `wallet.RandaoSeed(h)` hashes the wallet's
 BIP39 seed (or, without a recovery phrase, its primary secret key) with the
 commitment height, so a restart or rewind never loses them.
 
+### From block 100,000: seeds fixed in advance (`blocks/randao_chain.go`)
+
+The rules above leave one free choice. The producer of block H picks the seed of
+its next block when it already knows the mix of H. If it also wins H+1, that seed
+decides the lottery of H+2, so it can try seeds until it wins again, and keep
+every block from then on. One eligible account is enough.
+
+From block 100,000 on an account chooses a whole chain of seeds at once, each the
+commitment to the one below it:
+
+| Block of the account | `RandReveal` | `RandCommit` |
+|---|---|---|
+| The first one of a period | empty | the top of a new chain |
+| In the next 60 blocks of the network | empty | unchanged |
+| After that | the next seed down the chain | that same seed |
+| The first one above 99,999, with a commitment from below | opens that commitment | the top of a new chain |
+
+While a chain waits, other accounts reveal seeds its owner cannot know, so it
+cannot be chosen for an effect. A period lasts 8,640 blocks and begins at a
+different height for every account. The record in the state keeps its format: the
+stored height is the one the chain was chosen at.
+
 ### What a producer can still do
 
 - **Decline to produce** (last-revealer bias): it sees `RandOracle` before
   publishing and can withhold the block. One bit per block, paid for with the
   block reward. Removing it needs a VDF over the mix.
-- **Nothing else**: its seed was fixed before the parent mix existed, the reveal
-  is checked against the chain, and a lapsed commitment admits no reveal (so
-  "reveal or not" is never a choice).
+- **Know its own next seeds**: it can compute the mix ahead for as long as only
+  its own blocks follow. It cannot change it.
+- **Choose a chain that meets no other seed**: only if no other account reveals
+  one in the 60 blocks a chain waits, so with accounts of one owner only.
+
+A block that reveals nothing has a `RandOracle` that anyone can compute from its
+parent: about 60 blocks a day for each account, and for the first minutes after
+block 100,000 many blocks in a row. A contract should use the value of a block
+several blocks after the bet.
 
 ### Operational notes
 

@@ -613,6 +613,14 @@ its own, carries the parent's price (price review Low-2).
 A dispersed market feed would often freeze the price: a live feed needs a common
 price grid before it is enabled (fix plan 04, owner question 5).
 
+From `blocks.policyFeeActivation` (100,000) on, consensus without a new genesis, an account's seeds are a chain
+fixed in advance (`blocks/randao_chain.go`, report of 2026-12-31; `docs/oracle-randomness-limitation.md`): `RandaoStepOf`
+says whether a block chooses a chain (no reveal), waits (`randaoMaturity` 60 blocks: no reveal, `RandCommit` unchanged)
+or reveals the next seed, which must itself be its `RandCommit`; `RandCommitHeight` is then the height the chain was
+chosen at, and a chain ends with its account's period of `RandaoCommitExpiry` blocks (`randaoPeriod`, spread by account).
+Before, the producer of two blocks in a row could try seeds until it won every later block. The rest of this
+paragraph is the rule below that height, except the mix, RAND and the clearing at a promotion, which stay.
+
 RAND is a RANDAO accumulator (`blocks/randao.go`, S4-06), not the validators'
 proposals: each block carries its producer's `RandReveal` (the seed behind the
 commitment its delegated account's previous block made, required while that is younger than
