@@ -1,7 +1,7 @@
 # A test chain on your own machine
 
 One command starts a QWID chain with test coins. It needs Docker (Linux, or a
-Mac with Docker Desktop or Colima) and nothing else: no Go, no solc, no sync.
+Mac with Docker Desktop or Colima), `git` and `curl`: no Go, no solc, no sync.
 
 ```bash
 devnet/devnet.sh start           # the first time builds the node, 15 minutes or more

@@ -3,6 +3,9 @@
 # runs one validator and the public API beside it. Wallet 0 is the validator's;
 # wallets 1 and 2 hold 1,000,000 test QWD each and can send at once.
 set -eu
+# It deletes $HOME/.qwid below: a real node's wallets anywhere but in the image.
+[ "$HOME" = /data ] && [ -f /opt/qwid/genesis.json ] && [ -f /.dockerenv -o -f /run/.containerenv ] ||
+  { echo "this runs only inside the devnet container: use devnet/devnet.sh start" >&2; exit 1; }
 umask 077
 PASS=devnet
 G=$HOME/.qwid/genesis/config/genesis.json
