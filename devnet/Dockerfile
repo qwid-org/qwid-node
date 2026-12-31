@@ -9,6 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # RocksDB, liboqs and Go as in .github/workflows/ci.yml.
 RUN set -eu; mkdir -p /opt/qwid/lib /opt/qwid/include; \
     git clone -q --depth=1 --branch v10.4.2 https://github.com/facebook/rocksdb.git /tmp/rocksdb; \
+    test "$(git -C /tmp/rocksdb rev-parse HEAD)" = 410c5623195ecbe4699b9b5a5f622c7325cec6fe; \
     make -C /tmp/rocksdb PORTABLE=1 DEBUG_LEVEL=0 -j"${JOBS:-4}" static_lib; \
     strip -g /tmp/rocksdb/librocksdb.a; \
     cp /tmp/rocksdb/librocksdb.a /opt/qwid/lib/; cp -r /tmp/rocksdb/include/rocksdb /opt/qwid/include/; \
