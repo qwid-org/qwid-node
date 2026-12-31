@@ -20,6 +20,9 @@ class FakeApi implements ApiClient {
   final Map<String, TxInfo> statuses = {};
   bool statusFails = false;
 
+  /// A slow server: the answer to a status waits for it.
+  Future<void>? statusWait;
+
   NetworkInfo net = netInfo();
   AccountInfo acct = const AccountInfo(
     address: 'aa',
@@ -42,6 +45,7 @@ class FakeApi implements ApiClient {
   @override
   Future<TxInfo?> status(String hash) async {
     if (statusFails) throw const ApiException('unreachable');
+    await statusWait;
     return statuses[hash];
   }
 

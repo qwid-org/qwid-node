@@ -62,7 +62,8 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   Unresolved sends are kept per address and survive "Delete wallet", so the
   same phrase restored later still knows them.
 - **A repeat is said.** A server can say "refused", "expired" or "failed" of a
-  send it passes on all the same. While an earlier one for the same purpose
+  send it passes on all the same. While an earlier one for the same purpose,
+  on its way or said not to have happened,
   (a payment to the same recipient whatever the amount, the same contract, a
   stake or unstake, a reward withdrawal, activation, key registration) may
   still be carried out, the review screen says so, and a new
@@ -75,7 +76,9 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   chain's first months, six after a year, since the room grows with its age);
   elsewhere it is 25 hours.
   Sends are kept per network: a server that names another one and later the
-  first again does not clear them. Not covered: a server that says "final" of
+  first again does not clear them. Sends an earlier version of the app kept
+  without a network belong to the one bound at the upgrade; on any other they
+  only warn. Not covered: a server that says "final" of
   a send no block has, a payment to another recipient instead, and a user who
   ticks the box.
 - **What it does not send from:** an escrow or multisig account, an account

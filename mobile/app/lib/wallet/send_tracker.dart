@@ -61,6 +61,25 @@ class SendTracker {
 
   // start and tick never overlap: one post of a record at a time, one writer
   // of the list.
+  bool _retired = false;
+  Future<void> _saving = Future.value();
+
+  Future<void> _save() async {
+    if (_retired) return;
+    final f = _store.save(_all);
+    _saving = f.catchError((_) {});
+    await f;
+  }
+
+  /// Another tracker takes over this one's records: once this returns it
+  /// writes nothing more, so a slow answer of an earlier server cannot put an
+  /// old list over a new payment. A send is recorded before it is posted, so
+  /// what is lost is an answer, which is asked for again.
+  Future<void> retire() async {
+    _retired = true;
+    await _saving;
+  }
+
   Future<T> _serial<T>(Future<T> Function() f) {
     final r = _queue.then((_) => f());
     _queue = r.then((_) {}, onError: (_) {});
@@ -86,7 +105,7 @@ class SendTracker {
       ];
       if (kept.length != _all.length) {
         _all = kept;
-        await _store.save(_all);
+        await _save();
       }
     }
   }
@@ -125,7 +144,8 @@ class SendTracker {
       !_over(p, surely: true);
 
   /// The records that a new transaction for the same purpose may repeat,
-  /// removed ones included, newest first. The amount and the staking account
+  /// removed ones and those still on their way included, newest first (one on
+  /// its way that is the very same is [_blocks]). The amount and the staking account
   /// do not count: a server that says "refused" chooses the reason, and with
   /// it what the user changes before trying again.
   List<PendingSend> earlier({
@@ -134,7 +154,7 @@ class SendTracker {
     String? kind,
   }) => [
     for (final p in _all)
-      if (_mayStillLand(p) &&
+      if ((p.unresolved || _mayStillLand(p)) &&
           _same(p, to, p.amount, isOpening, kind, p.account))
         p,
   ];
@@ -180,6 +200,7 @@ class SendTracker {
   Future<PendingSend> resend(String hash) => _serial(() async {
     await load();
     final p = _all.firstWhere((p) => p.hash == hash);
+    if (_retired) throw StateError('retired');
     if ((p.state != SendState.refused && p.state != SendState.expired) ||
         _blocks(p.to, p.amount, p.isOpening, p.kind, p.account)) {
       throw const DuplicateSend();
@@ -189,9 +210,9 @@ class SendTracker {
       ..reason = null
       ..dismissed = false
       ..nextPostAt = null;
-    await _store.save(_all);
+    await _save();
     await _post(p);
-    await _store.save(_all);
+    await _save();
     return p;
   });
 
@@ -206,7 +227,7 @@ class SendTracker {
     } else {
       _all.removeAt(i);
     }
-    await _store.save(_all);
+    await _save();
     return true;
   });
 
@@ -265,6 +286,7 @@ class SendTracker {
     Set<String> confirmed = const {},
   }) => _serial(() async {
     await load();
+    if (_retired) throw StateError('retired');
     // Checked here, in one step with the insert: two callers cannot both
     // pass.
     if (_blocks(to, amount, isOpening, kind, account)) {
@@ -317,9 +339,19 @@ class SendTracker {
       data: data,
     );
     _all.insert(0, p);
-    await _store.save(_all);
+    try {
+      await _save();
+    } catch (_) {
+      _all.remove(p); // the user is told it was not sent: never posted later
+      rethrow;
+    }
+    // Retired since: not on disk, unless the save was already under way.
+    if (_retired && !(await _store.load()).any((r) => r.hash == hash)) {
+      _all.remove(p);
+      throw StateError('retired');
+    }
     await _post(p);
-    await _store.save(_all);
+    await _save();
     return p;
   }
 
@@ -363,6 +395,7 @@ class SendTracker {
   Future<void> tick(int nodeHeight) => _serial(() => _tick(nodeHeight));
 
   Future<void> _tick(int nodeHeight) async {
+    if (_retired) return;
     await load();
     var changed = false;
     for (final p in _all.where((p) => p.unresolved).toList()) {
@@ -440,6 +473,6 @@ class SendTracker {
         // later
       }
     }
-    if (changed) await _store.save(_all);
+    if (changed) await _save();
   }
 }

@@ -380,7 +380,12 @@ class Session extends ChangeNotifier {
       }
       net = null;
     }
-    tracker = wallet == null ? null : await _trackerOf(wallet!);
+    try {
+      await tracker?.retire();
+      tracker = wallet == null ? null : await _trackerOf(wallet!);
+    } catch (_) {
+      return _set(Stage.blocked, 'store_unreadable');
+    }
     if (wallet != null) {
       // Also a wallet record with no stored phrase at all (a delete that was
       // interrupted, a sealing that never completed).
@@ -863,8 +868,13 @@ class Session extends ChangeNotifier {
     net = n;
     // Opened before the wallet was bound to a network: that one's sends.
     if (tracker != null && tracker!.tag != n.chainTag) {
-      final t = await _trackerOf(wallet!);
-      if (tracker?.tag != t.tag) tracker = t;
+      final old = tracker!;
+      final tag = await s.store.get(keyChainTag);
+      if (tag != old.tag) {
+        await old.retire();
+        final t = await _trackerOf(wallet!);
+        if (identical(tracker, old)) tracker = t;
+      }
     }
     final at = n.serverTime;
     _clockSkew = at == null ? null : s.now().difference(at);
@@ -1345,8 +1355,11 @@ class Session extends ChangeNotifier {
     // One send at a time: a second one, started while the first waits for an
     // activation or for the lock check, could sign the same payment again.
     if (_sending) throw const AppError('send_in_progress');
-    // Said before the keys are touched; the tracker decides.
-    if (earlierOf(q).any((p) => !confirmed.contains(p.hash))) {
+    // Said before the keys are touched; the tracker decides, and tells one on
+    // its way that is the very same from one that is not.
+    if (earlierOf(q).any(
+      (p) => !p.unresolved && !confirmed.contains(p.hash),
+    )) {
       throw const AppError('repeat_unconfirmed');
     }
     _sending = true;
@@ -1827,6 +1840,7 @@ class Session extends ChangeNotifier {
     } catch (e) {
       throw AppError(_code(e));
     }
+    await tracker?.retire();
     wallet = null;
     tracker = null;
     account = null;

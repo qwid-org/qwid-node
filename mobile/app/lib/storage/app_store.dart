@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../wallet/pending_store.dart';
 import '../wallet/send_planner.dart';
+import '../wallet/send_tracker.dart';
 
 /// The settings file exists and cannot be read or parsed.
 class StoreUnreadable implements Exception {
@@ -115,14 +116,30 @@ class StoredPendingStore implements PendingStore {
   final AppStore _s;
   final String _key;
 
-  /// Earlier versions kept the sends without the chain tag. Which network they
-  /// were made on is the server's word, so every network starts with them and
-  /// the old key stays: on the wrong one they only warn once too often.
+  /// Earlier versions kept the sends without the chain tag. The network bound
+  /// first after the upgrade takes them over. That it is the one they were made
+  /// on is the server's word, so any other starts with them as refused ones:
+  /// they warn there, and neither block a payment nor are posted.
   static Future<void> migrate(AppStore s, String address, String tag) async {
     final old = await s.get('$keyPending.$address');
     final key = '$keyPending.$address.$tag';
-    if (old == null || await s.get(key) != null) return;
-    await s.set(key, old);
+    if (old == null) return;
+    if (await s.get(key) == null) await s.set(key, old);
+    final all = [
+      for (final j in jsonDecode(old) as List<dynamic>)
+        PendingSend.fromJson(j as Map<String, dynamic>),
+    ];
+    final live = all.where((p) => !SendTracker.ended(p)).toList();
+    if (live.isEmpty) return;
+    for (final p in live) {
+      p
+        ..state = SendState.refused
+        ..nextPostAt = null;
+    }
+    await s.set(
+      '$keyPending.$address',
+      jsonEncode([for (final p in all) p.toJson()]),
+    );
   }
 
   @override

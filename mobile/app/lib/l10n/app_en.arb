@@ -167,10 +167,18 @@
   "errKeysUnavailable": "The account's state could not be read. Nothing was sent. Try again.",
   "errOpeningPending": "Your account's activation is still on its way. Try again when it is confirmed.",
   "errUnresolvedSame": "The same payment is still unresolved. Wait until it is confirmed or has expired.",
-  "errRepeatUnconfirmed": "An earlier transaction like this one could still be carried out. Nothing was sent. Read the note above and confirm it first.",
+  "errRepeatUnconfirmed": "An earlier transaction like this one could still be carried out. This one was not sent. Read the note above and confirm it first.",
   "repeatTitle": "This may be carried out twice",
   "repeatRefused": "You signed one like it on {date}, and the server said it was refused or expired. A server can be wrong or lie about that: the earlier one could still be carried out, beside a new one.",
   "@repeatRefused": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "repeatPending": "You signed one like it on {date}, and it is still on its way. It can still be carried out, beside a new one, whatever the server says about it.",
+  "@repeatPending": {
     "placeholders": {
       "date": {
         "type": "String"
@@ -198,7 +206,7 @@
       }
     }
   },
-  "errFeeChanged": "The fee changed while preparing the transaction. Nothing was sent. Try again.",
+  "errFeeChanged": "The fee changed while preparing the transaction. It was not sent. Try again.",
   "refPoolFull": "The network is full right now. Try again later.",
   "refInsufficientFunds": "The network refused it: not enough QWD.",
   "refHeightWindow": "The transaction was prepared too long ago. Send it again.",

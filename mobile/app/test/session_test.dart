@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
@@ -1092,6 +1093,69 @@ void main() {
     h.store.values['$key.${'aa' * 32}'] = '[]';
     await again.boot();
     expect(again.tracker!.sends, isEmpty);
+  });
+
+  for (final confirmed in [false, true]) {
+    test('sends of an earlier version hold nothing up on another network (confirmed: $confirmed)', () async {
+      final h = Harness();
+      final s = await h.ready();
+      await s.send(await s.quote(typed, '4'), 'r');
+      if (confirmed) {
+        h.api.statuses['tx1'] = tx('tx1', 'confirmed');
+        await s.refresh();
+      }
+      final key = '$keyPending.${s.wallet!.address}';
+      h.store.values[key] = h.store.values.remove('$key.${'aa' * 32}')!;
+      h.api
+        ..statuses.clear()
+        ..posted.clear()
+        ..net = netInfo(tag: 'bb' * 32);
+      final again = Session(h.services);
+      await again.boot();
+      await again.acceptNewNetwork('r');
+      await again.unlock('r');
+      await again.refresh();
+      expect(h.api.posted, isEmpty);
+      expect(again.available, 500000000);
+      final q = await again.quote(typed, '4');
+      expect(q.canSend, true);
+      expect(again.earlierOf(q), hasLength(1), reason: 'said all the same');
+      // Where they were made they still block.
+      h.api.net = netInfo(tag: 'aa' * 32);
+      await again.refresh();
+      await again.acceptNewNetwork('r');
+      await again.unlock('r');
+      expect(((await again.quote(typed, '4')).plan as CannotSend).reason, 'unresolved_same');
+    });
+  }
+
+  test('another server while the first one hangs: the payment made there stays known', () async {
+    final h = Harness();
+    final s = await h.ready();
+    await s.send(await s.quote(typed, '1'), 'r');
+    final slow = Completer<void>();
+    h.api.statusWait = slow.future;
+    final refresh = s.refresh();
+    await pumpEventQueue();
+    await s.setApiAddress('https://new.example');
+    h.api.statusWait = null;
+    await s.unlock('r');
+    final q = await s.quote(typed, '2');
+    await s.send(q, 'r', confirmed: {for (final p in s.earlierOf(q)) p.hash});
+    slow.complete();
+    await refresh;
+    final again = Session(h.services);
+    await again.boot();
+    expect(again.tracker!.sends, hasLength(2));
+  });
+
+  test('an unreadable record of a send blocks with its reason', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.store.values['$keyPending.${s.wallet!.address}.${'aa' * 32}'] = '{';
+    final again = Session(h.services);
+    await again.boot();
+    expect(again.blockCode, 'store_unreadable');
   });
 
   test('a start without server or network: the sends of the network that answers later', () async {

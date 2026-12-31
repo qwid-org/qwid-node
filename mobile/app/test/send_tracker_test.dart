@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -584,10 +585,63 @@ void main() {
       Future<void> six(String hash, Set<String> confirmed) => t.start(
         bytes: bytes, hash: hash, height: 100, amount: 6, fee: 1, to: 'r', confirmed: confirmed,
       );
-      await six('c', {});
-      await six('d', {'c'});
+      await six('c', {'a'});
+      await six('d', {'a', 'c'});
       await expectLater(t.resend('c'), throwsA(isA<DuplicateSend>()));
       expect(api.posted, hasLength(2));
+    });
+
+    test('one on its way: another amount to the same recipient is said too', () async {
+      for (final first in [const Accepted(), const Unknown()]) {
+        final own = SendTracker(api, MemoryPendingStore(), now: () => now);
+        api.submits = [first];
+        Future<void> send(String hash, int amount, Set<String> confirmed) => own.start(
+          bytes: bytes, hash: hash, height: 100, amount: amount, fee: 1, to: 'r', confirmed: confirmed,
+        );
+        await send('a', 5, {});
+        await expectLater(send('b', 5, {'a'}), throwsA(isA<DuplicateSend>()));
+        await expectLater(send('b', 6, {}), throwsA(isA<RepeatSend>()));
+        await send('b', 6, {'a'});
+        expect(own.sends, hasLength(2));
+      }
+    });
+
+    test('a record that could not be saved is not posted later', () async {
+      final broken = _FailingStore();
+      final own = SendTracker(api, broken, now: () => now);
+      api.posted.clear();
+      broken.fails = true;
+      await expectLater(
+        own.start(bytes: bytes, hash: 'a', height: 100, amount: 5, fee: 1, to: 'r'),
+        throwsA(isA<StateError>()),
+      );
+      broken.fails = false;
+      await own.tick(100);
+      expect(own.sends, isEmpty);
+      expect(api.posted, isEmpty);
+    });
+
+    test('a retired tracker writes nothing and starts nothing', () async {
+      final shared = MemoryPendingStore();
+      final old = SendTracker(api, shared, now: () => now);
+      await old.start(bytes: bytes, hash: 'a', height: 100, amount: 5, fee: 1, to: 'r');
+      final slow = Completer<void>();
+      api.statusWait = slow.future;
+      final tick = old.tick(100);
+      await pumpEventQueue();
+      await old.retire();
+      api.statusWait = null;
+      final next = SendTracker(api, shared, now: () => now);
+      await next.start(bytes: bytes, hash: 'b', height: 100, amount: 5, fee: 1, to: 'x');
+      slow.complete();
+      await tick;
+      expect([for (final p in await shared.load()) p.hash], ['b', 'a']);
+      final posted = api.posted.length;
+      await expectLater(
+        old.start(bytes: bytes, hash: 'c', height: 100, amount: 5, fee: 1, to: 'y'),
+        throwsA(isA<StateError>()),
+      );
+      expect(api.posted, hasLength(posted));
     });
 
     test('on the mainnet the clock must pass the window of the stamped height', () async {
@@ -612,4 +666,11 @@ void main() {
       expect(before(), isEmpty);
     });
   });
+}
+
+class _FailingStore extends MemoryPendingStore {
+  bool fails = false;
+  @override
+  Future<void> save(List<PendingSend> all) =>
+      fails ? Future.error(StateError('disk full')) : super.save(all);
 }

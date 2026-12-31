@@ -97,7 +97,11 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
   List<Widget> _repeat(AppLocalizations l, PendingSend p) => [
     gap,
     Text(
-      (p.failed ? l.repeatFailed : l.repeatRefused)(
+      (p.failed
+          ? l.repeatFailed
+          : p.unresolved
+          ? l.repeatPending
+          : l.repeatRefused)(
         MaterialLocalizations.of(context)
             .formatShortDate(p.createdAt.toLocal()),
       ),
