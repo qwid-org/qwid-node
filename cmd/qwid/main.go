@@ -340,7 +340,7 @@ func transact(r request, c chain, w *wallet.Wallet) error {
 	if err := tx.CalcHashAndSet(); err != nil {
 		return err
 	}
-	if !confirm(r, describe(r, tx)) {
+	if !confirm(r, describe(r, tx)+heightNote(r, tx)) {
 		return errors.New("not sent")
 	}
 	if err := tx.SignTx(w, signPrimary); err != nil {
@@ -383,11 +383,22 @@ func setsCommitment(k keyactions.Kind) bool {
 	return k == keyactions.Opening || k == keyactions.CommitmentChange
 }
 
-// commitmentRefusal keeps an API from having a recovered account commit to its
-// first recovery secret, which the recovery published: the chain would take
-// that, and whoever read the secret could take the account. A wallet whose keys
-// are not the ones its address was made of has had them replaced; for any other
-// only the user knows, so somebody must be there to answer.
+// dropRecoveryCommitment leaves the recovery commitment out of a registration
+// made on the word of an API. The wallet knows only its first one; an account
+// that was recovered has published the secret behind it, the chain would take it
+// again, and whoever read the secret could take the account. Without it the
+// chain keeps the commitment in force.
+func dropRecoveryCommitment(act keyactions.Action) keyactions.Action {
+	act.OptData = act.OptData[:common.AddressLength]
+	act.Note = "Opens the account with this key and names your other key as the spare. It sets NO recovery commitment, so your recovery " +
+		"phrase cannot replace a lost or broken key yet: set one through a node of your own (web wallet, \"Set recovery commitment\"). Fee only."
+	return act
+}
+
+// commitmentRefusal is for a registration that changes an account's commitments
+// although the API may be lying about them: not for a wallet whose keys are not
+// the ones its address was made of, whose account was therefore opened long
+// ago, and not with nobody there to answer.
 func commitmentRefusal(r request, w *wallet.Wallet, k keyactions.Kind) error {
 	if r.api == "" || !setsCommitment(k) {
 		return nil
@@ -396,7 +407,7 @@ func commitmentRefusal(r request, w *wallet.Wallet, k keyactions.Kind) error {
 		return errors.New("this wallet's keys have been replaced since its account was made, yet the API says the account has no commitment: register it through a node of your own (-node)")
 	}
 	if r.yes {
-		return errors.New("over an API this registration needs your answer, since it sets the account's commitments: run it without -yes")
+		return errors.New("over an API this registration needs your answer, since it sets the account's spare key: run it without -yes")
 	}
 	return nil
 }
@@ -420,6 +431,10 @@ func register(r request, c chain, w *wallet.Wallet) error {
 	if err := commitmentRefusal(r, w, act.Kind); err != nil {
 		return err
 	}
+	withoutRecovery := r.api != "" && setsCommitment(act.Kind)
+	if withoutRecovery {
+		act = dropRecoveryCommitment(act)
+	}
 	act.GasPrice = r.gasPrice
 	h, err := c.height()
 	if err != nil {
@@ -434,11 +449,11 @@ func register(r request, c chain, w *wallet.Wallet) error {
 	}
 	what := fmt.Sprintf("%s of key %s\n%s\nfee: %s (gas price %d x %d gas)", act.Kind, common.KeyIDText(act.Key.Address.ByteValue),
 		act.Note, qwdText(tx.GasPrice*tx.GasUsage), tx.GasPrice, tx.GasUsage)
-	if r.api != "" && setsCommitment(act.Kind) {
-		what += "\nThe API says that this account has no recovery commitment. Go on only if you have never recovered it (recoverKey):" +
-			"\nthis one would name a recovery secret that the recovery made public, and anybody could then take the account."
+	if withoutRecovery {
+		what += "\nThe API says that this account is not open yet. Go on only if you have not opened it: on an open account this" +
+			"\ncancels a recovery commitment less than a week old and sets the spare key back to the wallet's first one."
 	}
-	if !confirm(r, what) {
+	if !confirm(r, what+heightNote(r, tx)) {
 		return errors.New("not sent")
 	}
 	if err := tx.SignTx(w, act.SignPrimary); err != nil {

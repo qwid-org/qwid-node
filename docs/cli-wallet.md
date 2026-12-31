@@ -161,19 +161,24 @@ do by lying:
   multisig account therefore sends without `-yes`.
 - **It can make a transaction fail for its fee**, with a gas figure that is too low.
 - **It can lie about the outcome**: say "refused" or "not in a block" and send the
-  transaction on later, for about a day, or longer if it gave a false height. After
+  transaction on later, for a day or a few. A height the mainnet cannot have
+  reached by your computer's clock is refused, since a transaction made for it
+  could be kept for months; for another network the height is shown. After
   an outcome you doubt, ask a node or another API about the hash before you send
   anything in its place.
 - **It can show a false balance, a false result of `read` or a false
   `completed`.** Do not base a payment on them alone. The address of a contract you
   deploy is computed on your computer, never taken from the API.
-- **`register` acts on what it says about your keys.** A false answer can publish
-  a public key earlier than needed. Worse, it could make an account that was once
-  recovered (`cmd/recoverKey`) commit to a recovery secret that is public already,
-  with which anybody could take the account. So over an API `register` refuses to
-  open an account whose wallet has other keys than its address was made of, never
-  opens one with `-yes`, and asks you whether the account was ever recovered. If it
-  was, or you are not sure, register through a node of your own.
+- **`register` acts on what it says about your keys.** Over an API it therefore
+  opens an account **without a recovery commitment**: with one, a false answer
+  could make an account that was once recovered (`cmd/recoverKey`) commit to a
+  secret that is public already, and anybody could take it. Until you set the
+  commitment through a node of your own (web wallet, "Set recovery commitment"),
+  your recovery phrase cannot replace a lost or broken key; it still restores the
+  wallet. What a false answer can still do is publish a public key early, cancel a
+  recovery commitment you set less than a week ago, or set the spare key back to
+  the wallet's first one. So `register` never opens an account with `-yes`, nor
+  from a wallet whose keys were replaced: use a node of your own for those.
 - It learns your address and your IP address.
 
 Not covered: DEX, tokens, locks for other

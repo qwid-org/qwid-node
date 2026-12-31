@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +40,9 @@ func TestMainnetTagIsTheShippedGenesis(t *testing.T) {
 	g, _, err := genesis.ReadNetworkConfig(file)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if g.Timestamp != mainnetStart || g.BlockTimeInterval != 10 {
+		t.Fatalf("the genesis starts at %d with blocks of %d s: heightRefusal counts from %d in 10 s", g.Timestamp, g.BlockTimeInterval, int64(mainnetStart))
 	}
 	if g.ChainID != mainnetChainID || g.MaxGasUsage != common.MaxGasUsage || g.MaxGasPrice != common.MaxGasPrice ||
 		g.MaxTransactionDelay != common.MaxTransactionDelay || g.MaxTransactionInMultiSigPool != common.MaxTransactionInMultiSigPool {
@@ -96,6 +101,8 @@ type fakeAPI struct {
 	primary  string
 	balance  string
 	delay    int64
+	signers  int
+	height   int64
 	gas      string
 	run      map[string]any // the simulation's and the read's answer
 	replies  map[string]func(http.ResponseWriter)
@@ -120,12 +127,12 @@ func (f *fakeAPI) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case path == "network":
-		answer(map[string]any{"chainTag": f.tag, "nodeHeight": 1200, "schemes": map[string]any{
+		answer(map[string]any{"chainTag": f.tag, "nodeHeight": f.height, "schemes": map[string]any{
 			"primary":   map[string]any{"name": f.primary, "publicKeyBytes": common.PubKeyLength(), "signatureBytes": common.SignatureLength(), "paused": false},
 			"secondary": map[string]any{"name": "MAYO-2", "publicKeyBytes": 4912, "signatureBytes": 186, "paused": true}}})
 	case path == "accounts/"+me.Text():
 		answer(map[string]any{"address": me.Text(), "addressHex": me.GetHex(), "balance": f.balance, "height": 1200,
-			"policy": map[string]any{"escrowDelay": f.delay, "multisigThreshold": 0, "multisigSigners": []string{}, "multisigSignersHex": []string{}}})
+			"policy": map[string]any{"escrowDelay": f.delay, "multisigThreshold": 0, "multisigSigners": []string{}, "multisigSignersHex": slices.Repeat([]string{me.GetHex()}, f.signers)}})
 	case path == "accounts/"+me.Text()+"/staking":
 		answer(map[string]any{"height": 1200, "positions": []any{map[string]any{"id": 1, "staked": "200000000000", "withdrawable": "4140000", "locked": "0"}}})
 	case path == "accounts/"+me.Text()+"/keys":
@@ -193,7 +200,7 @@ func apiTest(t *testing.T) (*fakeAPI, func(args ...string) error) {
 	if err := os.WriteFile(pass, []byte("api-test-password\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeAPI{t: t, w: &w, tag: mainnetTag, chainID: 1, primary: "Falcon-padded-512", balance: "10000000000",
+	f := &fakeAPI{t: t, w: &w, tag: mainnetTag, chainID: 1, primary: "Falcon-padded-512", balance: "10000000000", height: 1200,
 		run: map[string]any{"status": "ok", "output": "0x", "gas": "40000"}, replies: map[string]func(http.ResponseWriter){}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
@@ -272,6 +279,8 @@ func TestAPILiesSendNothing(t *testing.T) {
 		"negative balance":   func(f *fakeAPI) { f.balance = "-5" },
 		"impossible delay":   func(f *fakeAPI) { f.delay = common.MaxTransactionDelay + 1 },
 		"escrow, unseen fee": func(f *fakeAPI) { f.delay = common.MaxTransactionDelay },
+		"300 signers":        func(f *fakeAPI) { f.signers = 300 },
+		"a height years off": func(f *fakeAPI) { f.height = 60_000_000 },
 		"empty network":      func(f *fakeAPI) { f.replies["network"] = says(200, "{}") },
 		"empty account":      func(f *fakeAPI) { f.replies["accounts/"] = says(200, "{}") },
 		"redirect": func(f *fakeAPI) {
@@ -296,8 +305,59 @@ func TestAPILiesSendNothing(t *testing.T) {
 	}
 }
 
-// An API that calls an open account unopened would have it commit to its first
-// recovery secret, which is public once the account was recovered.
+// A transaction counts from the height it is stamped with: one far ahead could
+// be kept and sent when its owner has long given it up.
+func TestHeightRefusal(t *testing.T) {
+	defer func() { clock = time.Now }()
+	const year = 365 * 24 * 3600
+	for _, c := range []struct {
+		age, height int64
+		ok          bool
+	}{{0, 1, true}, {0, 8640, true}, {0, 8641, false}, {year, year / 10, true}, {year, year/10 + 8640, true}, {year, year/10 + 50_000, false},
+		{-7200, 1, true}, {-year, 1, false}} {
+		clock = func() time.Time { return time.Unix(mainnetStart+c.age, 0) }
+		if err := heightRefusal(c.height); (err == nil) != c.ok {
+			t.Errorf("height %d %d s after the start: %v", c.height, c.age, err)
+		}
+	}
+	var r request
+	tx := transactionsDefinition.Transaction{Height: 77}
+	if r.api = "https://a.example"; !strings.Contains(heightNote(r, tx), "77") {
+		t.Error("another network's height is not shown")
+	}
+	r.chainTag = mainnetTagBytes(t)
+	if heightNote(r, tx) != "" {
+		t.Error("the mainnet's height, which is checked, is shown")
+	}
+}
+
+func mainnetTagBytes(t *testing.T) (tag [32]byte) {
+	b, err := hex.DecodeString(mainnetTag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(tag[:], b)
+	return tag
+}
+
+// An API that calls an open account unopened must not have it commit to its
+// first recovery secret, which is public once the account was recovered.
+func TestAPIRegistersWithoutRecoveryCommitment(t *testing.T) {
+	first, second := someKey(t, 1), someKey(t, 2)
+	recipient, with := transactionsDefinition.CommitmentRegistration(second, first.GetBytes())
+	act := dropRecoveryCommitment(keyactions.Action{Kind: keyactions.Opening, Recipient: recipient, OptData: with})
+	_, without := transactionsDefinition.CommitmentRegistration(second, nil)
+	if !bytes.Equal(act.OptData, without) || bytes.Equal(with, without) || !strings.Contains(act.Note, "NO recovery commitment") {
+		t.Fatalf("%x: %s", act.OptData, act.Note)
+	}
+}
+
+func someKey(t *testing.T, b byte) common.Address {
+	a, _ := someAddress(t, b)
+	return a
+}
+
+// Nor does it change the commitments with nobody there to see it.
 func TestAPICannotSetACommitmentUnseen(t *testing.T) {
 	f, qwid := apiTest(t)
 	f.replies["accounts/"+f.w.MainAddress.Text()+"/keys"] = says(200, `{"addressHex":"`+f.w.MainAddress.GetHex()+`","keys":[]}`)

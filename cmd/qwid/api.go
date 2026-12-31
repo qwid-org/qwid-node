@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,12 +29,37 @@ import (
 const (
 	mainnetTag           = "67b2bae4ecf71ee43360c152cab5456e391f746604e003fb601cb47b1d2dd2a5"
 	mainnetChainID int16 = 1
+	mainnetStart         = 1798145481 // the date of its genesis block
 )
+
+var clock = time.Now // replaced in tests
+
+// heightRefusal refuses a height the mainnet cannot have reached: a block can
+// include a transaction from the height it is stamped with, so one stamped far
+// ahead could be kept and sent months after its owner gave it up. Blocks take
+// 10 s on average; the room above that is 1% and a day.
+func heightRefusal(height int64) error {
+	most := (clock().Unix()-mainnetStart)/10*101/100 + common.MaxTransactionAgeBlocks
+	if height > most {
+		return fmt.Errorf("the API gives height %d, but by this computer's clock the mainnet cannot be above about %d: "+
+			"nothing is signed. Check the clock, or use another API", height, most)
+	}
+	return nil
+}
 
 const (
 	apiTimeout  = 30 * time.Second
 	maxAPIReply = 4 << 20
 )
+
+// heightNote shows the height of a transaction for a network whose age this
+// program does not know, so that the user can judge it.
+func heightNote(r request, tx transactionsDefinition.Transaction) string {
+	if r.api == "" || hex.EncodeToString(r.chainTag[:]) == mainnetTag {
+		return ""
+	}
+	return fmt.Sprintf("\nvalid from height %d, which the API says is the chain's: if the chain is not there yet, this could be sent much later", tx.Height)
+}
 
 // api is the public HTTP API (docs/api-v1.md). Somebody else may run it, so
 // nothing it says decides what is signed beyond the fee the user confirms: see
@@ -215,6 +241,9 @@ func (a *api) height() (int64, error) {
 	if n.NodeHeight < 1 {
 		return 0, fmt.Errorf("the API gives no height: %d", n.NodeHeight)
 	}
+	if a.mainnet {
+		return n.NodeHeight, heightRefusal(n.NodeHeight)
+	}
 	return n.NodeHeight, nil
 }
 
@@ -257,7 +286,7 @@ func (a *api) account(addr common.Address) (account.Account, error) {
 	if acc.Balance, err = units("balance", out.Balance); err != nil {
 		return acc, err
 	}
-	if out.Policy.Delay < 0 || out.Policy.Delay > common.MaxTransactionDelay || int(out.Policy.Threshold) > len(out.Policy.Signers) {
+	if out.Policy.Delay < 0 || out.Policy.Delay > common.MaxTransactionDelay || int(out.Policy.Threshold) > len(out.Policy.Signers) || len(out.Policy.Signers) > math.MaxUint8 {
 		return acc, errors.New("the API gives this account a policy that cannot be")
 	}
 	acc.TransactionDelay, acc.MultiSignNumber = out.Policy.Delay, out.Policy.Threshold
