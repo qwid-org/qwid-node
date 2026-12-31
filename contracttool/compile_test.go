@@ -17,6 +17,9 @@ func TestSolImportDetection(t *testing.T) {
 		`/* header */ import "x.sol";`,
 		"contract C {} import \"y.sol\";",
 	}
+	for _, end := range []string{"\n", "\v", "\f", "\r", "\u2028", "\u2029"} {
+		rejects = append(rejects, "// a comment"+end+"import \"a.sol\";")
+	}
 	for _, c := range rejects {
 		if !containsSolImport(c) {
 			t.Fatalf("expected import to be detected in: %q", c)

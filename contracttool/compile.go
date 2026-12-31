@@ -44,12 +44,18 @@ func containsSolImport(code string) bool {
 	return solImportWordRE.MatchString(blankSolCommentsAndStrings(code))
 }
 
+// solLineBreak reports whether s starts with what ends a // comment for solc:
+// LF, VT, FF, CR, U+2028 or U+2029.
+func solLineBreak(s string) bool {
+	return s[0] >= '\n' && s[0] <= '\r' || strings.HasPrefix(s, "\u2028") || strings.HasPrefix(s, "\u2029")
+}
+
 func blankSolCommentsAndStrings(code string) string {
 	out := []byte(code)
 	for i := 0; i < len(out); i++ {
 		switch {
 		case out[i] == '/' && i+1 < len(out) && out[i+1] == '/':
-			for i < len(out) && out[i] != '\n' {
+			for i < len(out) && !solLineBreak(code[i:]) {
 				out[i] = ' '
 				i++
 			}
