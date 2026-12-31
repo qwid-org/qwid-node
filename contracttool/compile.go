@@ -6,6 +6,7 @@ package contracttool
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto"
@@ -23,6 +25,8 @@ import (
 
 // MaxSourceBytes is the longest Solidity source Compile takes.
 const MaxSourceBytes = 512 * 1024
+
+var compileTimeout = time.Minute // replaced in tests
 
 // Contract is one compiled contract that can be deployed.
 type Contract struct {
@@ -135,11 +139,17 @@ func Compile(source string) ([]Contract, error) {
 	}
 	// --base-path is the import root and --allow-paths the only extra
 	// readable location.
-	cmd := exec.Command(solc, "--evm-version", evmVersion, "--base-path", tmpDir, "--allow-paths", tmpDir,
+	ctx, cancel := context.WithTimeout(context.Background(), compileTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, solc, "--evm-version", evmVersion, "--base-path", tmpDir, "--allow-paths", tmpDir,
 		"--combined-json", "bin,abi", tmpPath)
+	cmd.WaitDelay = time.Second
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("the Solidity compiler was stopped: it took more than %s", compileTimeout)
+		}
 		// WH-H1: absolute paths and file contents do not leave this function.
 		return nil, errors.New("Solidity compiler error: " + sanitizeSolcError(stderr.String(), tmpDir))
 	}
