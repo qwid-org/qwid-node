@@ -83,9 +83,10 @@ async function renderDashboard() {
     const c = document.getElementById('content');
     c.innerHTML = '<div class="loading">Loading dashboard…</div>';
     try {
-        const [stats, blocksData] = await Promise.all([
+        const [stats, blocksData, day] = await Promise.all([
             api('/api/stats'),
-            api('/api/blocks?count=10')
+            api('/api/blocks?count=10'),
+            api('/api/stats/daily').catch(() => null)
         ]);
 
         c.innerHTML = `
@@ -100,14 +101,19 @@ async function renderDashboard() {
                         <div class="stat-label">Max Height</div>
                         <div class="stat-value">${esc(stats.heightMax || 0)}</div>
                     </div>
+                    ${day ? `
                     <div class="stat-item">
-                        <div class="stat-label">Transactions</div>
-                        <div class="stat-value">${esc(stats.transactions || 0)}</div>
+                        <div class="stat-label">Transactions, 24 h</div>
+                        <div class="stat-value accent">${esc(day.transactions)}</div>
                     </div>
                     <div class="stat-item">
-                        <div class="stat-label">TPS</div>
-                        <div class="stat-value">${(Number(stats.tps) || 0).toFixed(2)}</div>
+                        <div class="stat-label">Senders, 24 h</div>
+                        <div class="stat-value">${esc(day.senders)}</div>
                     </div>
+                    <div class="stat-item">
+                        <div class="stat-label">Fees, 24 h (QWD)</div>
+                        <div class="stat-value">${(Number(day.fees) / 1e8).toLocaleString('en-US', {maximumFractionDigits: 2})}</div>
+                    </div>` : ''}
                     <div class="stat-item">
                         <div class="stat-label">Difficulty</div>
                         <div class="stat-value">${esc(stats.difficulty || 0)}</div>

@@ -99,6 +99,34 @@
     }
    }
   },
+  "/v1/stats/daily": {
+   "get": {
+    "operationId": "getDailyStats",
+    "tags": [
+     "Network"
+    ],
+    "summary": "Transactions, senders and fees of the last 24 hours",
+    "description": "Counted over the blocks whose time is within 24 hours of the newest indexed block. Read at most once a minute.",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DailyStats"
+        }
+       }
+      }
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     }
+    }
+   }
+  },
   "/v1/supply": {
    "get": {
     "operationId": "getSupply",
@@ -1024,6 +1052,41 @@
       "$ref": "#/components/schemas/Amount"
      },
      "staked": {
+      "$ref": "#/components/schemas/Amount"
+     }
+    }
+   },
+   "DailyStats": {
+    "type": "object",
+    "required": [
+     "chainId",
+     "height",
+     "time",
+     "blocks",
+     "transactions",
+     "senders",
+     "fees"
+    ],
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "height": {
+      "type": "integer"
+     },
+     "time": {
+      "type": "integer"
+     },
+     "blocks": {
+      "type": "integer"
+     },
+     "transactions": {
+      "type": "integer"
+     },
+     "senders": {
+      "type": "integer"
+     },
+     "fees": {
       "$ref": "#/components/schemas/Amount"
      }
     }

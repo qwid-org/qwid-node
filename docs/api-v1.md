@@ -153,6 +153,18 @@ not paused. `blockInterval` and `maxGasPrice` appear only when the operator star
 the service with the network's genesis file. Cached for one second.
 `nodeHeight` is the height to stamp a new transaction with.
 
+### GET /v1/stats/daily
+
+```
+{"chainId":1,"height":66258,"time":1798808061,"blocks":8642,"transactions":38,
+ "senders":9,"fees":"412000000"}
+```
+
+What the blocks of the last 24 hours hold, counted back from the time of the newest
+indexed block (`height`, `time`). `senders` are different accounts; `fees` is what
+all these transactions paid, in base units. Read at most once a minute; 404 while no
+block is indexed.
+
 ### GET /v1/supply
 
 ```json

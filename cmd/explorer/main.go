@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -65,6 +66,10 @@ func main() {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/stats", corsMiddleware(handlers.GetStats))
+	if u := os.Getenv("EXPLORER_STATS_API"); u != "" {
+		handlers.DailyStatsAPI = strings.TrimRight(u, "/")
+	}
+	mux.HandleFunc("/api/stats/daily", corsMiddleware(handlers.GetDailyStats))
 	mux.HandleFunc("/api/block", corsMiddleware(handlers.GetBlock))
 	mux.HandleFunc("/api/blocks", corsMiddleware(handlers.GetBlocks))
 	mux.HandleFunc("/api/tx", corsMiddleware(handlers.GetTransaction))

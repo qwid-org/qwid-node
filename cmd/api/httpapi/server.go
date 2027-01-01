@@ -60,6 +60,10 @@ type server struct {
 	valFailAt time.Time
 	valBody   map[string]any
 
+	dayMu   sync.Mutex
+	dayAt   time.Time
+	dayBody map[string]any
+
 	supMu     sync.Mutex
 	supAt     time.Time
 	supFailAt time.Time

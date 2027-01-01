@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -472,6 +473,30 @@ func producerID(p []byte) (int, bool) {
 	}
 	id := int(p[0])<<8 | int(p[1])
 	return id, id >= 1 && id <= 255
+}
+
+func (s *sqliteStore) Day() (d DayStats, found bool, err error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return d, false, err
+	}
+	defer tx.Rollback()
+	switch err = tx.QueryRow(`SELECT height, time FROM blocks ORDER BY height DESC LIMIT 1`).Scan(&d.Height, &d.Time); {
+	case errors.Is(err, sql.ErrNoRows):
+		return d, false, nil
+	case err != nil:
+		return d, false, err
+	}
+	// Time grows with height, so the walk down ends at the first older block.
+	var before int64
+	err = tx.QueryRow(`SELECT height FROM blocks WHERE time <= ? ORDER BY height DESC LIMIT 1`, d.Time-24*60*60).Scan(&before)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return d, false, err
+	}
+	d.Blocks = int(d.Height - before)
+	err = tx.QueryRow(`SELECT COUNT(*), COUNT(DISTINCT sender), COALESCE(SUM(fee), 0) FROM txs WHERE height > ?`, before).
+		Scan(&d.Transactions, &d.Senders, &d.Fees)
+	return d, err == nil, err
 }
 
 func (s *sqliteStore) Stats(window int64) (map[int]ValidatorStats, int64, error) {
