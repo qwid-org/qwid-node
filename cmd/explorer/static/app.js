@@ -144,12 +144,14 @@ async function renderDashboard() {
                 <h3>Latest Blocks</h3>
                 <div class="table-scroll">
                 <table>
-                    <tr><th>Height</th><th>Hash</th><th>TXs</th><th>Time</th></tr>
+                    <tr><th>Height</th><th>Hash</th><th>TXs</th><th>Producer</th><th>Attestations</th><th>Time</th></tr>
                     ${(blocksData.blocks || []).map(b => `
                         <tr>
                             <td><a href="#/block/${esc(b.height)}">${esc(b.height)}</a></td>
                             <td class="mono"><a class="truncate" href="#/block/${esc(b.height)}">${esc(truncHash(b.hash, 10))}</a></td>
                             <td>${esc(b.txCount || 0)}</td>
+                            <td>${esc(b.producer || '-')}</td>
+                            <td>${esc(b.attestations || 0)}</td>
                             <td>${timeAgo(b.timestamp)}</td>
                         </tr>
                     `).join('')}
@@ -181,12 +183,14 @@ async function renderBlocks() {
                 <h3>Blocks</h3>
                 <div class="table-scroll">
                 <table>
-                    <tr><th>Height</th><th>Hash</th><th>TXs</th><th>Time</th></tr>
+                    <tr><th>Height</th><th>Hash</th><th>TXs</th><th>Producer</th><th>Attestations</th><th>Time</th></tr>
                     ${blocks.map(b => `
                         <tr>
                             <td><a href="#/block/${esc(b.height)}">${esc(b.height)}</a></td>
                             <td class="mono"><a class="truncate" href="#/block/${esc(b.height)}">${esc(truncHash(b.hash, 10))}</a></td>
                             <td>${esc(b.txCount || 0)}</td>
+                            <td>${esc(b.producer || '-')}</td>
+                            <td>${esc(b.attestations || 0)}</td>
                             <td>${timeAgo(b.timestamp)}</td>
                         </tr>
                     `).join('')}

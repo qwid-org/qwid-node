@@ -1,5 +1,10 @@
 # Payments you can take back: escrow without a contract
 
+> **Network:** QWID mainnet, chain id 1. Ethereum uses chain id 1 too, so check the
+> chain tag, which only QWID mainnet has:
+> `67b2bae4ecf71ee43360c152cab5456e391f746604e003fb601cb47b1d2dd2a5`.
+> `curl -s https://wallet.qwid.org/v1/network` shows it as `chainTag`.
+
 On most chains a payment is final once it is sent, and a delay needs a smart
 contract. On QWID the delay is a setting of the account. Every payment from an
 escrow account waits for the time you chose, and until then you can cancel it.
