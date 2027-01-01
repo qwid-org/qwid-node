@@ -615,8 +615,6 @@ async function renderNetwork(first) {
                     <div class="stat-value">${esc(active)} <span class="stat-of">of ${esc(producers.length)}</span></div></div>
                 <div class="stat-item"><div class="stat-label">Pending TXs</div>
                     <div class="stat-value">${esc(n.transactionsPending || 0)}</div></div>
-                <div class="stat-item"><div class="stat-label">TPS</div>
-                    <div class="stat-value">${(Number(n.tps) || 0).toFixed(2)}</div></div>
                 <div class="stat-item"><div class="stat-label">Attestations / block</div>
                     <div class="stat-value">${(Number(n.avgAttestations) || 0).toFixed(1)}</div></div>
                 <div class="stat-item"><div class="stat-label">Total staked</div>
