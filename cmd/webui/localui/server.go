@@ -116,7 +116,7 @@ func NewServer(addr string) *http.Server {
 	mux.HandleFunc("/api/escrow/cancel-pending", corsMiddleware(auth(handlers.CancelPendingPolicy)))
 	mux.HandleFunc("/api/smartcontract/call", corsMiddleware(auth(handlers.CallSmartContract)))
 	mux.HandleFunc("/api/smartcontract/compile", corsMiddleware(auth(handlers.CompileSmartContract)))
-	mux.HandleFunc("/api/smartcontract/encode", corsMiddleware(handlers.EncodeContractCall))
+	mux.HandleFunc("/api/smartcontract/encode", corsMiddleware(auth(handlers.EncodeContractCall)))
 	mux.HandleFunc("/api/logs", corsMiddleware(auth(handlers.GetLogs)))
 	mux.HandleFunc("/api/logs/files", corsMiddleware(auth(handlers.GetLogFiles)))
 	mux.HandleFunc("/api/peers", corsMiddleware(auth(handlers.GetPeers)))

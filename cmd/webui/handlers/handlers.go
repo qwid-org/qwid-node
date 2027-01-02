@@ -2131,7 +2131,7 @@ func EncodeContractCall(w http.ResponseWriter, r *http.Request) {
 		Signature string `json:"signature"`
 		Arguments string `json:"arguments"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		jsonError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
