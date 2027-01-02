@@ -19,7 +19,9 @@ import (
 // (accountKey), a source its address or its IPv6 /64 and /48
 // (clientip.Keys). A table holds at most maxLimiterKeys keys; a new key
 // arriving at the cap first purges expired keys and, if the table is still
-// full, is refused (limitFull) - it fails closed. Every limiter is made by
+// full, is refused (limitFull) - it fails closed. One source range (an IPv6
+// /32, an IPv4 /16) holds at most 1/64 of a table; past that its new keys are
+// refused the same way, its known ones go on. Every limiter is made by
 // newRateLimiter, which registers it with the periodic sweep.
 
 // maxLimiterKeys bounds each limiter table.
@@ -32,6 +34,7 @@ type windowCount struct {
 	start     time.Time
 	span      time.Duration
 	prev, cur int
+	rng       string // the source range the key is booked to; "" for none
 }
 
 func (c *windowCount) roll(now time.Time) {
@@ -52,6 +55,8 @@ func (c *windowCount) expired(now time.Time) bool { return now.Sub(c.start) >= 2
 type rateLimiter struct {
 	mu      sync.Mutex
 	entries map[string]*windowCount
+	ranges  map[string]int // entries per source range
+	purged  time.Time      // the last purge a range past its share caused
 }
 
 var (
@@ -61,7 +66,7 @@ var (
 
 // newRateLimiter makes a limiter and registers it with the sweep.
 func newRateLimiter() *rateLimiter {
-	rl := &rateLimiter{entries: make(map[string]*windowCount)}
+	rl := &rateLimiter{entries: make(map[string]*windowCount), ranges: map[string]int{}}
 	limitersMu.Lock()
 	allLimiters = append(allLimiters, rl)
 	limitersMu.Unlock()
@@ -84,10 +89,14 @@ func (rl *rateLimiter) take(keys []string, limits []int, window time.Duration) l
 	defer rl.mu.Unlock()
 	now := time.Now()
 	fresh := 0
+	booked := map[string]int{}
 	for i, k := range keys {
 		c, ok := rl.entries[k]
 		if !ok {
 			fresh++
+			if rng := clientip.KeyRange(k); rng != "" {
+				booked[rng]++
+			}
 			continue
 		}
 		c.roll(now)
@@ -101,15 +110,55 @@ func (rl *rateLimiter) take(keys []string, limits []int, window time.Duration) l
 			return limitFull
 		}
 	}
+	if rl.overShareLocked(booked) {
+		// Once a second at most: the requests refused here must stay cheap.
+		if now.Sub(rl.purged) < time.Second {
+			return limitFull
+		}
+		rl.purged = now
+		rl.purgeLocked(now)
+		if rl.overShareLocked(booked) {
+			return limitFull
+		}
+	}
 	for _, k := range keys {
 		c, ok := rl.entries[k]
 		if !ok {
-			c = &windowCount{start: now, span: window}
+			c = &windowCount{start: now, span: window, rng: clientip.KeyRange(k)}
 			rl.entries[k] = c
+			if c.rng != "" {
+				rl.ranges[c.rng]++
+			}
 		}
 		c.cur++
 	}
 	return limitOK
+}
+
+// overShareLocked: with booked more entries a source range would hold more than
+// its share of the table.
+func (rl *rateLimiter) overShareLocked(booked map[string]int) bool {
+	for rng, n := range booked {
+		if rl.ranges[rng]+n > maxLimiterKeys/clientip.RangeShareDivisor {
+			return true
+		}
+	}
+	return false
+}
+
+// dropLocked removes key and its place in its range's share.
+func (rl *rateLimiter) dropLocked(key string) {
+	c, ok := rl.entries[key]
+	if !ok {
+		return
+	}
+	delete(rl.entries, key)
+	if c.rng == "" {
+		return
+	}
+	if rl.ranges[c.rng]--; rl.ranges[c.rng] <= 0 {
+		delete(rl.ranges, c.rng)
+	}
 }
 
 // allow charges one request to key within maxCount per window.
@@ -151,7 +200,7 @@ func (rl *rateLimiter) refund(key string) {
 func (rl *rateLimiter) clearFailures(key string) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
-	delete(rl.entries, key)
+	rl.dropLocked(key)
 }
 
 // lockout reports whether key's failures reached limit (limitOver), or
@@ -197,7 +246,7 @@ func (rl *rateLimiter) count(key string) int {
 func (rl *rateLimiter) purgeLocked(now time.Time) {
 	for k, c := range rl.entries {
 		if c.expired(now) {
-			delete(rl.entries, k)
+			rl.dropLocked(k)
 		}
 	}
 }
@@ -234,7 +283,7 @@ func accountKey(name string) string {
 }
 
 // refuseLimited answers a refused request with 429: msg when over a limit,
-// tooManyNewVisitors when a table is full. It reports whether it answered.
+// tooManyNewVisitors when a table, or the source range's share of it, is full. It reports whether it answered.
 func refuseLimited(w http.ResponseWriter, v limitVerdict, msg string) bool {
 	switch v {
 	case limitOK:

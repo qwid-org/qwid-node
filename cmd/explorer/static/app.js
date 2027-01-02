@@ -83,9 +83,10 @@ async function renderDashboard() {
     const c = document.getElementById('content');
     c.innerHTML = '<div class="loading">Loading dashboard…</div>';
     try {
-        const [stats, blocksData] = await Promise.all([
+        const [stats, blocksData, day] = await Promise.all([
             api('/api/stats'),
-            api('/api/blocks?count=10')
+            api('/api/blocks?count=10'),
+            api('/api/stats/daily').catch(() => null)
         ]);
 
         c.innerHTML = `
@@ -100,14 +101,19 @@ async function renderDashboard() {
                         <div class="stat-label">Max Height</div>
                         <div class="stat-value">${esc(stats.heightMax || 0)}</div>
                     </div>
+                    ${day ? `
                     <div class="stat-item">
-                        <div class="stat-label">Transactions</div>
-                        <div class="stat-value">${esc(stats.transactions || 0)}</div>
+                        <div class="stat-label">Transactions, 24 h</div>
+                        <div class="stat-value accent">${esc(day.transactions)}</div>
                     </div>
                     <div class="stat-item">
-                        <div class="stat-label">TPS</div>
-                        <div class="stat-value">${(Number(stats.tps) || 0).toFixed(2)}</div>
+                        <div class="stat-label">Senders, 24 h</div>
+                        <div class="stat-value">${esc(day.senders)}</div>
                     </div>
+                    <div class="stat-item">
+                        <div class="stat-label">Fees, 24 h (QWD)</div>
+                        <div class="stat-value">${(Number(day.fees) / 1e8).toLocaleString('en-US', {maximumFractionDigits: 2})}</div>
+                    </div>` : ''}
                     <div class="stat-item">
                         <div class="stat-label">Difficulty</div>
                         <div class="stat-value">${esc(stats.difficulty || 0)}</div>
@@ -115,10 +121,6 @@ async function renderDashboard() {
                     <div class="stat-item">
                         <div class="stat-label">Pending TXs</div>
                         <div class="stat-value">${esc(stats.transactionsPending || 0)}</div>
-                    </div>
-                    <div class="stat-item">
-                        <div class="stat-label">Price Oracle</div>
-                        <div class="stat-value">${(Number(stats.priceOracle) || 0).toFixed(4)}</div>
                     </div>
                     <div class="stat-item">
                         <div class="stat-label">Syncing</div>
@@ -142,12 +144,14 @@ async function renderDashboard() {
                 <h3>Latest Blocks</h3>
                 <div class="table-scroll">
                 <table>
-                    <tr><th>Height</th><th>Hash</th><th>TXs</th><th>Time</th></tr>
+                    <tr><th>Height</th><th>Hash</th><th>TXs</th><th>Producer</th><th>Attestations</th><th>Time</th></tr>
                     ${(blocksData.blocks || []).map(b => `
                         <tr>
                             <td><a href="#/block/${esc(b.height)}">${esc(b.height)}</a></td>
                             <td class="mono"><a class="truncate" href="#/block/${esc(b.height)}">${esc(truncHash(b.hash, 10))}</a></td>
                             <td>${esc(b.txCount || 0)}</td>
+                            <td>${esc(b.producer || '-')}</td>
+                            <td>${esc(b.attestations || 0)}</td>
                             <td>${timeAgo(b.timestamp)}</td>
                         </tr>
                     `).join('')}
@@ -179,12 +183,14 @@ async function renderBlocks() {
                 <h3>Blocks</h3>
                 <div class="table-scroll">
                 <table>
-                    <tr><th>Height</th><th>Hash</th><th>TXs</th><th>Time</th></tr>
+                    <tr><th>Height</th><th>Hash</th><th>TXs</th><th>Producer</th><th>Attestations</th><th>Time</th></tr>
                     ${blocks.map(b => `
                         <tr>
                             <td><a href="#/block/${esc(b.height)}">${esc(b.height)}</a></td>
                             <td class="mono"><a class="truncate" href="#/block/${esc(b.height)}">${esc(truncHash(b.hash, 10))}</a></td>
                             <td>${esc(b.txCount || 0)}</td>
+                            <td>${esc(b.producer || '-')}</td>
+                            <td>${esc(b.attestations || 0)}</td>
                             <td>${timeAgo(b.timestamp)}</td>
                         </tr>
                     `).join('')}
@@ -223,7 +229,7 @@ async function renderBlock(height) {
                 <div class="detail-row"><div class="detail-label">Supply</div><div class="detail-value">${fmt2(b.supply)} QWD</div></div>
                 <div class="detail-row"><div class="detail-label">Block Fee</div><div class="detail-value">${formatAmount(b.blockFee)} QWD</div></div>
                 <div class="detail-row"><div class="detail-label">Reward %</div><div class="detail-value">${(Number(b.rewardPercentage) / 10).toFixed(1)}%</div></div>
-                <div class="detail-row"><div class="detail-label">Price Oracle</div><div class="detail-value">${formatAmount(b.priceOracle)}</div></div>
+                ${Number(b.priceOracle) > 0 ? `<div class="detail-row"><div class="detail-label">Price Oracle</div><div class="detail-value">${formatAmount(b.priceOracle)} (fixed value, not a market price)</div></div>` : ''}
                 <div class="detail-row"><div class="detail-label">Random Oracle</div><div class="detail-value">${esc(b.randOracle)}</div></div>
                 <div class="detail-row"><div class="detail-label">Transactions</div><div class="detail-value">${esc(b.txCount)}</div></div>
             </div>
@@ -613,16 +619,12 @@ async function renderNetwork(first) {
                     <div class="stat-value">${esc(active)} <span class="stat-of">of ${esc(producers.length)}</span></div></div>
                 <div class="stat-item"><div class="stat-label">Pending TXs</div>
                     <div class="stat-value">${esc(n.transactionsPending || 0)}</div></div>
-                <div class="stat-item"><div class="stat-label">TPS</div>
-                    <div class="stat-value">${(Number(n.tps) || 0).toFixed(2)}</div></div>
                 <div class="stat-item"><div class="stat-label">Attestations / block</div>
                     <div class="stat-value">${(Number(n.avgAttestations) || 0).toFixed(1)}</div></div>
                 <div class="stat-item"><div class="stat-label">Total staked</div>
                     <div class="stat-value accent">${n.totalStaked ? formatAmount(n.totalStaked) : '-'}</div></div>
                 <div class="stat-item"><div class="stat-label">Supply</div>
                     <div class="stat-value">${n.supply ? fmt2(n.supply) : '-'}</div></div>
-                <div class="stat-item"><div class="stat-label">Price oracle</div>
-                    <div class="stat-value">${(Number(n.price) || 0).toFixed(4)}</div></div>
                 <div class="stat-item"><div class="stat-label">Node</div>
                     <div class="stat-value pace-${n.syncing ? 'warn' : 'good'}">${n.syncing ? 'Syncing' : 'In sync'}</div></div>
             </div>

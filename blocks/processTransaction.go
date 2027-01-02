@@ -245,14 +245,19 @@ func ValidateContractDeployment(tx transactionsDefinition.Transaction) error {
 // 2026-12-05 KEYS-12). It used to be the first, i.e. the best-paying, which a
 // copier of the revealed secret could outbid.
 func FilterUnbuildableTransactions(txs []transactionsDefinition.Transaction, height int64) []transactionsDefinition.Transaction {
-	return filterUnbuildable(txs, height, chooseReveals(txs, height))
+	kept, _ := filterUnbuildable(txs, height, chooseReveals(txs, height))
+	return kept
 }
 
 // filterUnbuildable is FilterUnbuildableTransactions with the reveals already
 // chosen (chooseReveals), so AssembleCandidate reads each bind height once.
 // The chosen reveal of an identity may still be left out by a later rule
 // (height window, say); that identity then waits for the next attempt.
-func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, reveals map[common.Hash]int64) []transactionsDefinition.Transaction {
+//
+// lane is the chosen reveals that go to the front of the block (revealsFirst),
+// with their bind heights: it is settled here, since what is judged first must
+// be exactly what is applied first.
+func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, reveals map[common.Hash]int64) (kept []transactionsDefinition.Transaction, lane map[common.Hash]int64) {
 	held := newHeldBlockState()
 	room := map[int]int{heldEscrow: transactionsPool.PoolTxEscrow.FreeSlots(), heldMultiSig: transactionsPool.PoolTxMultiSign.FreeSlots()}
 	// RF-1: approvals of one multisig transaction are included up to its
@@ -266,6 +271,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	cancelled := map[common.Hash]bool{}
 	lockCounts := blockLockCounts{}
 	ownStakeOps := map[senderAndDelegated]bool{}
+	lockOrOrder := map[[common.AddressLength]byte]int{}
 	// A block registers a key id at most once (KEYS-09), and an identity
 	// opens once per block (N4). A later registration of a key an earlier
 	// candidate registers, and a second opening of one identity with its
@@ -278,6 +284,8 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// only an opening may (R4-KEYS-02): then it is dead too.
 	registering := map[[common.AddressLength]byte]common.Address{}
 	openedWith := map[[common.AddressLength]byte][common.AddressLength]byte{}
+	// Accounts under a policy whose one new key of the block is taken.
+	policyKeyed := policyKeys{}
 	// What the kept transactions commit from each sender
 	// (transactionsPool.TxSpend: no credit for a release), against its
 	// balance at the tip (fix plan 01 C3, D6). The block check debits the
@@ -294,12 +302,8 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 	// candidate, kept pooled, marked nothing - and the others are judged.
 	heldBack := 0
 	var fault error
-	// The chosen reveals are judged first, so a transaction of the same
-	// identity - a forger's transfer, a registration filling its key limit -
-	// is the one held back where both do not fit (fix plan 02); the candidate
-	// keeps the given order.
 	keep := make([]bool, len(txs))
-	for _, i := range revealsJudgedFirst(txs, reveals) {
+	judgeAt := func(i int) {
 		tx := txs[i]
 		// A withdrawal's draw on the staker's rewards, once taken, is
 		// returned if the judge then holds the transaction back for a local
@@ -409,6 +413,12 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
 			}
+			// Nothing is behind delegated account 512 (unusedAccount.go).
+			if err := UnusedAccountRefusal(tx); err != nil {
+				logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
 			// A deployment from an escrow or multisig account can never execute and
 			// the account cannot be converted back, so this is permanent: drop it
 			// rather than let it fail validation on every block attempt.
@@ -423,6 +433,18 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			// before the policy took force. The policy is permanent.
 			senderAcc := account.GetAccount(sender, height-1)
 			if err := policyShapeRefusal(&tx, senderAcc); err != nil {
+				logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// Nor does it call a contract: the call would settle as a payment.
+			if err := PolicyCallRefusal(tx, height); err != nil {
+				logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
+				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
+				return
+			}
+			// Nor does it replace a key of its own (policyKeys.go).
+			if err := policyKeyRefusal(&tx, senderAcc, height-1); err != nil {
 				logger.GetLogger().Printf("dropping transaction %s from pool: %v", tx.Hash.GetHex(), err)
 				transactionsPool.PoolsTx.DropTransactionByHash(tx.Hash.GetBytes())
 				return
@@ -483,6 +505,15 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			if isOwnOp && ownStakeOps[op] {
 				return
 			}
+			// An own lock carrying data and a DEX order of one sender never
+			// share a block (GHSA-2vfv-wf95-x46x): the EVM stage runs the
+			// lock as a call to the sender itself and counts its amount as
+			// moved, so the order may spend coins the lock still debits, and
+			// the block fails on every node. The later one waits pooled.
+			part := lockOrOrderPart(tx)
+			if part != 0 && lockOrOrder[sender]|part == dataLock|dexOrder {
+				return
+			}
 			// Held back pooled, before any mark below, when the sender's
 			// kept spend leaves too little (its spend is reserved where it
 			// joins the candidate). So is one past its account's daily fees.
@@ -493,7 +524,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				}
 				return
 			}
-			if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys) {
+			if !admitKeyRegistration(tx, height-1, registering, openedWith, newKeys, policyKeyed) {
 				return
 			}
 			if !lockCounts.reserve(tx, height) {
@@ -502,10 +533,11 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			if isOwnOp {
 				ownStakeOps[op] = true
 			}
+			lockOrOrder[sender] |= part
 			target, isCancellation := tx.CancellationTarget()
 			if !isCancellation {
 				spent[sender] += txSpend
-				budgets.note(&tx)
+				budgets.note(&tx, senderAcc, height)
 				if pool != heldNone {
 					held.note(tx, pool)
 					room[pool]--
@@ -532,7 +564,7 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 				}
 				cancelled[target] = true
 				spent[sender] += txSpend
-				budgets.note(&tx)
+				budgets.note(&tx, senderAcc, height)
 				keep[i] = true
 				return
 			}
@@ -554,28 +586,62 @@ func filterUnbuildable(txs []transactionsDefinition.Transaction, height int64, r
 			}
 		}
 	}
+	// The reveals of the lane are judged first, so a transaction of the same
+	// identity - a forger's transfer, a registration filling its key limit -
+	// is the one held back where both do not fit (fix plan 02). A reveal the
+	// lane has no room for is judged in its place among the others, where the
+	// block applies it: judged first, it was kept beside a dearer approval that
+	// settles its account's transfer and leaves nothing for its fee, and the
+	// block failed on every node (GHSA-6hrg-73gp-752x).
+	lane = map[common.Hash]int64{}
+	judged := make([]bool, len(txs))
+	var laneGas int64
+	for _, i := range laneOrder(txs, reveals) {
+		if len(lane) >= MaxRevealsPerBlock {
+			break
+		}
+		if txs[i].GasUsage > common.RevealLaneGasShare-laneGas {
+			continue
+		}
+		judged[i] = true
+		if judgeAt(i); keep[i] {
+			lane[txs[i].Hash] = reveals[txs[i].Hash]
+			laneGas += txs[i].GasUsage
+		}
+	}
+	for i := range txs {
+		if !judged[i] {
+			judgeAt(i)
+		}
+	}
 	noteProducerFilterFault(heldBack, "transaction(s)", fault)
-	kept := txs[:0]
+	kept = txs[:0]
 	for i, tx := range txs {
 		if keep[i] {
 			kept = append(kept, tx)
 		}
 	}
-	return withoutRevealsOfRegistrants(kept)
+	return withoutRevealsOfRegistrants(kept), lane
 }
 
-// revealsJudgedFirst is the order filterUnbuildable judges txs in: the chosen
-// reveals, then the rest, each in the given order.
-func revealsJudgedFirst(txs []transactionsDefinition.Transaction, reveals map[common.Hash]int64) []int {
-	order := make([]int, 0, len(txs))
-	for pass := 0; pass < 2; pass++ {
-		for i, tx := range txs {
-			if _, chosen := reveals[tx.Hash]; chosen == (pass == 0) {
-				order = append(order, i)
-			}
+const (
+	dataLock = 1 << iota // a lock with OptData
+	dexOrder
+)
+
+// lockOrOrderPart is which half of the pair filterUnbuildable keeps apart tx
+// is, or 0.
+func lockOrOrderPart(tx transactionsDefinition.Transaction) int {
+	if tx.GetLockedAmount() > 0 {
+		if len(tx.TxData.OptData) > 0 {
+			return dataLock
 		}
+		return 0
 	}
-	return order
+	if n, err := account.IntDelegatedAccountFromAddress(tx.TxData.Recipient); err == nil && n > 512 {
+		return dexOrder
+	}
+	return 0
 }
 
 // admitKeyRegistration reports whether tx may join the candidate under the
@@ -586,7 +652,7 @@ func revealsJudgedFirst(txs []transactionsDefinition.Transaction, reveals map[co
 func admitKeyRegistration(tx transactionsDefinition.Transaction, asOf int64,
 	registering map[[common.AddressLength]byte]common.Address,
 	openedWith map[[common.AddressLength]byte][common.AddressLength]byte,
-	newKeys map[[common.AddressLength]byte]int) bool {
+	newKeys map[[common.AddressLength]byte]int, policyKeyed policyKeys) bool {
 	keyID, registers := tx.RegisteredKeyID(asOf)
 	if !registers {
 		return true
@@ -620,6 +686,11 @@ func admitKeyRegistration(tx transactionsDefinition.Transaction, asOf int64,
 	if newKeys[sender] >= common.MaxKeysPerIdentity {
 		logger.GetLogger().Printf("holding back key registration %s: %x would hold more than %d keys",
 			tx.Hash.GetHex(), sender, common.MaxKeysPerIdentity)
+		return false
+	}
+	if !policyKeyed.take(account.GetAccount(sender, asOf)) {
+		logger.GetLogger().Printf("holding back key registration %s: an earlier transaction of the candidate registers a key of %x, an escrow or multisig account",
+			tx.Hash.GetHex(), sender)
 		return false
 	}
 	newKeys[sender]++
@@ -1404,6 +1475,9 @@ func lockSlots(tx transactionsDefinition.Transaction, height int64, lastBlock *B
 func processTransactionAfter(tx transactionsDefinition.Transaction, height int64, blockTime int64, lastBlock *Block) error {
 	fee, err := tx.CalcFee()
 	if err != nil {
+		return err
+	}
+	if err := chargePolicyFee(&tx, fee, height); err != nil {
 		return err
 	}
 	if handled, err := processRecoveryTransaction(tx, height, fee); handled {

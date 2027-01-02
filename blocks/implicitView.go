@@ -27,7 +27,7 @@ func implicitView(contract common.Address, input []byte, bl Block) (ret []byte, 
 	blockCtx := vm.BlockContext{
 		CanTransfer: evmCanTransfer,
 		Transfer:    evmTransfer,
-		GetHash:     evmBlockHash,
+		GetHash:     evmBlockHashes(),
 		Coinbase:    common.EmptyAddress(),
 		GasLimit:    uint64(common.MaxGasUsage),
 		BlockNumber: new(big.Int).SetInt64(bl.GetHeader().Height),

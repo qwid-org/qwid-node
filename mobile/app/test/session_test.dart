@@ -647,6 +647,41 @@ void main() {
     expect(s.available, 500000000);
   });
 
+  test('nothing is signed at a height too far ahead; choosing the server again takes it', () async {
+    final h = Harness();
+    final s = await h.ready();
+    await s.quote(typed, '1');
+    h.api.net = netInfo(height: 5100);
+    final q = await s.quote(typed, '1');
+    await expectLater(
+      s.send(q, 'r'),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'height_ahead')),
+    );
+    expect(h.core.calls, isEmpty, reason: 'the keys are not touched');
+    expect(h.api.posted, isEmpty);
+    await s.setApiAddress('https://api.example');
+    await s.unlock('r');
+    await s.send(await s.quote(typed, '1'), 'r');
+    expect(h.api.posted.length, 1);
+  });
+
+  test('a false height does not end the warning about a refused payment', () async {
+    final h = Harness()..api.submits = [const Refused('refused')];
+    final s = await h.ready();
+    final q = await s.quote(typed, '1');
+    await expectLater(s.send(q, 'r'), throwsA(isA<AppError>()));
+    expect(s.needsRepeatConsent(q), true);
+    h.api.net = netInfo(height: 50000);
+    await s.refresh();
+    expect(s.needsRepeatConsent(q), true);
+    h.api.net = netInfo(height: 100);
+    await expectLater(
+      s.send(q, 'r'),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'may_still_land')),
+    );
+    expect(h.api.posted.length, 1);
+  });
+
   test('unopened: the opening first; the transfer only once the key shows in force', () {
     fakeAsync((a) {
       final h = Harness(keys: unopened);

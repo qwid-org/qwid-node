@@ -48,11 +48,7 @@ func UpdateAccountStats() {
 	txt += fmt.Sprintln("Heights max:", st.HeightMax)
 	txt += fmt.Sprintln("Time interval [sec.]:", st.TimeInterval)
 	txt += fmt.Sprintln("Difficulty:", st.Difficulty)
-	// No ticker: the feed carries a fixed price (oracles.FixedQWDUSDPrice),
-	// because QWD is not traded anywhere yet. Labelling it QWD/USD would state a market price
-	// that does not exist.
-	txt += fmt.Sprintln("\nPrice Oracle:", st.PriceOracle)
-	txt += fmt.Sprintln("Rand Oracle:", st.RandOracle)
+	txt += fmt.Sprintln("\nRand Oracle:", st.RandOracle)
 	txt += fmt.Sprintln("\nNumber of transactions : ", st.Transactions, "/", st.TransactionsPending)
 	txt += fmt.Sprintln("Size of transactions [kB] : ", st.TransactionsSize/1024, "/", st.TransactionsPendingSize/1024)
 	txt += fmt.Sprintln("TPS:", st.Tps)

@@ -58,6 +58,9 @@ const (
 	opCALLDATALOAD = 0x35
 	opCODECOPY     = 0x39
 	opEXTCODESIZE  = 0x3b
+	opBLOCKHASH    = 0x40
+	opNUMBER       = 0x43
+	opSUB          = 0x03
 	opEXTCODECOPY  = 0x3c
 	opPOP          = 0x50
 	opMSTORE       = 0x52
@@ -802,6 +805,16 @@ func TestWorstCaseBlockSeconds(t *testing.T) {
 		precompileClass(t, "ORACLE 0x101", "the QWID rand oracle precompile (100 gas), no input", vm.QwidRandOracleAddress, []byte{}),
 		precompileClass(t, "BN256 pairing", "0x08, one pair (k=1: 79,000 gas, the worst per gas), full Miller loop + final exp", common.BytesToVMAddress([]byte{8}),
 			pairingInput()),
+		opcodeClass(t, "BLOCKHASH", "the parent's hash, 400 times per loop test (25 gas each): read from the index once per execution", 0x40,
+			nil,
+			benchLoop{threshold: 11_000, body: func(a *benchAsm) {
+				a.push(1)
+				a.op(opNUMBER, opSUB)
+				for range 400 {
+					a.op(opDUP1, opBLOCKHASH, opPOP)
+				}
+				a.op(opPOP)
+			}}),
 		precompileClass(t, "BLAKE2F", "0x09, 50,000 rounds per call (1 gas per round)", common.BytesToVMAddress([]byte{9}),
 			blake2fInput(50_000)),
 		precompileClass(t, "SHA256 32 KiB", "0x02 over 32 KiB of memory per call", common.BytesToVMAddress([]byte{2}), nil),

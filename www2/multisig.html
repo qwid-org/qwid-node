@@ -246,14 +246,16 @@ a:hover{text-decoration:underline}
 <div class="md-content">
 <h1>A shared treasury: payments that need several signatures</h1>
 <p>A company, a club or a family often wants one account that no single person can empty. On QWID this is a setting of the account, not a contract: you name the signers and how many of them must agree. A payment then waits until enough have signed.</p>
+<p><strong>Network:</strong> QWID mainnet, chain ID 1. Ethereum uses chain ID 1 too, so check the chain tag, which only QWID mainnet has: <code style="overflow-wrap:anywhere">67b2bae4ecf71ee43360c152cab5456e391f746604e003fb601cb47b1d2dd2a5</code>. <a href="https://wallet.qwid.org/v1/network" rel="noopener" target="_blank">The live network</a> shows it as <code>chainTag</code>.</p>
 <p>This guide sets up a treasury that needs 2 of 3 signatures, sends a payment from it and collects the signatures.</p>
 <h2>Read this first</h2>
 <ul>
 <li><strong>It is permanent.</strong> Once the setting is in force, neither the signers nor the number can be changed. Choose more signers than you need, such as 2 of 3, so that one lost wallet does not freeze the money.</li>
 <li><strong>The treasury has a wallet of its own, and you need it for every payment.</strong> Only that wallet can propose a payment. Signers alone cannot move anything, so back it up as carefully as theirs.</li>
 <li><strong>It takes a week to start.</strong> The setting takes force 60,480 blocks, about 7 days, after you send it. Until then one signature moves the money, so fund the treasury after that, and first check the signers' addresses.</li>
+<li><strong>It holds and pays QWD only.</strong> The treasury cannot deploy or call contracts, trade on the DEX or lock coins. Do not send tokens to it: it could not move them again.</li>
 <li><strong>Staking is not covered.</strong> Whoever holds the treasury's wallet can stake its coins without asking. They stay the treasury's own, but are not free to spend meanwhile.</li>
-<li><strong>Fees are not covered either.</strong> A fee is paid at once, before anyone signs, and it does not come back except for the unused part of the waiting fee. Whoever holds the treasury's wallet can waste coins this way, but not take them. Nodes from <code>mainnet-v1.0.1</code> on limit it to about 1,000 QWD a day. Give that wallet only to someone you trust.</li>
+<li><strong>Fees are not covered either.</strong> A fee is paid at once, before anyone signs, and it does not come back except for the unused part of the waiting fee. Whoever holds the treasury's wallet can waste coins this way, at most about 1,000 QWD a day, but not take them. From block 100,000 this limit is a rule of the network. Give that wallet only to someone you trust.</li>
 </ul>
 <p><strong>You need</strong> a node that has caught up (<a href="index.html#run-a-node">node guide</a>), one for each person who signs. The phone and desktop apps can receive from a treasury, but not propose or sign.</p>
 <h2>1. Collect the signers' addresses</h2>

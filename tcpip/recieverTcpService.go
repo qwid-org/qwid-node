@@ -437,7 +437,7 @@ func completeInboundHandshake(topic [2]byte, tcpConn *net.TCPConn, ip [4]byte) e
 	// self-connection keeps the transport key (see connKeyFor).
 	key := connKeyFor(peerID, ip)
 	if !publishAcceptedConn(topic, key, peerID, ec) {
-		return fmt.Errorf("inbound connection from %v: its peer handle was evicted during the handshake", ip)
+		return fmt.Errorf("inbound connection from %v not kept: its peer handle was evicted, or the topic filled up, during the handshake", ip)
 	}
 	// Read the inbound stream too. A peer that cannot be dialed back (NAT)
 	// sends on the very link it dialed to us; without a reader here it was
@@ -791,10 +791,15 @@ func admitInbound(topic [2]byte, ip [4]byte) bool {
 // live target for LoopSend — publishing before the handshake completes would
 // let ordinary topic traffic interleave on the wire with handshake frames.
 // It returns false, having closed tcpConn, when ip is a handle no longer
-// assigned to peerID (evicted since the handshake allocated it, R8/M-2).
+// assigned to peerID (evicted since the handshake allocated it, R8/M-2), or
+// when the topic filled up during the handshake: Accept counts published
+// connections alone, so the handshakes it let in below the cap would all
+// publish past it (GHSA-64hr-qc3f-55mf). Replacing a peer's own entry adds
+// none, and a whitelisted source is exempt, as in Accept.
 func publishAcceptedConn(topic [2]byte, ip [4]byte, peerID common.Address, tcpConn net.Conn) bool {
 	var topicipBytes [6]byte
 	copy(topicipBytes[:], append(topic[:], ip[:]...))
+	exempt := isWhitelisted(canonicalIP(ip))
 
 	PeersMutex.Lock()
 	defer PeersMutex.Unlock()
@@ -803,6 +808,13 @@ func publishAcceptedConn(topic [2]byte, ip [4]byte, peerID common.Address, tcpCo
 	// to another node: never register under it (R8). The peer redials.
 	if handleNotOwnedBy(ip, peerID) {
 		logger.GetLogger().Printf("peer handle %v was evicted during the handshake - connection closed", ip)
+		tcpConn.Close()
+		return false
+	}
+
+	if _, replaces := tcpConnections[topic][ip]; !replaces && !exempt &&
+		len(tcpConnections[topic]) >= common.MaxInboundConnectionsPerTopic {
+		logger.Limited().Println("inbound connection cap reached for topic during the handshake - connection closed")
 		tcpConn.Close()
 		return false
 	}

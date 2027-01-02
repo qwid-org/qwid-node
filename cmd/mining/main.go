@@ -17,7 +17,6 @@ import (
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/logger"
-	"github.com/qwid-org/qwid-node/oracles"
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/services"
 	"github.com/qwid-org/qwid-node/statistics"
@@ -118,12 +117,6 @@ func main() {
 	// Initialize statistics
 	statistics.InitStatsManager()
 
-	// Keep the price quote warm in the background: for now the fixed QWD/USD
-	// price of 0.1 USD per QWD (oracles.FixedQWDUSDPrice). The nonce path
-	// reads the cache without blocking. Runs for the process lifetime;
-	// nothing closes the channel.
-	oracles.StartPriceFeed(nil, make(chan struct{}))
-
 	//Load Main Blockchain
 	services.SetBlockHeightAfterCheck()
 
@@ -204,6 +197,8 @@ func main() {
 	// block this node produces, which only the `bl` handler applies - now
 	// travels to this node over the self-nonce link (services.BroadcastBlock,
 	// ruling R18).
+
+	go announcePolicyFeeRule(selfLinkDone)
 
 	time.Sleep(time.Second)
 

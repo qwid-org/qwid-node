@@ -40,7 +40,9 @@ func countBatchCharges(t *testing.T) *int {
 // at P+1 is honest and whose block at P+2 is the honest one re-signed by X,
 // a registered key that operates nothing, naming itself operator (same
 // body, our state root after P+1). P+1 is applied and persisted, P+2 never
-// reaches application, nothing is reset, and the server is charged once.
+// reaches application, nothing is reset. Before P+1 is applied our state is
+// not P+2's parent state, so nobody is charged; served again above P+1, P+2 is
+// judged on it and the server charged once.
 func TestStrangerBehindHonestBlockStopsBeforeApplication(t *testing.T) {
 	r := syncWiredRun(t, 2)
 	stranger := r.C.X
@@ -73,8 +75,12 @@ func TestStrangerBehindHonestBlockStopsBeforeApplication(t *testing.T) {
 	if !batchSCStored(t, r.P+1) {
 		t.Errorf("P+1 = %d is not a persist point", r.P+1)
 	}
-	if *charges != 1 {
-		t.Errorf("the batch server was charged %d time(s), want 1", *charges)
+	if *charges != 0 {
+		t.Errorf("the batch server was charged %d time(s) before P+1 was applied, want 0", *charges)
+	}
+	syncBatch(t, []blocks.Block{forged})
+	if applied != 1 || *charges != 1 || common.GetHeight() != r.P+1 {
+		t.Errorf("P+2 served above P+1: applied %d, charged %d, height %d; want 1, 1 and %d", applied, *charges, common.GetHeight(), r.P+1)
 	}
 }
 

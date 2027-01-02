@@ -243,9 +243,6 @@ func checkEncryptionChangeShape(newBytes []byte, parent Block, primary bool, hei
 	if err != nil {
 		return false, err
 	}
-	if !oqs.VerifyEncConfig(next) {
-		return false, fmt.Errorf("encryption config %q does not match the scheme", next.SigName)
-	}
 	cur, err := parentSlotConfig(parent, primary)
 	if err != nil {
 		return false, err

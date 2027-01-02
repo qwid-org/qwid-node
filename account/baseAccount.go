@@ -45,6 +45,12 @@ type Account struct {
 	// (InRecoveryEpoch). Both zero while no epoch ran; a reveal clears them.
 	RecoveryEpochCommit [common.AddressLength]byte `json:"recoveryEpochCommit,omitempty"`
 	RecoveryEpochHeight int64                      `json:"recoveryEpochHeight,omitempty"`
+	// What an account with a policy in force paid in fees since PolicyFeeStart,
+	// the block of the window's first counted fee (policyFees.go). All zero
+	// for every other account.
+	PolicyFeeStart   int64 `json:"policyFeeStart,omitempty"`
+	PolicyFees       int64 `json:"policyFees,omitempty"`
+	PolicyRescueFees int64 `json:"policyRescueFees,omitempty"`
 	// Account policy waiting to take force (stage 2C, spec section 4): a
 	// policy transaction records the escrow delay or the multisig signers
 	// here, with the height of its block; PromoteDuePolicies moves them into

@@ -13,6 +13,7 @@ import (
 	"github.com/qwid-org/qwid-node/message"
 	"github.com/qwid-org/qwid-node/pubkeys"
 	"github.com/qwid-org/qwid-node/services"
+	"github.com/qwid-org/qwid-node/tcpip"
 	"github.com/qwid-org/qwid-node/transactionsPool"
 )
 
@@ -203,6 +204,22 @@ func withPubKeyTrie(t *testing.T) {
 }
 
 var requestedPeer = [4]byte{203, 0, 113, 77}
+
+var freshPeers byte
+
+// freshPeer is an address no other test has used, for a test that reads its
+// ban: a ban outlives the test that caused it.
+func freshPeer(t *testing.T) [4]byte {
+	t.Helper()
+	for i := 0; i < 256; i++ {
+		freshPeers++
+		if p := [4]byte{192, 0, 2, freshPeers}; !tcpip.IsIPBanned(p) {
+			return p
+		}
+	}
+	t.Fatal("setup: every test address is banned")
+	return [4]byte{}
+}
 
 // S2-01: even a peer we asked must not rewind us with an unauthenticated
 // "competing" block.

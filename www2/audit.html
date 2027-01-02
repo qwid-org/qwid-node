@@ -233,7 +233,7 @@ a:hover{text-decoration:underline}
 <div class="audit-banner">
 <div>
 <div class="audit-title">Internal Security Reviews</div>
-<div class="audit-meta">May – December 2026  ·  Status as of December 24, 2026  ·  github.com/qwid-org/qwid-node</div>
+<div class="audit-meta">May – December 2026  ·  Status as of January 5, 2027  ·  github.com/qwid-org/qwid-node</div>
 <div class="audit-meta" style="margin-top:.4rem">Conducted internally with AI assistance — not a third-party audit.</div>
 </div>
 <div class="audit-stats">
@@ -246,7 +246,8 @@ a:hover{text-decoration:underline}
 <h2>Summary</h2>
 <p>The QWID code went through twelve rounds of internal security review between May and December 2026. The rounds found serious defects, including critical ones, and the code was changed in response. Later rounds re-tested earlier fixes and searched the whole codebase again.</p>
 <p><strong>The two whole-code passes of December 19, 2026 found no way to forge a signature, steal funds, create coins outside the rules or make honest nodes disagree about the state.</strong> They reported one high-severity defect, which could have made a block fail. It was fixed before the mainnet genesis was signed.</p>
-<p><strong>What the green check mark on our homepage means:</strong> as of December 24, 2026 we know of no vulnerability in the running network that is waiting for a fix. It does not cover limits we have accepted, which are listed below, or minor defects that we do not class as vulnerabilities.</p>
+<p><strong>What the green check mark on our homepage means:</strong> as of January 5, 2027 we know of no vulnerability in the running network that is waiting for a fix. It does not cover limits we have accepted, which are listed below, or minor defects that we do not class as vulnerabilities.</p>
+<p><strong>Security update released:</strong> <a href="https://github.com/qwid-org/qwid-node/releases/tag/mainnet-v1.1.0">mainnet-v1.1.0</a> is an update of the QWID node and wallets. Its new network rules are active since block 100,000. Every node must run it: an older version stops following the network at that block.</p>
 <p>The points we know about and have not removed are listed under <a href="#limits">Known limits</a>.</p>
 <h2>Review rounds</h2>
 <div class="table-scroll"><table>
@@ -303,7 +304,7 @@ a:hover{text-decoration:underline}
 <h2 id="limits">Known limits</h2>
 <ul>
 <li><strong>No third-party audit</strong> report has been published.</li>
-<li><strong>Rule changes:</strong> the network has no built-in way to switch consensus rules at a set block. Apart from what a chain vote can change, a new rule needs a new genesis.</li>
+<li><strong>Rule changes:</strong> apart from what a chain vote can change, a new network rule comes with a new version that applies it from a set block. A node that is not updated by then stops following the network.</li>
 <li><strong>No absolute finality:</strong> a node can replace up to 128 recent blocks, about 21 minutes, when a stronger branch appears. Wait for confirmations that match the value of a payment.</li>
 <li><strong>Few validators at the start:</strong> until stake is spread over many independent operators, the network depends on a small number of them.</li>
 <li><strong>Slow connections:</strong> a node on a slow or lossy link may fail to keep up with the chain.</li>
@@ -311,12 +312,13 @@ a:hover{text-decoration:underline}
 <li><strong>Spare signature scheme:</strong> QWID uses the round-2 parameters of MAYO-2. A published attack lowers their estimated strength to about 2<sup>112</sup> operations, against a target of 2<sup>143</sup>. We know of no practical attack. Falcon signs transactions and blocks, and validators can replace the spare by vote. <a href="falcon-ml-dsa-mayo.html">Details</a>.</li>
 <li><strong>Key recovery:</strong> someone who copies a published recovery request can delay the owner and, in rare cases such as a network split, compete with them.</li>
 <li><strong>Hosted wallet:</strong> wallet.qwid.org keeps the keys of its users, who must trust its operator.</li>
-<li><strong>Price oracle:</strong> nodes currently report a fixed 0.10 USD per QWD, not a market price. Contracts should not treat it as one.</li>
+<li><strong>Price oracle:</strong> QWD is not traded yet, so there is no price. Blocks from 100,000 on carry none, so from block 100,001 contracts read 0, which means “no price”. Earlier blocks carry a fixed 0.10 USD, which was never a market price.</li>
 <li><strong>Tokens:</strong> the exchange does not support tokens that take a fee on transfer, and nobody vets the tokens listed.</li>
 </ul>
 <p>Some minor defects from the December rounds also remain, among them input checks in the tool that prepares a genesis file and a library self-test that is skipped when a node restarts with only the first block stored. Technical limits are described in the repository, in the “Known limits” sections of <a href="https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md" rel="noopener" target="_blank">CLAUDE.md</a>.</p>
 <h2 id="bug-bounty">Bug bounty</h2>
 <p>We pay for vulnerabilities reported to us privately: from 500 to 100,000 QWD each, depending on severity, out of a pool of 500,000 QWD. The <a href="https://github.com/qwid-org/qwid-node/blob/main/SECURITY.md" rel="noopener" target="_blank">security policy</a> says what is in scope, how to test and when we answer. Write to <a href="mailto:support@qwid.org">support@qwid.org</a> with the subject SECURITY, and keep the details private for as long as the policy asks.</p>
+<p><strong>Results so far:</strong> 7 researchers, 28 reports, 23 rewarded, 287,000 QWD awarded. 213,000 QWD remain in the pool. Researchers who agreed to be named are credited in the release notes. Thank you to all of them.</p>
 <hr>
 <p>Earlier versions of this page, with the May and July texts, are in the repository history. The source is public at <a href="https://github.com/qwid-org/qwid-node" rel="noopener" target="_blank">github.com/qwid-org/qwid-node</a>.</p>
 </div>
