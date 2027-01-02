@@ -1,5 +1,10 @@
 # Run a QWID node
 
+> **Network:** QWID mainnet, chain id 1. Ethereum uses chain id 1 too, so check the
+> chain tag, which only QWID mainnet has:
+> `67b2bae4ecf71ee43360c152cab5456e391f746604e003fb601cb47b1d2dd2a5`.
+> Step 2 compares it with your `genesis.json`.
+
 From an empty Ubuntu 24.04 server to a node on the QWID mainnet. Copy each block
 into the terminal as it is. Work as an ordinary user with `sudo`, not as root.
 

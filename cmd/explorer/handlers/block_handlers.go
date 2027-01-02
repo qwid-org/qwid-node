@@ -136,13 +136,7 @@ func GetBlocks(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		blockList = append(blockList, map[string]interface{}{
-			"height":    bb.BaseBlock.BaseHeader.Height,
-			"hash":      bb.BlockHash.GetHex(),
-			"timestamp": bb.BaseBlock.BlockTimeStamp,
-			"txCount":   len(bb.TransactionsHashes),
-			"blockFee":  account.Int64toFloat64(bb.BlockFee),
-		})
+		blockList = append(blockList, blockListItem(bb))
 	}
 
 	jsonResponse(w, map[string]interface{}{
@@ -150,6 +144,22 @@ func GetBlocks(w http.ResponseWriter, r *http.Request) {
 		"fromHeight": fromHeight,
 		"count":      len(blockList),
 	})
+}
+
+// blockListItem is one block of /api/blocks. producer is the number of the
+// delegated account that made it, attestations how many accounts confirmed its
+// parent in it - named as in /api/network.
+func blockListItem(bb blocks.Block) map[string]interface{} {
+	id, _ := common.GetIDFromDelegatedAccountAddress(bb.BaseBlock.BaseHeader.DelegatedAccount)
+	return map[string]interface{}{
+		"height":       bb.BaseBlock.BaseHeader.Height,
+		"hash":         bb.BlockHash.GetHex(),
+		"timestamp":    bb.BaseBlock.BlockTimeStamp,
+		"txCount":      len(bb.TransactionsHashes),
+		"blockFee":     account.Int64toFloat64(bb.BlockFee),
+		"producer":     int(id),
+		"attestations": len(bb.BaseBlock.Attestations),
+	}
 }
 
 func fetchBlockByHash(hashHex string) (blocks.Block, error) {

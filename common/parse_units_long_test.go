@@ -1,6 +1,7 @@
 package common
 
 import (
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -8,17 +9,28 @@ import (
 
 // An amount of a million digits was converted to a number before it was
 // refused, which took most of a second of processor time per request.
+// The refusal is measured against the conversion it avoids, on the same machine
+// and at the same moment: a fixed limit failed on a busy CI runner.
 func TestParseUnitsRefusesLongAmountsBeforeConverting(t *testing.T) {
 	const n = 1_900_000 // about the website's request limit; converting it takes seconds
-	start := time.Now()
-	for _, text := range []string{strings.Repeat("9", n), "1" + strings.Repeat("0", n) + ".5"} {
-		if v, err := ParseUnits(text, 8); err == nil || err.Error() != "amount is too large" {
-			t.Fatalf("%d digits: %d, %v; want \"amount is too large\"", len(text), v, err)
+	nines := strings.Repeat("9", n)
+	var refusing, converting time.Duration
+	for try := 0; try < 3; try++ {
+		start := time.Now()
+		for _, text := range []string{nines, "1" + strings.Repeat("0", n) + ".5"} {
+			if v, err := ParseUnits(text, 8); err == nil || err.Error() != "amount is too large" {
+				t.Fatalf("%d digits: %d, %v; want \"amount is too large\"", len(text), v, err)
+			}
+		}
+		refusing = time.Since(start)
+		start = time.Now()
+		new(big.Int).SetString(nines, 10)
+		converting = time.Since(start)
+		if refusing < converting/2 {
+			return
 		}
 	}
-	if d := time.Since(start); d > time.Second {
-		t.Fatalf("refusing two long amounts took %v", d)
-	}
+	t.Fatalf("refusing two long amounts took %v, converting one of them %v", refusing, converting)
 }
 
 // The early refusal changes no answer: leading zeros still do not count, and
