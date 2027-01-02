@@ -50,3 +50,19 @@ func TestVIEWErrorIsNotEmptySuccess(t *testing.T) {
 		t.Errorf("a returning view answered %x, want its 32-byte output", reply)
 	}
 }
+
+// A reverted view shows the contract's message beside the returned bytes.
+func TestVIEWShowsRevertMessage(t *testing.T) {
+	viewTestTip(t, 5)
+	// Panic(0x11): MSTORE the selector and the code, REVERT(0, 36).
+	var a common.Address
+	a.ByteValue[19] = 0x60
+	blocks.State.SetCode(a, common.Hex2Bytes("634e487b7160e01b600052601160045260246000fd"))
+	req, _ := json.Marshal(blocks.PasiveFunction{Address: a, OptData: []byte{1}, Height: 5})
+	var reply []byte
+	handleVIEW(req, &reply)
+	want := common.RPCViewErrorPrefix + "execution reverted: panic 0x11 (arithmetic overflow or underflow) (returned 0x4e487b71"
+	if !strings.HasPrefix(string(reply), want) {
+		t.Fatalf("reply %q, want prefix %q", reply, want)
+	}
+}

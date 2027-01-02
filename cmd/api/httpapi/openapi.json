@@ -1508,6 +1508,17 @@
      "executionStatus": {
       "$ref": "#/components/schemas/ExecutionStatus"
      },
+     "executionReason": {
+      "type": "string",
+      "description": "Why the execution failed, such as \"execution reverted: <the contract's message>\". Present when executionStatus is failed. The contract writes the message: show it as plain text."
+     },
+     "contractAddress": {
+      "$ref": "#/components/schemas/Address",
+      "description": "The contract a completed deployment created. Absent otherwise."
+     },
+     "contractAddressHex": {
+      "$ref": "#/components/schemas/AddressHex"
+     },
      "sender": {
       "$ref": "#/components/schemas/Address"
      },
@@ -1584,6 +1595,17 @@
      },
      "executionStatus": {
       "$ref": "#/components/schemas/ExecutionStatus"
+     },
+     "executionReason": {
+      "type": "string",
+      "description": "Why the execution failed, such as \"execution reverted: <the contract's message>\". Present when executionStatus is failed. The contract writes the message: show it as plain text."
+     },
+     "contractAddress": {
+      "$ref": "#/components/schemas/Address",
+      "description": "The contract a completed deployment created. Absent otherwise."
+     },
+     "contractAddressHex": {
+      "$ref": "#/components/schemas/AddressHex"
      },
      "sender": {
       "$ref": "#/components/schemas/Address"

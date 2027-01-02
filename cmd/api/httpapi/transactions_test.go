@@ -8,6 +8,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/cmd/api/node"
+	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
 
@@ -262,7 +263,7 @@ func TestContractExecutionStatus(t *testing.T) {
 			case "completed":
 				tx.RecordExecution("private trace", nil)
 			case "failed":
-				tx.RecordExecution("private trace", errors.New("private reason"))
+				tx.RecordExecution("private trace", errors.New("execution reverted: no funds"))
 			case "unknown":
 				tx.OutputLogs = []byte("legacy trace")
 			}
@@ -282,7 +283,38 @@ func TestContractExecutionStatus(t *testing.T) {
 				if x["kind"] != "contract" || x["state"] != "confirmed" || x["executionStatus"] != want {
 					t.Fatalf("want %s, got %v", want, x)
 				}
+				if reason, ok := x["executionReason"]; ok != (want == "failed") || ok && reason != "execution reverted: no funds" {
+					t.Fatalf("executionReason of a %s call: %v", want, x)
+				}
+				if _, ok := x["contractAddress"]; ok {
+					t.Fatalf("a call shows a deployed contract: %v", x)
+				}
 			}
 		})
+	}
+}
+
+// Only a deployment that completed names its contract.
+func TestDeploymentContractAddress(t *testing.T) {
+	for _, fail := range []error{nil, errors.New("execution reverted")} {
+		e := newEnv(t, Config{})
+		tx := mkTx(t, 1, 2, 0)
+		tx.TxData.Recipient = common.EmptyAddress()
+		tx.TxData.OptData = []byte{1, 2, 3, 4}
+		if err := tx.CalcHashAndSet(); err != nil {
+			t.Fatal(err)
+		}
+		tx.ContractAddress.ByteValue = [20]byte{7}
+		tx.RecordExecution("", fail)
+		e.f.AddBlock(tx)
+		e.sync()
+		r := e.get("/v1/transactions/" + hexOf(tx.Hash[:]))
+		row := e.get("/v1/accounts/" + txtAddr(1) + "/transactions").Body["transactions"].([]any)[0].(map[string]any)
+		for _, x := range []map[string]any{r.Body, row} {
+			got, ok := x["contractAddress"]
+			if ok != (fail == nil) || ok && (got != common.AddressText([20]byte{7}) || x["contractAddressHex"] != hexOf([]byte{7, 19: 0})) {
+				t.Fatalf("outcome %v: %v", fail, x)
+			}
+		}
 	}
 }

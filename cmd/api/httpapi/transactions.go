@@ -183,19 +183,29 @@ func (sv *server) status(w http.ResponseWriter, r *http.Request) {
 	nodeDown(w)
 }
 
-// Only the indexed contract body can supply an outcome. Pending submissions
-// may contain sender-provided output, and older bodies may lack the header.
-func executionStatus(r index.TxRow) string {
+// putExecution writes the recorded outcome of r: executionStatus, a failure's
+// executionReason and a completed deployment's contractAddress. Only the
+// indexed contract body can supply them. Pending submissions may contain
+// sender-provided output, and older bodies may lack the header.
+func putExecution(out map[string]any, r index.TxRow) {
+	out["executionStatus"] = "unknown"
 	if r.Kind != index.KindContract || r.State != index.StateConfirmed {
-		return "unknown"
+		return
 	}
 	var decoder transactionsDefinition.Transaction
 	tx, rest, err := decoder.GetFromBytes(r.Raw)
 	if err != nil || len(rest) != 0 || tx.Hash != r.Hash {
-		return "unknown"
+		return
 	}
-	if status, _ := tx.ExecutionResult(); status != "" {
-		return status
+	status, reason := tx.ExecutionResult()
+	if status == "" {
+		return
 	}
-	return "unknown"
+	out["executionStatus"] = status
+	if reason != "" {
+		out["executionReason"] = reason
+	}
+	if status == "completed" && transactionsDefinition.IsContractDeployment(tx) {
+		putAddress(out, "contractAddress", tx.ContractAddress.ByteValue)
+	}
 }

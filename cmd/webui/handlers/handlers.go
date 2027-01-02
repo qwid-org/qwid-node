@@ -507,7 +507,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 
 	var acc account.Account
 	if err := acc.ReadReply(re); err != nil {
-		jsonError(w, "Failed to unmarshal account", http.StatusInternalServerError)
+		jsonError(w, "Cannot read the account: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
@@ -1198,7 +1198,7 @@ func GetHistory(w http.ResponseWriter, r *http.Request) {
 
 	var acc account.Account
 	if err := acc.ReadReply(re); err != nil {
-		jsonError(w, "Failed to unmarshal account", http.StatusInternalServerError)
+		jsonError(w, "Cannot read the account: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
