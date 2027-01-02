@@ -23,6 +23,9 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
   String _error = '';
   bool _sent = false;
 
+  /// The user accepts that an earlier payment like this one may land too.
+  bool _repeat = false;
+
   String _stepText(AppLocalizations l, SendStep s) => switch (s) {
     SendStep.activating => l.stepActivating,
     SendStep.waitingActivation => l.stepWaitingActivation,
@@ -41,6 +44,7 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
       await widget.session.send(
         widget.quote,
         l.signReason,
+        repeat: _repeat,
         onStep: (s) {
           if (mounted) setState(() => _step = s);
         },
@@ -58,6 +62,7 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
         setState(() {
           _step = null;
           _error = errorText(l, e);
+          _repeat = false; // each further one is a decision of its own
         });
       }
     } finally {
@@ -70,6 +75,7 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
     final l = tr(context);
     final q = widget.quote;
     final plan = q.plan;
+    final repeats = widget.session.needsRepeatConsent(q);
     final blocked = switch (plan) {
       CannotSend(:final reason) => reason,
       TryAgain(:final reason) => reason,
@@ -163,12 +169,25 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
                     Navigator.of(context).popUntil((r) => r.isFirst),
                 child: Text(l.done),
               )
-            else if (q.canSend)
+            else if (q.canSend) ...[
+              if (repeats) ...[
+                Text(l.repeatNote, key: const Key('repeat-note')),
+                CheckboxListTile(
+                  key: const Key('repeat-consent'),
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: _repeat,
+                  onChanged: (v) => setState(() => _repeat = v ?? false),
+                  title: Text(l.repeatConsent),
+                ),
+                gap,
+              ],
               FilledButton(
                 key: const Key('confirm-send'),
-                onPressed: _send,
+                onPressed: repeats && !_repeat ? null : _send,
                 child: Text(l.confirmSend),
               ),
+            ],
           ],
         ),
       ),

@@ -232,6 +232,27 @@ void main() {
     await endApp(t);
   });
 
+  testWidgets('after a refusal nothing is signed again until the user accepts that both may count', (t) async {
+    final h = Harness()..api.submits = [const Refused('refused'), const Refused('refused'), const Accepted()];
+    await review(t, h, '1');
+    expect(find.byKey(const Key('repeat-consent')), findsNothing);
+    await tapKey(t, 'confirm-send');
+    expect(h.api.posted.length, 1);
+    expect(find.byKey(const Key('repeat-note')), findsOneWidget);
+    await tapKey(t, 'confirm-send');
+    expect(h.api.posted.length, 1, reason: 'the button waits for the consent');
+    await tapKey(t, 'repeat-consent');
+    await tapKey(t, 'confirm-send');
+    expect(h.api.posted.length, 2);
+    await tapKey(t, 'confirm-send');
+    expect(h.api.posted.length, 2, reason: 'a consent counts once');
+    await tapKey(t, 'repeat-consent');
+    await tapKey(t, 'confirm-send');
+    expect(h.api.posted.length, 3);
+    expect(find.byKey(const Key('done')), findsOneWidget);
+    await endApp(t);
+  });
+
   testWidgets('an unanswered send is shown as unresolved and cannot be signed again', (t) async {
     final h = Harness()..api.submits = [const Unknown()];
     await review(t, h, '1');

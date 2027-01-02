@@ -70,9 +70,12 @@ func m3Login(t *testing.T, email, password string) (int, *Session) {
 	return 0, nil
 }
 
-func m3ChangePassword(sess *Session, current, next string) *httptest.ResponseRecorder {
+func m3ChangePassword(sess *Session, current, next string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/api/change-password",
 		strings.NewReader(`{"currentPassword":"`+current+`","newPassword":"`+next+`"}`))
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
 	req = req.WithContext(contextWithSession(req.Context(), sess))
 	rr := httptest.NewRecorder()
 	ChangePassword(rr, req)

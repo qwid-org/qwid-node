@@ -246,6 +246,7 @@ a:hover{text-decoration:underline}
 <div class="md-content">
 <h1>Payments you can take back: escrow without a contract</h1>
 <p>On most chains a payment is final once it is sent, and a delay needs a smart contract. On QWID the delay is a setting of the account. Every payment from an escrow account waits for the time you chose, and until then you can cancel it.</p>
+<p><strong>Network:</strong> QWID mainnet, chain ID 1. Ethereum uses chain ID 1 too, so check the chain tag, which only QWID mainnet has: <code style="overflow-wrap:anywhere">67b2bae4ecf71ee43360c152cab5456e391f746604e003fb601cb47b1d2dd2a5</code>. <a href="https://wallet.qwid.org/v1/network" rel="noopener" target="_blank">The live network</a> shows it as <code>chainTag</code>.</p>
 <p>Use it for</p>
 <ul>
 <li><strong>a savings or company account</strong>: a wrong address or a stolen password shows up as a waiting payment, and you have hours to stop it;</li>
@@ -257,8 +258,8 @@ a:hover{text-decoration:underline}
 <li><strong>It is permanent.</strong> Once the delay is in force, it can never be changed or removed. Use a separate wallet for it, not the one your node runs with.</li>
 <li><strong>It takes a week to start.</strong> The setting takes force 60,480 blocks, about 7 days, after you send it. Until then the account is an ordinary one, and you can still call the setting off.</li>
 <li><strong>Only the sender can cancel, and nobody has to agree.</strong> There is no arbiter. If a third person should decide, use a <a href="multisig.html">multi-signature account</a> or write a contract.</li>
-<li><strong>Staking is not delayed.</strong> The delay covers payments to other accounts. An escrow account cannot deploy contracts or lock coins.</li>
-<li><strong>Fees are not delayed.</strong> Each payment and each cancellation pays its fee at once. Nodes from <code>mainnet-v1.0.1</code> on limit an escrow account to about 1,000 QWD of fees a day, so a stolen key cannot burn it all at once.</li>
+<li><strong>Staking is not delayed.</strong> The delay covers payments to other accounts. An escrow account cannot deploy or call contracts, trade on the DEX or lock coins, so move your tokens out before the setting takes force: afterwards they stay there.</li>
+<li><strong>Fees are not delayed.</strong> Each payment and each cancellation pays its fee at once. An escrow account can spend at most about 1,000 QWD on fees a day, so a stolen key cannot burn it all at once. From block 100,000 this is a rule of the network. Each payment also counts 0.1 QWD towards the limit, for its possible cancellation.</li>
 </ul>
 <p><strong>You need</strong> a node that has caught up (<a href="index.html#run-a-node">node guide</a>) and its web wallet. The phone and desktop apps cannot send from an escrow account. A shop that only receives needs neither.</p>
 <h2>1. Make the escrow account</h2>

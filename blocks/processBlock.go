@@ -129,9 +129,8 @@ func verifyStakeDependentOn(newBlock, lastBlock Block, view *account.DelegatedVi
 		return fmt.Errorf("scheme vote fails: %w", err)
 	}
 	totalStaked := view.EligibleStake()
-	// S4-06: a price that cannot be established carries the parent's forward,
-	// so a producer embedding too few proofs can at most freeze it, never
-	// publish 0.
+	// S4-06: a price that cannot be established carries the parent's forward;
+	// from oracles.NoPriceFrom on there is none (oracles.BlockPrice).
 	if !oracles.VerifyPriceOracle(blockHeight, totalStaked, newBlock.BaseBlock.PriceOracle, newBlock.BaseBlock.PriceOracleData, lastBlock.BaseBlock.PriceOracle) {
 		return fmt.Errorf("price oracle check fails")
 	}
@@ -891,6 +890,9 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 	// first (audit 2026-12-05).
 	withdrawn := rewardWithdrawals{}
 	cancelled := map[common.Hash]bool{}
+	// Fees of escrow and multisig accounts (policyFees.go).
+	budgets := policyBudgets{}
+	policyKeyed := policyKeys{}
 	// Keys each sender adds in this block, against the per-identity limit:
 	// each registration is verified against the parent alone (F-TX-04).
 	newKeys := map[[common.AddressLength]byte]map[[common.AddressLength]byte]bool{}
@@ -986,6 +988,19 @@ func judgeBlockTransfers(block Block, lastBlock Block, tree *transactionsPool.Me
 				badTxErr = fmt.Errorf("transaction %x height %d outside the window for block %d", hash[:8], poolTx.GetHeight(), block.GetHeader().Height)
 			}
 			continue
+		}
+
+		// Not in bad: over the budget is the block's fault - it lists too many
+		// of one sender's payments, each of them honest and still pooled.
+		senderAcc := account.GetAccount(poolTx.TxParam.Sender.ByteValue, lastBlock.GetHeader().Height)
+		if err := budgets.checkPolicyFees(&poolTx, senderAcc, block.GetHeader().Height); err != nil {
+			return 0, 0, refusedTx(hash, false, fmt.Errorf("transaction %x: %w", hash[:8], err))
+		}
+		if err := policyKeyed.checkPolicyKey(&poolTx, senderAcc, block.GetHeader().Height); err != nil {
+			return 0, 0, refusedTx(hash, false, fmt.Errorf("transaction %x: %w", hash[:8], err))
+		}
+		if err := checkUnusedAccount(poolTx, block.GetHeader().Height); err != nil {
+			return 0, 0, refusedTx(hash, true, fmt.Errorf("transaction %x: %w", hash[:8], err))
 		}
 
 		if pool := heldPoolOf(poolTx); pool != heldNone {

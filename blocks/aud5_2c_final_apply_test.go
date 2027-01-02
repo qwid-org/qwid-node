@@ -45,11 +45,15 @@ func applyRealBlock(t *testing.T, bl, parent Block) (Block, error) {
 	return bl, nil
 }
 
+// realBlockSeeds is the seed realBlock last committed to at each height.
+var realBlockSeeds = map[int64][]byte{}
+
 // realBlock is the block producer k makes at h on parent for delegated
 // account 1: its transactions pooled (D0 and the main pool), the merkle root
 // over them, the state root of the state we hold (after the parent), the
 // supply the invariant demands, the RANDAO fields for (reveal, nextSeed), the
-// nonce message and the header signature.
+// nonce message and the header signature. A block that continues the account's
+// chain of seeds (policyFeeActivation on) takes both from the chain instead.
 func realBlock(t *testing.T, k stageBKey, h int64, parent Block, reveal, nextSeed []byte, txs ...transactionsDefinition.Transaction) Block {
 	t.Helper()
 	hashes := pooled(t, txs...)
@@ -97,7 +101,22 @@ func realBlock(t *testing.T, k stageBKey, h int64, parent Block, reveal, nextSee
 		},
 		TransactionsHashes: hashes,
 	}
-	bl.BaseBlock.RandCommit, bl.BaseBlock.RandMix, bl.BaseBlock.RandOracle = RandaoFields(parent, h, reveal, nextSeed)
+	var commit common.Hash
+	held, since := account.GetRandCommit(1)
+	switch RandaoStepOf(1, since, h) {
+	case RandaoWait:
+		bl.BaseBlock.RandReveal, commit = nil, common.GetHashFromBytes(held[:])
+	case RandaoNext:
+		next, ok := RandaoSeedBehind(realBlockSeeds[since], held)
+		if !ok {
+			t.Fatalf("block %d: the chain of seeds from %d is not realBlock's", h, since)
+		}
+		bl.BaseBlock.RandReveal, commit = next, common.GetHashFromBytes(next)
+	default:
+		commit, realBlockSeeds[h] = RandaoNewCommitment(nextSeed, h), nextSeed
+	}
+	_, bl.BaseBlock.RandMix, bl.BaseBlock.RandOracle = RandaoFields(parent, h, bl.BaseBlock.RandReveal, nil)
+	bl.BaseBlock.RandCommit = commit
 	body, err := bl.BaseBlock.CalcBodyHash()
 	if err != nil {
 		t.Fatal(err)

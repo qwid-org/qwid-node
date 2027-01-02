@@ -28,6 +28,7 @@ var protocolScanPackages = map[string]string{
 const (
 	whyGenesisSet = "genesis-set: genesis.json decides it, so it is in the digest's JSON part"
 	whyNodeLocal  = "node-local: P2P, sync, RPC, storage or operator setting; never judged in a block"
+	whyActivated  = "a rule the live mainnet takes over at a height (blocks.policyFeeActivation): listed, it would give the running network another ChainTag"
 	whyPolicy     = "policy: producer or pool policy, a block ordering otherwise stays valid"
 	whyDerived    = "derived from listed values (or a hash/word size), covered by them or by ProtocolVersion"
 	whyFormat     = "format: a wire or record layout constant, covered by ProtocolVersion"
@@ -92,6 +93,8 @@ func protocolExclusions() map[string]string {
 
 	// account
 
+	add(whyActivated, "account", "PolicyFeeWindow")
+	add(whyActivated, "blocks", `RandaoChoose RandaoOpen RandaoWait RandaoNext`)
 	add(whyNodeLocal, "account", `TypeHistoryCounters TypeEscrowCredit TypePolicyDueIndex TypeBindExpiryIndex TypeYoungLockIndex
 		TypeOperatorCandidateIndex TypePacingExpiryIndex TypeLockExpiryIndex EventStake EventUnstake EventLockReceived
  EventLockPaid EventRewardWithdrawal EventLockReturned EventLockUnlocked`)
@@ -105,7 +108,7 @@ func protocolExclusions() map[string]string {
 		SchemeChangeReplacePrimary SchemeChangeUnpausePrimary SchemeChangeReplaceSpare`)
 	// oracles
 	add(whyRuntime, "oracles", `PriceOracles PriceOraclesRWMutex`)
-	add(whyNodeLocal, "oracles", `PriceFeedRefreshInterval PriceFeedMaxAge FixedQWDUSDPrice`)
+	add(whyNodeLocal, "oracles", `PriceFeedRefreshInterval PriceFeedMaxAge`)
 	// params: the gas schedule and the executed chain config are lines
 	// (EVMGasSchedule, EVMForks); the rest is Ethereum data QWID never reads.
 	for n, why := range paramsExclusions() {

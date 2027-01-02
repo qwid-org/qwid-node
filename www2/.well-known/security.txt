@@ -1,0 +1,5 @@
+Contact: mailto:support@qwid.org
+Expires: 2027-12-01T00:00:00Z
+Preferred-Languages: en, pl
+Canonical: https://qwid.org/.well-known/security.txt
+Policy: https://github.com/qwid-org/qwid-node/blob/main/SECURITY.md

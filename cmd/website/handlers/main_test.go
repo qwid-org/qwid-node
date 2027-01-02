@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/internal/testhome"
@@ -18,6 +20,8 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "cannot set the test chain tag:", err)
 		os.Exit(1)
 	}
+	// The wait of a refused login has its own test (login_timing_test.go).
+	waitFailedLogin = func(context.Context, time.Duration) {}
 	// Wallets are created under HOME: never the real one.
 	os.Exit(testhome.Run(m))
 }

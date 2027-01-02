@@ -26,7 +26,9 @@ import (
 // which oracle proofs to embed): every signing or edit was a new ticket. None
 // of that enters the nonce. The parent's RANDAO mix stands in for the parent's
 // hash, which its producer could have ground to win this block too; the mix
-// follows from a reveal committed before.
+// follows from a reveal committed before - and, from policyFeeActivation on,
+// from a chain of seeds its producer cannot choose block by block
+// (randao_chain.go).
 //
 // The header carries the nonce in SignatureMessage; validators recompute it.
 // Every input of the nonce is covered by the header signature (the second via

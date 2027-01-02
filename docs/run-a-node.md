@@ -1,5 +1,10 @@
 # Run a QWID node
 
+> **Network:** QWID mainnet, chain id 1. Ethereum uses chain id 1 too, so check the
+> chain tag, which only QWID mainnet has:
+> `67b2bae4ecf71ee43360c152cab5456e391f746604e003fb601cb47b1d2dd2a5`.
+> Step 2 compares it with your `genesis.json`.
+
 From an empty Ubuntu 24.04 server to a node on the QWID mainnet. Copy each block
 into the terminal as it is. Work as an ordinary user with `sudo`, not as root.
 
@@ -41,7 +46,7 @@ RocksDB build is killed, the server ran out of memory: use `-j2`.
 ```bash
 cd ~
 go env -w CGO_LDFLAGS="-lrocksdb -lstdc++ -lm -lz -lsnappy -llz4 -lzstd -lbz2"
-git clone --branch mainnet-v1.0.1 https://github.com/qwid-org/qwid-node.git
+git clone --branch mainnet-v1.1.0 https://github.com/qwid-org/qwid-node.git
 cd qwid-node && mkdir -p ~/qwid
 go build -o ~/qwid/ ./cmd/mining ./cmd/generateNewWallet ./cmd/genesisTool ./cmd/qwid
 

@@ -46,6 +46,12 @@ func TestClassify(t *testing.T) {
 		{"stake", with(func(tx *transactionsDefinition.Transaction) {
 			tx.TxData.Recipient = common.GetDelegatedAccountAddress(3)
 		}), KindStaking},
+		{"account 512, no DEX operation", with(func(tx *transactionsDefinition.Transaction) {
+			tx.TxData.Recipient = common.GetDelegatedAccountAddress(512)
+		}), KindOther},
+		{"account 512 with data", with(func(tx *transactionsDefinition.Transaction) {
+			tx.TxData.Recipient, tx.TxData.OptData = common.GetDelegatedAccountAddress(512), make([]byte, 8)
+		}), KindOther},
 		{"reward withdrawal", with(func(tx *transactionsDefinition.Transaction) {
 			tx.TxData.Recipient = common.GetDelegatedAccountAddress(300)
 		}), KindStaking},

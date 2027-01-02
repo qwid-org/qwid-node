@@ -43,6 +43,9 @@ STATS_NAME=<a label for the page, optional, at most 32 characters; default: the 
   listed without a dot. The lookup uses the address the rate limiter uses
   (`TRUST_PROXY` included); behind a proxy without `TRUST_PROXY=true` every node
   appears where the proxy is.
+- `EXPLORER_STATS_API=<address of the public API>` is where the figures of the last 24
+  hours come from (`/api/stats/daily`; default `http://127.0.0.1:8091`, the API on the
+  same host). Without an answer the explorer leaves them out.
 - Reports are kept in memory only: after a restart of the explorer the nodes
   are back within 10 s. A node is "online" for 30 s after a report, shown
   silent after that and removed after 10 minutes.

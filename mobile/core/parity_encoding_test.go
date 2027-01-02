@@ -5,6 +5,7 @@ package core_test
 import (
 	"bytes"
 	"crypto/rand"
+	"strings"
 	"testing"
 
 	"github.com/qwid-org/qwid-node/account"
@@ -132,6 +133,20 @@ func TestParseHexAddress(t *testing.T) {
 	for _, bad := range []string{"", "0x" + a.GetHex(), a.GetHex()[:39], a.GetHex() + "0", "zz" + a.GetHex()[2:], " " + a.GetHex(), a.Text()} {
 		if _, err := core.ParseHexAddress(bad); err == nil {
 			t.Errorf("%q parsed as a stored hex address", bad)
+		}
+	}
+}
+
+// A long amount is refused before it is converted, and leading zeros still do
+// not count - as in common.ParseUnits.
+func TestParseLongAmount(t *testing.T) {
+	zeros := strings.Repeat("0", 1_000_000)
+	for _, text := range []string{strings.Repeat("9", 1_000_000), zeros, zeros + "12.5", "92233720368.54775807",
+		"92233720368.54775808", "9999999999999999999", "10000000000000000000"} {
+		got, err := core.ParseAmount(text)
+		want, wantErr := common.ParseUnits(text, 8)
+		if got != want || (err == nil) != (wantErr == nil) {
+			t.Errorf("%d characters: %d, %v; the node says %d, %v", len(text), got, err, want, wantErr)
 		}
 	}
 }

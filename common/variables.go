@@ -33,10 +33,15 @@ var syncTarget int64
 // claim never does. It lapses at verifiedAheadUntil - VerifiedAheadTTL after it
 // was set or last renewed by progress (RenewVerifiedAhead) - or once our height
 // reaches it, which may open the catch-up grace (StartCatchUpGrace).
-// verifiedAheadArmedAt is our height when it was set (see SetVerifiedAhead).
+// verifiedAheadArmedAt is our height when it was set (see SetVerifiedAhead),
+// verifiedAheadOf the delegated account that produced its first header (0: not
+// named), the one that can end it early (ExpireVerifiedAhead), and
+// verifiedAheadFirst that header's block.
 var verifiedAhead int64
 var verifiedAheadUntil time.Time
 var verifiedAheadArmedAt int64
+var verifiedAheadOf int
+var verifiedAheadFirst Hash
 
 // verifiedAheadBodies holds the transaction hashes the record's verified
 // headers list: only a body for one of them is progress on the record
@@ -219,6 +224,13 @@ func SetSyncTarget(h int64) {
 // after the grace opened (stage 3B ruling R16) - a late answer to an earlier
 // request may show a chain the network has since extended.
 func SetVerifiedAhead(requestAt time.Time, h int64, until time.Time, bodies ...Hash) {
+	SetVerifiedAheadOf(0, Hash{}, requestAt, h, until, bodies...)
+}
+
+// SetVerifiedAheadOf is SetVerifiedAhead for headers the first of which, of
+// block first, delegated account producer made. A refused record keeps its own
+// producer and block.
+func SetVerifiedAheadOf(producer int, first Hash, requestAt time.Time, h int64, until time.Time, bodies ...Hash) {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
 	if h <= height {
@@ -228,6 +240,7 @@ func SetVerifiedAhead(requestAt time.Time, h int64, until time.Time, bodies ...H
 		return
 	}
 	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt = h, until, height
+	verifiedAheadOf, verifiedAheadFirst = producer, first
 	verifiedAheadBodyCeiling = verifiedAheadClock().Add(VerifiedBodyFetchLimit)
 	limit := maxVerifiedAheadBodies()
 	verifiedAheadBodies = make(map[Hash]struct{}, min(len(bodies), limit))
@@ -376,6 +389,17 @@ func VerifiedAhead() int64 {
 	return liveVerifiedAhead()
 }
 
+// VerifiedAheadOf is the delegated account whose header the live record starts
+// with (0 when unknown), that header's block, and whether a record is live.
+func VerifiedAheadOf() (producer int, first Hash, live bool) {
+	heightMutex.RLock()
+	defer heightMutex.RUnlock()
+	if liveVerifiedAhead() == 0 {
+		return 0, Hash{}, false
+	}
+	return verifiedAheadOf, verifiedAheadFirst, true
+}
+
 // liveVerifiedAhead is VerifiedAhead for a caller holding heightMutex.
 func liveVerifiedAhead() int64 {
 	if verifiedAhead <= height || !verifiedAheadClock().Before(verifiedAheadUntil) {
@@ -384,12 +408,31 @@ func liveVerifiedAhead() int64 {
 	return verifiedAhead
 }
 
+// ExpireVerifiedAhead ends the verified-ahead record and the catch-up grace
+// now, as their own time would, if the record is of delegated account producer:
+// its headers lead to a block that does not apply (services.NoteFruitless).
+// Another producer's record stays - it is proof of its own that this node is
+// behind (audit 2026-12-28 AUD-01) - and so does one more than SyncedTolerance
+// above our height, which services.PassOver never hides either. What the record
+// remembers stays, so the same headers do not arm it again while our height
+// stands still.
+func ExpireVerifiedAhead(producer int) {
+	heightMutex.Lock()
+	defer heightMutex.Unlock()
+	if producer != verifiedAheadOf || verifiedAhead > height+SyncedTolerance {
+		return
+	}
+	verifiedAheadUntil, verifiedAheadBodyCeiling = time.Time{}, time.Time{}
+	catchUpGraceUntil, catchUpGraceStart = time.Time{}, time.Time{}
+}
+
 // ClearVerifiedAhead forgets the verified-ahead record, refusal memory
 // included. For tests, which share this process-wide state.
 func ClearVerifiedAhead() {
 	heightMutex.Lock()
 	defer heightMutex.Unlock()
 	verifiedAhead, verifiedAheadUntil, verifiedAheadArmedAt = 0, time.Time{}, 0
+	verifiedAheadOf, verifiedAheadFirst = 0, Hash{}
 	verifiedAheadBodies, verifiedAheadBodyCeiling = nil, time.Time{}
 	catchUpGraceUntil, catchUpGraceStart, catchUpGracePeer = time.Time{}, time.Time{}, [4]byte{}
 }

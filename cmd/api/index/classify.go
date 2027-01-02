@@ -57,6 +57,10 @@ func Classify(tx transactionsDefinition.Transaction) Kind {
 	if transactionsDefinition.IsPolicyCancel(tx) || tx.HasPolicyFields() {
 		return KindOther
 	}
+	// Delegated account 512: DEX operation 0 does not exist, nothing moves.
+	if d.Recipient == common.GetDelegatedAccountAddress(512) {
+		return KindOther
+	}
 	if d.Recipient == common.EmptyAddress() || len(d.OptData) > 0 {
 		return KindContract
 	}

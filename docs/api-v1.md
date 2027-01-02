@@ -82,7 +82,7 @@ A failed transaction can be included in a block and incur a fee.
 | `registration` | a key registration, account opening or commitment change |
 | `recovery` | a recovery bind or reveal |
 | `approval` | a multisig approval; `refersTo` is the transfer it approves |
-| `other` | a policy change, a policy cancel or an escrow cancellation (`refersTo` its target) |
+| `other` | a policy change, a policy cancel, an escrow cancellation (`refersTo` its target), or a transaction to delegated account 512, which moves nothing |
 
 A pending transaction is lost when the node restarts (the node's pool is not
 persisted), and a fork can remove the block of an included one without the
@@ -152,6 +152,18 @@ reserve while the primary is live; sign transactions with the scheme that is
 not paused. `blockInterval` and `maxGasPrice` appear only when the operator started
 the service with the network's genesis file. Cached for one second.
 `nodeHeight` is the height to stamp a new transaction with.
+
+### GET /v1/stats/daily
+
+```
+{"chainId":1,"height":66258,"time":1798808061,"blocks":8642,"transactions":38,
+ "senders":9,"fees":"412000000"}
+```
+
+What the blocks of the last 24 hours hold, counted back from the time of the newest
+indexed block (`height`, `time`). `senders` are different accounts; `fees` is what
+all these transactions paid, in base units. Read at most once a minute; 404 while no
+block is indexed.
 
 ### GET /v1/supply
 

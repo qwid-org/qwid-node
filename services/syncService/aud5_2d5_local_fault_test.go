@@ -52,8 +52,9 @@ func TestTokenLookupFaultIsLocal(t *testing.T) {
 
 	batch := h2Branch(t, k, chain[60], 5, 0) // 61..65
 	msg := shMessage(heightsFrom(60, 6), append([]blocks.Block{chain[60]}, batch...))
-	recordHeaderRequest(requestedPeer, 60, 70)
-	OnMessage(requestedPeer, msg)
+	peer := freshPeer(t)
+	recordHeaderRequest(peer, 60, 70)
+	OnMessage(peer, msg)
 
 	if faults != 1 {
 		t.Fatal("the fault was not injected")
@@ -64,7 +65,7 @@ func TestTokenLookupFaultIsLocal(t *testing.T) {
 	if got := account.GetBalance(holder); got != parentBalance {
 		t.Fatalf("the state is not the parent's: balance %d, want %d", got, parentBalance)
 	}
-	if charged != 0 || tcpip.IsIPBanned(requestedPeer) {
+	if charged != 0 || tcpip.IsIPBanned(peer) {
 		t.Fatalf("the serving peer was charged %d time(s) / banned for a local fault", charged)
 	}
 	if !blocks.StateMutex.TryLock() {

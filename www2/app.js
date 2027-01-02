@@ -66,7 +66,6 @@ async function fetchStats(){
     if(!res.ok) return;
     const d = await res.json();
     if(d.height != null)     setEl('statHeight',    '#'+formatNumber(d.height));
-    if(d.tps != null)        setEl('statTps',        d.tps.toFixed(1));
     if(d.supply != null)     setEl('statSupply',     formatNumber(d.supply));
     const staked = d.staked ?? d.totalStaked;
     const validators = d.validators ?? d.activeValidators;

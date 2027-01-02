@@ -291,6 +291,9 @@ func RegisterKey(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primaryPa
 				Note: "Registers your committed spare key (" + common.KeyIDText(acc.Address.ByteValue) + "), signed by itself: your account " +
 					"committed to its address, so no other key has to vouch for it and no scheme break can void it. " +
 					"Sent to your own address, amount 0. Fee only."}, nil
+		case policy && holdsScheme(keys, key.Scheme):
+			reasons = append(reasons, fmt.Sprintf("your account is an escrow or multisig account and already holds another %s key, which the network does not let it replace; "+
+				"use the recovery phrase, or move the coins to a new account", slotName(primary)))
 		case voucherLive:
 			return Action{Kind: Vouched, Key: key, SignPrimary: !primary, Recipient: common.KeyRegisterAddress,
 				Note: "Registers your " + slotName(primary) + " key (" + common.KeyIDText(acc.Address.ByteValue) + "), vouched for by your registered " +
@@ -308,6 +311,16 @@ func RegisterKey(w *wallet.Wallet, keys wallet.RegisteredKeys, policy, primaryPa
 		return Action{}, fmt.Errorf("both keys of this wallet are registered on chain; there is no key to register")
 	}
 	return Action{}, fmt.Errorf("no key registration can work now: %s", joinReasons(reasons))
+}
+
+// holdsScheme reports whether a key in force of the account is of scheme.
+func holdsScheme(keys wallet.RegisteredKeys, scheme string) bool {
+	for _, k := range keys.Keys {
+		if scheme != "" && k.Scheme == scheme {
+			return true
+		}
+	}
+	return false
 }
 
 // NeedsRecoveryCommitment reports whether "Set recovery commitment" applies:

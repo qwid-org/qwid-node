@@ -46,7 +46,7 @@ func TestRefusedHeaderIsNotScannedInFull(t *testing.T) {
 		chain, k, _ := withBodyFetch(t)
 		full, early := countBodyScans(t)
 		first := fallbackOnlyBlock(t, k, chain[60], bogusHashes(3, 0xC2))
-		second := signedForkBlockWithTxs(t, 62, first, bogusHashes(int(common.MaxTransactionsPerBlock), 0xC3))
+		second := h2BlockWithTxs(t, k, first, 0, bogusHashes(int(common.MaxTransactionsPerBlock), 0xC3))
 		recordHeaderRequest(requestedPeer, 60, 70)
 		OnMessage(requestedPeer, shMessage([]int64{61, 62}, []blocks.Block{first, second}))
 		if *full != 1 || *early != 1 {

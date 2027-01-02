@@ -46,16 +46,6 @@ const (
 	priceFeedURL = "https://api.coinbase.com/v2/prices/BTC-USD/spot"
 )
 
-// FixedQWDUSDPrice is the QWD/USD price every node submits for now: 0.1 USD
-// per QWD in 8-decimal fixed point. There is no QWD market to quote yet, so
-// the default feed (StartPriceFeed with a nil fetcher) publishes this
-// constant instead of a market price; FetchBTCUSD stays available for a test
-// network that wants to exercise a moving feed.
-const FixedQWDUSDPrice int64 = 10_000_000
-
-// FixedQWDUSD is the default PriceFetcher: the constant FixedQWDUSDPrice.
-func FixedQWDUSD() (int64, error) { return FixedQWDUSDPrice, nil }
-
 // PriceFetcher returns the current quote in 8-decimal fixed point,
 // matching the on-chain representation. Injected so tests never touch the
 // network.
@@ -109,15 +99,16 @@ func RefreshPrice(fetch PriceFetcher) error {
 }
 
 // StartPriceFeed refreshes the cached quote in the background until stop is
-// closed. Safe to call with a nil fetcher, which selects the fixed QWD/USD
-// price (FixedQWDUSD).
+// closed. The node starts none: QWD is not traded, so there is no quote, and
+// its nonces submit 0, which GeneratePriceData skips.
 //
 // A failed refresh is logged and retried on the next tick; it never clears the
 // cache, so a brief upstream outage does not silence a node that already has a
-// usable quote.
+// usable quote. Without a source (fetch nil) it starts nothing.
 func StartPriceFeed(fetch PriceFetcher, stop <-chan struct{}) {
 	if fetch == nil {
-		fetch = FixedQWDUSD
+		logger.GetLogger().Println("price feed: no source given - not started, no price is submitted")
+		return
 	}
 	go func() {
 		if err := RefreshPrice(fetch); err != nil {

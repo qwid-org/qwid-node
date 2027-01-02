@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qwid-org/qwid-node/cmd/explorer/handlers"
 	"github.com/qwid-org/qwid-node/internal/clientip"
 )
 
@@ -58,6 +59,7 @@ const (
 type bucket struct {
 	count int
 	start time.Time
+	rng   string // the source range the key is booked to; "" for none
 }
 
 type rateLimiter struct {
@@ -66,6 +68,8 @@ type rateLimiter struct {
 	window     time.Duration
 	buckets    map[string]*bucket
 	failClosed bool
+	ranges     map[string]int // buckets per source range, when failClosed
+	swept      time.Time      // the last sweep a range past its share caused
 }
 
 func newRateLimiter(limit int, window time.Duration) *rateLimiter {
@@ -73,6 +77,7 @@ func newRateLimiter(limit int, window time.Duration) *rateLimiter {
 		limit:   limit,
 		window:  window,
 		buckets: make(map[string]*bucket),
+		ranges:  map[string]int{},
 	}
 }
 
@@ -94,17 +99,23 @@ func (rl *rateLimiter) allow(ip string) bool {
 // allowKeys charges every key at once when each is under its limit. A table
 // full of live windows serves a new key (fail open: static files cost almost
 // nothing) unless the limiter fails closed - the contact form's, where a
-// request is a mail (WEB-08), and the read API's, where it is node calls.
+// request is a mail (WEB-08), and the read API's, where it is node calls. There
+// one source range (an IPv6 /32, an IPv4 /16) holds at most 1/64 of the table;
+// past that its new keys are refused, its known ones go on.
 func (rl *rateLimiter) allowKeys(keys []string, limits []int) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
 	now := time.Now()
 	newKeys := 0
+	booked := map[string]int{}
 	for i, k := range keys {
 		b, ok := rl.buckets[k]
 		if !ok {
 			newKeys++
+			if rng := rl.rangeOf(k); rng != "" {
+				booked[rng]++
+			}
 		} else if now.Sub(b.start) < rl.window && b.count >= limits[i] {
 			return false
 		}
@@ -115,21 +126,71 @@ func (rl *rateLimiter) allowKeys(keys []string, limits []int) bool {
 			return !rl.failClosed
 		}
 	}
+	if rl.overShareLocked(booked) {
+		// Once a second at most: the requests refused here must stay cheap.
+		if now.Sub(rl.swept) < time.Second {
+			return false
+		}
+		rl.swept = now
+		rl.sweepLocked(now)
+		if rl.overShareLocked(booked) {
+			return false
+		}
+	}
 	for _, k := range keys {
 		if b, ok := rl.buckets[k]; ok && now.Sub(b.start) < rl.window {
 			b.count++
 		} else {
-			rl.buckets[k] = &bucket{count: 1, start: now}
+			rl.dropLocked(k)
+			b = &bucket{count: 1, start: now, rng: rl.rangeOf(k)}
+			rl.buckets[k] = b
+			if b.rng != "" {
+				rl.ranges[b.rng]++
+			}
 		}
 	}
 	return true
+}
+
+// rangeOf is the source range key is booked to; "" in a table that fails open.
+func (rl *rateLimiter) rangeOf(key string) string {
+	if !rl.failClosed {
+		return ""
+	}
+	return clientip.KeyRange(key)
+}
+
+// overShareLocked: with booked more buckets a source range would hold more than
+// its share of the table.
+func (rl *rateLimiter) overShareLocked(booked map[string]int) bool {
+	for rng, n := range booked {
+		if rl.ranges[rng]+n > maxTrackedClients/clientip.RangeShareDivisor {
+			return true
+		}
+	}
+	return false
+}
+
+// dropLocked removes key and its place in its range's share.
+func (rl *rateLimiter) dropLocked(key string) {
+	b, ok := rl.buckets[key]
+	if !ok {
+		return
+	}
+	delete(rl.buckets, key)
+	if b.rng == "" {
+		return
+	}
+	if rl.ranges[b.rng]--; rl.ranges[b.rng] <= 0 {
+		delete(rl.ranges, b.rng)
+	}
 }
 
 // sweepLocked drops windows that have already expired. Caller holds rl.mu.
 func (rl *rateLimiter) sweepLocked(now time.Time) {
 	for ip, b := range rl.buckets {
 		if now.Sub(b.start) >= rl.window {
-			delete(rl.buckets, ip)
+			rl.dropLocked(ip)
 		}
 	}
 }
@@ -240,7 +301,10 @@ func rateLimit(next http.Handler) http.Handler {
 		// legitimate visitor's allowance. WEB-08: per source as the website
 		// keys it (an IPv4 address; an IPv6 /64, and its /48 at four times
 		// the limit), then the whole site.
-		if r.URL.Path == "/api/contact" && r.Method == http.MethodPost {
+		// A POST the handler refuses unread sends no mail: it is charged as
+		// any API call, so another site cannot use up the mail budget.
+		_, refused := handlers.ContactRefusal(r)
+		if r.URL.Path == "/api/contact" && r.Method == http.MethodPost && refused == 0 {
 			keys := clientip.Keys(ip)
 			limits := []int{contactLimiter.limit, 4 * contactLimiter.limit}[:len(keys)]
 			limiter, key = contactLimiter, keys[0]

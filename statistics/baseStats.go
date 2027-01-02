@@ -58,7 +58,6 @@ func InitStatsManager() {
 			Tps:                     0,
 			Syncing:                 true,
 			Difficulty:              0,
-			PriceOracle:             1,
 			RandOracle:              0,
 			db:                      database.MainDB,
 		},

@@ -1,5 +1,10 @@
 # Deploy your first contract: a lottery with on-chain randomness
 
+> **Network:** QWID mainnet, chain id 1. Ethereum uses chain id 1 too, so check the
+> chain tag, which only QWID mainnet has:
+> `67b2bae4ecf71ee43360c152cab5456e391f746604e003fb601cb47b1d2dd2a5`.
+> `curl -s https://wallet.qwid.org/v1/network` shows it as `chainTag`.
+
 You will compile a Solidity contract, deploy it on QWID, sell tickets and draw a
 winner with the chain's own random number. No oracle service, no extra keys:
 the random value is part of every block.

@@ -17,6 +17,12 @@ class DuplicateSend implements Exception {
   const DuplicateSend();
 }
 
+/// The server said that an earlier payment to this recipient (or operation on
+/// this position) was refused or has expired, but a block can still take it.
+class MayStillLand implements Exception {
+  const MayStillLand();
+}
+
 /// Follows every send from its first post to its end.
 ///
 /// The rule it exists for: bytes that were posted once without an answer may
@@ -41,6 +47,30 @@ class SendTracker {
     _queue = r.then((_) {}, onError: (_) {});
     return r;
   }
+
+  int _height = -1;
+
+  /// The chain's height, as far as the wallet believes the server.
+  void noteHeight(int height) => _height = height;
+
+  /// Only the server says that this one ended, and the network can still take
+  /// its bytes: a dishonest server could keep them and send them later.
+  bool mayStillLand(PendingSend p) =>
+      (p.state == SendState.refused || p.state == SendState.expired) &&
+      _height <= p.height + neverIncludableAfter;
+
+  /// The user must be told before signing this payment or staking operation:
+  /// an earlier one like it may still land, and both would count. The amount
+  /// does not matter: after a refusal people often change it.
+  bool needsRepeatConsent({required String to, StakeKind? kind, int? account}) =>
+      _all.any(
+        (p) =>
+            mayStillLand(p) &&
+            !p.isOpening &&
+            (kind == null
+                ? p.kind == null && p.to == to
+                : _samePosition(p, kind, account!)),
+      );
 
   List<PendingSend> get sends => List.unmodifiable(_all);
 
@@ -78,7 +108,11 @@ class SendTracker {
     await load();
     final i = _all.indexWhere((p) => p.hash == hash);
     if (i < 0 || !ended(_all[i])) return false;
-    _all.removeAt(i);
+    if (mayStillLand(_all[i])) {
+      _all[i].hidden = true;
+    } else {
+      _all.removeAt(i);
+    }
     await _store.save(_all);
     return true;
   });
@@ -105,13 +139,13 @@ class SendTracker {
   /// unstake of [account] blocks both, a reward withdrawal blocks a
   /// withdrawal. The node pools one operation per position, and a second
   /// one signed while the first may still land would act twice.
-  bool blocksStakeOp(StakeKind kind, int account) => _all.any(
-    (p) =>
-        p.unresolved &&
-        p.account == account &&
-        _stakeKinds.contains(p.kind) &&
-        (p.kind == StakeKind.withdraw.name) == (kind == StakeKind.withdraw),
-  );
+  bool blocksStakeOp(StakeKind kind, int account) =>
+      _all.any((p) => p.unresolved && _samePosition(p, kind, account));
+
+  static bool _samePosition(PendingSend p, StakeKind kind, int account) =>
+      p.account == account &&
+      _stakeKinds.contains(p.kind) &&
+      (p.kind == StakeKind.withdraw.name) == (kind == StakeKind.withdraw);
 
   static final _stakeKinds = {for (final k in StakeKind.values) k.name};
 
@@ -124,7 +158,8 @@ class SendTracker {
   bool get blocksRegistration =>
       _all.any((p) => p.unresolved && registrationKinds.contains(p.kind));
 
-  /// Records the signed transaction, THEN posts it.
+  /// Records the signed transaction, THEN posts it. [repeat]: the user was
+  /// told that an earlier one may still land and signs all the same.
   Future<PendingSend> start({
     required Uint8List bytes,
     required String hash,
@@ -135,6 +170,7 @@ class SendTracker {
     bool isOpening = false,
     String? kind,
     int? account,
+    bool repeat = false,
   }) => _serial(() async {
     await load();
     // Checked here, in one step with the insert: two callers cannot both
@@ -147,6 +183,16 @@ class SendTracker {
         ? pendingOpening != null
         : blocksNewSendTo(to, amount);
     if (blocked) throw const DuplicateSend();
+    if (!repeat &&
+        !isOpening &&
+        !registrationKinds.contains(kind) &&
+        needsRepeatConsent(
+          to: to,
+          kind: kind == null ? null : StakeKind.values.byName(kind),
+          account: account,
+        )) {
+      throw const MayStillLand();
+    }
     return _start(
       bytes,
       hash,
@@ -231,6 +277,7 @@ class SendTracker {
 
   Future<void> _tick(int nodeHeight) async {
     await load();
+    noteHeight(nodeHeight);
     var changed = false;
     for (final p in _all.where((p) => p.unresolved).toList()) {
       changed = true;
