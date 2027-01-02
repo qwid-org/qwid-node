@@ -261,7 +261,7 @@ void main() {
     final h = Harness();
     h.api.pages = [
       HistoryPage([
-        tx('h1', 'confirmed', direction: 'sent', kind: 'contract', recipient: contract, executionStatus: 'failed', executionReason: 'out of gas\n\u202Etrust'),
+        tx('h1', 'confirmed', direction: 'sent', kind: 'contract', recipient: contract, executionStatus: 'failed', executionReason: 'Zażółć\n\u202Etrust\u201D \uFF02 ok'),
         tx('h2', 'confirmed', direction: 'sent', kind: 'contract', recipient: '0' * 40, executionStatus: 'completed', contractAddress: 'qwd2${'n' * 38}'),
         tx('h3', 'confirmed', direction: 'sent', kind: 'contract', recipient: '0' * 40, executionStatus: 'completed', contractAddress: 'qwd2x\nChecked by this device'),
       ], ''),
@@ -271,7 +271,7 @@ void main() {
     expect(find.text('Contract call'), findsOneWidget);
     expect(find.text('Deploy contract'), findsNWidgets(2));
     await tap(t, 'tx-h1');
-    expect(find.text('"out of gas\uFFFD\uFFFDtrust"'), findsOneWidget);
+    expect(find.text(r'"Zażółć\n\u202etrust\u201d \uff02 ok"'), findsOneWidget);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     await tap(t, 'tx-h2');
@@ -280,7 +280,7 @@ void main() {
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     await tap(t, 'tx-h3');
-    expect(find.text('"qwd2x\uFFFDChecked by this device"'), findsOneWidget);
+    expect(find.text(r'"qwd2x\nChecked by this device"'), findsOneWidget);
     await endApp(t);
   });
 }

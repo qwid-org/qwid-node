@@ -191,6 +191,23 @@ void main() {
     await endApp(t);
   });
 
+  testWidgets('a refused unstake is named when a stake follows', (t) async {
+    final h = harness();
+    await openStaking(t, h);
+    h.api.submits = [const Refused('pool_full')];
+    await h.session
+        .send(await h.session.quoteStakeOp(StakeKind.unstake, 2, '100'), 'r')
+        .then((_) {}, onError: (_) {});
+    await tapKey(t, 'validators');
+    await tapKey(t, 'validator-1');
+    await tapKey(t, 'stake-action');
+    await t.enterText(find.byKey(const Key('stake-amount')), '1000');
+    await tapKey(t, 'stake-review');
+    expect(find.text('Unstake'), findsOneWidget);
+    expect(find.text('Account 2'), findsOneWidget);
+    await endApp(t);
+  });
+
   testWidgets('history labels staking rows by what they did', (t) async {
     final h = harness();
     h.api.pages = [

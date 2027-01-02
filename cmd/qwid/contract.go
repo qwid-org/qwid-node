@@ -298,7 +298,11 @@ func awaitExecution(r request, tx transactionsDefinition.Transaction, sent error
 			fmt.Println("contract address:", common.AddressForCopy(at.ByteValue))
 			return nil
 		case st.result == "failed":
-			return fmt.Errorf("the contract failed: %q. The fee is paid; the amount stayed in the account (transaction %s)", st.reason, tx.Hash.GetHex())
+			failed := fmt.Sprintf("the contract failed: %q. The fee is paid; the amount stayed in the account (transaction %s)", st.reason, tx.Hash.GetHex())
+			if r.api != "" {
+				return apiSays{"the API says " + failed + ". Ask a node or another API before you repeat it"}
+			}
+			return errors.New(failed)
 		default:
 			return unknownOutcome{fmt.Sprintf("transaction %s is in a block, but no result of the contract is recorded for it: read the contract before calling it again", tx.Hash.GetHex())}
 		}

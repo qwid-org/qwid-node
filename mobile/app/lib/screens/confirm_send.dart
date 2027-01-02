@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../api/models.dart';
 import '../desktop/shell.dart';
 import '../l10n/app_localizations.dart';
 import '../theme.dart';
+import '../wallet/pending_store.dart';
 import '../wallet/send_planner.dart';
 import '../wallet/session.dart';
 import 'common.dart';
@@ -24,8 +26,14 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
   String _error = '';
   bool _sent = false;
 
-  /// The user accepts that an earlier payment like this one may land too.
-  bool _repeat = false;
+  /// The earlier sends the user agreed to sign beside, by hash.
+  Set<String> _confirmed = const {};
+
+  /// The user agreed to a fee far above the usual.
+  bool _feeAgreed = false;
+
+  /// What was sent is the activation again, not what this screen reviews.
+  bool _activation = false;
 
   String _stepText(AppLocalizations l, SendStep s) => switch (s) {
     SendStep.activating => l.stepActivating,
@@ -33,7 +41,27 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
     SendStep.sending => l.stepSending,
   };
 
-  Future<void> _send() async {
+  Future<void> _send() {
+    final reason = tr(context).signReason;
+    _activation = false;
+    return _run(
+      () => widget.session.send(
+        widget.quote,
+        reason,
+        onStep: (s) {
+          if (mounted) setState(() => _step = s);
+        },
+        confirmed: _confirmed,
+      ),
+    );
+  }
+
+  Future<void> _resend(PendingSend p) async {
+    _activation = p.isOpening;
+    await _run(() => widget.session.resend(p));
+  }
+
+  Future<void> _run(Future<void> Function() act) async {
     final l = tr(context);
     final shell = DesktopShell.maybeOf(context);
     shell?.busy = true;
@@ -42,14 +70,7 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
       _step = SendStep.sending;
     });
     try {
-      await widget.session.send(
-        widget.quote,
-        l.signReason,
-        repeat: _repeat,
-        onStep: (s) {
-          if (mounted) setState(() => _step = s);
-        },
-      );
+      await act();
       if (mounted) {
         setState(() {
           _sent = true;
@@ -63,13 +84,50 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
         setState(() {
           _step = null;
           _error = errorText(l, e);
-          _repeat = false; // each further one is a decision of its own
+          _confirmed = const {}; // each further one is a decision of its own
         });
       }
     } finally {
       shell?.busy = false;
     }
   }
+
+  static TextStyle _warning(BuildContext context) => TextStyle(
+    color: Theme.of(context).colorScheme.error,
+    fontWeight: FontWeight.w600,
+  );
+
+  /// One earlier transaction this one may repeat.
+  List<Widget> _repeat(AppLocalizations l, PendingSend p) => [
+    gap,
+    Text(
+      (p.failed
+          ? l.repeatFailed
+          : p.unresolved
+          ? l.repeatPending
+          : l.repeatRefused)(
+        MaterialLocalizations.of(context)
+            .formatShortDate(p.createdAt.toLocal()),
+      ),
+      key: Key('repeat-${p.hash}'),
+    ),
+    for (final k in StakeKind.values)
+      if (k.name == p.kind) ...[
+        LabeledRow(l.operationRow, stakeKindText(l, k)),
+        LabeledRow(l.accountRow, l.accountN(p.account!)),
+      ],
+    if (p.amount != 0) LabeledRow(l.amountRow, qwd(l, p.amount.abs())),
+    LabeledRow(l.feeRow, qwd(l, p.fee), key: Key('repeat-fee-${p.hash}')),
+    if (Session.canResend(p, widget.quote)) ...[
+      gap,
+      OutlinedButton(
+        key: Key('resend-${p.hash}'),
+        onPressed: () => _resend(p),
+        child: Text(p.isOpening ? l.resendActivation : l.resendSame),
+      ),
+      Text(l.resendNote, style: Theme.of(context).textTheme.bodySmall),
+    ],
+  ];
 
   @override
   void dispose() {
@@ -82,7 +140,10 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
     final l = tr(context);
     final q = widget.quote;
     final plan = q.plan;
-    final repeats = widget.session.needsRepeatConsent(q);
+    final earlier = _sent || _step != null || !q.canSend
+        ? const <PendingSend>[]
+        : widget.session.earlierOf(q);
+    final agreed = earlier.every((p) => _confirmed.contains(p.hash));
     final blocked = switch (plan) {
       CannotSend(:final reason) => reason,
       TryAgain(:final reason) => reason,
@@ -169,6 +230,11 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
                       l.activationNote,
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
+                    if (!q.recovery)
+                      Text(
+                        l.activationNoRecovery,
+                        key: const Key('no-recovery-note'),
+                      ),
                   ],
                   const Divider(),
                   LabeledRow(
@@ -212,6 +278,44 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
               gap,
               Text(l.clockNote, key: const Key('clock-note')),
             ],
+            if (q.highFee && !_sent) ...[
+              gap,
+              Text(
+                l.highFeeNote('$usualGasPrice'),
+                key: const Key('high-fee-note'),
+                style: _warning(context),
+              ),
+              if (q.canSend && _step == null)
+                CheckboxListTile(
+                  key: const Key('high-fee-confirm'),
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: _feeAgreed,
+                  onChanged: (v) => setState(() => _feeAgreed = v == true),
+                  title: Text(l.highFeeConfirm),
+                ),
+            ],
+            if (earlier.isNotEmpty) ...[
+              gap,
+              Text(l.repeatTitle, style: _warning(context)),
+              for (final p in earlier) ..._repeat(l, p),
+              CheckboxListTile(
+                key: const Key('repeat-confirm'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: agreed,
+                onChanged: (v) => setState(
+                  () => _confirmed = v == true
+                      ? {for (final p in earlier) p.hash}
+                      : const {},
+                ),
+                title: Text(l.repeatConfirm),
+              ),
+            ],
+            if (_sent && _activation) ...[
+              gap,
+              Text(l.resentActivation, key: const Key('resent-activation')),
+            ],
             if (blocked.isNotEmpty) ErrorLine(errorText(l, AppError(blocked))),
             ErrorLine(_error),
             gap,
@@ -230,25 +334,12 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
                     Navigator.of(context).popUntil((r) => r.isFirst),
                 child: Text(l.done),
               )
-            else if (q.canSend) ...[
-              if (repeats) ...[
-                Text(l.repeatNote, key: const Key('repeat-note')),
-                CheckboxListTile(
-                  key: const Key('repeat-consent'),
-                  contentPadding: EdgeInsets.zero,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  value: _repeat,
-                  onChanged: (v) => setState(() => _repeat = v ?? false),
-                  title: Text(l.repeatConsent),
-                ),
-                gap,
-              ],
+            else if (q.canSend)
               FilledButton(
                 key: const Key('confirm-send'),
-                onPressed: repeats && !_repeat ? null : _send,
+                onPressed: agreed && (!q.highFee || _feeAgreed) ? _send : null,
                 child: Text(l.confirmSend),
               ),
-            ],
           ],
         ),
       ),

@@ -61,3 +61,23 @@ func TestAPILimiterRefusesNewSourcesWhenItsTableIsFull(t *testing.T) {
 		t.Fatal("a tracked source under its limit was refused")
 	}
 }
+
+// A source is up to 2 MiB: it has a smaller allowance, apart from the API's.
+func TestSourceHasALimitOfItsOwn(t *testing.T) {
+	h := rateLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	served := 0
+	for range defaultSourceLimit + 5 {
+		r := httptest.NewRequest("GET", "/api/source?address=x", nil)
+		r.RemoteAddr = "198.51.100.9:4000"
+		w := httptest.NewRecorder()
+		if h.ServeHTTP(w, r); w.Code == http.StatusOK {
+			served++
+		}
+	}
+	if served != defaultSourceLimit {
+		t.Errorf("%d served, want %d", served, defaultSourceLimit)
+	}
+	if code := apiCodeFrom(h, "198.51.100.9:4000"); code != http.StatusOK {
+		t.Errorf("the API after it: %d, want 200", code)
+	}
+}

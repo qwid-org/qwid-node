@@ -51,6 +51,7 @@ class _ConfirmPhraseScreenState extends State<ConfirmPhraseScreen> {
       await widget.session.adoptPhrase(
         widget.words,
         reason: l.protectPhraseReason,
+        created: true,
       );
     } catch (e) {
       if (mounted) {

@@ -20,6 +20,9 @@ class FakeApi implements ApiClient {
   final Map<String, TxInfo> statuses = {};
   bool statusFails = false;
 
+  /// A slow server: the answer to a status waits for it.
+  Future<void>? statusWait;
+
   NetworkInfo net = netInfo();
   AccountInfo acct = const AccountInfo(
     address: 'aa',
@@ -42,6 +45,7 @@ class FakeApi implements ApiClient {
   @override
   Future<TxInfo?> status(String hash) async {
     if (statusFails) throw const ApiException('unreachable');
+    await statusWait;
     return statuses[hash];
   }
 
@@ -146,7 +150,7 @@ NetworkInfo netInfo({
   DateTime? serverTime,
 }) => NetworkInfo(
   serverTime: serverTime,
-  chainTag: tag * 32,
+  chainTag: tag.length == 2 ? tag * 32 : tag,
   chainId: 23,
   nodeHeight: height,
   indexedHeight: height,
@@ -355,14 +359,15 @@ class FakeCore implements QwidCore {
     required int height,
     required int sendingTime,
     required int nonce,
+    bool recovery = true,
   }) async {
     if (!open) throw const CoreError('wallet_closed');
-    calls.add('opening @$height');
+    calls.add('opening${recovery ? '' : ' without recovery'} @$height');
     gasPrices.add(gasPrice);
     return SignedTx(
       bytes: Uint8List.fromList([1]),
       hash: 'open1',
-      fee: openingFee_,
+      fee: openingFee_ - (recovery ? 0 : 2000 * gasPrice),
       gas: 0,
       height: height,
     );
@@ -493,6 +498,9 @@ class FakeSecrets implements SecretStore {
   bool allow = true;
   bool deviceLock = true;
   int prompts = 0;
+
+  /// Runs while the user is asked for the lock.
+  Future<void> Function()? onRead;
   @override
   Future<bool> deviceLockSet() async => deviceLock;
   @override
@@ -520,6 +528,7 @@ class FakeSecrets implements SecretStore {
   Future<Uint8List> readPhrase(String reason) async {
     if (lost || stored == null) throw const PhraseLost();
     await authenticate(reason);
+    await onRead?.call();
     return Uint8List.fromList(stored!);
   }
 
@@ -549,8 +558,10 @@ class Harness {
 
   Harness({
     bool withWallet = true,
+    bool created = true,
     int balance = 500000000,
     KeyState? keys = opened,
+    bool otherSchemes = true,
   }) {
     api.acct = AccountInfo(
       address: core.info.address,
@@ -563,6 +574,7 @@ class Harness {
       secrets.stored = Uint8List.fromList(FakeCore.phrase.codeUnits);
       store.values[keyWallet] =
           '{"address":"${core.info.address}","primaryKeyId":"p1","secondaryKeyId":"s1"}';
+      if (created) store.values['$keyCreated.${core.info.address}'] = '1';
     }
     services = Services(
       core: core,
@@ -579,6 +591,7 @@ class Harness {
       random: Random(7),
       pollInterval: const Duration(seconds: 5),
       openingWait: const Duration(seconds: 30),
+      otherSchemes: otherSchemes,
     );
     session = Session(services);
   }

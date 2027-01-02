@@ -43,6 +43,7 @@ class Phone {
     if (withWallet) secrets.stored = h.secrets.stored;
     session = Session(
       Services(
+        otherSchemes: true,
         core: h.core,
         secrets: store ?? secrets,
         store: h.store,

@@ -30,6 +30,9 @@ func EncodeContractCall(abiJSON, signature, arguments string) (data []byte, read
 			data, readable, err = nil, "", errors.New("the arguments cannot be encoded by this ABI")
 		}
 	}()
+	if err := ABITextRefusal(abiJSON); err != nil {
+		return nil, "", err
+	}
 	parsed, err := abi.JSON(strings.NewReader(abiJSON))
 	if err != nil {
 		return nil, "", errors.New("the ABI cannot be read")
@@ -56,7 +59,11 @@ func EncodeContractCall(abiJSON, signature, arguments string) (data []byte, read
 	}
 	values := make([]interface{}, len(texts))
 	for i, in := range method.Inputs {
-		v, err := argumentValue(in.Type, texts[i])
+		err := ArgumentTypeRefusal(in.Type)
+		var v reflect.Value
+		if err == nil {
+			v, err = argumentValue(in.Type, texts[i])
+		}
 		if err != nil {
 			return nil, "", fmt.Errorf("argument %d (%s): %w", i+1, strings.TrimSpace(in.Type.String()+" "+in.Name), err)
 		}
@@ -77,6 +84,43 @@ func EncodeContractCall(abiJSON, signature, arguments string) (data []byte, read
 		return nil, "", errors.New("the encoded data does not read back as the arguments")
 	}
 	return append(append([]byte{}, method.ID...), packed...), readable, nil
+}
+
+// ArgumentTypeRefusal refuses a type whose values cannot be made from typed
+// text: an integer size the ABI does not have (its parser takes any, also
+// "uint9999999999999"), and one too large by itself.
+func ArgumentTypeRefusal(t abi.Type) error {
+	for e := &t; e != nil; e = e.Elem {
+		if (e.T == abi.IntTy || e.T == abi.UintTy) && (e.Size < 8 || e.Size > 256 || e.Size%8 != 0) {
+			return fmt.Errorf("%s is no type of the ABI", e)
+		}
+	}
+	if fixedBytes(t) > maxFixedBytes {
+		return fmt.Errorf("%s is larger than any transaction can carry", t)
+	}
+	return nil
+}
+
+// maxFixedBytes bounds the memory an argument takes for its type alone, before
+// its text is read. The ABI is somebody's file and can name "uint8[1000000000000]".
+const maxFixedBytes = 16 << 20
+
+func fixedBytes(t abi.Type) float64 {
+	switch t.T {
+	case abi.FixedBytesTy:
+		return float64(t.Size)
+	case abi.ArrayTy:
+		return float64(t.Size) * fixedBytes(*t.Elem)
+	case abi.SliceTy: // each item is made as it is read
+		return max(32, fixedBytes(*t.Elem))
+	case abi.TupleTy:
+		sum := 0.0
+		for _, e := range t.TupleElems {
+			sum += fixedBytes(*e)
+		}
+		return sum
+	}
+	return 32
 }
 
 // splitArguments cuts s at the commas outside quotes and brackets.

@@ -25,6 +25,11 @@ const (
 // A test on a slow machine raises it.
 var simulationTimeLimit = 2 * time.Second
 
+// simulationRetryWithin is how long after its start a simulation may begin
+// another run to look for a smaller gas figure: each run of a slow contract
+// holds the mutex as long again, for anybody who asks. Tests change it.
+var simulationRetryWithin = 100 * time.Millisecond
+
 var errSimulationTooLong = fmt.Errorf("%s: more than %v", contractreply.TooSlow, simulationTimeLimit)
 
 // SimulateTransaction runs the contract call or deployment tx - unsigned; its
@@ -94,16 +99,21 @@ func blockAfter(tip Block) Block {
 // has the most gas a transaction may declare, and a smaller figure is quoted
 // only after a run with exactly that declaration succeeded AND used the same
 // gas - a contract that catches a nested call running out of gas succeeds too,
-// but not in the same way. At most three runs; without a smaller proven figure
-// the quote is the maximum, which the first run proved.
+// but not in the same way. At most three runs, and none more once they took long;
+// without a smaller proven figure the quote is the maximum, which the first run
+// proved.
 func simulate(tx transactionsDefinition.Transaction, bl Block) (ret []byte, gas int64, err error) {
-	deadline := time.Now().Add(simulationTimeLimit)
+	start := time.Now()
+	deadline := start.Add(simulationTimeLimit)
 	tx.GasUsage = common.MaxGasUsage
 	ret, used, err := simulateOnce(tx, bl, deadline)
 	if err != nil {
 		return ret, 0, err
 	}
 	for _, percent := range []int64{125, 200} {
+		if time.Since(start) > simulationRetryWithin {
+			break
+		}
 		tx.GasUsage = max(tx.MinGasUsage(), tx.ImplicitViewReserve()+int64(used)*percent/100)
 		if tx.GasUsage >= common.MaxGasUsage {
 			break

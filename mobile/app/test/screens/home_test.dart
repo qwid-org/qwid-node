@@ -96,7 +96,8 @@ void main() {
     await tapKey(t, 'pending-$hash');
     await tapKey(t, 'dismiss');
     expect(find.byKey(Key('pending-$hash')), findsNothing);
-    expect(h.session.tracker!.sends.single.hidden, true, reason: 'kept to warn before the next payment');
+    expect(h.session.tracker!.sends, isEmpty);
+    expect(h.session.tracker!.earlier(to: 'cd' * 20), hasLength(1), reason: 'kept to warn before the next payment');
     await endApp(t);
   });
 

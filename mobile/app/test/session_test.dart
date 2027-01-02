@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qwidchain/api/models.dart';
+import 'package:qwidchain/api/network_guard.dart';
 import 'package:qwidchain/l10n/app_localizations_en.dart';
 import 'package:qwidchain/l10n/error_texts.dart';
 import 'package:qwidchain/storage/app_store.dart';
@@ -54,6 +56,31 @@ void main() {
     final o = Harness()..api.fail = 'bad_answer';
     await o.session.boot();
     expect(o.session.blockCode, 'bad_answer');
+  });
+
+  test('a height the mainnet cannot have reached signs nothing and expires nothing', () async {
+    final h = Harness()..api.net = netInfo(tag: mainnetTag, height: 360);
+    h.now = DateTime.fromMillisecondsSinceEpoch((mainnetStart + 3600) * 1000);
+    final s = await h.ready();
+    final q = await s.quote(typed, '1');
+    final sent = await s.send(q, 'r');
+    expect(sent.unresolved, true);
+    final built = h.core.calls.length;
+
+    h.api.net = netInfo(tag: mainnetTag, height: 9000000);
+    await s.refresh();
+    expect(s.refreshError, 'height_ahead');
+    expect(sent.unresolved, true, reason: 'it could be paid twice');
+    await expectLater(
+      s.send(q, 'r'),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'height_ahead')),
+    );
+    expect(h.core.calls, hasLength(built));
+
+    // At the start the wallet still opens, to show its address.
+    await s.boot();
+    expect(s.stage, Stage.locked);
+    expect(s.net, isNull);
   });
 
   test('noServerAddressAsksForOne; http is refused', () async {
@@ -670,14 +697,14 @@ void main() {
     final s = await h.ready();
     final q = await s.quote(typed, '1');
     await expectLater(s.send(q, 'r'), throwsA(isA<AppError>()));
-    expect(s.needsRepeatConsent(q), true);
+    expect(s.earlierOf(q), hasLength(1));
     h.api.net = netInfo(height: 50000);
     await s.refresh();
-    expect(s.needsRepeatConsent(q), true);
+    expect(s.earlierOf(q), hasLength(1));
     h.api.net = netInfo(height: 100);
     await expectLater(
       s.send(q, 'r'),
-      throwsA(isA<AppError>().having((e) => e.code, 'code', 'may_still_land')),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'repeat_unconfirmed')),
     );
     expect(h.api.posted.length, 1);
   });
@@ -813,6 +840,330 @@ void main() {
       ),
     );
     expect(h.core.calls, ['open', 'opening @100', 'close']);
+  });
+
+  group('the activation of a wallet', () {
+    Future<Quote> quoted(Harness h) async {
+      await h.session.boot();
+      if (h.session.stage == Stage.locked) await h.session.unlock('r');
+      return h.session.quote(typed, '1');
+    }
+
+    Future<void> sends(Harness h, Quote q, String opening) async {
+      h.api.submits = [const Refused('insufficient_funds')];
+      await expectLater(h.session.send(q, 'r'), throwsA(isA<AppError>()));
+      expect(h.core.calls.where((c) => c.startsWith('opening')), [opening]);
+    }
+
+    test('made in this app: with its recovery commitment, also after a restart', () async {
+      final h = Harness(withWallet: false, keys: unopened);
+      await h.session.boot();
+      await h.session.adoptPhrase(FakeCore.phrase, created: true);
+      expect((await h.session.quote(typed, '1')).recovery, true);
+      final again = Session(h.services);
+      await again.boot();
+      await again.unlock('r');
+      final q = await again.quote(typed, '1');
+      expect([q.recovery, q.openingFee], [true, 1258000]);
+      h.api.submits = [const Refused('insufficient_funds')];
+      await expectLater(again.send(q, 'r'), throwsA(isA<AppError>()));
+      expect(h.core.calls, contains('opening @100'));
+    });
+
+    test('restored: without one, 2,000 gas less', () async {
+      final h = Harness(withWallet: false, keys: unopened);
+      await h.session.boot();
+      await h.session.adoptPhrase(FakeCore.phrase);
+      final q = await h.session.quote(typed, '1');
+      expect([q.recovery, q.openingFee], [false, 1238000]);
+      await sends(h, q, 'opening without recovery @100');
+    });
+
+    test('a record that does not say counts as restored', () async {
+      final h = Harness(created: false, keys: unopened);
+      final q = await quoted(h);
+      expect([q.recovery, q.openingFee], [false, 1238000]);
+      await sends(h, q, 'opening without recovery @100');
+    });
+
+    test('made here, deleted and restored: without one', () async {
+      final h = Harness(keys: unopened);
+      expect((await quoted(h)).recovery, true);
+      await h.session.deleteWallet();
+      await h.session.adoptPhrase(FakeCore.phrase);
+      expect((await h.session.quote(typed, '1')).recovery, false);
+    });
+
+    final wasOpen = throwsA(isA<AppError>().having((e) => e.code, 'code', 'was_open'));
+
+    test('once seen open, no activation again, whatever the server says', () async {
+      for (final created in [true, false]) {
+        final h = Harness(created: created);
+        await quoted(h);
+        h.api.keyState = unopened;
+        await expectLater(h.session.quote(typed, '1'), wasOpen);
+        final again = Session(h.services);
+        await again.boot();
+        await again.unlock('r');
+        await expectLater(again.quote(typed, '1'), wasOpen);
+        // The way out when the server was wrong before.
+        await again.deleteWallet();
+        await again.adoptPhrase(FakeCore.phrase);
+        expect((await again.quote(typed, '1')).recovery, false);
+      }
+      expect(coreErrorText(AppLocalizationsEn(), 'was_open'), contains('Nothing was signed'));
+    });
+
+    test('its own activation on its way or undone by a fork: waited for', () async {
+      final h = Harness(keys: unopened);
+      await quoted(h);
+      final t = h.session.tracker!;
+      await t.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+      for (final state in ['pending', 'confirmed']) {
+        h.api.statuses['open1'] = tx('open1', state);
+        h.api.keyState = opened;
+        await h.session.refresh();
+        h.api.keyState = unopened;
+        final q = await h.session.quote(typed, '1');
+        expect((q.plan as TryAgain).reason, 'opening_pending', reason: state);
+      }
+      h.api.statuses['open1'] = tx('open1', 'confirmed', isFinal: true);
+      await h.session.refresh();
+      await expectLater(h.session.quote(typed, '1'), wasOpen);
+    });
+
+    test('its own activation in a block, the account said to be unopened: no second one', () async {
+      final h = Harness(keys: unopened);
+      await quoted(h);
+      await h.session.tracker!.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+      h.api.statuses['open1'] = tx('open1', 'confirmed');
+      await h.session.refresh();
+      final q = await h.session.quote(typed, '1');
+      expect((q.plan as TryAgain).reason, 'opening_pending');
+      h.api.keyState = opened;
+      expect((await h.session.quote(typed, '1')).canSend, true);
+    });
+
+    test('its own activation final, the account never said to be open: no second one', () async {
+      final h = Harness(keys: unopened);
+      await quoted(h);
+      await h.session.tracker!.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+      h.api.statuses['open1'] = tx('open1', 'confirmed', isFinal: true);
+      await h.session.refresh();
+      await expectLater(h.session.quote(typed, '1'), wasOpen);
+      // The way out when the server lied, with the record still there.
+      await h.session.deleteWallet();
+      await h.session.adoptPhrase(FakeCore.phrase);
+      await h.session.refresh();
+      expect((await h.session.quote(typed, '1')).openingFee, greaterThan(0));
+    });
+
+    test('its own activation final, the app stopped before it was marked: no second one', () async {
+      final h = Harness(keys: unopened);
+      await quoted(h);
+      await h.session.tracker!.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+      h.api.statuses['open1'] = tx('open1', 'confirmed', isFinal: true);
+      await h.session.tracker!.tick(h.api.net.nodeHeight);
+      final again = Session(h.services);
+      await again.boot();
+      await again.unlock('r');
+      await expectLater(again.quote(typed, '1'), wasOpen);
+    });
+
+    test('a deleted wallet\'s late answer leaves the next wallet its recovery commitment', () async {
+      final h = Harness(keys: unopened);
+      await quoted(h);
+      await h.session.tracker!.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+      h.api.statuses['open1'] = tx('open1', 'confirmed', isFinal: true);
+      final slow = Completer<void>();
+      h.api.statusWait = slow.future;
+      final round = h.session.refresh();
+      await pumpEventQueue();
+      await h.session.deleteWallet();
+      h.core.info = WalletInfo(address: 'ee' * 20, primaryKeyId: 'p2', secondaryKeyId: 's2');
+      await h.session.adoptPhrase(FakeCore.phrase, created: true);
+      slow.complete();
+      await round;
+      expect((await h.session.quote(typed, '1')).recovery, true);
+    });
+
+    test('an old activation is sent again only when it is the one shown, and never to an open account', () async {
+      final h = Harness(keys: unopened);
+      h.api.submits = [const Refused('pool_full')];
+      final q = await quoted(h);
+      await h.session.send(q, 'r').then((_) {}, onError: (_) {});
+      final p = h.session.earlierOf(q).firstWhere((p) => p.isOpening);
+      expect(Session.canResend(p, q), true);
+      final other = PendingSend.fromJson({...p.toJson(), 'fee': p.fee + 20000});
+      expect(Session.canResend(other, q), false);
+      final commits = PendingSend.fromJson({...p.toJson(), 'recovery': !p.recovery!});
+      expect(Session.canResend(commits, q), false, reason: 'the server chose a fee that hides it');
+      h.api.keyState = opened;
+      await h.session.refresh();
+      final posted = h.api.posted.length;
+      await expectLater(h.session.resend(p), wasOpen);
+      expect(h.api.posted, hasLength(posted));
+    });
+
+    test('nor after another network and back', () async {
+      final h = Harness();
+      await quoted(h);
+      for (final tag in ['bb' * 32, 'aa' * 32]) {
+        h.api.net = netInfo(tag: tag);
+        await h.session.refresh();
+        await h.session.acceptNewNetwork('r');
+        await h.session.unlock('r');
+        if (tag == 'bb' * 32) await h.session.quote(typed, '1'); // open there too
+      }
+      h.api.keyState = unopened;
+      await expectLater(h.session.quote(typed, '1'), wasOpen);
+    });
+
+    test('a final activation kept by an earlier version: no word on the account of a new network', () async {
+      for (final bound in [true, false]) {
+        final h = Harness(keys: unopened);
+        final s = await h.ready();
+        await s.tracker!.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+        h.api.statuses['open1'] = tx('open1', 'confirmed', isFinal: true);
+        await s.tracker!.tick(100);
+        final key = '$keyPending.${s.wallet!.address}';
+        h.store.values[key] = h.store.values.remove('$key.${'aa' * 32}')!;
+        final up = Session(h.services); // the upgraded app
+        if (bound) {
+          await up.boot();
+          await up.unlock('r');
+        }
+        h.api.statuses.clear();
+        h.api.net = netInfo(tag: 'bb' * 32);
+        bound ? await up.refresh() : await up.boot();
+        await up.acceptNewNetwork('r');
+        await up.unlock('r');
+        await up.refresh();
+        expect((await up.quote(typed, '1')).openingFee, greaterThan(0), reason: 'bound $bound');
+      }
+    });
+
+    test('its own activation final, the first round after a stop still waiting: no second one', () async {
+      final h = Harness(keys: unopened);
+      final s = await h.ready();
+      await s.tracker!.start(bytes: Uint8List.fromList([1]), hash: 'open1', height: 100, amount: 0, fee: 1, to: 'c', isOpening: true);
+      h.api.statuses['open1'] = tx('open1', 'confirmed', isFinal: true);
+      await s.tracker!.tick(100);
+      await s.tracker!.start(bytes: Uint8List.fromList([9]), hash: 'other', height: 100, amount: 1, fee: 1, to: 'zz', isOpening: false);
+      final again = Session(h.services);
+      await again.boot();
+      final slow = Completer<void>();
+      h.api.statusWait = slow.future;
+      final unlocked = again.unlock('r');
+      await pumpEventQueue();
+      await expectLater(again.quote(typed, '1'), wasOpen);
+      slow.complete();
+      await unlocked;
+    });
+
+    test('a network started anew: activated again', () async {
+      final h = Harness();
+      await quoted(h);
+      h.api
+        ..keyState = unopened
+        ..net = netInfo(tag: 'bb' * 32);
+      await h.store.set(keyChainTag, null);
+      final again = Session(h.services);
+      await again.boot();
+      await again.unlock('r');
+      expect((await again.quote(typed, '1')).openingFee, 1238000);
+    });
+
+    test('seen open between the review and the send: that activation is not signed', () async {
+      final h = Harness(keys: unopened);
+      final q = await quoted(h);
+      h.api.keyState = opened;
+      await h.session.refresh();
+      h.api.keyState = unopened;
+      await expectLater(h.session.send(q, 'r'), wasOpen);
+      expect(h.api.posted, isEmpty);
+    });
+
+    test('seen open while the lock is asked: that activation is not signed', () async {
+      final h = Harness(keys: unopened);
+      final q = await quoted(h);
+      h.secrets.onRead = () async {
+        h.api.keyState = opened;
+        await h.session.refresh();
+      };
+      await expectLater(h.session.send(q, 'r'), wasOpen);
+      expect(h.core.calls.where((c) => c.startsWith('opening')), isEmpty);
+      expect(h.api.posted, isEmpty);
+    });
+  });
+
+  group('the schemes of a wallet made or restored', () {
+    NetworkInfo net(String tag, {String primary = 'ML-DSA-44', String secondary = 'MAYO-2'}) => NetworkInfo(
+      chainTag: tag,
+      chainId: 1,
+      nodeHeight: 100,
+      indexedHeight: 100,
+      defaultGasPrice: 10,
+      maxGasPrice: 100000,
+      primary: SchemeInfo(primary, false, 1312),
+      secondary: SchemeInfo(secondary, true, 4912),
+      blockInterval: 10,
+    );
+
+    for (final (name, n) in [
+      ('primary', net(mainnetTag)),
+      ('secondary', net(mainnetTag, primary: 'Falcon-padded-512', secondary: 'MAYO-3')),
+    ]) {
+      test('mainnet, another $name: refused before a key is derived', () async {
+        final h = Harness(withWallet: false)..now = DateTime.utc(2026, 12, 25)..api.net = n;
+        await h.session.boot();
+        for (final created in [true, false]) {
+          await expectLater(
+            h.session.adoptPhrase(FakeCore.phrase, created: created),
+            throwsA(isA<AppError>().having((e) => e.code, 'code', 'schemes_unknown')),
+          );
+        }
+        expect(h.secrets.stored, isNull);
+        expect(h.session.wallet, isNull);
+        expect(h.core.calls, isNot(contains('open')));
+        expect(coreErrorText(AppLocalizationsEn(), 'schemes_unknown'), contains('Update the app'));
+      });
+    }
+
+    test('mainnet, the default schemes: made', () async {
+      final h = Harness(withWallet: false)..now = DateTime.utc(2026, 12, 25)..api.net = netInfo(tag: mainnetTag);
+      await h.session.boot();
+      await h.session.adoptPhrase(FakeCore.phrase, created: true);
+      expect(h.session.wallet!.address, h.core.info.address);
+    });
+
+    test('another network named by the server: refused all the same', () async {
+      final h = Harness(withWallet: false, otherSchemes: false)..api.net = net('aa' * 32);
+      await h.session.boot();
+      await expectLater(
+        h.session.adoptPhrase(FakeCore.phrase, created: true),
+        throwsA(isA<AppError>().having((e) => e.code, 'code', 'schemes_unknown')),
+      );
+      expect(h.core.calls, isNot(contains('open')));
+    });
+
+    test('a build for test networks: their own schemes', () async {
+      final h = Harness(withWallet: false)..api.net = net('aa' * 32);
+      h.api.keysByAddress['addr-ML-DSA-44-MAYO-2'] = unopened;
+      h.api.keysByAddress[h.core.info.address] = unopened;
+      h.api.balanceByAddress['addr-ML-DSA-44-MAYO-2'] = 0;
+      h.api.balanceByAddress[h.core.info.address] = 0;
+      await h.session.boot();
+      await h.session.adoptPhrase(FakeCore.phrase);
+      expect(h.session.wallet!.primaryScheme, 'ML-DSA-44');
+    });
+
+    test('mainnet, a wallet already here stays usable', () async {
+      final h = Harness()..now = DateTime.utc(2026, 12, 25)..api.net = net(mainnetTag);
+      await h.ready();
+      expect(h.session.stage, Stage.ready);
+      expect(h.session.wallet!.address, h.core.info.address);
+    });
   });
 
   test(
@@ -1007,4 +1358,282 @@ void main() {
       expect(s.stakingError, 'unreachable');
     });
   });
+
+  test('contract calls: only the very same call can be sent again', () {
+    Quote call(String data, {int gas = 1000}) => Quote(
+      to: 'c',
+      amount: 0,
+      gasPrice: 10,
+      fee: gas * 10,
+      openingFee: 0,
+      plan: const Send(),
+      contract: ContractTx(deploy: false, data: data, gas: gas),
+    );
+    PendingSend rec(SendState state, {String data = 'aa', bool failed = false}) => PendingSend(
+      hash: 'h',
+      bytes: Uint8List(1),
+      height: 1,
+      amount: 0,
+      fee: 1,
+      to: 'c',
+      isOpening: false,
+      createdAt: DateTime.utc(2026),
+      state: state,
+      kind: 'call',
+      data: data,
+      failed: failed,
+    );
+    expect(Session.canResend(rec(SendState.refused), call('aa')), true);
+    expect(Session.canResend(rec(SendState.refused), call('bb')), false);
+    expect(Session.canResend(rec(SendState.refused, data: ''), call('aa')), false, reason: 'an older record');
+    expect(Session.canResend(rec(SendState.finalized, failed: true), call('aa')), false);
+    expect(call('aa').highFee, false);
+    expect(call('aa', gas: 10000001).highFee, true, reason: 'over 1 QWD of gas at the usual price');
+  });
+
+  test('a repeat is refused before the keys are touched', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.api.submits = [const Refused('pool_full'), const Accepted()];
+    await expectLater(s.send(await s.quote(typed, '1'), 'r'), throwsA(isA<AppError>()));
+    final opens = h.core.calls.length;
+    final q = await s.quote(typed, '1');
+    await expectLater(
+      s.send(q, 'r'),
+      throwsA(isA<AppError>().having((e) => e.code, 'code', 'repeat_unconfirmed')),
+    );
+    expect(h.core.calls, hasLength(opens));
+    await s.send(q, 'r', confirmed: {for (final p in s.earlierOf(q)) p.hash});
+    expect(h.api.posted, hasLength(2));
+  });
+
+  final unconfirmed = throwsA(isA<AppError>().having((e) => e.code, 'code', 'repeat_unconfirmed'));
+
+  test('refused, then a smaller amount to the same recipient: said all the same', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.api.submits = [const Refused('insufficient_funds'), const Accepted()];
+    await expectLater(s.send(await s.quote(typed, '1'), 'r'), throwsA(isA<AppError>()));
+    final q = await s.quote(typed, '0.99');
+    await expectLater(s.send(q, 'r'), unconfirmed);
+    expect(h.api.posted, hasLength(1));
+    expect(Session.canResend(s.earlierOf(q).single, q), false, reason: 'it pays another amount');
+  });
+
+  for (final unresolved in [true, false]) {
+    for (final how in ['accepted', 'by its address', 'after a removal']) {
+      test('another network and back, $how (unresolved: $unresolved): the earlier payment is known', () async {
+        final h = Harness();
+        final s = await h.ready();
+        h.api.submits = [unresolved ? const Accepted() : const Refused('pool_full')];
+        await s.send(await s.quote(typed, '1'), 'r').then((_) {}, onError: (_) {});
+        for (final tag in ['bb' * 32, 'aa' * 32]) {
+          h.api.net = netInfo(tag: tag);
+          await s.refresh();
+          expect(s.blockCode, 'other_network');
+          if (how == 'accepted') await s.acceptNewNetwork('r');
+          if (how == 'by its address') await s.setApiAddress('https://new.example', newNetwork: 'r');
+          if (how == 'after a removal') {
+            await s.deleteWallet();
+            await s.adoptPhrase(FakeCore.phrase);
+          } else {
+            await s.unlock('r');
+          }
+          expect(h.store.values[keyChainTag], tag);
+          expect(s.tracker!.sends, hasLength(tag == 'aa' * 32 ? 1 : 0));
+        }
+        final q = await s.quote(typed, '1');
+        if (unresolved) {
+          expect((q.plan as CannotSend).reason, 'unresolved_same');
+        } else {
+          await expectLater(s.send(q, 'r'), unconfirmed);
+        }
+        expect(h.api.posted, hasLength(1));
+      });
+    }
+  }
+
+  test('sends kept by an earlier version stay with the network it was bound to', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.api.submits = [const Refused('pool_full')];
+    await s.send(await s.quote(typed, '1'), 'r').then((_) {}, onError: (_) {});
+    final key = '$keyPending.${s.wallet!.address}';
+    h.store.values[key] = h.store.values.remove('$key.${'aa' * 32}')!;
+    // Deleted under that version, too: the server names the network anew.
+    h.store.values.remove(keyChainTag);
+    h.api.net = netInfo(tag: 'bb' * 32);
+    final again = Session(h.services);
+    await again.boot();
+    expect(h.store.values[keyChainTag], 'bb' * 32);
+    h.api.net = netInfo(tag: 'aa' * 32);
+    await again.refresh();
+    await again.acceptNewNetwork('r');
+    expect(again.tracker!.sends, hasLength(1));
+    // Not copied over what was recorded since.
+    h.store.values['$key.${'aa' * 32}'] = '[]';
+    await again.boot();
+    expect(again.tracker!.sends, isEmpty);
+  });
+
+  for (final confirmed in [false, true]) {
+    test('sends of an earlier version hold nothing up on another network (confirmed: $confirmed)', () async {
+      final h = Harness();
+      final s = await h.ready();
+      await s.send(await s.quote(typed, '4'), 'r');
+      if (confirmed) {
+        h.api.statuses['tx1'] = tx('tx1', 'confirmed');
+        await s.refresh();
+      }
+      final key = '$keyPending.${s.wallet!.address}';
+      h.store.values[key] = h.store.values.remove('$key.${'aa' * 32}')!;
+      h.api
+        ..statuses.clear()
+        ..posted.clear()
+        ..net = netInfo(tag: 'bb' * 32);
+      final again = Session(h.services);
+      await again.boot();
+      await again.acceptNewNetwork('r');
+      await again.unlock('r');
+      await again.refresh();
+      expect(h.api.posted, isEmpty);
+      expect(again.available, 500000000);
+      final q = await again.quote(typed, '4');
+      expect(q.canSend, true);
+      expect(again.earlierOf(q), hasLength(1), reason: 'said all the same');
+      // Where they were made they still block.
+      h.api.net = netInfo(tag: 'aa' * 32);
+      await again.refresh();
+      await again.acceptNewNetwork('r');
+      await again.unlock('r');
+      expect(((await again.quote(typed, '4')).plan as CannotSend).reason, 'unresolved_same');
+    });
+  }
+
+  test('another server while the first one hangs: the payment made there stays known', () async {
+    final h = Harness();
+    final s = await h.ready();
+    await s.send(await s.quote(typed, '1'), 'r');
+    final slow = Completer<void>();
+    h.api.statusWait = slow.future;
+    final refresh = s.refresh();
+    await pumpEventQueue();
+    await s.setApiAddress('https://new.example');
+    h.api.statusWait = null;
+    await s.unlock('r');
+    final q = await s.quote(typed, '2');
+    await s.send(q, 'r', confirmed: {for (final p in s.earlierOf(q)) p.hash});
+    slow.complete();
+    await refresh;
+    final again = Session(h.services);
+    await again.boot();
+    expect(again.tracker!.sends, hasLength(2));
+  });
+
+  test('two starts at once: no earlier tracker can write over a new payment', () async {
+    for (var gap = 0; gap < 40; gap++) {
+      final h = Harness();
+      final s = await h.ready();
+      await s.send(await s.quote(typed, '1'), 'r');
+      final seen = {s.tracker!};
+      var starting = true;
+      s.boot();
+      for (var i = 0; i < gap; i++) {
+        await null;
+        if (s.tracker != null) seen.add(s.tracker!);
+      }
+      s.boot().whenComplete(() => starting = false);
+      for (var i = 0; starting || i < 200; i++) {
+        await null;
+        if (s.tracker != null) seen.add(s.tracker!);
+      }
+      final slow = Completer<void>();
+      h.api.statusWait = slow.future;
+      final late = [
+        for (final t in seen)
+          if (t != s.tracker) t.tick(h.api.net.nodeHeight),
+      ];
+      await pumpEventQueue();
+      h.api.statusWait = null;
+      await s.unlock('r');
+      final q = await s.quote(typed, '2');
+      await s.send(q, 'r', confirmed: {for (final p in s.earlierOf(q)) p.hash});
+      slow.complete();
+      await Future.wait(late);
+      final again = Session(h.services);
+      await again.boot();
+      expect(again.tracker!.sends, hasLength(2), reason: 'gap $gap');
+    }
+  });
+
+  test('a late refresh of a deleted wallet shows nothing under the next one', () async {
+    final h = Harness();
+    final s = await h.ready();
+    await s.tracker!.start(bytes: Uint8List.fromList([9]), hash: 'other', height: 100, amount: 1, fee: 1, to: 'zz', isOpening: false);
+    h.api.balanceByAddress['ee' * 20] = 7;
+    final slow = Completer<void>();
+    h.api.statusWait = slow.future;
+    final round = s.refresh();
+    await pumpEventQueue();
+    await s.deleteWallet();
+    h.core.info = WalletInfo(address: 'ee' * 20, primaryKeyId: 'p2', secondaryKeyId: 's2');
+    await s.adoptPhrase(FakeCore.phrase, created: true);
+    slow.complete();
+    await round;
+    expect(s.account?.balance, anyOf(isNull, 7));
+  });
+
+  test('a late answer of the server left behind does not block the new network', () async {
+    for (final staking in [false, true]) {
+      final h = Harness();
+      final s = await h.ready();
+      final slow = _SlowNetwork(h.api.net);
+      s.api = slow;
+      final round = staking ? s.refreshStaking() : s.refresh();
+      await pumpEventQueue();
+      h.api.net = netInfo(tag: 'bb' * 32);
+      await s.setApiAddress('https://new.example', newNetwork: 'r');
+      await s.unlock('r');
+      slow.answer.complete();
+      await round;
+      expect(s.stage, Stage.ready);
+    }
+  });
+
+  test('an unreadable record of a send blocks with its reason', () async {
+    final h = Harness();
+    final s = await h.ready();
+    h.store.values['$keyPending.${s.wallet!.address}.${'aa' * 32}'] = '{';
+    final again = Session(h.services);
+    await again.boot();
+    expect(again.blockCode, 'store_unreadable');
+  });
+
+  test('a start without server or network: the sends of the network that answers later', () async {
+    final h = Harness();
+    final s = await h.ready();
+    await s.send(await s.quote(typed, '1'), 'r');
+    final key = '$keyPending.${s.wallet!.address}.${'aa' * 32}';
+    expect(h.store.values[key], isNotNull);
+    h.store.values.remove(keyChainTag);
+    h.api.fail = 'unreachable';
+    final again = Session(h.services);
+    await again.boot();
+    expect(again.tracker!.sends, isEmpty);
+    h.api.fail = null;
+    await again.unlock('r');
+    await again.refresh();
+    expect(again.tracker!.sends, hasLength(1));
+  });
+}
+
+class _SlowNetwork extends FakeApi {
+  _SlowNetwork(this.old);
+  final NetworkInfo old;
+  final answer = Completer<void>();
+  @override
+  Future<NetworkInfo> network() async {
+    await answer.future;
+    return old;
+  }
 }

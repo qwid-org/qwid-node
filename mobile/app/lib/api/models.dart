@@ -53,8 +53,14 @@ class NetworkInfo {
       );
     }
 
+    // One spelling only: the core reads capitals too, and a tag it takes for
+    // the mainnet's must compare equal to it here.
+    final tag = j['chainTag'] as String;
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(tag)) {
+      throw const FormatException('chainTag');
+    }
     return NetworkInfo(
-      chainTag: j['chainTag'] as String,
+      chainTag: tag,
       chainId: j['chainId'] as int,
       nodeHeight: j['nodeHeight'] as int,
       indexedHeight: j['indexedHeight'] as int,
@@ -461,6 +467,9 @@ class Refused extends SubmitResult {
   /// One of the API's reasons, or `malformed` for a 400/413.
   final String reason;
 }
+
+/// The longest a server can make the app wait before it posts again.
+const maxBusyWait = Duration(minutes: 5);
 
 /// 429: too many requests from this address.
 class Busy extends SubmitResult {

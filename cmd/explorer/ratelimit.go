@@ -34,6 +34,9 @@ const (
 	// for a visitor clicking through blocks with several tabs open.
 	defaultAPILimit = 120
 
+	// A contract's source can be megabytes, and a page asks for it once.
+	defaultSourceLimit = 20
+
 	// Static files are cheap; this only bounds bandwidth abuse.
 	defaultStaticLimit = 600
 
@@ -272,6 +275,7 @@ func envLimit(name string, def int) int {
 // API than on static assets.
 func rateLimit(next http.Handler) http.Handler {
 	apiLimiter := newAPILimiter(envLimit("RATE_LIMIT_API", defaultAPILimit))
+	sourceLimiter := newAPILimiter(defaultSourceLimit)
 	staticLimiter := newRateLimiter(envLimit("RATE_LIMIT_STATIC", defaultStaticLimit), time.Minute)
 	contactLimiter := newRateLimiter(envLimit("RATE_LIMIT_CONTACT", defaultContactLimit), defaultContactWindow)
 	contactLimiter.failClosed = true
@@ -282,6 +286,7 @@ func rateLimit(next http.Handler) http.Handler {
 		defer ticker.Stop()
 		for range ticker.C {
 			apiLimiter.sweep()
+			sourceLimiter.sweep()
 			staticLimiter.sweep()
 			contactLimiter.sweep()
 			contactSite.sweep()
@@ -292,6 +297,9 @@ func rateLimit(next http.Handler) http.Handler {
 		limiter := staticLimiter
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			limiter = apiLimiter
+		}
+		if r.URL.Path == "/api/source" {
+			limiter = sourceLimiter
 		}
 		ip := clientIP(r)
 		key := ip
@@ -312,15 +320,15 @@ func rateLimit(next http.Handler) http.Handler {
 			if allowed && !contactSite.allow("site") {
 				limiter, key, allowed = contactSite, "site", false
 			}
-		} else if limiter == apiLimiter {
+		} else if limiter != staticLimiter {
 			// H-M1: per source as the contact form keys it - an IPv4
 			// address; an IPv6 /64, and its /48 at four times the limit.
 			// Per whole address, one host rotating inside its /64 was
 			// never throttled.
 			keys := clientip.Keys(ip)
-			limits := []int{apiLimiter.limit, 4 * apiLimiter.limit}[:len(keys)]
+			limits := []int{limiter.limit, 4 * limiter.limit}[:len(keys)]
 			key = keys[0]
-			allowed = apiLimiter.allowKeys(keys, limits)
+			allowed = limiter.allowKeys(keys, limits)
 		} else {
 			allowed = limiter.allow(ip)
 		}

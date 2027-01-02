@@ -59,9 +59,17 @@ type unknownOutcome struct{ text string }
 
 func (e unknownOutcome) Error() string { return e.text }
 
+// apiSays is a transaction sent to a public API, which says it came to nothing.
+// The API may be lying and pass it on later, so it is no refusal a script may
+// answer with another transaction (exit status 3, never 1).
+type apiSays struct{ text string }
+
+func (e apiSays) Error() string { return e.text }
+
 func exitStatus(err error) int {
 	var u unknownOutcome
-	if errors.As(err, &u) {
+	var s apiSays
+	if errors.As(err, &u) || errors.As(err, &s) {
 		return 3
 	}
 	return 1

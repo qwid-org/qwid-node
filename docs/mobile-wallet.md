@@ -48,6 +48,25 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   then - once the API shows the key in force - the transfer. Both fees are
   shown before the lock check. When the key state cannot be read (503)
   nothing is opened and nothing is sent.
+  The recovery commitment goes in only for a wallet this app made and whose
+  account it has not yet seen open (`created.<address>` in the app store). Any
+  other - restored, or recorded by an earlier version - is activated without
+  one, for 2,000 gas less, and the review screen says so: the chain takes an
+  activation of an account that is already open as a change of its
+  commitments, whether it is open is the server's word, and the account may
+  have a later commitment than the wallet's first
+  (`TestActivationOfAnOpenAccountKeepsItsCommitment`). An account activated
+  this way has no recovery commitment until its owner sets one with a node of
+  their own ("Set recovery commitment" in the web wallet). Once the app has
+  seen the account open (`opened.<address>.<chain tag>`) it signs no
+  activation on that network again (`was_open`): one would drop a commitment
+  that has not taken force yet. Deleting and restoring the wallet lifts that,
+  for a server that was wrong when it said "open"; the message says what it
+  can cost. Not covered: a restored wallet whose server hides that its
+  account is open, nor a wallet made here and activated in another program
+  that changed its commitment since. A native core
+  without `buildOpeningWithoutRecovery` fails the send: build the core and
+  the app together.
 - **No double payment.** A send is recorded before its bytes leave. Bytes
   whose post got no answer may have reached the network: the SAME bytes are
   posted again (5 s doubling to 2 min) and followed by hash; a refusal that
@@ -61,21 +80,26 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   app was closed in the middle) is posted again when the app is next open.
   Unresolved sends are kept per address and survive "Delete wallet", so the
   same phrase restored later still knows them.
-- **A refusal is only the server's word.** A dishonest server can answer
-  "refused" (or call a send expired), keep the signed bytes and send them
-  later. Until no block can take them any more (8,768 blocks above the stamped
-  height, about a day), another payment to the same recipient, whatever its
-  amount, or another operation on the same staking position is signed only
-  after the user ticks that both may count. A refused send the user removes
-  from the list leaves the screen, and the warning stays.
-- **The server's height is bounded by time** (`wallet/height_guard.dart`). It
-  is stamped into every transaction, and no block takes one before its stamp.
-  The first height seen on a network is believed; after that it may grow 5%
-  faster than one block per block interval, plus 720 blocks. Nothing is signed
-  above that ("The server names a block height that is too high"), and such a
-  height ends no send. Saving a server address in Settings believes its height
-  anew: the way out when the first server seen was far behind the chain, or
-  when this device's clock was wrong. Not covered: a false first height.
+- **A repeat is said.** A server can say "refused", "expired" or "failed" of a
+  send it passes on all the same. While an earlier one for the same purpose,
+  on its way or said not to have happened,
+  (a payment to the same recipient whatever the amount, the same contract, a
+  stake or unstake, a reward withdrawal, activation, key registration) may
+  still be carried out, the review screen says so, and a new
+  one is signed only after the user ticked that both may be; the tracker
+  checks it again as it records the new one. "Send the same transaction again"
+  posts the bytes signed before, which are carried out at most once. A record
+  removed from the list is kept until it can no longer land. On the mainnet
+  that is judged by the device's clock from the height stamped into it, with
+  the room of "Block height" below (about two days in the
+  chain's first months, six after a year, since the room grows with its age);
+  elsewhere it is 25 hours.
+  Sends are kept per network: a server that names another one and later the
+  first again does not clear them. Sends an earlier version of the app kept
+  without a network belong to the one bound at the upgrade; on any other they
+  only warn. Not covered: a server that says "final" of
+  a send no block has, a payment to another recipient instead, and a user who
+  ticks the box.
 - **What it does not send from:** an escrow or multisig account, an account
   opened with other keys, an account whose opening key's scheme the chain has
   paused (it can receive), a key bound to another identity. Each is said in
@@ -87,8 +111,24 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
   and "Change server"; a new server address is stored only if it answers
   with the network the wallet is bound to. After the network was started
   anew (a new genesis) the blocked screen also offers "Use the new network",
-  behind the lock check: phrase and address stay, the old network's pending
-  sends are forgotten.
+  behind the lock check: phrase and address stay, and the old network's
+  sends stay with it.
+- **Block height.** On the mainnet a height the chain cannot have reached by
+  the device's clock is refused (`NetworkGuard`): nothing is signed with it.
+  The room is a day of blocks and 1% of the chain's age, so a height too high
+  by less than that, or too low, is not noticed; for another network the app
+  does not know the chain's age and only the next point holds. On every network
+  a send counts as expired or cancelled only 25 hours after it was signed,
+  whatever height or status the server gives; on the mainnet also only once
+  the device's clock is past the window of the height stamped into it, which
+  may have been ahead (`heightPassed`).
+- **The height is also bounded by time passed** (`wallet/height_guard.dart`),
+  on every network. The first height seen is believed; after that it may grow
+  5% faster than one block per block interval, plus 720 blocks. Nothing is
+  signed above that, and such a height ends no send. Saving a server address in
+  Settings believes its height anew: the way out when the first server seen was
+  far behind the chain, or when this device's clock was wrong. Not covered: a
+  false first height within the bounds above.
 - **Settings file.** `qwidchain.json` in the app's private directory holds
   the server address, the bound chain tag, the address and key ids, and the
   pending sends - nothing secret. Writes are serialised and atomic; a file
@@ -106,6 +146,17 @@ of an earlier app version has no names: the first authenticated phrase read
 completes it (the keys under the network's schemes, else a search of the
 protocol's roster; a phrase that gives the stored keys under none is
 `wallet_mismatch` and the record stays).
+
+The app makes or restores a wallet only while the server names
+the two schemes this release knows (`knownSchemes`: Falcon-padded-512 and
+MAYO-2); any other pair is `schemes_unknown`, before a key is derived. The
+pair decides the address, and a server must not choose it. After the chain
+votes a replacement the pinned names no longer match: creating and restoring
+then need an app release that knows the new pair. A wallet already in the app
+goes on as below. The rule holds on every network, since which one it is, is
+the server's word too.
+A build for test networks (`--dart-define=QWID_OTHER_SCHEMES=true`) takes
+other schemes there, never on the mainnet.
 
 What the wallet can do follows from the account's key state on chain
 (`planSend`, `planKeys` in `lib/wallet/send_planner.dart`):
@@ -475,10 +526,12 @@ address, the fees, and a phrase stored and read back through the lock check.
   under "Advanced" on the send and staking forms (`Session.gasPriceFor`: a
   whole number from 1 to the network's maximum; the account's activation, when
   one is needed, is signed at the same price). The review screen shows the
-  fee before anything is signed; a hostile server can raise the default. The
+  fee before anything is signed; a hostile server can raise the default, so a
+  price over 100 or a total fee over 1 QWD is pointed out (`Quote.highFee`). The
   price is chosen before sending only: the chain has no replacement by fee,
   so a transaction already sent cannot be sped up - a second one would pay
-  twice - and a send refused as `pool_full` is sent again at a higher price.
+  twice - and a send refused as `pool_full` can be signed again at a higher
+  price after the warning above.
 - No DEX, tokens, escrow, multisig,
   key recovery (bind/reveal), QR
   payment requests with amounts, notifications.

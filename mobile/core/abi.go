@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/sha3"
@@ -250,8 +251,8 @@ func encodeValue(t abiType, s string) ([]byte, error) {
 
 // DecodeResult is what a call of function returned, one value per line, by the
 // types in the signature's second pair of brackets; "" when it names none. Text
-// is quoted, so a contract's string cannot pass for another line or hide what
-// it holds.
+// is quoted by quoteText, so a contract's string cannot pass for another line,
+// hide what it holds or close its quotes with a character that looks like one.
 func DecodeResult(function string, output []byte) (string, error) {
 	if strings.HasPrefix(strings.TrimSpace(function), "0x") {
 		return "", nil
@@ -281,7 +282,7 @@ func DecodeResult(function string, output []byte) (string, error) {
 			}
 			v := output[at : at+length.Int64()]
 			if lines[i] = "0x" + hex.EncodeToString(v); t.kind == "string" {
-				lines[i] = strconv.Quote(string(v))
+				lines[i] = quoteText(string(v))
 			}
 		case t.kind == "address":
 			if slices.ContainsFunc(w[:12], func(b byte) bool { return b != 0 }) {
@@ -306,4 +307,20 @@ func DecodeResult(function string, output []byte) (string, error) {
 		}
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// quoteText is s in double quotes, on one line, with everything but plain ASCII
+// and Latin, Greek and Cyrillic letters escaped: other characters can look like
+// the closing quote, be invisible or reorder the line. It is
+// keyactions.quoteText (TestResultMatchesTerminalWallet).
+func quoteText(s string) string {
+	var b strings.Builder
+	for _, r := range strconv.Quote(s) {
+		if r <= '~' || (r < 0x590 || r >= 0x1E00 && r < 0x2000) && (unicode.IsUpper(r) || unicode.IsLower(r)) {
+			b.WriteRune(r)
+		} else {
+			b.WriteString(strings.Trim(strconv.QuoteRuneToASCII(r), "'"))
+		}
+	}
+	return b.String()
 }

@@ -137,7 +137,7 @@ func TestResultMatchesTerminalWallet(t *testing.T) {
 	addr := common.AddressText([20]byte{7})
 	// The same types as arguments give the bytes the contract would return.
 	out, err := core.EncodeCall("f(uint256,int8,string,bool,bytes4,bytes,address)",
-		"12\n-5\nhi \"x\" \u202e\ntrue\n0x01020304\n0xaabb\n"+addr)
+		"12\n-5\nZażółć \"x\" \u202e \u201d \uff02 \u02ba \u2003 \ufffd \U0001d400\ntrue\n0x01020304\n0xaabb\n"+addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +163,9 @@ func TestResultMatchesTerminalWallet(t *testing.T) {
 		if lines[i] != node && !(i == 6 && strings.HasPrefix(node, lines[i]+" (")) {
 			t.Errorf("value %d: %s, the node's %s", i+1, lines[i], node)
 		}
+	}
+	if want := `"Zażółć \"x\" \u202e \u201d \uff02 \u02ba \u2003 \ufffd \U0001d400"`; lines[2] != want {
+		t.Errorf("the text reads %s, want %s", lines[2], want)
 	}
 	// Whatever a hostile contract returns is an error, never a panic.
 	for n := range out {

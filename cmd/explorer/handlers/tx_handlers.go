@@ -4,12 +4,34 @@ import (
 	"bytes"
 	"encoding/hex"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/common"
 	clientrpc "github.com/qwid-org/qwid-node/rpc/client"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
+
+// putInclusion adds what the chain did with tx: the height of the block that
+// carries it, which an older node does not answer ("height" is the one it was
+// signed for), and the recorded result of a contract it ran. An older body
+// without a result gets none.
+func putInclusion(resp map[string]interface{}, tx transactionsDefinition.Transaction, location string) {
+	if !strings.HasPrefix(location, "confirmed_db") {
+		return
+	}
+	reply := clientrpc.Call(SignMessage(append([]byte("INCL"), tx.Hash.GetBytes()...)))
+	if len(reply) == 10 && string(reply[:2]) == "IH" {
+		resp["blockHeight"] = common.GetInt64FromByte(reply[2:])
+	}
+	if status, reason := tx.ExecutionResult(); status != "" {
+		resp["executionStatus"] = status
+		if reason != "" {
+			resp["executionReason"] = reason
+		}
+	}
+}
 
 func txToJSON(tx transactionsDefinition.Transaction, location string) map[string]interface{} {
 	resp := map[string]interface{}{
@@ -23,7 +45,7 @@ func txToJSON(tx transactionsDefinition.Transaction, location string) map[string
 		"gasPrice":     tx.GasPrice,
 		"gasUsage":     tx.GasUsage,
 		"timestamp":    tx.TxParam.SendingTime,
-		"nonce":        tx.TxParam.Nonce,
+		"nonce":        strconv.FormatInt(tx.TxParam.Nonce, 10), // text: a browser rounds it
 		"chainId":      tx.TxParam.ChainID,
 		"location":     location,
 	}
@@ -48,6 +70,7 @@ func txToJSON(tx transactionsDefinition.Transaction, location string) map[string
 		putAddress(resp, "contractAddress", tx.ContractAddress)
 	}
 
+	putInclusion(resp, tx, location)
 	return resp
 }
 

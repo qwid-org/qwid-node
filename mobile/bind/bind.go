@@ -182,6 +182,12 @@ func (w *Wallet) BuildOpening(gasPrice, height, sendingTime, nonce int64) (*Sign
 	return &SignedTx{t}, nil
 }
 
+// BuildOpeningWithoutRecovery is BuildOpening without the recovery commitment;
+// its fee is OpeningFee less 2,000 gas.
+func (w *Wallet) BuildOpeningWithoutRecovery(gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	return signed(w.w.OpeningWithoutRecovery(gasPrice, height, sendingTime, nonce))
+}
+
 func signed(t *core.Tx, err error) (*SignedTx, error) {
 	if err != nil {
 		return nil, err

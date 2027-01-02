@@ -90,6 +90,7 @@ class Desk {
     ask = passwordDialog(navigator);
     session = Session(
       Services(
+        otherSchemes: true,
         core: h.core,
         secrets: PasswordSecretStore(vault, (p) => ask(p)),
         store: h.store,
@@ -437,6 +438,7 @@ void main() {
       await StoredPendingStore(
         d.h.store,
         d.h.core.info.address,
+        'aa' * 32,
       ).save([pending()]);
       await d.pump(t);
       await tapKey(t, 'forgot-password');
@@ -553,7 +555,7 @@ void main() {
       t,
     ) async {
       final d = Desk();
-      final sends = StoredPendingStore(d.h.store, d.h.core.info.address);
+      final sends = StoredPendingStore(d.h.store, d.h.core.info.address, 'aa' * 32);
       await sends.save([pending()]);
       await d.pump(t);
       await tapKey(t, 'remove-wallet');
@@ -793,6 +795,7 @@ void main() {
       final store = _FullStore();
       final s = Session(
         Services(
+          otherSchemes: true,
           core: d.h.core,
           secrets: d.session.s.secrets,
           store: store,
@@ -911,6 +914,7 @@ void main() {
           Uint8List.fromList(utf8.encode(p.choose ? fresh : good));
       final s = Session(
         Services(
+          otherSchemes: true,
           core: d.h.core,
           secrets: PasswordSecretStore(d.vault, (p) {
             asked.add(p.choose ? 'new' : 'old');
@@ -1120,6 +1124,7 @@ void main() {
     await StoredPendingStore(
       d.h.store,
       d.h.core.info.address,
+      'ff' * 32,
     ).save([pending()]);
     d.h.store.values[keyChainTag] = 'ff' * 32;
     await d.pump(t);

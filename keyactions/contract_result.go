@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/abi"
@@ -35,7 +36,7 @@ func ABITextRefusal(text string) error {
 var (
 	abiNameOrType = regexp.MustCompile(`(?i)"(name|type)"\s*:\s*"([^"]*)"`) // the parser ignores the case of a key
 	abiName       = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$]*)?$`)
-	abiType       = regexp.MustCompile(`^[a-z]+[0-9x]*(\[[0-9]*\])*$`)
+	abiType       = regexp.MustCompile(`^[a-z]+[0-9x]*(\[[0-9]*\]){0,16}$`) // the parser recurses once per bracket pair
 )
 
 // ReadableResult turns what a contract call returned into text a person can
@@ -80,11 +81,7 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 	if len(output) == 0 {
 		return "", errors.New("nothing was returned: check the contract address")
 	}
-	decoded := 0.0
-	for _, out := range method.Outputs {
-		decoded += mostDecoded(out.Type, float64(len(output)))
-	}
-	if decoded > maxDecoded {
+	if DecodesTooLarge(method.Outputs, len(output)) {
 		return "", errors.New("the returned data is too large to show as text")
 	}
 	values, err := method.Outputs.UnpackValues(output)
@@ -113,6 +110,15 @@ func readableValues(args abi.Arguments, values []interface{}) string {
 // maxDecoded bounds the memory a contract's result may take once decoded.
 const maxDecoded = 64 << 20
 
+// DecodesTooLarge reports whether size bytes could decode to more than that.
+func DecodesTooLarge(args abi.Arguments, size int) bool {
+	decoded := 0.0
+	for _, a := range args {
+		decoded += mostDecoded(a.Type, float64(size))
+	}
+	return decoded > maxDecoded
+}
+
 // mostDecoded is the most bytes a value of type t can decode to from size
 // bytes. The parts of a list or a struct may all point at the same bytes, so a
 // few kilobytes from a hostile contract could otherwise fill the memory.
@@ -134,8 +140,9 @@ func mostDecoded(t abi.Type, size float64) float64 {
 	return 64
 }
 
-// readableValue is one value of ABI type t. Text is quoted, so a contract's
-// string cannot pass for another line of the result.
+// readableValue is one value of ABI type t. Text is quoted by quoteText,
+// so a contract's string cannot pass for another line of the result or close
+// its quotes with a character that looks like one.
 func readableValue(t abi.Type, v reflect.Value) string {
 	switch t.T {
 	case abi.AddressTy:
@@ -145,7 +152,7 @@ func readableValue(t abi.Type, v reflect.Value) string {
 		}
 		return common.AddressForCopy(a)
 	case abi.StringTy:
-		return strconv.Quote(v.String())
+		return quoteText(v.String())
 	case abi.BytesTy, abi.FixedBytesTy, abi.FunctionTy:
 		b := make([]byte, v.Len())
 		reflect.Copy(reflect.ValueOf(b), v)
@@ -167,4 +174,19 @@ func readableValue(t abi.Type, v reflect.Value) string {
 		return n.String()
 	}
 	return fmt.Sprint(v.Interface())
+}
+
+// quoteText is s in double quotes, on one line, with everything but plain ASCII
+// and Latin, Greek and Cyrillic letters escaped: other characters can look like
+// the closing quote, be invisible or reorder the line.
+func quoteText(s string) string {
+	var b strings.Builder
+	for _, r := range strconv.Quote(s) {
+		if r <= '~' || (r < 0x590 || r >= 0x1E00 && r < 0x2000) && (unicode.IsUpper(r) || unicode.IsLower(r)) {
+			b.WriteRune(r)
+		} else {
+			b.WriteString(strings.Trim(strconv.QuoteRuneToASCII(r), "'"))
+		}
+	}
+	return b.String()
 }

@@ -41,7 +41,8 @@ The same interface as an OpenAPI 3.1 description, for tools and AI agents:
 | 504 | `outcome_unknown` | the node did not confirm a submission |
 
 Limits, per source address per minute (an IPv6 source is its /64, and its /48 at
-four times the figure): 120 reads, 10 submissions, 60 deposit queries, 30 contract calls. A request
+four times the figure): 120 reads, 10 submissions, 60 deposit queries, 30 contract
+reads, 10 contract simulations. A request
 with header `X-API-Key` naming a key the operator issued is limited per key at
 ten times these.
 
@@ -422,14 +423,14 @@ omitted.
 - 503 `too_slow`: the node ran out of its 2 s. That says nothing about the
   contract, and trying again will most likely not help.
 - `gas` includes a margin of at least 25% and was proven by a run on exactly
-  that declaration; where no smaller figure was proven it is the maximum of one
-  transaction. The whole declared gas is paid for, used or not. The fee is not
+  that declaration; where no smaller figure was proven, or the runs took
+  over 0.1 s, it is the maximum of one transaction. The whole declared gas is paid for, used or not. The fee is not
   part of the simulation: check that the balance covers it beside `amount`.
 - The contract sees the next block's number, PREVRANDAO and price, the current
   time, and the random oracle value of the tip: the next block's does not exist
   yet. State, time and random value can differ when the transaction is included,
   so a quote is no guarantee.
-- It shares the limit and the one-call-at-a-time rule of contract reads.
+- It has a limit of its own and shares the one-call-at-a-time rule of contract reads.
 
 ### POST /v1/deposits/query
 

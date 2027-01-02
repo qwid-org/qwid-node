@@ -330,6 +330,13 @@ func TestInt64Arguments(t *testing.T) {
 	if got.Hash != want.TxHash() {
 		t.Fatal("the nonce lost its value on the way")
 	}
+	if want, err = w.BuildOpeningWithoutRecovery(x.GasPrice, x.Height, x.SendingTime, x.Nonce); err != nil {
+		t.Fatal(err)
+	}
+	call(t, h, "buildOpeningWithoutRecovery", openingArgs(x), "", &got)
+	if got.Hash != want.TxHash() {
+		t.Fatal("buildOpeningWithoutRecovery built another transaction")
+	}
 }
 
 func TestBadArguments(t *testing.T) {

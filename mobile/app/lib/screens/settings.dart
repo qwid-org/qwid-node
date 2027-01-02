@@ -182,8 +182,11 @@ class _ApiAddressScreenState extends State<ApiAddressScreen> {
   // The address just refused as another network's: the user may take it as
   // the network started anew.
   String _otherNetwork = '';
+  bool _saving = false;
 
   Future<void> _save({bool newNetwork = false}) async {
+    if (_saving) return;
+    setState(() => _saving = true);
     final l = tr(context);
     final text = _c.text;
     try {
@@ -197,6 +200,8 @@ class _ApiAddressScreenState extends State<ApiAddressScreen> {
         _error = errorText(l, e);
         _otherNetwork = e is AppError && e.code == 'other_network' ? text : '';
       });
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -226,7 +231,7 @@ class _ApiAddressScreenState extends State<ApiAddressScreen> {
           gap,
           FilledButton(
             key: const Key('api-save'),
-            onPressed: _save,
+            onPressed: _saving ? null : _save,
             child: Text(l.save),
           ),
           if (_otherNetwork.isNotEmpty && _otherNetwork == _c.text) ...[
@@ -237,7 +242,7 @@ class _ApiAddressScreenState extends State<ApiAddressScreen> {
             ),
             TextButton(
               key: const Key('api-switch-network'),
-              onPressed: () => _save(newNetwork: true),
+              onPressed: _saving ? null : () => _save(newNetwork: true),
               child: Text(l.switchNetwork),
             ),
           ],

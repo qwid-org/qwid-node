@@ -348,6 +348,17 @@ void main() {
       'buildOpening',
       common,
     );
+    await check(
+      () => core.buildOpening(
+        gasPrice: 10,
+        height: 20,
+        sendingTime: 30,
+        nonce: 40,
+        recovery: false,
+      ),
+      'buildOpeningWithoutRecovery',
+      common,
+    );
     for (final (kind, method) in [
       (StakeKind.stake, 'buildStake'),
       (StakeKind.unstake, 'buildUnstake'),

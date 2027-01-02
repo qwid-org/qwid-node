@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/crypto"
@@ -100,6 +101,14 @@ func blankSolCommentsAndStrings(code string) string {
 func sanitizeSolcError(s, tmpDir string) string {
 	s = strings.ReplaceAll(s, tmpDir+string(filepath.Separator), "")
 	s = strings.ReplaceAll(s, tmpDir, "")
+	// The compiler quotes the source, which may be somebody else's: nothing in it
+	// may move the terminal's cursor or colour a false line.
+	s = strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, s)
 	const maxLen = 2000
 	if len(s) > maxLen {
 		s = s[:maxLen] + "…(truncated)"

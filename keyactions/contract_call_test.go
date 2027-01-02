@@ -112,3 +112,23 @@ func functionABI(types string) string {
 	}
 	return `[{"type":"function","name":"f","inputs":[` + strings.Join(in, ",") + `],"outputs":[]}]`
 }
+
+// The ABI is pasted text: a type of it must not take the memory of the program.
+func TestEncodeContractCallRefusesHugeTypes(t *testing.T) {
+	for typ, arguments := range map[string]string{
+		"uint9999999999999":                "1",
+		"uint9999999999999[]":              "[1]",
+		"uint8[1000000000000][]":           "[[1]]",
+		"uint8[1000000000000]":             "[1]",
+		"uint7":                            "1",
+		"uint8" + strings.Repeat("[]", 17): "[]",
+	} {
+		abiJSON := `[{"type":"function","name":"f","inputs":[{"name":"v","type":"` + typ + `"}],"outputs":[]}]`
+		if data, _, err := EncodeContractCall(abiJSON, "f("+typ+")", arguments); err == nil || data != nil {
+			t.Errorf("%.40s: encoded as %x", typ, data)
+		}
+	}
+	if _, _, err := EncodeContractCall(`[{"type":"function","name":"f","inputs":[{"name":"v","type":"uint8[3][]"}],"outputs":[]}]`, "f(uint8[3][])", "[[1,2,3]]"); err != nil {
+		t.Error(err)
+	}
+}

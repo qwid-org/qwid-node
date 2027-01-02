@@ -1,6 +1,6 @@
 import { task } from "hardhat/config";
 
-// npx hardhat qwid-deploy <contract> [constructor arguments and qwid flags]
+// npx hardhat qwid-deploy <contract> [constructor arguments]
 const plugin = {
   id: "hardhat-qwid",
   npmPackage: "hardhat-qwid",

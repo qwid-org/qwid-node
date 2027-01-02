@@ -156,6 +156,7 @@
   "errInsecureAddress": "The server address must start with https://",
   "errNoApi": "Enter the address of a QWID API server.",
   "errOtherNetwork": "This server is on another network than your wallet was set up on. Nothing will be signed for it.",
+  "errHeightAhead": "The server names a block height that is too high for the time that passed. Nothing was signed. Check the date and time of this device, or use another server. If you trust this server, save its address again in Settings.",
   "errWalletMismatch": "The recovery phrase stored on this phone does not give this wallet's keys.",
   "errNotAuthenticated": "The phone's lock check did not succeed.",
   "errInsufficient": "Not enough QWD for the amount and the fees.",
@@ -166,12 +167,51 @@
   "errKeysUnavailable": "The account's state could not be read. Nothing was sent. Try again.",
   "errOpeningPending": "Your account's activation is still on its way. Try again when it is confirmed.",
   "errUnresolvedSame": "The same payment is still unresolved. Wait until it is confirmed or has expired.",
-  "errMayStillLand": "An earlier one like this was refused but can still be carried out. Nothing was signed. Confirm below that you want to send again.",
-  "errHeightAhead": "The server names a block height that is too high for the time that passed. Nothing was signed. Check the date and time here, or use another server. If you trust this server, save its address again in Settings.",
-  "repeatNote": "The server said that an earlier one like this did not go through. For about a day after it was signed, the network can still carry it out. If you send again, both may count.",
-  "repeatConsent": "I understand that both may count. Send again.",
-  "mayStillLandNote": "This is what the server said. For about a day after it was signed, the network can still carry it out.",
-  "errFeeChanged": "The fee changed while preparing the transaction. Nothing was sent. Try again.",
+  "errSchemesUnknown": "The server names signature schemes that this version of the app does not know. No wallet was made. Update the app, or use another server.",
+  "errWasOpen": "This account was active before, and the server now says it is not. Nothing was signed. Try again later or use another server. Only if you are sure that the account was never active: delete the wallet from this device and restore it from its recovery phrase. If it was active after all, the next activation cancels a recovery commitment less than a week old and sets the spare key back to the wallet's first one.",
+  "activationNoRecovery": "This app cannot tell whether your account was activated before, so its activation sets no recovery commitment; you can set one later with a node of your own.",
+  "errRepeatUnconfirmed": "An earlier transaction like this one could still be carried out. This one was not sent. Read the note above and confirm it first.",
+  "repeatTitle": "This may be carried out twice",
+  "repeatRefused": "You signed one like it on {date}, and the server said it was refused or expired. A server can be wrong or lie about that: the earlier one could still be carried out, beside a new one.",
+  "@repeatRefused": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "repeatPending": "You signed one like it on {date}, and it is still on its way. It can still be carried out, beside a new one, whatever the server says about it.",
+  "@repeatPending": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "repeatFailed": "You signed one like it on {date}, and the server said it failed. A server can be wrong or lie about that: the earlier one could still take effect, beside a new one.",
+  "@repeatFailed": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "mayStillLandNote": "This is what the server said. For a day or more after it was signed, the network can still carry it out.",
+  "repeatConfirm": "I understand: both may be carried out",
+  "resendSame": "Send the same transaction again",
+  "resendActivation": "Send the same activation again",
+  "resendNote": "Safe: it is the transaction you signed before, and the network carries it out only once.",
+  "resentActivation": "The activation was sent again. Your payment was not: send it once the account is active.",
+  "highFeeNote": "This fee is far higher than usual (the usual gas price is {usual}). The server may have set it. Check it before you sign.",
+  "@highFeeNote": {
+    "placeholders": {
+      "usual": {
+        "type": "String"
+      }
+    }
+  },
+  "highFeeConfirm": "I have checked the fee and want to pay it",
+  "errFeeChanged": "The fee changed while preparing the transaction. It was not sent. Try again.",
   "refPoolFull": "The network is full right now. Try again later.",
   "refInsufficientFunds": "The network refused it: not enough QWD.",
   "refHeightWindow": "The transaction was prepared too long ago. Send it again.",
@@ -456,8 +496,8 @@
   "errContractData": "The contract data must be hexadecimal digits, and not longer than the network allows.",
   "errContractResult": "What the contract returned does not match the types you gave.",
   "errGasRange": "The gas is below what this transaction needs at least, or above the network's limit.",
-  "errContractRefused": "The contract would fail, so nothing was sent.",
-  "errContractRefusedBecause": "The contract would fail, so nothing was sent. Reason: {reason}",
+  "errContractRefused": "The contract refuses this. Nothing was sent.",
+  "errContractRefusedBecause": "The contract refuses this. Nothing was sent. Reason: {reason}",
   "@errContractRefusedBecause": {
     "placeholders": {
       "reason": {

@@ -36,4 +36,27 @@ void main() {
     await expectLater(NetworkGuard(api, store).check(), throwsA(isA<ApiException>()));
     expect(store.values.containsKey(keyChainTag), false);
   });
+
+  test('a mainnet height the chain cannot have reached is refused', () async {
+    DateTime at(int age) => DateTime.fromMillisecondsSinceEpoch((mainnetStart + age) * 1000);
+    const year = 365 * 24 * 3600;
+    for (final (age, height, ok) in [
+      (0, 8640, true),
+      (0, 8641, false),
+      (year, year ~/ 10 + 8640, true),
+      (year, year ~/ 10 + 50000, false),
+      (-year, 1, false),
+    ]) {
+      expect(heightAhead(height, at(age)), !ok, reason: 'height $height after $age s');
+    }
+
+    final api = FakeApi()..net = netInfo(tag: mainnetTag, height: 9000000);
+    final g = NetworkGuard(api, MemoryAppStore(), now: () => at(3600));
+    await expectLater(g.check(), throwsA(isA<ApiException>().having((e) => e.code, 'code', 'height_ahead')));
+    api.net = netInfo(tag: mainnetTag, height: 360);
+    expect((await g.check()).nodeHeight, 360);
+    // Another network's age is not known.
+    final other = FakeApi()..net = netInfo(height: 9000000);
+    expect((await NetworkGuard(other, MemoryAppStore(), now: () => at(3600)).check()).nodeHeight, 9000000);
+  });
 }

@@ -25,6 +25,19 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testhome.Run(m)) }
 
+// The app refuses the same heights: it pins the same network and start.
+func TestAppPinsTheSameMainnet(t *testing.T) {
+	b, err := os.ReadFile("../../mobile/app/lib/api/network_guard.dart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pin := range []string{"'" + mainnetTag + "'", fmt.Sprintf("mainnetStart = %d;", int64(mainnetStart))} {
+		if !strings.Contains(string(b), pin) {
+			t.Errorf("network_guard.dart does not hold %s", pin)
+		}
+	}
+}
+
 // The pinned network is the one genesis.json starts under this build, and the
 // chain parameters a wallet's gas and hold fee read are the compiled ones: an
 // API is asked for neither.
@@ -389,10 +402,10 @@ func TestAPISubmissionOutcomes(t *testing.T) {
 		reply func(http.ResponseWriter)
 		exit  int
 	}{
-		"refused":            {says(422, `{"error":{"code":"tx_rejected","reason":"pool_full","message":"full","resend":true}}`), 1},
+		"refused":            {says(422, `{"error":{"code":"tx_rejected","reason":"pool_full","message":"full","resend":true}}`), 3},
 		"refused, no resend": {says(422, `{"error":{"code":"tx_rejected","message":"full"}}`), 3},
-		"malformed":          {says(400, `{"error":{"code":"bad_request","message":"x"}}`), 1},
-		"rate limit":         {says(429, `{"error":{"code":"rate_limited","message":"x"}}`), 1},
+		"malformed":          {says(400, `{"error":{"code":"bad_request","message":"x"}}`), 3},
+		"rate limit":         {says(429, `{"error":{"code":"rate_limited","message":"x"}}`), 3},
 		"outcome unknown":    {says(504, `{"error":{"code":"outcome_unknown","message":"x","resend":false}}`), 3},
 		"a proxy's error":    {says(502, `<html>`), 3},
 		"not found":          {says(404, `{}`), 3},

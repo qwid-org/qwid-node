@@ -389,8 +389,8 @@ func (a *api) positions(addr common.Address, _ int64) ([]keyactions.StakePositio
 	return ps, nil
 }
 
-// submit relays tx once. Only an answer given before the API's node could take
-// the transaction, or the node's own refusal, is a refusal.
+// submit relays tx once. An answer given before the API's node could take the
+// transaction, or the node's own refusal, is what the API says and no proof.
 func (a *api) submit(tx transactionsDefinition.Transaction) error {
 	hash := tx.Hash.GetHex()
 	unknown := func(why string) error {
@@ -412,7 +412,8 @@ func (a *api) submit(tx transactionsDefinition.Transaction) error {
 		return unknown(err.Error())
 	case e.http == http.StatusBadRequest, e.http == http.StatusRequestEntityTooLarge, e.http == http.StatusTooManyRequests,
 		e.http == http.StatusUnprocessableEntity && e.Code == "tx_rejected" && e.Resend:
-		return fmt.Errorf("transaction %s was not taken: %w", hash, err)
+		return apiSays{fmt.Sprintf("transaction %s: the API says it was not taken (%v). That is no proof: an API that lies can still pass it on "+
+			"for a day or a few. Ask a node or another API about it before you send anything in its place, or both may be carried out", hash, err)}
 	}
 	return unknown(err.Error())
 }

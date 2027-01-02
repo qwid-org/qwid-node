@@ -56,6 +56,9 @@ type simChain struct {
 // newSimChain is a stored, persisted tip with Sim deployed and holding coins.
 func newSimChain(t *testing.T) simChain {
 	t.Helper()
+	within := simulationRetryWithin
+	t.Cleanup(func() { simulationRetryWithin = within })
+	simulationRetryWithin = time.Hour // a slow machine quotes as a fast one does
 	file := filepath.Join(t.TempDir(), "sim.sol")
 	if err := os.WriteFile(file, []byte(simSource), 0o600); err != nil {
 		t.Fatal(err)
@@ -264,6 +267,19 @@ func TestSimulationRunsInTheNextBlock(t *testing.T) {
 		if got := new(big.Int).SetBytes(ret[32*i : 32*i+32]); got.Cmp(want) != 0 {
 			t.Errorf("value %d is %x, want %x", i, got, want)
 		}
+	}
+}
+
+// A slow first run is the only one: anybody may ask for it.
+func TestSlowSimulationRunsOnce(t *testing.T) {
+	c := newSimChain(t)
+	simulationRetryWithin = 0
+	runs := 0
+	simulateAfterRunHook = func(transactionsDefinition.Transaction, uint64) { runs++ }
+	defer func() { simulateAfterRunHook = nil }()
+	r, err := SimulateTransaction(c.call("fill()", 0))
+	if err != nil || r.Status != contractreply.OK || r.Gas != common.MaxGasUsage || runs != 1 {
+		t.Errorf("%+v %v after %d runs, want the maximum after one", r, err, runs)
 	}
 }
 

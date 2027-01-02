@@ -140,6 +140,7 @@ void main() {
     expect((await getApplicationSupportDirectory()).path, temp.path);
 
     final s = await deviceServices();
+    expect(s.otherSchemes, isFalse); // a release takes no scheme it does not name
     expect(s.desktop, isFalse);
     expect(s.core, isA<ChannelQwidCore>());
     expect(s.secrets, isA<VaultSecretStore>());

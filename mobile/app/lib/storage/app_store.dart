@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../wallet/pending_store.dart';
 import '../wallet/send_planner.dart';
+import '../wallet/send_tracker.dart';
 
 /// The settings file exists and cannot be read or parsed.
 class StoreUnreadable implements Exception {
@@ -74,6 +75,13 @@ const keyWallet = 'wallet';
 const keyPending = 'pending';
 const keyHeightAnchor = 'heightAnchor';
 
+/// With the address: this app made the wallet and its account has not been
+/// seen open. Absent for a restored one.
+const keyCreated = 'created';
+
+/// With the address and a chain tag: its account was seen open on that network.
+const keyOpened = 'opened';
+
 Future<WalletInfo?> loadWalletInfo(AppStore s) async {
   final v = await s.get(keyWallet);
   if (v == null) return null;
@@ -106,13 +114,45 @@ Future<void> saveWalletInfo(AppStore s, WalletInfo? w) => s.set(
         }),
 );
 
-/// One wallet's pending sends in the app store, under its address: deleting
-/// the wallet from the phone does not forget what it may still pay, so the
-/// same phrase restored later cannot sign an unresolved payment again.
+/// One wallet's pending sends on one network in the app store, under its
+/// address and the chain tag: neither deleting the wallet from the phone nor
+/// moving it to another network and back forgets what it may still pay, so no
+/// unresolved payment is signed again.
 class StoredPendingStore implements PendingStore {
-  StoredPendingStore(this._s, String address) : _key = '$keyPending.$address';
+  StoredPendingStore(this._s, String address, String tag)
+    : _key = '$keyPending.$address.$tag';
   final AppStore _s;
   final String _key;
+
+  /// Earlier versions kept the sends without the chain tag. The network bound
+  /// first after the upgrade takes them over. That it is the one they were made
+  /// on is the server's word, so any other starts with them as refused ones:
+  /// they warn there, and neither block a payment nor are posted. A final
+  /// activation stays with the first: it says nothing of an account elsewhere.
+  static Future<void> migrate(AppStore s, String address, String tag) async {
+    final old = await s.get('$keyPending.$address');
+    final key = '$keyPending.$address.$tag';
+    if (old == null) return;
+    if (await s.get(key) == null) await s.set(key, old);
+    final all = [
+      for (final j in jsonDecode(old) as List<dynamic>)
+        PendingSend.fromJson(j as Map<String, dynamic>),
+    ];
+    final count = all.length;
+    all.removeWhere((p) => p.isOpening && p.state == SendState.finalized);
+    final live = all.where((p) => !SendTracker.ended(p)).toList();
+    if (live.isEmpty && all.length == count) return;
+    for (final p in live) {
+      p
+        ..state = SendState.refused
+        ..nextPostAt = null;
+    }
+    await s.set(
+      '$keyPending.$address',
+      jsonEncode([for (final p in all) p.toJson()]),
+    );
+  }
+
   @override
   Future<List<PendingSend>> load() async {
     final v = await _s.get(_key);

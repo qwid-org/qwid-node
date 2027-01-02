@@ -40,6 +40,7 @@ class Services {
     Random? random,
     this.pollInterval = const Duration(seconds: 5),
     this.openingWait = const Duration(minutes: 3),
+    this.otherSchemes = const bool.fromEnvironment('QWID_OTHER_SCHEMES'),
   }) : now = now ?? DateTime.now,
        random = random ?? Random.secure();
 
@@ -59,6 +60,10 @@ class Services {
   /// How often an account's activation is looked for, and for how long.
   final Duration pollInterval;
   final Duration openingWait;
+
+  /// A build for test networks: a wallet may be made there under schemes this
+  /// release does not name.
+  final bool otherSchemes;
 }
 
 enum Stage { starting, needsApi, blocked, noWallet, locked, ready }
@@ -105,6 +110,9 @@ class ContractTx {
   final int needed;
 }
 
+/// The gas price a node's own wallets sign at (keyactions.DefaultGasPrice).
+const usualGasPrice = 10;
+
 /// What a send would cost and whether it can be made. Signs nothing.
 class Quote {
   const Quote({
@@ -114,6 +122,7 @@ class Quote {
     required this.gasPrice,
     required this.fee,
     required this.openingFee,
+    this.recovery = true,
     required this.plan,
     this.kind,
     this.account,
@@ -144,6 +153,9 @@ class Quote {
 
   /// 0 unless the account is activated first.
   final int openingFee;
+
+  /// The activation sets the wallet's recovery commitment.
+  final bool recovery;
   final SendPlan plan;
 
   /// As the chain sees it: negative for an unstake and a withdrawal.
@@ -155,6 +167,12 @@ class Quote {
   /// What leaves the balance: a release pays its fees only.
   int get total => (signedAmount > 0 ? amount : 0) + fee + openingFee;
   bool get canSend => plan is Send || plan is OpenThenSend;
+
+  /// Far above what a transaction usually costs: ten times the usual gas
+  /// price, or more than 1 QWD. The price and a contract's gas may be the
+  /// server's word.
+  bool get highFee =>
+      gasPrice > 10 * usualGasPrice || fee + openingFee > 100000000;
 }
 
 /// A wallet the phrase being restored gives, with what the chain holds.
@@ -331,8 +349,19 @@ class Session extends ChangeNotifier {
 
   /// Self-test, server, network check - in that order, before anything can
   /// be signed. Any failure blocks the app with its reason.
-  Future<void> boot() async {
+  ///
+  /// One at a time: a second one that began before the first had its tracker
+  /// would leave that tracker writing over the records of its own.
+  Future<void> boot() {
     _adoption++;
+    final r = _booting.then((_) => _boot());
+    _booting = r.catchError((_) {});
+    return r;
+  }
+
+  Future<void> _booting = Future.value();
+
+  Future<void> _boot() async {
     _set(Stage.starting);
     try {
       await s.core.selfTest();
@@ -353,11 +382,11 @@ class Session extends ChangeNotifier {
     if (apiAddress.isEmpty) return _set(Stage.needsApi);
     try {
       api = s.apiFor(Uri.parse(apiAddress));
-      net = await NetworkGuard(api!, s.store).check();
+      net = await NetworkGuard(api!, s.store, now: s.now).check();
       await s.core.setNetwork(net!);
     } catch (e) {
       final c = _code(e);
-      // No server now, and a wallet on this phone: open it without the
+      // No server to rely on now, and a wallet on this phone: open it without the
       // network (address, receive). Nothing can be signed until a later
       // network read passed the same checks ([_network]).
       if (wallet == null ||
@@ -366,12 +395,21 @@ class Session extends ChangeNotifier {
             'busy',
             'rate_limited',
             'node_unavailable',
+            'height_ahead',
           }.contains(c)) {
         return _set(Stage.blocked, c);
       }
       net = null;
     }
-    tracker = wallet == null ? null : await _trackerOf(wallet!);
+    try {
+      await tracker?.retire();
+      tracker = wallet == null ? null : await _trackerOf(wallet!);
+      _created =
+          wallet != null &&
+          await s.store.get('$keyCreated.${wallet!.address}') != null;
+    } catch (_) {
+      return _set(Stage.blocked, 'store_unreadable');
+    }
     if (wallet != null) {
       // Also a wallet record with no stored phrase at all (a delete that was
       // interrupted, a sealing that never completed).
@@ -397,12 +435,24 @@ class Session extends ChangeNotifier {
     _set(wallet == null ? Stage.noWallet : Stage.locked);
   }
 
+  /// The chain tag [w] is bound to, with its sends stored under it: called
+  /// before the binding changes, so that they stay with their network. Not
+  /// known: taken as the mainnet, which is judged the stricter.
+  Future<String> _keepSends(WalletInfo w) async {
+    final tag = await s.store.get(keyChainTag) ?? mainnetTag;
+    await StoredPendingStore.migrate(s.store, w.address, tag);
+    return tag;
+  }
+
   /// The sends recorded for [w].
   Future<SendTracker> _trackerOf(WalletInfo w) async {
+    final tag = await _keepSends(w);
     final t = SendTracker(
       api!,
-      StoredPendingStore(s.store, w.address),
+      StoredPendingStore(s.store, w.address, tag),
       now: s.now,
+      mainnet: tag == mainnetTag,
+      tag: tag,
     );
     await t.load();
     return t;
@@ -422,10 +472,12 @@ class Session extends ChangeNotifier {
     // Stored only when it answers, and with the network the wallet is bound
     // to: a typo or another network's server must not lock the app out.
     var other = false;
+    var tag = '';
     try {
       final n = await s.apiFor(u).network();
       final bound = await s.store.get(keyChainTag);
       other = bound != null && bound != n.chainTag;
+      tag = n.chainTag;
       if (other && newNetwork == null) {
         throw const AppError('other_network');
       }
@@ -441,9 +493,7 @@ class Session extends ChangeNotifier {
       } catch (e) {
         throw AppError(_code(e));
       }
-      await s.store.set(keyChainTag, null);
-      final w = wallet ?? await loadWalletInfo(s.store);
-      if (w != null) await s.store.set('$keyPending.${w.address}', null);
+      await _bind(tag);
     }
     await s.store.set(keyApiBase, u.toString());
     await HeightGuard.forget(s.store);
@@ -452,17 +502,31 @@ class Session extends ChangeNotifier {
 
   /// After the network was started anew (a new genesis): binds the wallet to
   /// the network the server answers now, behind the device's lock check. The
-  /// phrase and the address stay; nothing of the old network carries over.
+  /// phrase and the address stay. What was sent on the old network stays with
+  /// it: the same answer could come from a server that lies, and goes back to
+  /// the old network next.
   Future<void> acceptNewNetwork(String reason) async {
     try {
       await s.secrets.authenticate(reason);
     } catch (e) {
       throw AppError(_code(e));
     }
-    await s.store.set(keyChainTag, null);
-    final w = wallet ?? await loadWalletInfo(s.store);
-    if (w != null) await s.store.set('$keyPending.${w.address}', null);
+    final String tag;
+    try {
+      tag = (await api!.network()).chainTag;
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+    await _bind(tag);
     await boot();
+  }
+
+  /// Binds to [tag] at once: a wallet bound to no network could not say whose
+  /// sends it has.
+  Future<void> _bind(String tag) async {
+    final w = wallet ?? await loadWalletInfo(s.store);
+    if (w != null) await _keepSends(w);
+    await s.store.set(keyChainTag, tag);
   }
 
   Future<String> newPhrase() async {
@@ -560,8 +624,13 @@ class Session extends ChangeNotifier {
   }
 
   /// [reason] is shown by the lock check that seals the phrase.
-  Future<void> adoptPhrase(String words, {String reason = ''}) async =>
-      _restore(_normal(words), reason, _beginAdoption());
+  /// [created]: the words are new, made by [newPhrase].
+  Future<void> adoptPhrase(
+    String words, {
+    String reason = '',
+    bool created = false,
+  }) async =>
+      _restore(_normal(words), reason, _beginAdoption(), created: created);
 
   /// [sealed]: the phrase came from the store and is not written again.
   /// Overwrites [phrase].
@@ -570,6 +639,7 @@ class Session extends ChangeNotifier {
     String reason,
     int mine, {
     bool sealed = false,
+    bool created = false,
   }) async {
     try {
       if (!await s.secrets.deviceLockSet()) {
@@ -600,6 +670,7 @@ class Session extends ChangeNotifier {
         reason,
         mine,
         sealed: sealed,
+        created: created && onChain.isEmpty,
       );
     } on AppError {
       rethrow;
@@ -667,6 +738,7 @@ class Session extends ChangeNotifier {
     String reason,
     int mine, {
     required bool sealed,
+    bool created = false,
   }) async {
     if (!sealed) {
       // An ended adoption may still be sealing, and must not do so last.
@@ -699,6 +771,12 @@ class Session extends ChangeNotifier {
       await resolveText(w.address);
       _sameAdoption(mine);
       _refuseSecondWallet();
+      await s.store.set('$keyCreated.${w.address}', created ? '1' : null);
+      final on = await s.store.get(keyChainTag);
+      await sends.forgetFinalOpenings();
+      await s.store.set('$keyOpened.${w.address}.$on', null);
+      _sameAdoption(mine);
+      _refuseSecondWallet();
       await saveWalletInfo(s.store, w);
       _sameAdoption(mine);
     } catch (_) {
@@ -711,6 +789,49 @@ class Session extends ChangeNotifier {
     foundVault = FoundVault.none;
     wallet = w;
     tracker = sends;
+    _created = created;
+  }
+
+  /// This app made the wallet and has not seen its account open: the
+  /// recovery commitment the wallet knows, its first, is the right one. An
+  /// account that is open may have a later one, which an activation must not
+  /// replace - and that it is not open is the server's word.
+  bool _created = false;
+
+  /// Whether the account was seen open on [n]. An open account never closes,
+  /// and an activation of it would drop a recovery commitment that has not
+  /// taken force yet: none is signed there again. Restoring the wallet
+  /// forgets it. Its own final activation counts before a round marked it.
+  Future<bool> _wasOpen(WalletInfo w, NetworkInfo n) async {
+    final t = tracker;
+    return t != null && t.tag == n.chainTag && t.hasFinalOpening ||
+        await s.store.get('$keyOpened.${w.address}.${n.chainTag}') != null;
+  }
+
+  /// Once [keys] say the account is open, the wallet is as a restored one.
+  Future<void> _seenOpen(WalletInfo w, NetworkInfo n, KeyState? keys) async {
+    if (keys == null || keys.unopened) return;
+    await _markOpen(w, n);
+  }
+
+  /// One round over the sends. An activation of this wallet that became final
+  /// opened the account, whatever is said of its keys. Asked every round, as
+  /// the app may have stopped before it was marked; restoring the wallet
+  /// forgets the record with the mark.
+  Future<void> _tick(NetworkInfo n) async {
+    final t = tracker!, w = wallet!;
+    await t.tick(_height(n));
+    if (t.hasFinalOpening) await _markOpen(w, n);
+  }
+
+  Future<void> _markOpen(WalletInfo w, NetworkInfo n) async {
+    final key = '$keyOpened.${w.address}.${n.chainTag}';
+    if (await s.store.get(key) == null) await s.store.set(key, '1');
+    if (await s.store.get('$keyCreated.${w.address}') != null) {
+      await s.store.set('$keyCreated.${w.address}', null);
+    }
+    // The answer may be a deleted wallet's.
+    if (wallet?.address == w.address) _created = false;
   }
 
   /// The identities the phrase may be, each with what the chain holds for
@@ -723,6 +844,7 @@ class Session extends ChangeNotifier {
   ) async {
     final n = await _network();
     _sameAdoption(mine);
+    if (!knownSchemes(n, others: s.otherSchemes)) throw const AppError('schemes_unknown');
     await s.core.setNetwork(n);
     final pairs = identityCandidates(n);
     final out = <RestoreCandidate>[];
@@ -834,46 +956,53 @@ class Session extends ChangeNotifier {
     return n.nodeHeight;
   }
 
-  /// Whether the user must accept that [q] may be paid twice, because an
-  /// earlier one like it may still land.
-  bool needsRepeatConsent(Quote q) =>
-      q.registration == null &&
-      (tracker?.needsRepeatConsent(
-            to: q.to,
-            kind: q.kind,
-            account: q.account,
-            contract: q.contract != null,
-          ) ??
-          false);
-
   Future<NetworkInfo> _network() async {
-    final n = await NetworkGuard(api!, s.store).check();
+    final n = await NetworkGuard(api!, s.store, now: s.now).check();
     // After a start without a server the core has no network yet.
     if (net == null) await s.core.setNetwork(n);
     net = n;
     _bound = await HeightGuard(s.store, s.now).bound(n);
-    tracker?.noteHeight(_height(n));
+    // Opened before the wallet was bound to a network: that one's sends.
+    if (tracker != null && tracker!.tag != n.chainTag) {
+      final old = tracker!;
+      final tag = await s.store.get(keyChainTag);
+      if (tag != old.tag) {
+        await old.retire();
+        final t = await _trackerOf(wallet!);
+        if (identical(tracker, old)) tracker = t;
+      }
+    }
     final at = n.serverTime;
     _clockSkew = at == null ? null : s.now().difference(at);
     return n;
   }
 
-  /// Balance, history and the pending sends, once.
+  /// Balance, history and the pending sends, once. An answer that comes after
+  /// the wallet or the server was changed is dropped.
   Future<void> refresh() async {
-    final w = wallet;
-    if (w == null || api == null) return;
+    final w = wallet, a = api;
+    if (w == null || a == null) return;
+    bool late() => wallet?.address != w.address || !identical(api, a);
     try {
       final n = await _network();
-      await tracker!.tick(_height(n));
-      account = await api!.account(w.address);
+      if (late()) return;
+      await _tick(n);
+      if (late()) return;
+      final acct = await a.account(w.address);
+      if (late()) return;
+      account = acct;
       await _readKeys(n);
-      final page = await api!.history(w.address);
+      if (late()) return;
+      final page = await a.history(w.address);
+      if (late()) return;
       history = page.transactions;
       historyNext = page.next;
       refreshError = '';
     } on OtherNetwork {
+      if (late()) return;
       return _set(Stage.blocked, 'other_network');
     } catch (e) {
+      if (late()) return;
       refreshError = _code(e);
     }
     notifyListeners();
@@ -895,12 +1024,16 @@ class Session extends ChangeNotifier {
   /// The activation's fee, from the live scheme (as the core computes it:
   /// 30,000 gas and 100 per byte of the key as it travels - 4 bytes of
   /// length, the scheme's name, the key (protocol 3G-1) - and of its 40
-  /// bytes of data). [send] refuses to post an opening whose real fee
-  /// differs.
-  static int openingFeeFor(NetworkInfo n, int gasPrice) {
+  /// bytes of data, 20 without the recovery commitment). [send] refuses to
+  /// post an opening whose real fee differs.
+  static int openingFeeFor(
+    NetworkInfo n,
+    int gasPrice, {
+    bool recovery = true,
+  }) {
     final live = n.primary.paused ? n.secondary : n.primary;
     final named = 4 + utf8.encode(live.name).length + live.publicKeyBytes;
-    return (30000 + 100 * (named + 40)) * gasPrice;
+    return (30000 + 100 * (named + (recovery ? 40 : 20))) * gasPrice;
   }
 
   Future<SendPlan> _plan(
@@ -932,13 +1065,23 @@ class Session extends ChangeNotifier {
       w.address,
       w.keyIdsFor(n.primary.name, n.secondary.name),
     );
+    await _seenOpen(w, n, keys);
+    if (keys != null && keys.unopened && await _wasOpen(w, n)) {
+      // Our own activation, and a node that is a block behind or a fork.
+      if (tracker!.openingUnderway) return const TryAgain('opening_pending');
+      throw const AppError('was_open');
+    }
     final spendable = AccountInfo(
       address: acct.address,
       balance: available,
       height: acct.height,
       hasPolicy: acct.hasPolicy,
     );
-    final openingPending = !ignoreOpening && tracker!.pendingOpening != null;
+    // One in a block still counts while the server says "unopened".
+    final openingPending =
+        !ignoreOpening &&
+        (tracker!.pendingOpening != null ||
+            (keys?.unopened ?? false) && tracker!.openingUnderway);
     if (kind != null) {
       final st = await api!.staking(w.address);
       staking = st;
@@ -978,16 +1121,22 @@ class Session extends ChangeNotifier {
   /// Reads positions and validators. A failure keeps what was read before
   /// and names the error.
   Future<void> refreshStaking() async {
-    final w = wallet;
-    if (w == null || api == null) return;
+    final w = wallet, a = api;
+    if (w == null || a == null) return;
+    bool late() => wallet?.address != w.address || !identical(api, a);
     try {
       await _network();
-      staking = await api!.staking(w.address);
-      validators = await api!.validators();
+      final positions = await a.staking(w.address);
+      final all = await a.validators();
+      if (late()) return;
+      staking = positions;
+      validators = all;
       stakingError = '';
     } on OtherNetwork {
+      if (late()) return;
       return _set(Stage.blocked, 'other_network');
     } catch (e) {
+      if (late()) return;
       stakingError = _code(e);
     }
     notifyListeners();
@@ -1026,7 +1175,8 @@ class Session extends ChangeNotifier {
       final n = await _network();
       final gp = gasPriceFor(n, gasPriceText);
       final fee = await s.core.transferFee(gp);
-      final opening = openingFeeFor(n, gp);
+      final recovery = _created;
+      final opening = openingFeeFor(n, gp, recovery: recovery);
       final to = delegatedAddress(
         kind == StakeKind.withdraw ? stakeAccount + 256 : stakeAccount,
       );
@@ -1046,6 +1196,7 @@ class Session extends ChangeNotifier {
         gasPrice: gp,
         fee: fee,
         openingFee: plan is OpenThenSend ? opening : 0,
+        recovery: recovery,
         plan: plan,
         kind: kind,
         account: stakeAccount,
@@ -1062,8 +1213,8 @@ class Session extends ChangeNotifier {
     Quote q,
     String reason, {
     void Function(SendStep)? onStep,
-    bool repeat = false,
-  }) => send(q, reason, onStep: onStep, repeat: repeat);
+    Set<String> confirmed = const {},
+  }) => send(q, reason, onStep: onStep, confirmed: confirmed);
 
   /// Checks the recipient and amount and says what the send costs.
   /// Throws [AppError] for input the core refuses or a server that cannot
@@ -1086,7 +1237,8 @@ class Session extends ChangeNotifier {
       final n = await _network();
       final gp = gasPriceFor(n, gasPriceText);
       final fee = await s.core.transferFee(gp);
-      final opening = openingFeeFor(n, gp);
+      final recovery = _created;
+      final opening = openingFeeFor(n, gp, recovery: recovery);
       final plan = await _plan(n, to, amount, fee, opening);
       return Quote(
         to: to,
@@ -1095,6 +1247,7 @@ class Session extends ChangeNotifier {
         gasPrice: gp,
         fee: fee,
         openingFee: plan is OpenThenSend ? opening : 0,
+        recovery: recovery,
         plan: plan,
       );
     } on AppError {
@@ -1196,7 +1349,8 @@ class Session extends ChangeNotifier {
       }
       final n = await _network();
       final gp = gasPriceFor(n, gasPriceText);
-      final opening = openingFeeFor(n, gp);
+      final recovery = _created;
+      final opening = openingFeeFor(n, gp, recovery: recovery);
       // What the account's state rules out is said before anything is tried.
       var plan = await _plan(
         n,
@@ -1248,6 +1402,7 @@ class Session extends ChangeNotifier {
         gasPrice: gp,
         fee: fee,
         openingFee: openingFee,
+        recovery: recovery,
         plan: plan,
         contract: ContractTx(
           deploy: deploy,
@@ -1269,25 +1424,87 @@ class Session extends ChangeNotifier {
   int _nonce() => (s.random.nextInt(1 << 31) << 32) | s.random.nextInt(1 << 32);
   int _unix() => s.now().millisecondsSinceEpoch ~/ 1000;
 
+  static String? _kindOf(Quote q) => switch (q) {
+    Quote(registration: OfferNewKey()) => 'register_key',
+    Quote(registration: _?) => 'register_spare',
+    Quote(:final contract?) => contract.deploy ? 'deploy' : 'call',
+    _ => q.kind?.name,
+  };
+
+  /// What [q] may repeat: earlier transactions that did not go through, says
+  /// the server, and may still (see [SendTracker.earlier]).
+  List<PendingSend> earlierOf(Quote q) => [
+    ...?tracker?.earlier(to: q.to, kind: _kindOf(q)),
+    if (q.openingFee > 0)
+      ...?tracker?.earlier(to: q.to, isOpening: true),
+  ];
+
+  /// Whether sending [p] again does what [q] would, or activates its account.
+  /// Not one a block already carried out as failed.
+  static bool canResend(PendingSend p, Quote q) =>
+      (p.state == SendState.refused || p.state == SendState.expired) &&
+      (p.isOpening
+          // The one the review shows: with a recovery commitment or without.
+          ? p.recovery == q.recovery && p.fee == q.openingFee
+          : p.kind == _kindOf(q) &&
+              p.account == q.account &&
+              p.amount == q.signedAmount &&
+              p.data == (q.contract?.data ?? ''));
+
+  /// Sends the bytes of [p] once more. Nothing is signed.
+  Future<void> resend(PendingSend p) async {
+    if (_sending) throw const AppError('send_in_progress');
+    _sending = true;
+    try {
+      final n = await _network();
+      if (p.isOpening && await _wasOpen(wallet!, n)) {
+        throw const AppError('was_open');
+      }
+      final rec = await tracker!.resend(p.hash);
+      if (rec.state == SendState.refused) {
+        throw AppError(rec.reason ?? 'refused', refusal: true);
+      }
+    } on AppError {
+      rethrow;
+    } on OtherNetwork {
+      _set(Stage.blocked, 'other_network');
+      throw const AppError('other_network');
+    } on DuplicateSend {
+      throw const AppError('unresolved_same');
+    } catch (e) {
+      throw AppError(_code(e));
+    } finally {
+      _sending = false;
+      notifyListeners();
+    }
+  }
+
   /// Signs and sends what [q] quoted, after the device's lock check. For an
   /// unopened account: the activation first, then - once the chain shows
   /// the key in force - the transfer. Returns the transfer's record.
-  /// [repeat]: the user accepted what [needsRepeatConsent] asks.
+  /// [confirmed]: the hashes of [earlierOf] the user agreed to sign beside.
   Future<PendingSend> send(
     Quote q,
     String reason, {
     void Function(SendStep)? onStep,
-    bool repeat = false,
+    Set<String> confirmed = const {},
   }) async {
     if (!q.canSend) throw AppError((q.plan as dynamic).reason as String);
     // One send at a time: a second one, started while the first waits for an
     // activation or for the lock check, could sign the same payment again.
     if (_sending) throw const AppError('send_in_progress');
+    // Said before the keys are touched; the tracker decides, and tells one on
+    // its way that is the very same from one that is not.
+    if (earlierOf(q).any(
+      (p) => !p.unresolved && !confirmed.contains(p.hash),
+    )) {
+      throw const AppError('repeat_unconfirmed');
+    }
     _sending = true;
     try {
       return q.registration != null
-          ? await _sendRegistration(q, reason)
-          : await _send(q, reason, onStep, repeat);
+          ? await _sendRegistration(q, reason, confirmed)
+          : await _send(q, reason, onStep, confirmed);
     } finally {
       _sending = false;
     }
@@ -1316,7 +1533,7 @@ class Session extends ChangeNotifier {
     Quote q,
     String reason,
     void Function(SendStep)? onStep,
-    bool repeat,
+    Set<String> confirmed,
   ) async {
     final at = _stretch;
     final w = wallet!;
@@ -1329,7 +1546,7 @@ class Session extends ChangeNotifier {
         q.to,
         q.amount,
         q.fee,
-        openingFeeFor(n, q.gasPrice),
+        openingFeeFor(n, q.gasPrice, recovery: q.recovery),
         kind: q.kind,
         stakeAccount: q.account,
         contract: q.contract != null,
@@ -1337,9 +1554,6 @@ class Session extends ChangeNotifier {
       if (plan is CannotSend) throw AppError(plan.reason);
       if (plan is TryAgain) throw AppError(plan.reason);
       _stamp(n);
-      if (!repeat && needsRepeatConsent(q)) {
-        throw const AppError('may_still_land');
-      }
       if (plan is OpenThenSend && q.openingFee == 0) {
         throw const AppError('fee_changed');
       }
@@ -1357,12 +1571,17 @@ class Session extends ChangeNotifier {
       }
 
       if (plan is OpenThenSend) {
+        // Judged here, not above: another read may have seen the account open
+        // while the user was asked for the lock.
+        if (await _wasOpen(w, n)) throw const AppError('was_open');
+        if (q.recovery && !_created) throw const AppError('fee_changed');
         onStep?.call(SendStep.activating);
         final o = await s.core.buildOpening(
           gasPrice: q.gasPrice,
           height: _stamp(n),
           sendingTime: _unix(),
           nonce: _nonce(),
+          recovery: q.recovery,
         );
         if (o.fee != q.openingFee) throw const AppError('fee_changed');
         final rec = await tracker!.start(
@@ -1373,6 +1592,8 @@ class Session extends ChangeNotifier {
           fee: o.fee,
           to: w.address,
           isOpening: true,
+          recovery: q.recovery,
+          confirmed: confirmed,
         );
         notifyListeners();
         if (rec.state == SendState.refused) {
@@ -1394,7 +1615,7 @@ class Session extends ChangeNotifier {
             continue;
           }
           n = await _network();
-          await tracker!.tick(_height(n));
+          await _tick(n);
           if (rec.state == SendState.refused ||
               rec.state == SendState.expired) {
             throw AppError(rec.reason ?? 'refused', refusal: true);
@@ -1457,10 +1678,11 @@ class Session extends ChangeNotifier {
         amount: q.signedAmount,
         fee: t.fee,
         to: q.to,
-        kind: c != null ? (c.deploy ? 'deploy' : 'call') : q.kind?.name,
+        kind: _kindOf(q),
         account: q.account,
-        repeat: repeat,
         contract: t.contract,
+        data: c?.data ?? '',
+        confirmed: confirmed,
       );
       notifyListeners();
       if (rec.state == SendState.refused) {
@@ -1472,6 +1694,8 @@ class Session extends ChangeNotifier {
     } on OtherNetwork {
       _set(Stage.blocked, 'other_network');
       throw const AppError('other_network');
+    } on RepeatSend {
+      throw const AppError('repeat_unconfirmed');
     } on DuplicateSend {
       throw AppError(
         q.contract != null
@@ -1480,8 +1704,6 @@ class Session extends ChangeNotifier {
             ? 'unresolved_same'
             : 'stake_pending',
       );
-    } on MayStillLand {
-      throw const AppError('may_still_land');
     } catch (e) {
       throw AppError(_code(e));
     } finally {
@@ -1501,6 +1723,7 @@ class Session extends ChangeNotifier {
       w.address,
       w.keyIdsFor(n.primary.name, n.secondary.name),
     );
+    await _seenOpen(w, n, keyState);
     return keyOffer = planKeys(
       net: n,
       keys: keyState,
@@ -1563,7 +1786,11 @@ class Session extends ChangeNotifier {
     }
   }
 
-  Future<PendingSend> _sendRegistration(Quote q, String reason) async {
+  Future<PendingSend> _sendRegistration(
+    Quote q,
+    String reason,
+    Set<String> confirmed,
+  ) async {
     final at = _stretch;
     final w = wallet!;
     Uint8List? phrase;
@@ -1617,6 +1844,7 @@ class Session extends ChangeNotifier {
         fee: t.fee,
         to: w.address,
         kind: vouched ? 'register_key' : 'register_spare',
+        confirmed: confirmed,
       );
       keyOffer = const NoOffer();
       notifyListeners();
@@ -1629,6 +1857,8 @@ class Session extends ChangeNotifier {
     } on OtherNetwork {
       _set(Stage.blocked, 'other_network');
       throw const AppError('other_network');
+    } on RepeatSend {
+      throw const AppError('repeat_unconfirmed');
     } on DuplicateSend {
       throw const AppError('registration_pending');
     } catch (e) {
@@ -1750,18 +1980,14 @@ class Session extends ChangeNotifier {
     _endRequests();
     await s.core.closeWallet().catchError((_) {});
     try {
+      if (wallet != null) await _keepSends(wallet!);
       await s.secrets.delete();
       await saveWalletInfo(s.store, null);
       await s.store.set(keyChainTag, null);
-      final w = wallet;
-      if (s.desktop && w != null && blockCode == 'other_network') {
-        // The wallet restored next is of the new network, as after
-        // [acceptNewNetwork]: what was signed for the old one is void there.
-        await s.store.set('$keyPending.${w.address}', null);
-      }
     } catch (e) {
       throw AppError(_code(e));
     }
+    await tracker?.retire();
     wallet = null;
     tracker = null;
     account = null;

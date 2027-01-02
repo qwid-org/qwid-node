@@ -74,6 +74,7 @@ func main() {
 	mux.HandleFunc("/api/blocks", corsMiddleware(handlers.GetBlocks))
 	mux.HandleFunc("/api/tx", corsMiddleware(handlers.GetTransaction))
 	mux.HandleFunc("/api/account", corsMiddleware(handlers.GetAccount))
+	mux.HandleFunc("/api/source", corsMiddleware(handlers.GetSource))
 	mux.HandleFunc("/api/search", corsMiddleware(handlers.Search))
 	mux.HandleFunc("/api/network", corsMiddleware(handlers.GetNetwork))
 	// Nodes whose operators set STATS_URL report their own figures here

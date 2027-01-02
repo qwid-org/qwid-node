@@ -118,7 +118,7 @@ var (
 	// abiTypeRE is an elementary type and its array brackets. abi.NewType
 	// matches a type anywhere in the text ("uint256amount" passes as uint256),
 	// which would silently name another function.
-	abiTypeRE = regexp.MustCompile(`^(address|bool|string|bytes|bytes([1-9]|[12][0-9]|3[0-2])|u?int([0-9]+))(\[[0-9]*\])*$`)
+	abiTypeRE = regexp.MustCompile(`^(address|bool|string|bytes|bytes([1-9]|[12][0-9]|3[0-2])|u?int([0-9]+))(\[[0-9]*\]){0,16}$`)
 )
 
 func fromSignature(text string) (f Function, err error) {
@@ -246,6 +246,9 @@ func (f Function) Encode(args []string) ([]byte, error) {
 	}
 	values := make([]any, len(args))
 	for i, a := range args {
+		if err := keyactions.ArgumentTypeRefusal(in[i].Type); err != nil {
+			return nil, fmt.Errorf("argument %d: %w", i+1, err)
+		}
 		v, err := parseValue(in[i].Type, a)
 		if err != nil {
 			name := fmt.Sprintf("argument %d", i+1)
@@ -373,20 +376,12 @@ func parseInteger(t abi.Type, s string) (*big.Int, error) {
 	return n, nil
 }
 
-// SplitArguments reads one line of arguments, "a, b, [c,d]": separated by
-// commas, and written as the items of a list are.
-func SplitArguments(line string) ([]string, error) {
-	items, err := splitList("[" + line + "]")
-	if err != nil {
-		return nil, errors.New("the arguments cannot be told apart: separate them with commas, write a list as [a,b], " +
-			"and put text that holds a comma, a bracket or a quote in double quotes; an empty text is \"\"")
-	}
-	for _, item := range items {
-		if len(item) > 1 && item[0] == '\'' && item[len(item)-1] == '\'' {
-			return nil, fmt.Errorf("%s: put text in double quotes, not single ones", item)
-		}
-	}
-	return items, nil
+// singleQuoted is an item with a single quote at an end, which would become part
+// of the text.
+type singleQuoted string
+
+func (q singleQuoted) Error() string {
+	return string(q) + ": put text in double quotes, not single ones"
 }
 
 // splitList reads "[a,b,c]": items separated by commas, lists nested, and an
@@ -412,10 +407,15 @@ func splitList(s string) ([]string, error) {
 			}
 			if item[0] == '"' {
 				var text string
-				if json.Unmarshal([]byte(item), &text) != nil {
+				// JSON puts U+FFFD, without an error, where it cannot read a character.
+				if json.Unmarshal([]byte(item), &text) != nil ||
+					strings.Count(text, "\uFFFD") > strings.Count(item, "\uFFFD")+strings.Count(strings.ToLower(item), `\ufffd`) {
 					return nil, bad
 				}
 				item = text
+			} else if item[0] == '\'' || item[len(item)-1] == '\'' {
+				// One quote is enough: 'a,b' was already cut at its comma.
+				return nil, singleQuoted(item)
 			}
 			items, start = append(items, item), i+1
 		case quoted && s[i] == '\\':
@@ -430,6 +430,9 @@ func splitList(s string) ([]string, error) {
 				return nil, bad
 			}
 		}
+	}
+	if start <= len(s) { // a backslash at the end took the last item's end with it
+		return nil, bad
 	}
 	return items, nil
 }

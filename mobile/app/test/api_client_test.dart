@@ -204,6 +204,10 @@ void main() {
       (r) async => err(429, 'rate_limited', headers: {'retry-after': '17'}),
     );
     expect((busy as Busy).retryAfter, const Duration(seconds: 17));
+    for (final s in ['301', '3153600000', '9223372036854775807']) {
+      final long = await post((r) async => err(429, 'rate_limited', headers: {'retry-after': s}));
+      expect((long as Busy).retryAfter, maxBusyWait, reason: s);
+    }
     expect(
       ((await post((r) async => err(429, 'rate_limited'))) as Busy).retryAfter,
       const Duration(seconds: 30),
@@ -473,5 +477,20 @@ void main() {
         isA<ApiException>().having((e) => e.code, 'code', 'node_unavailable'),
       ),
     );
+  });
+
+  test('a chain tag in another spelling is no answer', () async {
+    const tag =
+        'ed237cb38880f6761413a7245a5516a2f4e7ece72ecb54498efe5b5f32edf809';
+    for (final bad in [tag.toUpperCase(), '0x$tag', '$tag\\n', tag.substring(2)]) {
+      final c = client(
+        (_) async => http.Response(networkJson.replaceFirst(tag, bad), 200),
+      );
+      await expectLater(
+        c.network(),
+        throwsA(isA<ApiException>().having((e) => e.code, 'code', 'bad_answer')),
+        reason: bad,
+      );
+    }
   });
 }
