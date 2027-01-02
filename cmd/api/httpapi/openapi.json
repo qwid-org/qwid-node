@@ -631,6 +631,53 @@
     }
    }
   },
+  "/v1/contracts/simulate": {
+   "post": {
+    "operationId": "simulateTransaction",
+    "tags": [
+     "Contracts"
+    ],
+    "summary": "Simulate a contract call or deployment",
+    "description": "Runs the transaction as the next block would, with its real sender and amount, undoes everything and answers the gas to declare. Nothing is sent and nothing is paid. The quoted gas was proven by a run with exactly that gas on the state of height; a contract whose path depends on later state, the time or the random oracle can still need more. Shares the one-call-at-a-time rule and the limit of contract reads.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ContractSimulateRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The run's outcome, also when the contract reverted.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ContractSimulation"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/BadRequest"
+     },
+     "404": {
+      "$ref": "#/components/responses/ContractsDisabled"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "503": {
+      "$ref": "#/components/responses/ContractsBusy"
+     }
+    }
+   }
+  },
   "/v1/deposits/query": {
    "post": {
     "operationId": "queryDeposits",
@@ -820,7 +867,7 @@
     }
    },
    "ContractsBusy": {
-    "description": "busy: a contract call is already running or the node is applying a block, try again in a moment. node_unavailable: the node did not answer.",
+    "description": "busy: a contract call is already running or the node is applying a block, try again in a moment. too_slow: the node ran out of its 2 s; trying again will most likely not help. node_unavailable: the node did not answer.",
     "content": {
      "application/json": {
       "schema": {
@@ -932,6 +979,7 @@
          "rate_limited",
          "internal_error",
          "node_unavailable",
+         "too_slow",
          "outcome_unknown",
          "busy",
          "disabled"
@@ -2335,6 +2383,73 @@
      "output",
      "reason",
      "gasUsed",
+     "height"
+    ]
+   },
+   "ContractSimulateRequest": {
+    "type": "object",
+    "properties": {
+     "sender": {
+      "$ref": "#/components/schemas/AddressInput"
+     },
+     "recipient": {
+      "$ref": "#/components/schemas/AddressInput"
+     },
+     "amount": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "default": "0",
+      "description": "QWD sent with the call, in base units."
+     },
+     "nonce": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$",
+      "default": "0",
+      "description": "The transaction's nonce. A deployment's address depends on it."
+     },
+     "data": {
+      "type": "string",
+      "pattern": "^0x([0-9a-fA-F]{2})*$",
+      "maxLength": 131074,
+      "description": "Calldata, at most 65,536 bytes, or a deployment's initcode, at most 49,152."
+     }
+    },
+    "required": [
+     "sender",
+     "data"
+    ],
+    "description": "Omit recipient to simulate a deployment."
+   },
+   "ContractSimulation": {
+    "type": "object",
+    "properties": {
+     "chainId": {
+      "$ref": "#/components/schemas/ChainId"
+     },
+     "status": {
+      "$ref": "#/components/schemas/ContractStatus"
+     },
+     "output": {
+      "$ref": "#/components/schemas/ContractOutput"
+     },
+     "reason": {
+      "$ref": "#/components/schemas/ContractReason"
+     },
+     "height": {
+      "type": "integer",
+      "description": "The tip whose state the simulation ran on."
+     },
+     "gas": {
+      "type": "string",
+      "description": "Gas to declare in the transaction, a decimal string; \"0\" unless status is ok."
+     }
+    },
+    "required": [
+     "chainId",
+     "status",
+     "output",
+     "reason",
+     "gas",
      "height"
     ]
    }

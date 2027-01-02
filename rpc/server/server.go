@@ -559,6 +559,8 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleVIEW(byt, reply)
 	case "CVEW":
 		handleCVEW(byt, reply)
+	case "SIMU":
+		handleSIMU(byt, reply)
 	case "ACCT":
 		handleACCT(byt, reply)
 	case "MINE":

@@ -50,6 +50,9 @@ func ReadContract(contract common.Address, data []byte) (contractreply.Reply, er
 func contractRun(ret []byte, gas, height int64, err error) (contractreply.Reply, error) {
 	r := contractreply.Reply{Height: height, Gas: gas}
 	switch {
+	case len(ret) > contractreply.MaxReturnData && (err == nil || errors.Is(err, vm.ErrExecutionReverted)):
+		r.Status, r.Gas = contractreply.Failed, 0
+		r.Data = fmt.Appendf(nil, "the contract returned %d bytes, more than the %d that can be shown", len(ret), contractreply.MaxReturnData)
 	case err == nil:
 		r.Data = ret
 	case errors.Is(err, vm.ErrExecutionReverted):

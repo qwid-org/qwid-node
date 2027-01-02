@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/stateDB"
@@ -35,7 +36,11 @@ func TestDexOrderForUnregisteredContractRefusedAtAdmission(t *testing.T) {
 	}
 	blocks.StateMutex.Lock()
 	blocks.State.RegisterNewToken(token, "T", "T", 8, 0)
+	err := blocks.State.Persist(blocks.State.Height()+1, nil, nil) // as every applied block does
 	blocks.StateMutex.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := admitVerified(order(2)); got != admitted {
 		t.Fatalf("a DEX order naming a registered token was answered %v", got)
 	}
@@ -89,19 +94,14 @@ func TestTokenLookupFaultIsLocal(t *testing.T) {
 
 	// The persisted state reopened over a backend failing the token's record.
 	fb := &faultyRecordBackend{Backend: mem, key: recordKey}
-	faulty, err := stateDB.OpenStateDB(fb)
-	if err != nil {
-		t.Fatal(err)
+	open := func(b stateDB.Backend) {
+		restore := blocks.WrapStateBackendForTest(func(stateDB.Backend) stateDB.Backend { return b })
+		defer restore()
+		blocks.InitStateDB()
 	}
-	blocks.StateMutex.Lock()
-	saved := blocks.State
-	blocks.State = faulty
-	blocks.StateMutex.Unlock()
-	t.Cleanup(func() {
-		blocks.StateMutex.Lock()
-		blocks.State = saved
-		blocks.StateMutex.Unlock()
-	})
+	t.Cleanup(func() { open(stateDB.NewMemBackend()) }) // not the database, which closes with this test
+	open(fb)
+	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000_000_000})
 
 	if got := admitVerified(order); got != refusedLocalFault {
 		t.Fatalf("a DEX order whose token lookup failed was answered %v, want refusedLocalFault", got)
@@ -113,9 +113,8 @@ func TestTokenLookupFaultIsLocal(t *testing.T) {
 		t.Fatal("the order was pooled")
 	}
 
-	blocks.StateMutex.Lock()
-	blocks.State = good
-	blocks.StateMutex.Unlock()
+	open(mem)
+	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 1_000_000_000_000})
 	if got := admitVerified(order); got != admitted {
 		t.Fatalf("the order is not admitted once the fault is gone: %v", got)
 	}

@@ -18,7 +18,11 @@ func TestSellOfMoreTokensThanCoinsAdmitted(t *testing.T) {
 	withAdmissionState(t, map[common.Address]int64{sender: 1_000_000})
 	blocks.StateMutex.Lock()
 	blocks.State.RegisterNewToken(token, "T", "T", 8, 0)
+	err := blocks.State.Persist(blocks.State.Height()+1, nil, nil) // as every applied block does
 	blocks.StateMutex.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 	const tokens = int64(500_000_000)
 	order := func(amount, nonce int64) transactionsDefinition.Transaction {
 		tx := transactionsDefinition.Transaction{

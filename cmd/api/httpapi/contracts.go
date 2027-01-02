@@ -4,10 +4,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/cmd/api/node"
+	"github.com/qwid-org/qwid-node/params"
 	"github.com/qwid-org/qwid-node/rpc/contractreply"
 )
 
@@ -53,6 +55,67 @@ func (sv *server) readContract(w http.ResponseWriter, r *http.Request) {
 	sv.answerContract(w, "gasUsed", func() (contractreply.Reply, error) { return sv.n.ReadContract(contract, data) })
 }
 
+// simulate runs a call or a deployment as the next block would, for the gas to
+// declare. Nothing is sent.
+func (sv *server) simulate(w http.ResponseWriter, r *http.Request) {
+	const shape = `the body is {"sender":"<address>","recipient":"<address, omitted to deploy>","amount":"<base units>","nonce":"<number>","data":"0x<calldata or initcode>"}`
+	bad := func(msg string) { writeError(w, http.StatusBadRequest, "bad_request", msg) }
+	body := struct {
+		Sender    string  `json:"sender"`
+		Recipient *string `json:"recipient"`
+		Amount    string  `json:"amount"`
+		Nonce     string  `json:"nonce"`
+		Data      *string `json:"data"`
+	}{Amount: "0", Nonce: "0"}
+	if !sv.contractBody(w, r, &body, shape) {
+		return
+	}
+	if body.Data == nil {
+		bad(shape)
+		return
+	}
+	sender, err := parseAddress(body.Sender)
+	if err != nil {
+		bad("sender: " + err.Error())
+		return
+	}
+	var recipient [20]byte
+	limit := params.MaxInitCodeSize
+	if body.Recipient != nil {
+		if recipient, err = parseAddress(*body.Recipient); err != nil {
+			bad("recipient: " + err.Error())
+			return
+		}
+		if recipient == ([20]byte{}) {
+			bad("recipient is the zero address - omit it to simulate a deployment")
+			return
+		}
+		limit = contractreply.MaxCallData
+	}
+	amount, err := strconv.ParseInt(body.Amount, 10, 64)
+	if err != nil || amount < 0 {
+		bad("amount is a whole number of base units, as a string")
+		return
+	}
+	nonce, err := strconv.ParseInt(body.Nonce, 10, 64)
+	if err != nil {
+		bad("nonce is a whole number, as a string")
+		return
+	}
+	data, err := callData(*body.Data)
+	if err != nil {
+		bad(err.Error())
+		return
+	}
+	if len(data) > limit {
+		writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "data is longer than a transaction of this kind may carry")
+		return
+	}
+	sv.answerContract(w, "gas", func() (contractreply.Reply, error) {
+		return sv.n.Simulate(sender, recipient, amount, nonce, data)
+	})
+}
+
 // contractBody reads the request's JSON, unless the operator turned the
 // contract routes off. It answers an error itself.
 func (sv *server) contractBody(w http.ResponseWriter, r *http.Request, v any, shape string) bool {
@@ -88,6 +151,10 @@ func (sv *server) answerContract(w http.ResponseWriter, gasField string, run fun
 	}()
 	if errors.Is(err, node.ErrBusy) {
 		busy()
+		return
+	}
+	if errors.Is(err, node.ErrTooSlow) {
+		writeError(w, http.StatusServiceUnavailable, "too_slow", "the node ran out of time trying this transaction, and most likely will again: choose the gas yourself")
 		return
 	}
 	if err != nil {

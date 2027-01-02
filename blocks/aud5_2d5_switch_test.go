@@ -130,6 +130,9 @@ func useFaultyBackend(t *testing.T, key []byte) *faultyBackend {
 	StateMutex.Lock()
 	State = st
 	StateMutex.Unlock()
+	// The readers of the last persist point use the same disk, as in a node.
+	saved := persistedBackend.Swap(&backendRef{fb})
+	t.Cleanup(func() { persistedBackend.Store(saved) })
 	return fb
 }
 

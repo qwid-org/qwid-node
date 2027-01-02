@@ -60,6 +60,9 @@ var ErrNoAnswer = errors.New("node gave no answer")
 // ErrBusy: the node applies a block or already runs contract reads.
 var ErrBusy = errors.New("the node is busy")
 
+// ErrTooSlow: a simulation ran out of the node's time. No verdict.
+var ErrTooSlow = errors.New("the simulation ran out of time")
+
 // ErrMalformed: the bytes given to Submit are not exactly one well-formed
 // transaction. Nothing was sent.
 var ErrMalformed = errors.New("not one well-formed transaction")
@@ -94,14 +97,20 @@ type Node interface {
 	// ReadContract runs a read-only call on the node's tip (CVEW). ErrBusy:
 	// the node runs no contract for a reader just now.
 	ReadContract(contract [20]byte, data []byte) (contractreply.Reply, error)
+	// Simulate runs a call, or a deployment with a zero recipient, as the
+	// next block would, and undoes it (SIMU). ErrBusy as above.
+	Simulate(sender, recipient [20]byte, amount, nonce int64, data []byte) (contractreply.Reply, error)
 }
 
-// parseContract reads a CVEW answer.
+// parseContract reads a CVEW or SIMU answer.
 func parseContract(tag string, reply []byte) (contractreply.Reply, error) {
 	if string(reply) == common.RPCViewBusyReply {
 		return contractreply.Reply{}, ErrBusy
 	}
 	r, err := contractreply.Parse(tag, reply)
+	if err != nil && strings.Contains(string(reply), contractreply.TooSlow) {
+		return r, ErrTooSlow
+	}
 	if err != nil {
 		return r, fmt.Errorf("%w: %v", ErrNoAnswer, err)
 	}

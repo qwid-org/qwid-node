@@ -5,8 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/params"
 	"github.com/qwid-org/qwid-node/rpc/contractreply"
 )
 
@@ -83,5 +85,69 @@ func TestCVEWNonAnswers(t *testing.T) {
 	common.SetHeight(6) // no such block stored: this node's fault
 	if reply := cvew(a, nil); !strings.HasPrefix(string(reply), "CVEW: ") {
 		t.Fatalf("without a tip block: %q", reply)
+	}
+}
+
+func simu(sender, recipient common.Address, amount, nonce int64, data []byte) []byte {
+	line := append([]byte("SIMU"), sender.GetBytes()...)
+	line = append(line, recipient.GetBytes()...)
+	line = append(line, common.GetByteInt64(amount)...)
+	line = append(line, common.GetByteInt64(nonce)...)
+	line = append(line, data...)
+	var reply []byte
+	safeDispatch("SIMU", &reply, func() { dispatch("SIMU", line[4:], &reply) })
+	return reply
+}
+
+func TestSIMU(t *testing.T) {
+	viewTestTip(t, 5)
+	listed := false
+	for _, op := range common.ConnectionsWithoutVerification {
+		listed = listed || string(op) == "SIMU"
+	}
+	if !listed {
+		t.Fatal("SIMU is not in ConnectionsWithoutVerification")
+	}
+	var sender common.Address
+	sender.ByteValue[0] = 0x72
+	account.SetAccountForTest(account.Account{Address: sender.ByteValue, Balance: 500})
+	// CALLER, CALLVALUE and a stored slot: the real sender and value, and a write.
+	who := codeAt(0x73, "6001600055336000523460205260406000f3")
+	want := append(append(make([]byte, 12), sender.GetBytes()...), make([]byte, 32)...)
+	want[63] = 7
+	r, err := contractreply.Parse(contractreply.SIMU, simu(sender, who, 7, 1, []byte{1}))
+	if err != nil || r.Status != contractreply.OK || r.Height != 5 || r.Gas < 30_100 || !bytes.Equal(r.Data, want) {
+		t.Fatalf("call: %+v %v", r, err)
+	}
+	r, err = contractreply.Parse(contractreply.SIMU, simu(sender, common.EmptyAddress(), 0, 1, common.Hex2Bytes("60016000f3")))
+	if err != nil || r.Status != contractreply.OK || r.Gas < 30_500 || len(r.Data) != 1 {
+		t.Fatalf("deployment: %+v %v", r, err)
+	}
+	r, err = contractreply.Parse(contractreply.SIMU, simu(sender, who, 501, 1, []byte{1}))
+	if err != nil || r.Status != contractreply.Failed || r.Gas != 0 || !strings.Contains(string(r.Data), "insufficient balance") {
+		t.Fatalf("more than the balance: %+v %v", r, err)
+	}
+	if got := account.GetBalance(sender.ByteValue); got != 500 {
+		t.Fatalf("the sender holds %d after simulations", got)
+	}
+
+	for name, reply := range map[string][]byte{
+		"negative amount": simu(sender, who, -1, 1, []byte{1}),
+		"long calldata":   simu(sender, who, 0, 1, make([]byte, contractreply.MaxCallData+1)),
+		"long initcode":   simu(sender, common.EmptyAddress(), 0, 1, make([]byte, params.MaxInitCodeSize+1)),
+	} {
+		if !strings.HasPrefix(string(reply), "SIMU: ") {
+			t.Errorf("%s: %q", name, reply)
+		}
+	}
+	var reply []byte
+	if handleSIMU(make([]byte, 55), &reply); !strings.HasPrefix(string(reply), "SIMU: ") {
+		t.Errorf("a short request: %q", reply)
+	}
+	common.BlockMutex.Lock()
+	reply = simu(sender, who, 0, 1, []byte{1})
+	common.BlockMutex.Unlock()
+	if string(reply) != common.RPCViewBusyReply {
+		t.Fatalf("during a block: %q", reply)
 	}
 }

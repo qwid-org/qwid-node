@@ -159,6 +159,17 @@ func (n *rpcNode) ReadContract(contract [20]byte, data []byte) (contractreply.Re
 	return parseContract(contractreply.CVEW, r)
 }
 
+func (n *rpcNode) Simulate(sender, recipient [20]byte, amount, nonce int64, data []byte) (contractreply.Reply, error) {
+	p := append(sender[:], recipient[:]...)
+	p = append(p, common.GetByteInt64(amount)...)
+	p = append(p, common.GetByteInt64(nonce)...)
+	r, err := n.request("SIMU", append(p, data...))
+	if err != nil {
+		return contractreply.Reply{}, err
+	}
+	return parseContract(contractreply.SIMU, r)
+}
+
 func (n *rpcNode) Submit(raw []byte) error {
 	var tx transactionsDefinition.Transaction
 	tx, rest, err := tx.GetFromBytes(raw)

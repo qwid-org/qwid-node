@@ -32,7 +32,7 @@ go run ./cmd/api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/ind
   returning only a tag requires a matching `-genesis` file. Without a trusted
   ID, startup fails instead of assuming 23.
 - The node and the API upgrade together: the API needs the node's `TIPS`,
-  `BHAT`, `CRED` and `CVEW` commands.
+  `BHAT`, `CRED`, `CVEW` and `SIMU` commands.
 
 `docs/systemd/qwid-api.service` runs it under systemd as a user of its own; its
 head lists the steps. The program stops without a `~/.qwid/.env` in its user's
@@ -137,8 +137,18 @@ across the service (the second of the two public node calls stays free for
 ordinary reads, and the indexer has its own), 30 a minute per source, and the
 node answers busy instead of running one while it applies a block or a block
 waits. While a public call runs, a wallet on the same node reading a contract
-can be told the node is busy. `-contract-reads=false` turns the routes off (404
-`disabled`); restart to change it. Beside a node without `CVEW` they answer 503.
+can be told the node is busy.
+
+`POST /v1/contracts/simulate` shares those bounds but not the gas: up to three
+runs of at most 13,700,000 gas each. They end after 2 s, or when a block waits,
+at the contract's next jump; code without jumps finishes the run it is in
+(0.17 s in the test below's Mac). One source sending slow ones back to back can
+keep the others at "busy"; wallets then estimate the gas. Neither returns more than 64 KiB. The slowest contract tried took 0.21 s a run on an Apple M4 Pro with warm
+caches; a slower machine takes proportionally longer.
+
+`-contract-reads=false` turns the routes off (404
+`disabled`); restart to change it. Beside a node without `CVEW` and `SIMU` they
+answer 503.
 
 ## What the service never does
 

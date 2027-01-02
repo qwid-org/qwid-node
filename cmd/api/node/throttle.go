@@ -188,3 +188,12 @@ func (t *throttled) ReadContract(contract [20]byte, data []byte) (r contractrepl
 	defer done()
 	return t.n.ReadContract(contract, data)
 }
+
+func (t *throttled) Simulate(sender, recipient [20]byte, amount, nonce int64, data []byte) (r contractreply.Reply, err error) {
+	done, err := t.take("SIMU")
+	if err != nil {
+		return r, err
+	}
+	defer done()
+	return t.n.Simulate(sender, recipient, amount, nonce, data)
+}

@@ -36,6 +36,7 @@ The same interface as an OpenAPI 3.1 description, for tools and AI agents:
 | 429 | `rate_limited` | too many requests; wait `Retry-After` seconds |
 | 500 | `internal_error` | the service could not read its index |
 | 503 | `node_unavailable` | the node did not answer; try again |
+| 503 | `too_slow` | a simulation ran out of the node's time; another try will most likely too |
 | 503 | `busy` | a contract call is already running, or the node is applying a block; try again in a moment |
 | 504 | `outcome_unknown` | the node did not confirm a submission |
 
@@ -387,7 +388,8 @@ fee. Body `{"data":"0x<calldata>"}`, at most 65,536 bytes of calldata.
 
 - `status`: `ok`; `reverted` (the contract refused: `output` is its revert data
   and `reason` reads `execution reverted: <message>`); `failed` (`reason` says
-  why: `out of gas`, `write protection`, ...). All three are HTTP 200.
+  why: `out of gas`, `write protection`, ..., or that the contract returned more
+  than 65,536 bytes). All three are HTTP 200.
 - The caller seen by the contract is the zero address, the gas at most
   1,000,000, and a write fails. An address without code answers `ok` with
   `"output":"0x"`.
@@ -395,6 +397,39 @@ fee. Body `{"data":"0x<calldata>"}`, at most 65,536 bytes of calldata.
   replace that block.
 - One contract call runs at a time across the service: another one is answered
   503 `busy` at once.
+
+### POST /v1/contracts/simulate
+
+Runs a contract call or a deployment as the next block would, undoes all of it
+and answers the gas to declare. Nothing is sent. Body:
+
+```json
+{"sender":"qwd2…","recipient":"qwd2…","amount":"0","nonce":"0","data":"0x<calldata or initcode>"}
+```
+
+Omit `recipient` to simulate a deployment (at most 49,152 bytes of initcode;
+calldata at most 65,536). `amount` is in base units; `amount` and `nonce` may be
+omitted.
+
+```json
+{"chainId":23,"status":"ok","output":"0x","reason":"","gas":"559947","height":1204}
+```
+
+- `status`, `output` and `reason` as for a read. `gas` is `"0"` unless `status`
+  is `ok`. A sender without an account, with too little for `amount`, or with an
+  escrow or multi-signature policy (a block runs no contract for those) is
+  `failed`, with the reason.
+- 503 `too_slow`: the node ran out of its 2 s. That says nothing about the
+  contract, and trying again will most likely not help.
+- `gas` includes a margin of at least 25% and was proven by a run on exactly
+  that declaration; where no smaller figure was proven it is the maximum of one
+  transaction. The whole declared gas is paid for, used or not. The fee is not
+  part of the simulation: check that the balance covers it beside `amount`.
+- The contract sees the next block's number, PREVRANDAO and price, the current
+  time, and the random oracle value of the tip: the next block's does not exist
+  yet. State, time and random value can differ when the transaction is included,
+  so a quote is no guarantee.
+- It shares the limit and the one-call-at-a-time rule of contract reads.
 
 ### POST /v1/deposits/query
 
