@@ -152,6 +152,8 @@ type r4Producer struct {
 	nonce transactionsDefinition.Transaction
 	self  *frameReader
 	seen  int
+	// beforeTry runs before each try of ownCandidate; nil does nothing.
+	beforeTry func()
 }
 
 func newR4Producer(t *testing.T) *r4Producer {
