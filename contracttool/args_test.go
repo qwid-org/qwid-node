@@ -4,8 +4,10 @@ import (
 	"encoding/hex"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
@@ -266,5 +268,18 @@ func TestAgainstTheChainsExecution(t *testing.T) {
 		if got, err := keyactions.ReadableResult(f.ABI, data, ret); err != nil || got != q.want {
 			t.Errorf("%s = %q, %v, want %q", q.name, got, err, q.want)
 		}
+	}
+}
+
+func TestCompileIsStopped(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "solc"), []byte("#!/bin/sh\nsleep 20\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":/bin:/usr/bin")
+	defer func(d time.Duration) { compileTimeout = d }(compileTimeout)
+	compileTimeout = 100 * time.Millisecond
+	if _, err := Compile("contract A {}"); err == nil || !strings.Contains(err.Error(), "took more than") {
+		t.Fatalf("a compiler that does not end: %v", err)
 	}
 }

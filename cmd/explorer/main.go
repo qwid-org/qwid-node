@@ -84,6 +84,8 @@ func main() {
 			fmt.Printf("WARNING: EXPLORER_GEOIP_DB %s cannot be read (%v): reporting nodes are listed without a place\n", db, err)
 		}
 	}
+	// Contract sources cmd/verifySource wrote (docs/explorer-verified-source.md).
+	handlers.SourceDir = os.Getenv("EXPLORER_SOURCE_DIR")
 	mux.HandleFunc("/api/node-report", corsMiddleware(handlers.PostNodeReport))
 	mux.HandleFunc("/api/validators", corsMiddleware(handlers.GetValidators))
 	mux.HandleFunc("/api/validators/stakers", corsMiddleware(handlers.GetValidatorStakers))

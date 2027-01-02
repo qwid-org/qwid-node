@@ -294,6 +294,25 @@ async function renderTx(hash) {
     }
 }
 
+// verifiedSourceHtml is the source card of a contract's page. The source is
+// its author's text: every value goes through esc.
+function verifiedSourceHtml(v) {
+    if (!v) return '';
+    return `
+        <div class="card">
+            <h3>Contract Source</h3>
+            <div class="detail-row"><div class="detail-label">Contract</div><div class="detail-value">${esc(v.name)} <span class="badge badge-confirmed">Source verified</span></div></div>
+            <div class="detail-row"><div class="detail-label">Compiler</div><div class="detail-value">solc ${esc(v.compiler)} (${esc(v.settings)})</div></div>
+            <div class="detail-row"><div class="detail-label">Deployed In</div><div class="detail-value mono"><a href="#/tx/${esc(v.deployment)}">${esc(v.deployment)}</a></div></div>
+            ${v.constructorArgs ? `<div class="detail-row"><div class="detail-label">Constructor Arguments</div><div class="detail-value mono">${esc(v.constructorArgs)}</div></div>` : ''}
+            <h3>Solidity</h3>
+            <pre class="source">${esc(v.source)}</pre>
+            <h3>ABI</h3>
+            <pre class="source">${esc(JSON.stringify(v.abi, null, 2))}</pre>
+        </div>
+    `;
+}
+
 async function renderAccount(addr) {
     const c = document.getElementById('content');
     c.innerHTML = '<div class="loading">Loading account…</div>';
@@ -359,6 +378,7 @@ async function renderAccount(addr) {
                 <div class="detail-row"><div class="detail-label">Sent TXs</div><div class="detail-value">${esc(acc.sentCount || 0)}</div></div>
                 <div class="detail-row"><div class="detail-label">Received TXs</div><div class="detail-value">${esc(acc.receivedCount || 0)}</div></div>
             </div>
+            ${verifiedSourceHtml(acc.verifiedSource)}
             ${stakingHtml}
             ${txHtml}
         `;

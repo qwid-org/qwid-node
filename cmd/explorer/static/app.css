@@ -365,6 +365,7 @@ tr:hover td{background:rgba(152,71,47,.03)}
 .table-scroll{overflow-x:auto}
 .card-more{text-align:center;margin-top:1rem}
 .breakall{word-break:break-all}
+.source{max-height:32rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:.75rem 0 1.5rem;font-family:'JetBrains Mono',monospace;font-size:.8rem;line-height:1.5}
 
 .header {max-width:1160px;margin:12px auto 0;top:8px;width:calc(100% - 32px);border:1px solid var(--line);border-radius:34px;padding-inline:20px;box-shadow:0 8px 26px -22px #54432f}
 body::after,.card::before {display:none}

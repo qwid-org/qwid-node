@@ -42,6 +42,9 @@ go run cmd/webui/main.go <node_ip> <port>   # custom node IP and port
 # withdraw, multisig approve, contracts (deploy, call, read), register (key / account opening), the node's scheme vote; shows the fee, asks y/N (-yes)
 go run ./cmd/qwid <command> [-wallet N] [-node IP] [-gas-price P] [-password-file F] [-yes] ...
 
+# Explorer: check a deployed contract's Solidity source and write the file its page shows (docs/explorer-verified-source.md)
+go run ./cmd/verifySource -tx <deployment hash> [-contract Name] [-node IP] -out <dir> <file.sol>
+
 # Run Public Wallet Website (multi-user, prompts for password). <wallet_num> is a
 # dedicated wallet funded with the faucet budget, never the node's (wallet 0):
 # the website refuses the node's wallet and any operator's (HOSTSUPPLY-12).
@@ -1286,6 +1289,7 @@ SMTP_HOST=<ses-endpoint>             # Default email-smtp.us-east-1.amazonaws.co
 SMTP_PORT=587                        # Default 587 (STARTTLS).
 CONTACT_TO=support@qwid.org          # Where the contact form delivers.
 CONTACT_FROM=support@qwid.org        # Envelope + From: sender. MUST be an identity verified in SES, or SES rejects the message. Never SMTP_USER — the visitor's address goes in Reply-To.
+EXPLORER_SOURCE_DIR=<dir>            # cmd/explorer: directory of the contract sources cmd/verifySource wrote (docs/explorer-verified-source.md), shown on a contract's page; unset = none.
 EXPLORER_GEOIP_DB=<path.mmdb>        # cmd/explorer: city database placing reporting nodes on the Network page's map (docs/explorer-node-reports.md); unset = listed without a place.
 CHAIN_ID=23                          # cmd/website: the chain it signs for and words its page and mails for; unset = 23; 1 = mainnet wording, any other id testnet wording; not a whole number 1..32767 stops the start. Set the node's genesis chain_id.
 WELCOME_GAS_PRICE=10                 # cmd/website: gas price of every welcome payment (COORD-04, keyactions.GasPrice): empty = 10, else 1..100000; another value stops the start. The paying wallet's balance check counts the fee at it.

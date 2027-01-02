@@ -126,7 +126,7 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 	addr := common.Address{}
 	addr.Init(acc.Address[:])
 
-	jsonResponse(w, map[string]interface{}{
+	resp := map[string]interface{}{
 		"address":         addr.Text(),
 		"addressHex":      addr.GetHex(),
 		"balance":         acc.GetBalanceConfirmedFloat(),
@@ -140,7 +140,11 @@ func GetAccount(w http.ResponseWriter, r *http.Request) {
 		"sentCount":       acc.SentCount,
 		"receivedCount":   acc.ReceivedCount,
 		"transactions":    transactions,
-	})
+	}
+	if src := verifiedSource(parsed); src != nil {
+		resp["verifiedSource"] = src
+	}
+	jsonResponse(w, resp)
 }
 
 // stakingFromACCS totals the positions on the account page.
