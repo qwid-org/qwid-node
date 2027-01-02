@@ -247,7 +247,10 @@ func registered(topic [2]byte, key [4]byte) bool {
 // once the stalled writes make no progress for writeStallTimeout the stalled
 // connections are closed and the budget is free again (ruling R18).
 func TestTopicBudgetWith70StalledConnections(t *testing.T) {
-	stall := 4 * time.Second
+	// The budget must be full before the first stalled write ends, also on a slow
+	// machine under the race detector. Below writeRateGrace, so that this timeout,
+	// not the minimum rate, closes the connections.
+	stall := 9 * time.Second
 	setWriteStallTimeout(t, stall)
 	isolateSenders(t)
 	topic := SyncTopic
