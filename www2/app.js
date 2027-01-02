@@ -66,7 +66,6 @@ async function fetchStats(){
     if(!res.ok) return;
     const d = await res.json();
     if(d.height != null)     setEl('statHeight',    '#'+formatNumber(d.height));
-    if(d.tps != null)        setEl('statTps',        d.tps.toFixed(1));
     if(d.supply != null)     setEl('statSupply',     formatNumber(d.supply));
     const staked = d.staked ?? d.totalStaked;
     const validators = d.validators ?? d.activeValidators;
@@ -77,8 +76,21 @@ async function fetchStats(){
   }
 }
 
+async function fetchDay(){
+  try{
+    const res = await fetch(API_BASE+'/api/stats/daily',{signal:AbortSignal.timeout(8000)});
+    if(!res.ok) return;
+    const d = await res.json();
+    if(Number.isFinite(d.transactions)) setEl('statTx', formatNumber(d.transactions));
+  } catch(e){
+    // As above: keep what is shown
+  }
+}
+
 fetchStats();
 setInterval(fetchStats, 15000);
+fetchDay();
+setInterval(fetchDay, 60000);
 
 const nav = document.getElementById('mainNav');
 const menu = document.getElementById('navHamburger');

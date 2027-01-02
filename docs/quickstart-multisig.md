@@ -1,5 +1,10 @@
 # A shared treasury: payments that need several signatures
 
+> **Network:** QWID mainnet, chain id 1. Ethereum uses chain id 1 too, so check the
+> chain tag, which only QWID mainnet has:
+> `67b2bae4ecf71ee43360c152cab5456e391f746604e003fb601cb47b1d2dd2a5`.
+> `curl -s https://wallet.qwid.org/v1/network` shows it as `chainTag`.
+
 A company, a club or a family often wants one account that no single person can
 empty. On QWID this is a setting of the account, not a contract: you name the
 signers and how many of them must agree. A payment then waits until enough have

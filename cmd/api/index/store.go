@@ -25,6 +25,14 @@ type ValidatorStats struct {
 	ShareBlocks, ShareLast, ShareMin, ShareMax int
 }
 
+// DayStats is what the blocks of the 24 hours up to the indexed tip hold,
+// by the blocks' own time stamps. Block 0 never counts.
+type DayStats struct {
+	Height, Time                  int64 // the indexed tip
+	Blocks, Transactions, Senders int
+	Fees                          int64
+}
+
 // ShareSample is how many of an account's latest blocks the share covers.
 const ShareSample = 50
 
@@ -132,5 +140,7 @@ type Store interface {
 	// Stats: per delegated account id, over the blocks above
 	// indexed-window (block 0 never counts), with the indexed height.
 	Stats(window int64) (stats map[int]ValidatorStats, indexed int64, err error)
+	// Day: the last 24 hours; found is false for an empty index.
+	Day() (d DayStats, found bool, err error)
 	Close() error
 }
