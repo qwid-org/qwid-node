@@ -1,6 +1,7 @@
 package blocks
 
 import (
+	"bytes"
 	"errors"
 	"math/big"
 	"os"
@@ -14,6 +15,7 @@ import (
 	vm "github.com/qwid-org/qwid-node/core/evm"
 	"github.com/qwid-org/qwid-node/core/stateDB"
 	"github.com/qwid-org/qwid-node/crypto"
+	"github.com/qwid-org/qwid-node/database"
 	"github.com/qwid-org/qwid-node/rpc/contractreply"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 )
@@ -37,6 +39,7 @@ contract Sim {
     function rich() external { s[34]++; if (gasleft() < 5000000) s[35]++; }
     function burn() external { while (true) s[0]++; }
     function spin() external pure { while (true) {} }
+    function hashes(uint256 n) external { uint256 h; for (uint256 i = 0; i < 60; i++) h += uint256(blockhash(n)) >> 8; s[36] = h; }
     function ctx() external returns (uint256, uint256, uint256, uint256) {
         (, bytes memory p) = address(0x100).call(""); (, bytes memory r) = address(0x101).call("");
         return (block.number, block.prevrandao, uint256(bytes32(p)), uint256(bytes32(r)));
@@ -266,6 +269,29 @@ func TestSimulationRunsInTheNextBlock(t *testing.T) {
 
 // Without a smaller figure that ran the same way, or without time to look for
 // one, the quote is the maximum, which the first run proved.
+// BLOCKHASH reads the block index once a height and run, as in a block: a
+// contract repeating it must not hold the node's locks with database reads.
+func TestSimulationReadsABlockHashOncePerRun(t *testing.T) {
+	c := newSimChain(t)
+	h := common.GetHeight() - 1
+	key := append(append([]byte{}, common.BlockByHeightDBPrefix[:]...), common.GetByteInt64(h)...)
+	reads := 0
+	restore := database.FailReadsWhereForTest(func(k []byte) bool {
+		if bytes.Equal(k, key) {
+			reads++
+		}
+		return false
+	})
+	defer restore()
+	r, err := SimulateTransaction(c.call("hashes(uint256)", 0, big.NewInt(h)))
+	if err != nil || r.Status != contractreply.OK {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if reads < 1 || reads > 3 {
+		t.Errorf("60 BLOCKHASH of one height read the index %d times in at most three runs", reads)
+	}
+}
+
 func TestSimulatedGasFallsBackToTheMaximum(t *testing.T) {
 	c := newSimChain(t)
 	defer func() { simulateAfterRunHook = nil }()

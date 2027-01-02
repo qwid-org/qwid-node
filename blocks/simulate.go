@@ -131,7 +131,7 @@ func simulateOnce(tx transactionsDefinition.Transaction, bl Block, deadline time
 	blockCtx := vm.BlockContext{
 		CanTransfer: evmCanTransfer,
 		Transfer:    evmTransfer,
-		GetHash:     evmBlockHash,
+		GetHash:     evmBlockHashes(),
 		Coinbase:    common.EmptyAddress(),
 		GasLimit:    uint64(common.MaxGasUsage),
 		BlockNumber: big.NewInt(bl.GetHeader().Height),
