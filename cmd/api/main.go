@@ -161,13 +161,14 @@ func run(ctx context.Context, args []string, d deps) error {
 	genesisPath := fs.String("genesis", "", "pin the network tag and ID from genesis.json (required with a tag-only RPC node)")
 	keysPath := fs.String("api-keys", "", "file of API keys: \"<sha256 hex> <name>\" per line")
 	nonCirculating := fs.String("non-circulating", "", "file of the project's accounts: \"<address> <label>\" per line; without it no circulating supply is served")
+	contractReads := fs.Bool("contract-reads", true, "serve /v1/contracts: run contracts for a caller without a transaction (-contract-reads=false: 404)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	cfg := httpapi.Config{TrustProxy: os.Getenv("TRUST_PROXY") == "true"}
+	cfg := httpapi.Config{TrustProxy: os.Getenv("TRUST_PROXY") == "true", NoContractReads: !*contractReads}
 	for _, o := range strings.Split(os.Getenv("CORS_ALLOWED_ORIGINS"), ",") {
 		if o = strings.TrimSpace(o); o != "" {
 			cfg.CORSOrigins = append(cfg.CORSOrigins, o)
@@ -313,7 +314,7 @@ func main() {
 	defer cancel()
 	if err := run(ctx, os.Args[1:], deps{connect: connectNode, genesis: readGenesis}); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(os.Stderr, "usage: api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/index.db] [-genesis <file>] [-api-keys <file>] [-non-circulating <file>]")
+			fmt.Fprintln(os.Stderr, "usage: api [-node 127.0.0.1] [-listen 127.0.0.1:8091] [-db ~/.qwid/api/index.db] [-genesis <file>] [-api-keys <file>] [-non-circulating <file>] [-contract-reads=false]")
 			os.Exit(2)
 		}
 		fmt.Fprintln(os.Stderr, "FATAL:", err)

@@ -57,15 +57,12 @@ func submitError(w http.ResponseWriter, status int, code, reason, message string
 	writeStatus(w, status, map[string]any{"error": e})
 }
 
-func (sv *server) submit(w http.ResponseWriter, r *http.Request) {
-	bad := func(msg string) { writeError(w, http.StatusBadRequest, "bad_request", msg) }
-	var body struct {
-		Raw *string `json:"raw"`
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSubmitBody))
-	err := dec.Decode(&body)
+// readBody reads exactly one JSON value of at most limit bytes into v. A
+// longer body is a *http.MaxBytesError.
+func readBody(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	err := dec.Decode(v)
 	if err == nil {
-		// Exactly one JSON value.
 		if _, e := dec.Token(); e != io.EOF {
 			err = errors.New("trailing data")
 			var tooBig *http.MaxBytesError
@@ -74,6 +71,15 @@ func (sv *server) submit(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	return err
+}
+
+func (sv *server) submit(w http.ResponseWriter, r *http.Request) {
+	bad := func(msg string) { writeError(w, http.StatusBadRequest, "bad_request", msg) }
+	var body struct {
+		Raw *string `json:"raw"`
+	}
+	err := readBody(w, r, maxSubmitBody, &body)
 	var tooBig *http.MaxBytesError
 	if errors.As(err, &tooBig) {
 		writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "the request body is larger than a transaction can be")

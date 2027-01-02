@@ -557,6 +557,8 @@ func dispatch(operation string, byt []byte, reply *[]byte) {
 		handleCNCL(byt, reply)
 	case "VIEW":
 		handleVIEW(byt, reply)
+	case "CVEW":
+		handleCVEW(byt, reply)
 	case "ACCT":
 		handleACCT(byt, reply)
 	case "MINE":

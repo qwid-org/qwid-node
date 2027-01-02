@@ -30,6 +30,8 @@ type Config struct {
 	// NonCirculating is empty without -non-circulating: the circulating
 	// supply is then not served.
 	NonCirculating []NonCirculating
+	// NoContractReads turns the /v1/contracts routes off.
+	NoContractReads bool
 }
 
 // GenesisInfo holds the network ID and optional parameters from genesis.json.
@@ -50,6 +52,10 @@ type server struct {
 	cfg    Config
 	limits *limits
 	mux    *http.ServeMux
+	// contractRun is held by the one contract call at the node; a second
+	// request is answered busy, so the other node call slot of the public
+	// routes stays free for ordinary reads.
+	contractRun sync.Mutex
 
 	netMu   sync.Mutex
 	netAt   time.Time

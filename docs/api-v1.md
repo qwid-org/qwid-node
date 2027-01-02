@@ -29,16 +29,18 @@ The same interface as an OpenAPI 3.1 description, for tools and AI agents:
 | 400 | `bad_request` | the request is malformed (also 405: wrong method) |
 | 400 | `too_many_addresses` | more than 1,000 addresses in a deposit query |
 | 404 | `not_found` | no such route, block or transaction |
+| 404 | `disabled` | the operator turned the contract routes off |
 | 409 | `cursor_from_another_index` | the deposit cursor is of another index |
 | 413 | `body_too_large` | the body or the transaction is too large |
 | 422 | `tx_rejected` | the node refused the transaction; it was not taken |
 | 429 | `rate_limited` | too many requests; wait `Retry-After` seconds |
 | 500 | `internal_error` | the service could not read its index |
 | 503 | `node_unavailable` | the node did not answer; try again |
+| 503 | `busy` | a contract call is already running, or the node is applying a block; try again in a moment |
 | 504 | `outcome_unknown` | the node did not confirm a submission |
 
 Limits, per source address per minute (an IPv6 source is its /64, and its /48 at
-four times the figure): 120 reads, 10 submissions, 60 deposit queries. A request
+four times the figure): 120 reads, 10 submissions, 60 deposit queries, 30 contract calls. A request
 with header `X-API-Key` naming a key the operator issued is limited per key at
 ten times these.
 
@@ -373,6 +375,26 @@ The service sends each submission once and never retries.
 From the index: the history fields without `direction`. Not yet indexed: the
 node's view, `state` `pending`, no heights (`"indexing": true` when a block
 already includes it). Unknown to both: 404.
+
+### POST /v1/contracts/{address}/read
+
+Runs a read-only call on the node's current state, without a transaction or a
+fee. Body `{"data":"0x<calldata>"}`, at most 65,536 bytes of calldata.
+
+```json
+{"chainId":23,"status":"ok","output":"0x000...2a","reason":"","gasUsed":"2431","height":1204}
+```
+
+- `status`: `ok`; `reverted` (the contract refused: `output` is its revert data
+  and `reason` reads `execution reverted: <message>`); `failed` (`reason` says
+  why: `out of gas`, `write protection`, ...). All three are HTTP 200.
+- The caller seen by the contract is the zero address, the gas at most
+  1,000,000, and a write fails. An address without code answers `ok` with
+  `"output":"0x"`.
+- `height` is the block whose state and time the call saw. A fork can still
+  replace that block.
+- One contract call runs at a time across the service: another one is answered
+  503 `busy` at once.
 
 ### POST /v1/deposits/query
 

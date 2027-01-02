@@ -6,6 +6,7 @@ import (
 
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
+	"github.com/qwid-org/qwid-node/rpc/contractreply"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
@@ -177,4 +178,13 @@ func (t *throttled) Stakers(id int, after [20]byte, limit int) (rows []account.S
 	}
 	defer done()
 	return t.n.Stakers(id, after, limit)
+}
+
+func (t *throttled) ReadContract(contract [20]byte, data []byte) (r contractreply.Reply, err error) {
+	done, err := t.take("CVEW")
+	if err != nil {
+		return r, err
+	}
+	defer done()
+	return t.n.ReadContract(contract, data)
 }

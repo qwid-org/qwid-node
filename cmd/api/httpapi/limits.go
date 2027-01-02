@@ -17,6 +17,8 @@ const (
 	readLimit    = 120
 	submitLimit  = 10
 	depositLimit = 60
+	// contractLimit is lower: each request makes the node run a contract.
+	contractLimit = 30
 
 	limitWindow = 60 // seconds
 	limitKeys   = 50000
@@ -30,10 +32,11 @@ const (
 	classRead class = iota
 	classSubmit
 	classDeposit
+	classContract
 	classes
 )
 
-var classLimit = [classes]int{readLimit, submitLimit, depositLimit}
+var classLimit = [classes]int{readLimit, submitLimit, depositLimit, contractLimit}
 
 // limiter counts requests per key in fixed windows. A table full of live
 // keys refuses a new key (fails closed); tracked keys go on. One source

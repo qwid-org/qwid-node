@@ -10,6 +10,7 @@ import (
 	"github.com/qwid-org/qwid-node/account"
 	"github.com/qwid-org/qwid-node/blocks"
 	"github.com/qwid-org/qwid-node/common"
+	"github.com/qwid-org/qwid-node/rpc/contractreply"
 	"github.com/qwid-org/qwid-node/transactionsDefinition"
 	"github.com/qwid-org/qwid-node/wallet"
 )
@@ -56,6 +57,9 @@ type Scheme struct {
 // refusal. A caller decides nothing from it.
 var ErrNoAnswer = errors.New("node gave no answer")
 
+// ErrBusy: the node applies a block or already runs contract reads.
+var ErrBusy = errors.New("the node is busy")
+
 // ErrMalformed: the bytes given to Submit are not exactly one well-formed
 // transaction. Nothing was sent.
 var ErrMalformed = errors.New("not one well-formed transaction")
@@ -87,6 +91,21 @@ type Node interface {
 	// Stakers: one page (limit 1..200) of a delegated account's stakers
 	// after the cursor address, ascending (STKR).
 	Stakers(id int, after [20]byte, limit int) (rows []account.StakerRow, more bool, err error)
+	// ReadContract runs a read-only call on the node's tip (CVEW). ErrBusy:
+	// the node runs no contract for a reader just now.
+	ReadContract(contract [20]byte, data []byte) (contractreply.Reply, error)
+}
+
+// parseContract reads a CVEW answer.
+func parseContract(tag string, reply []byte) (contractreply.Reply, error) {
+	if string(reply) == common.RPCViewBusyReply {
+		return contractreply.Reply{}, ErrBusy
+	}
+	r, err := contractreply.Parse(tag, reply)
+	if err != nil {
+		return r, fmt.Errorf("%w: %v", ErrNoAnswer, err)
+	}
+	return r, nil
 }
 
 func noAnswer(what string, reply []byte) error {
