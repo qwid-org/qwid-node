@@ -3,6 +3,7 @@ package keyactions
 import (
 	"encoding/hex"
 	"math/big"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -76,5 +77,62 @@ func TestUnReadableResult(t *testing.T) {
 	}
 	if got, err := ReadableResult(`[{"type":"function","name":"f","inputs":[],"outputs":[]}]`, f, nil); err != nil || got != "The function returns no value." {
 		t.Errorf("no outputs: %q, %v", got, err)
+	}
+}
+
+// The parts of a result may overlap, so its size says little of what it decodes
+// to: that is bounded before decoding.
+func TestResultTooLargeOnceDecoded(t *testing.T) {
+	texts := strings.TrimSuffix(strings.Repeat(`{"name":"s","type":"string"},`, 300), ",")
+	for i := 0; strings.Contains(texts, `"s"`); i++ {
+		texts = strings.Replace(texts, `"s"`, `"s`+strconv.Itoa(i)+`"`, 1)
+	}
+	for _, c := range []struct {
+		out   string // of the ABI
+		size  int
+		shown bool
+	}{
+		{`{"type":"uint256[]"}`, 64 << 10, true},
+		{`{"type":"string[]"}`, 32 << 10, true},
+		{`{"type":"string[]"}`, 4 << 20, false},
+		{`{"type":"uint256[][]"}`, 16 << 10, true},
+		{`{"type":"uint256[][][]"}`, 1 << 10, true},
+		{`{"type":"uint256[][][]"}`, 64 << 10, false},
+		{`{"type":"string[][]"}`, 64 << 10, false},
+		{`{"type":"uint256[1000000000][]"}`, 1 << 10, false},
+		{`{"type":"bytes1000000000"}`, 1 << 10, false},
+		{`{"type":"bytes60000[]"}`, 64 << 10, false},
+		{`{"type":"bytes32[]"}`, 64 << 10, true},
+		{`{"type":"bytes[][2]"}`, 64 << 10, false},
+		{`{"type":"tuple[]","components":[` + texts + `]}`, 64 << 10, false},
+	} {
+		out := make([]byte, c.size) // empty lists
+		out[31] = 32
+		_, err := ReadableResult(`[{"type":"function","name":"f","inputs":[],"outputs":[`+c.out+`]}]`, crypto.Keccak256([]byte("f()"))[:4], out)
+		if (err == nil) != c.shown {
+			t.Errorf("%.40s of %d bytes: %v", c.out, c.size, err)
+		}
+	}
+}
+
+// A name of the ABI is printed beside the value: it must not forge a line.
+func TestReadableResultRefusesForgedNames(t *testing.T) {
+	for _, name := range []string{`locked: false\\nowner`, "\u202etnuoma", `\\u202etnuoma`} {
+		_, err := ReadableResult(`[{"type":"function","name":"f","inputs":[],"outputs":[{"name":"`+name+`","type":"uint256"}]}]`, crypto.Keccak256([]byte("f()"))[:4], make([]byte, 32))
+		if err == nil || !strings.Contains(err.Error(), "characters no ABI needs") {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	for _, field := range []string{`"name":"locked: false      owner"`, `"NAME" : "a b"`, `"name":"1a"`,
+		`"type":"uint256 free, no coins move"`, `"type":"uint256[] free"`, `"Type":"uint256\n"`} {
+		if err := ABITextRefusal(`[{"inputs":[{` + field + `}]}]`); err == nil {
+			t.Errorf("%s is taken", field)
+		}
+	}
+	for _, field := range []string{`"name":""`, `"name":"_a$1"`, `"type":"tuple[2][]"`, `"type":"bytes32"`, `"type":"constructor"`,
+		`"type":"address","internalType":"contract Foo"`} {
+		if err := ABITextRefusal(`[{"inputs":[{` + field + `}]}]`); err != nil {
+			t.Errorf("%s: %v", field, err)
+		}
 	}
 }

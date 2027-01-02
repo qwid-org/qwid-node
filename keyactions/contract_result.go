@@ -6,11 +6,36 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/qwid-org/qwid-node/common"
 	"github.com/qwid-org/qwid-node/core/abi"
+)
+
+// ABITextRefusal refuses an ABI whose names could pass for other text: wallets
+// print them, also before the user confirms. Solidity writes them in plain
+// ASCII, and JSON can hold a control character only as an escape. A name is one
+// word and a type has nothing after it: the ABI parser itself takes both
+// "locked: false   owner" and "uint256 free, no coins move".
+func ABITextRefusal(text string) error {
+	if strings.ContainsFunc(text, func(r rune) bool { return r == '\\' || r > '~' || r < ' ' && !strings.ContainsRune("\n\r\t", r) }) {
+		return errors.New("the ABI holds characters no ABI needs (an escape, or not plain ASCII)")
+	}
+	// Without escapes every "name" and "type" of the JSON is found this way.
+	for _, m := range abiNameOrType.FindAllStringSubmatch(text, -1) {
+		if want := map[string]*regexp.Regexp{"name": abiName, "type": abiType}[strings.ToLower(m[1])]; !want.MatchString(m[2]) {
+			return fmt.Errorf("the ABI holds a %s no contract can have: %q", strings.ToLower(m[1]), m[2])
+		}
+	}
+	return nil
+}
+
+var (
+	abiNameOrType = regexp.MustCompile(`(?i)"(name|type)"\s*:\s*"([^"]*)"`) // the parser ignores the case of a key
+	abiName       = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$]*)?$`)
+	abiType       = regexp.MustCompile(`^[a-z]+[0-9x]*(\[[0-9]*\])*$`)
 )
 
 // ReadableResult turns what a contract call returned into text a person can
@@ -28,6 +53,9 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 	}()
 	if strings.TrimSpace(abiJSON) == "" {
 		return "", errors.New("load the contract's ABI to see the value")
+	}
+	if err := ABITextRefusal(abiJSON); err != nil {
+		return "", err
 	}
 	parsed, err := abi.JSON(strings.NewReader(abiJSON))
 	if err != nil {
@@ -52,6 +80,13 @@ func ReadableResult(abiJSON string, input, output []byte) (text string, err erro
 	if len(output) == 0 {
 		return "", errors.New("nothing was returned: check the contract address")
 	}
+	decoded := 0.0
+	for _, out := range method.Outputs {
+		decoded += mostDecoded(out.Type, float64(len(output)))
+	}
+	if decoded > maxDecoded {
+		return "", errors.New("the returned data is too large to show as text")
+	}
 	values, err := method.Outputs.UnpackValues(output)
 	if err != nil || len(values) != len(method.Outputs) {
 		return "", errors.New("the returned data does not match the ABI")
@@ -73,6 +108,30 @@ func readableValues(args abi.Arguments, values []interface{}) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// maxDecoded bounds the memory a contract's result may take once decoded.
+const maxDecoded = 64 << 20
+
+// mostDecoded is the most bytes a value of type t can decode to from size
+// bytes. The parts of a list or a struct may all point at the same bytes, so a
+// few kilobytes from a hostile contract could otherwise fill the memory.
+func mostDecoded(t abi.Type, size float64) float64 {
+	switch t.T {
+	case abi.StringTy, abi.BytesTy:
+		return size + 64
+	case abi.FixedBytesTy: // the parser takes any size, also "bytes1000000000"
+		return float64(t.Size) + 64
+	case abi.SliceTy, abi.ArrayTy: // an element takes a word at least; a fixed list has room for all of its own
+		return 64 + max(size/32, float64(t.Size))*mostDecoded(*t.Elem, size)
+	case abi.TupleTy:
+		sum := 64.0
+		for _, e := range t.TupleElems {
+			sum += mostDecoded(*e, size)
+		}
+		return sum
+	}
+	return 64
 }
 
 // readableValue is one value of ABI type t. Text is quoted, so a contract's

@@ -39,7 +39,7 @@ go run cmd/webui/main.go <node_ip>          # custom node IP
 go run cmd/webui/main.go <node_ip> <port>   # custom node IP and port
 
 # Terminal wallet for a server without a screen (docs/cli-wallet.md): balance, send, stake, unstake,
-# withdraw, multisig approve, register (key / account opening), the node's scheme vote; shows the fee, asks y/N (-yes)
+# withdraw, multisig approve, contracts (deploy, call, read), register (key / account opening), the node's scheme vote; shows the fee, asks y/N (-yes)
 go run ./cmd/qwid <command> [-wallet N] [-node IP] [-gas-price P] [-password-file F] [-yes] ...
 
 # Run Public Wallet Website (multi-user, prompts for password). <wallet_num> is a
@@ -126,6 +126,7 @@ go test ./genesis -run TestChainTagVectorsDocumentMatchesCode -update-chain-tag-
 | `cmd/api/` | Public HTTP API: `node` (RPC client), `index` (SQLite index, credit rules, fork rollback), `httpapi` (`/v1` routes, limits) |
 | `mobile/` | QWIDChain phone wallet: `core` (Go: phrase, identity and current keys, signed transfer, opening, staking operations, committed-spare and vouched key registrations, no node package), `bind` (gomobile surface), `desktop` (the surface as a C shared library), `vault` (the desktop password vault), `cmd/qwidcore` (desktop tool), `app` (Flutter; phones, Windows, macOS, Linux), `build` (toolchain scripts) |
 | `cmd/genesisTool/` | Genesis preparation: operator keys, signing a config, its ChainTag (docs/genesis-procedure.md) |
+| `contracttool/` | Compiling Solidity, encoding contract arguments, a deployment's address; used by `cmd/webui` and `cmd/qwid` |
 | `cmd/saleBot/` | QWD sale bot: accepts `QwidSale` purchases, delivers QWD from the escrow hot account, confirms |
 | `ethereum/sale/` | `QwidSale` Solidity contract (Foundry): QWD sale for ETH/USDC, settlement, voucher gate |
 | `account/` | Account, staking, and DEX state management |

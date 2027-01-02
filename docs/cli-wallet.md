@@ -16,6 +16,9 @@ qwid withdraw -account 1 -amount 50             # staking rewards into the liqui
 qwid approve  -tx <64 hex> -to qwd2…            # one signer's approval of a multisig transfer
 qwid register                                   # register the wallet's key (opens an unopened account)
 qwid vote     -action replace-spare -scheme ML-DSA-65
+qwid deploy   lottery.sol                       # contracts: see below
+qwid call     -amount 1 qwd2… "enter()"
+qwid read     qwd2… "ticketsSold()(uint256)"
 ```
 
 Flags of every command: `-wallet N` (default 0), `-node IP` (default
@@ -49,7 +52,69 @@ terminal), `-yes`.
 - After a timeout the outcome is unknown: check the transaction before sending
   it again, or it may be paid twice.
 
-Not covered: contract calls and deployment, DEX, tokens, locks for other
+Exit status: 0 done, 1 refused (nothing was taken) or the contract failed (the
+fee was), 2 wrong command line, 3 sent and the outcome is not known.
+
+## Contracts
+
+```bash
+qwid deploy [flags] <file.sol> [constructor arguments]
+qwid deploy [flags] -bin <file> [-abi <file>] [constructor arguments]
+qwid call   [flags] <contract> <function> [arguments]
+qwid read   [flags] <contract> <function> [arguments]
+```
+
+**Flags go before the first argument.** One written later is refused, never
+taken for an argument of the contract; write `--` before the file or the address if one
+really is called like a flag. A negative number needs nothing special.
+
+- **deploy** compiles the file with the `solc` on the PATH, as the web wallet
+  does (`--evm-version paris`, no `import`). A file with several contracts needs
+  `-contract Name`. `-bin` takes compiled code instead and needs no `solc`;
+  constructor arguments then need `-abi`.
+- **The function** is a full signature, `"transfer(address,uint256)"`, or just
+  its name with the contract's ABI: `-abi <file>` or `-source <file.sol>`
+  (`-contract Name` too, if the file holds several). To read a result without
+  the ABI, add the returned types: `"balanceOf(address)(uint256)"`.
+- **Arguments** are checked against their types; a number that does not fit is
+  refused, never rounded or wrapped.
+
+  | type | written as |
+  |---|---|
+  | `address` | `qwd2…`, or `0x` and 40 hex digits |
+  | `uint…`, `int…` | whole number, `1000`, `-5` or `0x3e8`, in the contract's own units (1 QWD is `100000000`) |
+  | `bool` | `true`, `false` |
+  | `string` | the text |
+  | `bytes`, `bytesN` | `0x` and hex digits |
+  | arrays | `[1,2,3]`, `[[1,2],[3]]`, `["a, b","c"]` |
+
+  Structs are not supported.
+- `-amount` is the QWD sent along (default 0). With an ABI, an amount for a
+  function that is not payable is refused before it is sent; with a typed
+  signature the contract itself refuses it, for the fee.
+- `-gas N` is the gas to declare. **All of it is paid, used or not, also when
+  the contract fails.** The default is ten times the least a transaction of that
+  size may declare.
+- Not sent, since it could only cost its fee or go astray: a call to an address
+  of the chain itself (staking, rewards, DEX, recovery) or to the wallet's own;
+  from an account with an escrow or multisig policy, which runs no contracts;
+  code over 49,152 bytes; gas or a balance that does not suffice. An ordinary
+  address without a contract is **not** recognised: it accepts the call and
+  keeps the amount, so check the address.
+- After sending, `deploy` and `call` wait up to 5 minutes for the block and
+  print `completed`, with the contract's address, or `failed` with the reason.
+  `-no-wait` returns at once. The address of a deployment is computed by the
+  wallet and shown before you confirm; should the node report another, the
+  command says so and exits with 3.
+- The result is that of the newest block, which the network can still replace
+  within seconds. The transaction may then have to be sent again, and a failed one
+  may yet succeed. Before a script sends coins to a contract it has just deployed,
+  or repeats a failed call, let it wait a minute and check with `read` or on the
+  explorer.
+- **read** is free and sends nothing. The node answers it for a program on its
+  own machine only.
+
+Not covered: DEX, tokens, locks for other
 addresses, escrow cancellation, policy changes, recovery (`cmd/recoverKey`).
 Those stay in the web UI, reachable on a server through an SSH tunnel:
 `ssh -L 8080:127.0.0.1:8080 user@server`, then `http://localhost:8080`.

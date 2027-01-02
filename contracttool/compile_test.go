@@ -1,4 +1,4 @@
-package handlers
+package contracttool
 
 import (
 	"strings"
@@ -16,6 +16,9 @@ func TestSolImportDetection(t *testing.T) {
 		`pragma solidity ^0.8.0; import "/etc/passwd";`,
 		`/* header */ import "x.sol";`,
 		"contract C {} import \"y.sol\";",
+	}
+	for _, end := range []string{"\n", "\v", "\f", "\r", "\u2028", "\u2029"} {
+		rejects = append(rejects, "// a comment"+end+"import \"a.sol\";")
 	}
 	for _, c := range rejects {
 		if !containsSolImport(c) {
