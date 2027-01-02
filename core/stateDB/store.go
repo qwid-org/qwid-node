@@ -634,8 +634,9 @@ func (s *Store) RecordOf(addr [20]byte) (Record, error) {
 	return Record{Nonce: e.cur.nonce, CodeHash: e.cur.codeHash, Token: copyToken(e.cur.token)}, nil
 }
 
-// Code is the code of addr (nil when its code hash is zero). A code hash
-// named by a record whose EC key is missing is an error naming the key.
+// Code is the code of addr (nil when its code hash is zero). It is the store's own
+// copy: callers only read it. A code hash named by a record whose EC key is
+// missing is an error naming the key.
 func (s *Store) Code(addr [20]byte) ([]byte, error) {
 	if s.broken != nil {
 		return nil, s.broken
@@ -649,7 +650,7 @@ func (s *Store) Code(addr [20]byte) ([]byte, error) {
 		return nil, nil
 	}
 	if c, ok := s.codes[h]; ok {
-		return append([]byte{}, c...), nil
+		return c[:len(c):len(c)], nil
 	}
 	key := codeKey(h)
 	c, found, err := s.b.GetOptional(key)
@@ -660,7 +661,7 @@ func (s *Store) Code(addr [20]byte) ([]byte, error) {
 		return nil, fmt.Errorf("evm store: code key %x named by the record of %x is missing", key, addr)
 	}
 	s.codes[h] = c
-	return append([]byte{}, c...), nil
+	return c[:len(c):len(c)], nil
 }
 
 // HasState reports whether the record of addr is non-default (the
