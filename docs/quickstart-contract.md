@@ -102,7 +102,8 @@ cd ~/qwid-node && go build -o ~/qwid/ ./cmd/qwid
 ```
 
 Each command shows the fee and asks before it sends, then waits for the result.
-All options: [cli-wallet.md](cli-wallet.md#contracts).
+No node? Add `-api https://…`: see
+[cli-wallet.md](cli-wallet.md#without-a-node). All options: [cli-wallet.md](cli-wallet.md#contracts).
 
 ## How the draw works
 
@@ -130,8 +131,8 @@ it cannot choose the result. Keep three rules in your own contracts:
 - A plain transfer without data does not run the contract's code, `receive()`
   included. Take payments in a function such as `enter()`.
 - `ecrecover` always fails: accounts here sign with post-quantum keys, not ECDSA.
-- Unused gas is not refunded. The wallet declares ten times the minimum, and you
-  pay for what is declared.
+- Unused gas is not refunded. The web wallet declares ten times the minimum, and
+  you pay for what is declared.
 - There is no Ethereum JSON-RPC, so MetaMask, Hardhat and Foundry cannot send
   transactions here. Test your logic with them, then deploy with this wallet.
 - Compile with `--evm-version paris`, as the wallet does.

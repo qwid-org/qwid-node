@@ -24,7 +24,7 @@ qwid read     qwd2… "ticketsSold()(uint256)"
 Flags of every command: `-wallet N` (default 0), `-node IP` (default
 127.0.0.1), `-gas-price P` (1..100000, default 10), `-password-file F` (an
 owner-only file, `chmod 600`; without it the password is asked on the
-terminal), `-yes`.
+terminal), `-yes`, `-api URL` and `-chain-tag T` ([without a node](#without-a-node)).
 
 - **Amounts** are QWD as typed, at most 8 decimals; no exponent, no sign.
 - **Recipients** are `qwd2…` or `0x` and 40 hex digits; bare hex is refused
@@ -92,9 +92,16 @@ really is called like a flag. A negative number needs nothing special.
 - `-amount` is the QWD sent along (default 0). With an ABI, an amount for a
   function that is not payable is refused before it is sent; with a typed
   signature the contract itself refuses it, for the fee.
+- Before anything is signed, the call or deployment is **tried out** without a
+  transaction. If it fails there, the reason is printed and nothing is sent
+  (`-force` sends it all the same).
 - `-gas N` is the gas to declare. **All of it is paid, used or not, also when
-  the contract fails.** The default is ten times the least a transaction of that
-  size may declare.
+  the contract fails.** The default is what the trial run needed and a margin.
+  It is an estimate: the block has another time and random value than the trial,
+  and other transactions may come first.
+  Where no trial can be made (an older node, an API with it switched off) the
+  command says so and declares ten times the least a transaction of that size
+  may.
 - Not sent, since it could only cost its fee or go astray: a call to an address
   of the chain itself (staking, rewards, DEX, recovery) or to the wallet's own;
   from an account with an escrow or multisig policy, which runs no contracts;
@@ -111,8 +118,70 @@ really is called like a flag. A negative number needs nothing special.
   may yet succeed. Before a script sends coins to a contract it has just deployed,
   or repeats a failed call, let it wait a minute and check with `read` or on the
   explorer.
-- **read** is free and sends nothing. The node answers it for a program on its
-  own machine only.
+- **read** is free, sends nothing and needs no wallet. A node from before this
+  operation answers reads for a program on its own machine only, and asks for the
+  wallet's password.
+
+## Without a node
+
+`-api https://…` uses a public QWID API ([api-v1.md](api-v1.md)) in place of a
+node, for every command but `vote`:
+
+```bash
+qwid balance -api https://api.example.org
+qwid deploy  -api https://api.example.org lottery.sol
+```
+
+The address must be `https://`, or `http://` on this machine; redirects are not
+followed. A computer that never ran a node needs one settings file and a wallet
+first. The first command does nothing where the settings file exists already.
+
+```bash
+mkdir -p ~/.qwid && [ ! -e ~/.qwid/.env ] && printf 'DELEGATED_ACCOUNT=1\nREWARD_PERCENTAGE=0\nHEIGHT_OF_NETWORK=0\n' > ~/.qwid/.env
+go run ./cmd/generateNewWallet -genesis
+```
+
+### Whom you trust
+
+Your keys and password never leave your computer: the API is sent a signed
+transaction. It is somebody else's program all the same. What it can and cannot
+do by lying:
+
+- **It cannot change the recipient, the amount, the function or its arguments.**
+  They are what you typed, and the signature covers them.
+- **It cannot make you sign for another network.** The program signs for the
+  mainnet, whose chain tag is built in, and stops if the API names another tag or
+  chain ID. `-chain-tag <64 hex>` signs for another network instead; its chain ID
+  then comes from the API, and a wrong one only makes a transaction no node takes.
+- **It cannot name the signature schemes freely.** They must be the wallet file's
+  own. After a chain vote that changed a scheme, open the wallet once with a node
+  of your own.
+- **It can raise the fee you are shown**: by the gas it says a contract needs, or
+  by calling your account an escrow or multisig account. Look at the fee before
+  `y`. With `-yes` a fee over ten times the usual one is refused; a real escrow or
+  multisig account therefore sends without `-yes`.
+- **It can make a transaction fail for its fee**, with a gas figure that is too low.
+- **It can lie about the outcome**: say "refused" or "not in a block" and send the
+  transaction on later, for a day or a few. A height the mainnet cannot have
+  reached by your computer's clock is refused, since a transaction made for it
+  could be kept for months; for another network the height is shown. After
+  a "refused" (exit status 1) or another outcome you doubt, ask a node or another
+  API about the hash before you send anything in its place. That they do not know
+  it is no proof within those days: the API may still be holding it.
+- **It can show a false balance, a false result of `read` or a false
+  `completed`.** Do not base a payment on them alone. The address of a contract you
+  deploy is computed on your computer, never taken from the API.
+- **`register` acts on what it says about your keys.** Over an API it therefore
+  opens an account **without a recovery commitment**: with one, a false answer
+  could make an account that was once recovered (`cmd/recoverKey`) commit to a
+  secret that is public already, and anybody could take it. Until you set the
+  commitment through a node of your own (web wallet, "Set recovery commitment"),
+  your recovery phrase cannot replace a lost or broken key; it still restores the
+  wallet. What a false answer can still do is publish a public key early, cancel a
+  recovery commitment you set less than a week ago, or set the spare key back to
+  the wallet's first one. So `register` never opens an account with `-yes`, nor
+  from a wallet whose keys were replaced: use a node of your own for those.
+- It learns your address and your IP address.
 
 Not covered: DEX, tokens, locks for other
 addresses, escrow cancellation, policy changes, recovery (`cmd/recoverKey`).
