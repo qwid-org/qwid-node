@@ -259,6 +259,8 @@
                 return q;
             }
             if (!confirm((q.note ? q.note + ' ' : '') + 'Fee: at most ' + q.fee + '. Sign and send?')) return { error: 'Not sent.' };
+            // A contract is tried for its quote: send the gas the user accepted.
+            if (q.contractGas) body = Object.assign({}, body, { gas: q.gasUsage });
             let res;
             try {
                 res = await api(endpoint, 'POST', body);
