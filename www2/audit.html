@@ -246,7 +246,6 @@ a:hover{text-decoration:underline}
 <h2>Summary</h2>
 <p>The QWID code went through twelve rounds of internal security review between May and December 2026. The rounds found serious defects, including critical ones, and the code was changed in response. Later rounds re-tested earlier fixes and searched the whole codebase again.</p>
 <p><strong>The two whole-code passes of December 19, 2026 found no way to forge a signature, steal funds, create coins outside the rules or make honest nodes disagree about the state.</strong> They reported one high-severity defect, which could have made a block fail. It was fixed before the mainnet genesis was signed.</p>
-<p><strong>What the green check mark on our homepage means:</strong> as of January 5, 2027 we know of no vulnerability in the running network that is waiting for a fix. It does not cover limits we have accepted, which are listed below, or minor defects that we do not class as vulnerabilities.</p>
 <p><strong>Security update released:</strong> <a href="https://github.com/qwid-org/qwid-node/releases/tag/mainnet-v1.1.0">mainnet-v1.1.0</a> is an update of the QWID node and wallets. Its new network rules are active since block 100,000. Every node must run it: an older version stops following the network at that block.</p>
 <p>The points we know about and have not removed are listed under <a href="#limits">Known limits</a>.</p>
 <h2>Review rounds</h2>
@@ -318,7 +317,7 @@ a:hover{text-decoration:underline}
 <p>Some minor defects from the December rounds also remain, among them input checks in the tool that prepares a genesis file and a library self-test that is skipped when a node restarts with only the first block stored. Technical limits are described in the repository, in the “Known limits” sections of <a href="https://github.com/qwid-org/qwid-node/blob/main/CLAUDE.md" rel="noopener" target="_blank">CLAUDE.md</a>.</p>
 <h2 id="bug-bounty">Bug bounty</h2>
 <p>We pay for vulnerabilities reported to us privately: from 500 to 100,000 QWD each, depending on severity, out of a pool of 500,000 QWD. The <a href="https://github.com/qwid-org/qwid-node/blob/main/SECURITY.md" rel="noopener" target="_blank">security policy</a> says what is in scope, how to test and when we answer. Write to <a href="mailto:support@qwid.org">support@qwid.org</a> with the subject SECURITY, and keep the details private for as long as the policy asks.</p>
-<p><strong>Results so far:</strong> 7 researchers, 28 reports, 23 rewarded, 287,000 QWD awarded. 213,000 QWD remain in the pool. Researchers who agreed to be named are credited in the release notes. Thank you to all of them.</p>
+<p><strong>Results so far:</strong> 7 researchers, 28 reports, 23 rewarded. Researchers who agreed to be named are credited in the release notes. Thank you to all of them.</p>
 <hr>
 <p>Earlier versions of this page, with the May and July texts, are in the repository history. The source is public at <a href="https://github.com/qwid-org/qwid-node" rel="noopener" target="_blank">github.com/qwid-org/qwid-node</a>.</p>
 </div>
