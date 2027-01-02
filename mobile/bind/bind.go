@@ -151,6 +151,15 @@ func (t *SignedTx) Fee() int64     { return t.t.Fee }
 func (t *SignedTx) Gas() int64     { return t.t.Gas }
 func (t *SignedTx) Height() int64  { return t.t.Height }
 
+// Contract is the address (qwd2…) a deployment will create, computed here; ""
+// for any other transaction.
+func (t *SignedTx) Contract() string {
+	if t.t.Contract == [20]byte{} {
+		return ""
+	}
+	return core.AddressText(t.t.Contract)
+}
+
 // BuildTransfer signs a transfer of amount base units.
 func (w *Wallet) BuildTransfer(recipientHex string, amount, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
 	to, err := core.ParseHexAddress(recipientHex)
@@ -197,6 +206,82 @@ func (w *Wallet) BuildUnstake(account int, amount, gasPrice, height, sendingTime
 func (w *Wallet) BuildWithdraw(account int, amount, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
 	return signed(w.w.WithdrawRewards(account, amount, gasPrice, height, sendingTime, nonce))
 }
+
+// hexData reads contract data, which crosses as hex digits like an address.
+func hexData(s string) ([]byte, error) {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		return nil, &core.Error{Code: core.CodeContractData, Detail: "contract data is hex digits"}
+	}
+	return b, nil
+}
+
+// BuildDeploy signs the deployment of initcode (hex, EncodeDeploy), declaring
+// gas and sending the new contract amount base units. Its fee is gas x gasPrice.
+func (w *Wallet) BuildDeploy(dataHex string, amount, gas, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	data, err := hexData(dataHex)
+	if err != nil {
+		return nil, err
+	}
+	return signed(w.w.Deploy(data, amount, gas, gasPrice, height, sendingTime, nonce))
+}
+
+// BuildContractCall signs a call of a contract (40 hex digits) with call data
+// (hex, EncodeCall), declaring gas and sending it amount base units. Its fee is
+// gas x gasPrice.
+func (w *Wallet) BuildContractCall(contractHex, dataHex string, amount, gas, gasPrice, height, sendingTime, nonce int64) (*SignedTx, error) {
+	to, err := core.ParseHexAddress(contractHex)
+	if err != nil {
+		return nil, err
+	}
+	data, err := hexData(dataHex)
+	if err != nil {
+		return nil, err
+	}
+	return signed(w.w.CallContract(to, data, amount, gas, gasPrice, height, sendingTime, nonce))
+}
+
+// EncodeCall is the call data, in hex, of a function a person wrote
+// ("transfer(address,uint256)", or ready call data as 0x…) with its arguments,
+// one per line.
+func EncodeCall(function, arguments string) (string, error) {
+	b, err := core.EncodeCall(function, arguments)
+	return hex.EncodeToString(b), err
+}
+
+// EncodeDeploy is the initcode, in hex: a contract's bytecode and the arguments
+// of its constructor, one per line, by the constructor's types.
+func EncodeDeploy(bytecode, types, arguments string) (string, error) {
+	b, err := core.EncodeDeploy(bytecode, types, arguments)
+	return hex.EncodeToString(b), err
+}
+
+// DecodeResult reads what a function returned (hex), one value per line, by the
+// types in the second pair of brackets of its signature; "" when it has none.
+func DecodeResult(function, outputHex string) (string, error) {
+	b, err := hexData(outputHex)
+	if err != nil {
+		return "", err
+	}
+	return core.DecodeResult(function, b)
+}
+
+// ContractMinGas is the least gas a deployment of data (deploy), or a call
+// with it, may declare.
+func ContractMinGas(deploy bool, dataHex string) (int64, error) {
+	b, err := hexData(dataHex)
+	return core.ContractMinGas(deploy, b), err
+}
+
+// ContractGasEstimate is a guess from the size of data alone, for when the API
+// cannot simulate. It can be too low.
+func ContractGasEstimate(deploy bool, dataHex string) (int64, error) {
+	b, err := hexData(dataHex)
+	return core.ContractGasEstimate(deploy, b), err
+}
+
+// ContractMaxGas is the most gas one transaction may declare.
+func ContractMaxGas() int64 { return core.MaxContractGas }
 
 // TransferFee is what a transfer costs at a gas price, without signing one.
 func TransferFee(gasPrice int64) int64 { return core.TransferGas * gasPrice }

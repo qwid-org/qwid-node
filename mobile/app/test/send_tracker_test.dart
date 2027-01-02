@@ -44,6 +44,33 @@ void main() {
     expect((await store.load()).single.hash, 'h1');
   });
 
+  test('a contract that failed in its block is kept as failed', () async {
+    final p = await t.start(
+      bytes: bytes,
+      hash: 'h1',
+      height: 100,
+      amount: 0,
+      fee: 1,
+      to: '',
+      kind: 'deploy',
+    );
+    expect(t.blocksContract(''), isTrue);
+    expect(t.blocksContract('r'), isFalse);
+    api.statuses['h1'] = tx('h1', 'confirmed', executionStatus: 'failed');
+    await t.tick(101);
+    expect((p.state, p.failed), (SendState.confirmed, true));
+    expect(t.blocksContract(''), isFalse);
+    expect((await store.load()).single.failed, isTrue);
+    // A fork undoes the block: a second one could be carried out beside it.
+    api.statuses['h1'] = tx('h1', 'pending');
+    await t.tick(102);
+    expect(p.state, SendState.pending);
+    expect(t.blocksContract(''), isTrue);
+    api.statuses['h1'] = tx('h1', 'confirmed');
+    await t.tick(103);
+    expect((p.state, p.failed), (SendState.confirmed, false));
+  });
+
   test('acceptedIsPendingThenConfirmedThenFinal', () async {
     final p = await start();
     expect(p.state, SendState.pending);
@@ -147,6 +174,22 @@ void main() {
       t.start(bytes: bytes, hash: 's2', height: 100, amount: 5, fee: 1, to: 'd', kind: 'stake', account: 3),
       throwsA(isA<MayStillLand>()),
     );
+  });
+
+  test('a refused contract transaction asks for consent for that contract only', () async {
+    api.submits = [const Refused('refused'), const Refused('refused'), const Accepted()];
+    Future<PendingSend> send(String hash, String to, String kind, {bool repeat = false}) =>
+        t.start(bytes: bytes, hash: hash, height: 100, amount: 5, fee: 1, to: to, kind: kind, repeat: repeat);
+    await send('c1', 'r', 'call');
+    expect(t.needsRepeatConsent(to: 'r', contract: true), true);
+    expect(t.needsRepeatConsent(to: 'other', contract: true), false);
+    expect(t.needsRepeatConsent(to: '', contract: true), false);
+    expect(t.needsRepeatConsent(to: 'r'), false, reason: 'a transfer does not repeat a call');
+    await expectLater(send('c2', 'r', 'call'), throwsA(isA<MayStillLand>()));
+    await send('d1', '', 'deploy');
+    await expectLater(send('d2', '', 'deploy'), throwsA(isA<MayStillLand>()));
+    expect(api.posted.length, 2);
+    expect((await send('c3', 'r', 'call', repeat: true)).unresolved, true);
   });
 
   test('refusalAfterUnknownStaysUnresolved', () async {
@@ -304,6 +347,18 @@ void main() {
     later(2);
     await Future.wait([t.tick(101), t.tick(101), t.tick(101)]);
     expect(api.posted.length, 2);
+  });
+
+  test('anUndoneBlockForgetsTheOldRefusal', () async {
+    await start();
+    api.statuses['h1'] = tx('h1', 'confirmed', confirmations: 1);
+    later(5);
+    await t.tick(101);
+    t.sends.single.reason = 'fee_too_low';
+    api.statuses['h1'] = tx('h1', 'pending');
+    await t.tick(102);
+    expect(t.sends.single.state, SendState.pending);
+    expect(t.sends.single.reason, isNull);
   });
 
   test('survivesRestart', () async {

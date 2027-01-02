@@ -405,5 +405,67 @@
         "type": "String"
       }
     }
-  }
+  },
+  "contractsTitle": "Contracts",
+  "contractRead": "Read",
+  "contractCall": "Contract call",
+  "contractActCall": "Call",
+  "contractActDeploy": "Deploy",
+  "contractDeploy": "Deploy contract",
+  "contractAddress": "Contract",
+  "contractAddressUnchecked": "This address comes from the server; this device could not check it. Before you send coins to it, compare it with the explorer.",
+  "contractFunction": "Function",
+  "contractFunctionNote": "For example transfer(address,uint256). Lists and structs are not supported here: paste ready call data (0x…) instead.",
+  "contractFunctionReadNote": "With what it returns in a second pair of brackets, for example balanceOf(address)(uint256). Ready call data (0x…) works too.",
+  "contractArguments": "Arguments",
+  "contractArgumentsNote": "One per line. Numbers are whole numbers in the contract's smallest unit.",
+  "contractCode": "Bytecode",
+  "contractCodeNote": "The compiled contract, in hexadecimal digits.",
+  "contractTypes": "Constructor types",
+  "contractTypesNote": "For example address,uint256. Empty when the constructor takes nothing.",
+  "contractAmount": "QWD to send with it (optional)",
+  "contractGas": "Gas",
+  "contractGasNote": "Leave empty to take what the trial run needs.",
+  "contractAnswer": "ANSWER",
+  "contractNoData": "The contract returned nothing. Check the address: there may be no contract there.",
+  "contractRawNote": "This is the raw data. Add the returned types to the function to read it, and check that they match.",
+  "contractReadNote": "Reading is free and changes nothing. The server you use answers it.",
+  "contractTrialNote": "The server tries the transaction before you pay. One that it sees fail is not sent.",
+  "contractDataRow": "Data",
+  "contractBytes": "{count} bytes",
+  "@contractBytes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "contractFeeNote": "The whole fee is paid whether or not the contract uses all the gas, and also when it fails. Call only contracts you trust: this app cannot check what a contract does.",
+  "contractUntriedNote": "The server could not try this transaction first. It may fail and still cost the fee. If you did not set the gas yourself, it is a guess from the size of the data and can be too low.",
+  "contractLowGasNote": "Your gas is below the {gas} the server's trial asked for, a margin included. With too little gas the contract fails and the whole fee is lost.",
+  "@contractLowGasNote": {
+    "placeholders": {
+      "gas": {
+        "type": "int"
+      }
+    }
+  },
+  "contractReason": "Reason",
+  "errAbiFunction": "The app cannot read this function or its types. Write it as name(types), for example transfer(address,uint256).",
+  "errAbiArguments": "The arguments do not fit the types. Write one per line, in the function's order: an address as qwd2…, whole numbers, true or false, bytes as 0x…",
+  "errContractData": "The contract data must be hexadecimal digits, and not longer than the network allows.",
+  "errContractResult": "What the contract returned does not match the types you gave.",
+  "errGasRange": "The gas is below what this transaction needs at least, or above the network's limit.",
+  "errContractRefused": "The contract would fail, so nothing was sent.",
+  "errContractRefusedBecause": "The contract would fail, so nothing was sent. Reason: {reason}",
+  "@errContractRefusedBecause": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "errContractPending": "An earlier transaction to this contract, or an earlier deployment, is still on its way. Wait until it is in a block.",
+  "errDisabled": "The server you use does not run contracts.",
+  "errTooSlow": "The server ran out of time on this contract."
 }

@@ -65,6 +65,23 @@ func TestBindEqualsVectors(t *testing.T) {
 	if _, err := w.BuildStake(0, 5, 10, 5, 1, 1); err == nil || !strings.HasPrefix(err.Error(), "stake_account_range:") {
 		t.Fatal("stake into account 0:", err)
 	}
+	d, c := x.Deploy, x.Call
+	dep, err := w.BuildDeploy(d.Data, d.Amount, d.Gas, d.GasPrice, d.Height, d.SendingTime, d.Nonce)
+	least, _ := ContractMinGas(true, d.Data)
+	if err != nil || dep.TxHash() != d.Hash || dep.Fee() != d.Fee || least != d.Gas {
+		t.Fatal("the deployment differs from the vectors", err)
+	}
+	cl, err := w.BuildContractCall(c.To, c.Data, c.Amount, c.Gas, c.GasPrice, c.Height, c.SendingTime, c.Nonce)
+	estimate, _ := ContractGasEstimate(false, c.Data)
+	if err != nil || cl.TxHash() != c.Hash || cl.Fee() != c.Fee || estimate != c.Gas {
+		t.Fatal("the contract call differs from the vectors", err)
+	}
+	if _, err := w.BuildContractCall("nothex", "01", 0, ContractMaxGas(), 10, 5, 1, 1); err == nil || !strings.HasPrefix(err.Error(), "recipient_format:") {
+		t.Fatal("a call of no address:", err)
+	}
+	if _, err := w.BuildDeploy("0x01", 0, ContractMaxGas(), 10, 5, 1, 1); err == nil || !strings.HasPrefix(err.Error(), "contract_data:") {
+		t.Fatal("a deployment of no hex:", err)
+	}
 	r := x.RegisterSpare
 	sp, err := w.BuildRegisterSpare(false, r.GasPrice, r.Height, r.SendingTime, r.Nonce)
 	if err != nil || sp.TxHash() != r.Hash || sp.Fee() != r.Fee || w.RegistrationFee(false, false, r.GasPrice) != r.Fee {

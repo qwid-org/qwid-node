@@ -276,6 +276,50 @@ void main() {
     );
   });
 
+  test('contract reads and trial runs: what is asked, every answer', () async {
+    final asked = <String>[];
+    var reply = http.Response('', 500);
+    final c = client((r) async {
+      asked.add('${r.method} ${r.url.path} ${r.body}');
+      return reply;
+    });
+    http.Response answer(String status, [String extra = '']) => http.Response(
+      '{"chainId":1,"status":"$status","output":"0x2a","reason":"why"$extra}',
+      200,
+    );
+    reply = answer('ok', ',"gasUsed":"5"');
+    final read = await c.readContract('cd', '01');
+    expect((read.ok, read.output, read.gas), (true, '2a', 0));
+    reply = answer('ok', ',"gas":"559947"');
+    final call = await c.simulate(from: 'ab', to: 'cd', amount: 7, data: '01');
+    expect((call.ok, call.gas), (true, 559947));
+    await c.simulate(from: 'ab', to: null, amount: 0, data: '01');
+    expect(asked, [
+      'POST /v1/contracts/0xcd/read {"data":"0x01"}',
+      'POST /v1/contracts/simulate {"sender":"0xab","recipient":"0xcd","amount":"7","data":"0x01"}',
+      'POST /v1/contracts/simulate {"sender":"0xab","amount":"0","data":"0x01"}',
+    ]);
+    for (final s in ['reverted', 'failed']) {
+      reply = answer(s, ',"gas":"0"');
+      final a = await c.readContract('cd', '01');
+      expect((a.ok, a.reason), (false, 'why'));
+    }
+    for (final (r, code, status) in [
+      (answer('other'), 'bad_answer', 200),
+      (http.Response('{"status":"ok"}', 200), 'bad_answer', 200),
+      (err(404, 'disabled'), 'disabled', 404),
+      (err(503, 'too_slow'), 'too_slow', 503),
+      (err(503, 'busy'), 'busy', 503),
+      (err(429, 'rate_limited'), 'busy', 429),
+    ]) {
+      reply = r;
+      await expectLater(
+        c.readContract('cd', '01'),
+        throwsA(predicate((e) => '$e' == 'ApiException($code, $status)')),
+      );
+    }
+  });
+
   test('history pages', () async {
     final p = await client((r) async {
       expect(r.url.queryParameters, {'limit': '50', 'cursor': 'c1'});

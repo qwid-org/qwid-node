@@ -97,6 +97,23 @@ func nodeVectors(t *testing.T) core.Vectors {
 			}
 			return out
 		}
+		// A contract transaction; estimate: the size estimate's gas, else the floor.
+		contractVec := func(recipient common.Address, data []byte, amount, nonce int64, estimate bool) core.VectorTx {
+			x := nodeContractTx(t, nw, recipient, data, amount, 0, 10, 4000+int64(i), 1797100003, nonce)
+			x.GasUsage = x.MinGasUsage()
+			if estimate {
+				x.GasUsage = x.GasUsageEstimate()
+			}
+			if err := x.CalcHashAndSet(); err != nil {
+				t.Fatal(err)
+			}
+			out := core.VectorTx{Data: hex.EncodeToString(data), Amount: amount, GasPrice: x.GasPrice, Height: x.Height,
+				SendingTime: x.TxParam.SendingTime, Nonce: nonce, Hash: hex.EncodeToString(x.Hash[:]), Gas: x.GasUsage, Fee: fee(x)}
+			if estimate {
+				out.To = recipient.GetHex()
+			}
+			return out
+		}
 		n := 3 + 200*i
 		v.Wallets = append(v.Wallets, core.Vector{
 			Phrase: p, Address: nw.MainAddress.GetHex(),
@@ -111,6 +128,8 @@ func nodeVectors(t *testing.T) core.Vectors {
 			Withdraw:        stakeVec(n, n+256, -(4140000 + int64(i)), 13),
 			RegisterSpare:   regVec(keyactions.CommittedSpare, nw.MainAddress, false, 21, true),
 			RegisterVouched: regVec(keyactions.Vouched, common.KeyRegisterAddress, true, 22, false),
+			Deploy:          contractVec(common.EmptyAddress(), tokenCode(33+i), 0, 31, false),
+			Call:            contractVec(to, []byte{0xa9, 0x05, 0x9c, 0xbb, byte(i), 1, 2, 3}, 250000000, 32, true),
 		})
 	}
 	// Address texts from the node's codec: the zero address, all ones and two more.

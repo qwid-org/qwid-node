@@ -59,18 +59,25 @@ class SendTracker {
       (p.state == SendState.refused || p.state == SendState.expired) &&
       _height <= p.height + neverIncludableAfter;
 
-  /// The user must be told before signing this payment or staking operation:
-  /// an earlier one like it may still land, and both would count. The amount
-  /// does not matter: after a refusal people often change it.
-  bool needsRepeatConsent({required String to, StakeKind? kind, int? account}) =>
-      _all.any(
-        (p) =>
-            mayStillLand(p) &&
-            !p.isOpening &&
-            (kind == null
-                ? p.kind == null && p.to == to
-                : _samePosition(p, kind, account!)),
-      );
+  /// The user must be told before signing this payment, staking operation or
+  /// transaction of contract [to] ('' for a deployment): an earlier one like it
+  /// may still land, and both would count. The amount does not matter: after a
+  /// refusal people often change it.
+  bool needsRepeatConsent({
+    required String to,
+    StakeKind? kind,
+    int? account,
+    bool contract = false,
+  }) => _all.any(
+    (p) =>
+        mayStillLand(p) &&
+        !p.isOpening &&
+        (contract
+            ? contractKinds.contains(p.kind) && p.to == to
+            : kind == null
+            ? p.kind == null && p.to == to
+            : _samePosition(p, kind, account!)),
+  );
 
   List<PendingSend> get sends => List.unmodifiable(_all);
 
@@ -158,6 +165,15 @@ class SendTracker {
   bool get blocksRegistration =>
       _all.any((p) => p.unresolved && registrationKinds.contains(p.kind));
 
+  /// The kinds of a contract transaction's record.
+  static const contractKinds = {'call', 'deploy'};
+
+  /// A call of contract [to] ('' for a deployment) that is not resolved: a
+  /// second one signed now could do the same thing twice.
+  bool blocksContract(String to) => _all.any(
+    (p) => p.unresolved && contractKinds.contains(p.kind) && p.to == to,
+  );
+
   /// Records the signed transaction, THEN posts it. [repeat]: the user was
   /// told that an earlier one may still land and signs all the same.
   Future<PendingSend> start({
@@ -171,12 +187,15 @@ class SendTracker {
     String? kind,
     int? account,
     bool repeat = false,
+    String contract = '',
   }) => _serial(() async {
     await load();
     // Checked here, in one step with the insert: two callers cannot both
     // pass.
     final blocked = registrationKinds.contains(kind)
         ? blocksRegistration
+        : contractKinds.contains(kind)
+        ? blocksContract(to)
         : kind != null
         ? blocksStakeOp(StakeKind.values.byName(kind), account!)
         : isOpening
@@ -188,8 +207,11 @@ class SendTracker {
         !registrationKinds.contains(kind) &&
         needsRepeatConsent(
           to: to,
-          kind: kind == null ? null : StakeKind.values.byName(kind),
+          kind: kind == null || contractKinds.contains(kind)
+              ? null
+              : StakeKind.values.byName(kind),
           account: account,
+          contract: contractKinds.contains(kind),
         )) {
       throw const MayStillLand();
     }
@@ -203,6 +225,7 @@ class SendTracker {
       isOpening,
       kind,
       account,
+      contract,
     );
   });
 
@@ -216,6 +239,7 @@ class SendTracker {
     bool isOpening,
     String? kind,
     int? account,
+    String contract,
   ) async {
     final p = PendingSend(
       hash: hash,
@@ -228,6 +252,7 @@ class SendTracker {
       createdAt: _now(),
       kind: kind,
       account: account,
+      contract: contract,
     );
     _all.insert(0, p);
     await _store.save(_all);
@@ -320,6 +345,7 @@ class SendTracker {
       switch (s.state) {
         case 'confirmed':
           p.state = s.isFinal ? SendState.finalized : SendState.confirmed;
+          p.failed = s.executionStatus == 'failed';
           p.nextPostAt = null;
         case 'cancelled' || 'expired':
           p.state = SendState.expired;
@@ -339,7 +365,13 @@ class SendTracker {
           p.reason = null;
         } else if (s.state == 'confirmed') {
           p.confirmations = s.confirmations;
+          p.failed = s.executionStatus == 'failed';
           if (s.isFinal) p.state = SendState.finalized;
+        } else {
+          // Its block was undone and the node holds it again.
+          p.state = SendState.pending;
+          p.confirmations = s.confirmations;
+          p.reason = null; // an old refusal would stop it being sent again
         }
         changed = true;
       } on ApiException {

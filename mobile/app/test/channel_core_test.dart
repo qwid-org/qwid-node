@@ -193,6 +193,60 @@ void main() {
     await expectSent(() => core.setSecure(true), 'setSecure', true);
   });
 
+  test('contracts', () async {
+    const gas = {'min': 1, 'estimate': 2, 'max': 3};
+    expect(
+      await expectSent(
+        () => core.contractGas(deploy: true, data: 'aa'),
+        'contractGas',
+        {'deploy': true, 'data': 'aa'},
+        gas,
+      ),
+      (min: 1, estimate: 2, max: 3),
+    );
+    await expectSent(() => core.encodeCall('f()', 'x'), 'encodeCall', {
+      'function': 'f()',
+      'arguments': 'x',
+    }, 'aa');
+    await expectSent(() => core.encodeDeploy('60', 't', 'x'), 'encodeDeploy', {
+      'code': '60',
+      'types': 't',
+      'arguments': 'x',
+    }, 'aa');
+    await expectSent(() => core.decodeResult('f()', 'aa'), 'decodeResult', {
+      'function': 'f()',
+      'output': 'aa',
+    }, '1');
+    for (final to in [null, 'cd']) {
+      final t = await expectSent(
+        () => core.buildContractTx(
+          to: to,
+          data: 'aa',
+          amount: 1,
+          gas: 2,
+          gasPrice: 3,
+          height: 4,
+          sendingTime: 5,
+          nonce: 6,
+        ),
+        to == null ? 'buildDeploy' : 'buildContractCall',
+        {
+          'to': ?to,
+          'data': 'aa',
+          'amount': 1,
+          'gas': 2,
+          'gasPrice': 3,
+          'height': 4,
+          'sendingTime': 5,
+          'nonce': 6,
+        },
+        {'bytes': phrase, 'hash': 'h', 'fee': 6, 'gas': 2, 'height': 4, 'contract': 'c'},
+      );
+      expect((t.hash, t.fee, t.contract), ('h', 6, 'c'));
+      expect(t.bytes, phrase);
+    }
+  });
+
   test('openWallet', () async {
     Map<String, Object> reply(String network) => {
       'address': 'a',
@@ -237,6 +291,7 @@ void main() {
       'fee': 1,
       'gas': 2,
       'height': 3,
+      'contract': '',
     };
     Future<void> check(
       Future<SignedTx> Function() call,

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -11,6 +13,10 @@ AppLocalizations tr(BuildContext c) => AppLocalizations.of(c)!;
 
 /// The text for whatever a call threw.
 String errorText(AppLocalizations l, Object e) => switch (e) {
+  AppError(code: 'contract_refused', :final detail) =>
+    detail.isEmpty
+        ? l.errContractRefused
+        : l.errContractRefusedBecause(quoted(detail)),
   AppError(:final code, :final refusal) =>
     refusal ? refusalText(l, code) : coreErrorText(l, code),
   CoreError(:final code) => coreErrorText(l, code),
@@ -18,6 +24,15 @@ String errorText(AppLocalizations l, Object e) => switch (e) {
 };
 
 String qwd(AppLocalizations l, int units) => l.amountQwd(formatAmount(units));
+
+/// Text a contract or the server wrote: in quotes, on one line, without
+/// characters that are invisible, reorder it or look like the closing quote, so it cannot pass for the app's.
+String quoted(String s) => jsonEncode(
+  s.replaceAll(
+    RegExp(r'[\p{C}\p{Zl}\p{Zp}\u3164\u115F\u1160\uFFA0\u2800\u034F\u180B-\u180F\uFE00-\uFE0F“-‟]', unicode: true),
+    '\uFFFD',
+  ),
+);
 
 /// "1a78b81c…6dbce63e"
 String shortAddress(String a) =>

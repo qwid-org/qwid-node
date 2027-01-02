@@ -25,6 +25,8 @@ class PendingSend {
     this.kind,
     this.account,
     this.hidden = false,
+    this.failed = false,
+    this.contract = '',
   });
 
   final String hash;
@@ -40,10 +42,14 @@ class PendingSend {
   final int fee;
   final String to;
 
-  /// 'stake', 'unstake' or 'withdraw' with the delegated [account]; null for
-  /// a transfer or an opening (and for records of the app before staking).
+  /// 'stake', 'unstake' or 'withdraw' with the delegated [account]; 'call' or
+  /// 'deploy' ([to] is then ''); a registration's; null for a transfer or an
+  /// opening (and for records of the app before staking).
   final String? kind;
   final int? account;
+
+  /// The address a deployment creates, computed by the wallet; else ''.
+  final String contract;
 
   /// What it may still take from the balance: a release takes nothing, as
   /// the node's pool counts it.
@@ -64,6 +70,9 @@ class PendingSend {
   /// The API's refusal reason, kept also when the send stays unresolved.
   String? reason;
   int confirmations;
+
+  /// A block holds it and its contract failed: it did nothing but pay.
+  bool failed;
   int attempts;
 
   /// When the bytes are posted next; null: no post is due.
@@ -92,6 +101,8 @@ class PendingSend {
     'kind': kind,
     'account': account,
     'hidden': hidden,
+    'failed': failed,
+    'contract': contract,
   };
 
   factory PendingSend.fromJson(Map<String, dynamic> j) => PendingSend(
@@ -115,6 +126,8 @@ class PendingSend {
     kind: j['kind'] as String?,
     account: j['account'] as int?,
     hidden: (j['hidden'] as bool?) ?? false,
+    failed: (j['failed'] as bool?) ?? false,
+    contract: (j['contract'] as String?) ?? '',
   );
 }
 

@@ -50,10 +50,15 @@ class ApiClient {
   );
 
   /// A read: the decoded body of a 200, else an [ApiException].
-  Future<(Map<String, dynamic>, http.Response)> _get(Uri u) async {
+  Future<(Map<String, dynamic>, http.Response)> _get(Uri u) =>
+      _read(() => _http.get(u));
+
+  Future<(Map<String, dynamic>, http.Response)> _read(
+    Future<http.Response> Function() ask,
+  ) async {
     final http.Response r;
     try {
-      r = await _http.get(u).timeout(timeout);
+      r = await ask().timeout(timeout);
     } on TimeoutException {
       throw const ApiException('unreachable');
     } on SocketException {
@@ -158,6 +163,40 @@ class ApiClient {
         for (final t in (j['transactions'] as List<dynamic>))
           TxInfo.fromJson(t as Map<String, dynamic>),
       ], (j['next'] as String?) ?? '');
+    } catch (_) {
+      throw const ApiException('bad_answer', 200);
+    }
+  }
+
+  /// Asks [contract] (40 hex digits) to run [data] (hex digits) without a
+  /// transaction: nothing changes and nothing is paid.
+  Future<ContractAnswer> readContract(String contract, String data) =>
+      _contract('/contracts/0x$contract/read', {'data': '0x$data'});
+
+  /// Tries a call, or without [to] a deployment, as the next block would run
+  /// it, for the gas to declare. Nothing is sent.
+  Future<ContractAnswer> simulate({
+    required String from,
+    required String? to,
+    required int amount,
+    required String data,
+  }) => _contract('/contracts/simulate', {
+    'sender': '0x$from',
+    if (to != null) 'recipient': '0x$to',
+    'amount': '$amount',
+    'data': '0x$data',
+  });
+
+  Future<ContractAnswer> _contract(String path, Map<String, String> body) async {
+    final (j, _) = await _read(
+      () => _http.post(
+        _u(path),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode(body),
+      ),
+    );
+    try {
+      return ContractAnswer.fromJson(j);
     } catch (_) {
       throw const ApiException('bad_answer', 200);
     }

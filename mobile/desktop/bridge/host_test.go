@@ -114,6 +114,18 @@ func transferArgs(x core.VectorTx) map[string]any {
 		"height": x.Height, "sendingTime": x.SendingTime, "nonce": x.Nonce}
 }
 
+// contractArgs are those of buildContractCall, or of buildDeploy for a vector
+// without a contract.
+func contractArgs(t *testing.T, x core.VectorTx) map[string]any {
+	t.Helper()
+	m := map[string]any{"data": x.Data, "amount": x.Amount, "gas": x.Gas, "gasPrice": x.GasPrice,
+		"height": x.Height, "sendingTime": x.SendingTime, "nonce": x.Nonce}
+	if x.To != "" {
+		m["to"] = x.To
+	}
+	return m
+}
+
 func openingArgs(x core.VectorTx) map[string]any {
 	return map[string]any{"gasPrice": x.GasPrice, "height": x.Height, "sendingTime": x.SendingTime, "nonce": x.Nonce}
 }
@@ -193,6 +205,8 @@ func TestCallMatchesBind(t *testing.T) {
 	check("buildStake", stakeArgs(x.Stake), x.Stake)
 	check("buildUnstake", stakeArgs(x.Unstake), x.Unstake)
 	check("buildWithdraw", stakeArgs(x.Withdraw), x.Withdraw)
+	check("buildDeploy", contractArgs(t, x.Deploy), x.Deploy)
+	check("buildContractCall", contractArgs(t, x.Call), x.Call)
 	for method, r := range map[string]core.VectorTx{"buildRegisterSpare": x.RegisterSpare, "buildRegisterVouched": x.RegisterVouched} {
 		args := openingArgs(r)
 		args["slotPrimary"] = false
@@ -242,6 +256,55 @@ func TestOtherMethods(t *testing.T) {
 	text("validRecipient", map[string]any{"to": strings.Repeat("ab", 20), "from": x.Address}, "", "address_bare_hex")
 	call(t, h, "closeWallet", nil, "", nil)
 	fails(t, h, "openingFee", []byte("10"), "", "", "wallet_closed")
+}
+
+func TestContractMethods(t *testing.T) {
+	h, v, _ := opened(t)
+	x := v.Wallets[0]
+	var gas map[string]int64
+	call(t, h, "contractGas", map[string]any{"deploy": true, "data": contractArgs(t, x.Deploy)["data"]}, "", &gas)
+	if len(gas) != 3 || gas["min"] != x.Deploy.Gas || gas["estimate"] <= gas["min"] || gas["max"] != core.MaxContractGas {
+		t.Fatal("contractGas of the deployment:", gas)
+	}
+	call(t, h, "contractGas", map[string]any{"deploy": false, "data": contractArgs(t, x.Call)["data"]}, "", &gas)
+	if gas["estimate"] != x.Call.Gas {
+		t.Fatal("contractGas of the call:", gas)
+	}
+	var result string
+	call(t, h, "encodeCall", map[string]any{"function": "f(uint8,string)", "arguments": "7\nżółw"}, "", &result)
+	call(t, h, "decodeResult", map[string]any{"function": "f()(uint8,string)", "output": result[8:]}, "", &result)
+	if result != "7\n\"żółw\"" {
+		t.Fatal("a value did not come back as it was encoded:", result)
+	}
+	call(t, h, "encodeDeploy", map[string]any{"code": "0x6001", "types": "", "arguments": ""}, "", &result)
+	if result != "6001" {
+		t.Fatal("initcode:", result)
+	}
+	// The longest code crosses whole.
+	args := contractArgs(t, x.Deploy)
+	args["data"], args["gas"] = strings.Repeat("00", core.MaxInitCode), core.MaxContractGas
+	var got txResult
+	call(t, h, "buildDeploy", args, "", &got)
+	if len(got.Bytes) < core.MaxInitCode {
+		t.Fatal("the code was cut:", len(got.Bytes))
+	}
+	refused := func(method string, x core.VectorTx, name string, value any, code string) {
+		t.Helper()
+		args := contractArgs(t, x)
+		args[name] = value
+		fails(t, h, method, encode(t, args), "", "", code)
+	}
+	refused("buildDeploy", x.Deploy, "data", strings.Repeat("00", core.MaxInitCode+1), "tx_field")
+	refused("buildDeploy", x.Deploy, "gas", x.Deploy.Gas-1, "tx_field")
+	refused("buildDeploy", x.Deploy, "data", "not hex!", "contract_data")
+	refused("buildDeploy", x.Deploy, "to", x.Call.To, "internal")
+	refused("buildContractCall", x.Call, "data", "", "tx_field")
+	refused("buildContractCall", x.Call, "amount", -1, "amount_range")
+	refused("buildContractCall", x.Call, "to", strings.Repeat("0", 40), "recipient_reserved")
+	refused("buildContractCall", x.Call, "to", "0x"+x.Call.To, "recipient_format")
+	call(t, h, "closeWallet", nil, "", nil)
+	refused("buildDeploy", x.Deploy, "gas", x.Deploy.Gas, "wallet_closed")
+	refused("buildContractCall", x.Call, "gas", x.Call.Gas, "wallet_closed")
 }
 
 // Nonces use the whole of int64: none may go through a float.

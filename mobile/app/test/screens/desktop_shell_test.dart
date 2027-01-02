@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qwidchain/desktop/shell.dart';
+import 'package:qwidchain/screens/contracts.dart';
 import 'package:qwidchain/screens/history.dart';
 import 'package:qwidchain/screens/home.dart';
 import 'package:qwidchain/screens/receive.dart';
@@ -82,6 +83,7 @@ void main() {
       ('send', SendScreen),
       ('receive', ReceiveScreen),
       ('staking', StakingScreen),
+      ('contracts', ContractsScreen),
       ('history', HistoryScreen),
       ('settings', SettingsScreen),
       ('home', HomeScreen),
@@ -92,7 +94,7 @@ void main() {
       expect(selected(t, entry), isTrue, reason: entry);
     }
     // Home leaves out what the navigation has, but the two it is used for.
-    for (final k in ['settings', 'lock', 'staking', 'history']) {
+    for (final k in ['settings', 'lock', 'staking', 'contracts', 'history']) {
       expect(key(k), findsNothing);
     }
     await tapKey(t, 'send');
@@ -143,7 +145,7 @@ void main() {
     await sized(t, 899, 760);
     expect(find.byType(HomeScreen), findsOne);
     expect(key('nav-home'), findsNothing);
-    for (final k in ['settings', 'lock', 'staking', 'send', 'receive']) {
+    for (final k in ['settings', 'lock', 'staking', 'contracts', 'send', 'receive']) {
       expect(key(k), findsOne);
     }
     await sized(t, 420, 640);

@@ -127,7 +127,7 @@ go test ./genesis -run TestChainTagVectorsDocumentMatchesCode -update-chain-tag-
 | `cmd/webui/` | Web-based wallet UI (HTTP server) |
 | `cmd/website/` | Multi-user public wallet website (HTTP server, sessions, user registry) |
 | `cmd/api/` | Public HTTP API: `node` (RPC client), `index` (SQLite index, credit rules, fork rollback), `httpapi` (`/v1` routes, limits) |
-| `mobile/` | QWIDChain phone wallet: `core` (Go: phrase, identity and current keys, signed transfer, opening, staking operations, committed-spare and vouched key registrations, no node package), `bind` (gomobile surface), `desktop` (the surface as a C shared library), `vault` (the desktop password vault), `cmd/qwidcore` (desktop tool), `app` (Flutter; phones, Windows, macOS, Linux), `build` (toolchain scripts) |
+| `mobile/` | QWIDChain phone wallet: `core` (Go: phrase, identity and current keys, signed transfer, opening, staking operations, contract calls and deployments, committed-spare and vouched key registrations, no node package), `bind` (gomobile surface), `desktop` (the surface as a C shared library), `vault` (the desktop password vault), `cmd/qwidcore` (desktop tool), `app` (Flutter; phones, Windows, macOS, Linux), `build` (toolchain scripts) |
 | `cmd/genesisTool/` | Genesis preparation: operator keys, signing a config, its ChainTag (docs/genesis-procedure.md) |
 | `contracttool/` | Compiling Solidity, encoding contract arguments, a deployment's address; used by `cmd/webui` and `cmd/qwid` |
 | `cmd/saleBot/` | QWD sale bot: accepts `QwidSale` purchases, delivers QWD from the escrow hot account, confirms |

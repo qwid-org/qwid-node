@@ -19,6 +19,7 @@ class ConfirmSendScreen extends StatefulWidget {
 }
 
 class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
+  final _data = ScrollController();
   SendStep? _step;
   String _error = '';
   bool _sent = false;
@@ -71,6 +72,12 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
   }
 
   @override
+  void dispose() {
+    _data.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final l = tr(context);
     final q = widget.quote;
@@ -100,7 +107,40 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
                         vouched: q.registration is OfferNewKey,
                       ),
                     )
-                  else if (q.kind == null)
+                  else if (q.contract case final c?) ...[
+                    LabeledRow(
+                      l.operationRow,
+                      c.deploy ? l.contractDeploy : l.contractCall,
+                    ),
+                    if (!c.deploy) LabeledRow(l.contractAddress, q.toText),
+                    // Ready call data is shown whole below, as it is signed.
+                    if (c.function.isNotEmpty && !c.function.startsWith('0x'))
+                      LabeledRow(
+                        c.deploy ? l.contractTypes : l.contractFunction,
+                        c.function,
+                      ),
+                    if (c.arguments.isNotEmpty)
+                      LabeledRow(l.contractArguments, c.arguments),
+                    LabeledRow(
+                      l.contractDataRow,
+                      l.contractBytes(c.data.length ~/ 2),
+                    ),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 160),
+                      child: Scrollbar(
+                        controller: _data,
+                        thumbVisibility: true,
+                        child: SingleChildScrollView(
+                          controller: _data,
+                          child: SelectableText(
+                            '0x${c.data}',
+                            key: const Key('contract-data'),
+                            style: mono,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ] else if (q.kind == null)
                     LabeledRow(l.toLabel, q.toText.isEmpty ? q.to : q.toText)
                   else ...[
                     LabeledRow(l.operationRow, stakeKindText(l, q.kind!)),
@@ -108,6 +148,12 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
                   ],
                   if (q.registration == null)
                     LabeledRow(l.amountRow, qwd(l, q.amount)),
+                  if (q.contract case final c?)
+                    LabeledRow(
+                      l.contractGas,
+                      '${c.gas}',
+                      key: const Key('gas-row'),
+                    ),
                   LabeledRow(
                     l.feeRow,
                     qwd(l, q.fee),
@@ -134,6 +180,21 @@ class _ConfirmSendScreenState extends State<ConfirmSendScreen> {
                 ],
               ),
             ),
+            if (q.contract case final c?) ...[
+              gap,
+              Text(l.contractFeeNote),
+              if (c.needed > 0) ...[
+                gap,
+                Text(
+                  l.contractLowGasNote(c.needed),
+                  key: const Key('low-gas-note'),
+                ),
+              ],
+              if (!c.tried) ...[
+                gap,
+                Text(l.contractUntriedNote, key: const Key('untried-note')),
+              ],
+            ],
             if (q.registration != null) ...[
               gap,
               Text(l.registrationNote),

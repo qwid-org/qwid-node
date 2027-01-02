@@ -66,11 +66,43 @@ enum Stage { starting, needsApi, blocked, noWallet, locked, ready }
 /// A failure with a code the app has a text for (l10n/error_texts.dart).
 /// [refusal] true: [code] is one of the API's refusal reasons.
 class AppError implements Exception {
-  const AppError(this.code, {this.refusal = false});
+  const AppError(this.code, {this.refusal = false, this.detail = ''});
   final String code;
+
+  /// With contract_refused: the contract's own words.
+  final String detail;
   final bool refusal;
   @override
   String toString() => 'AppError($code)';
+}
+
+/// A deployment or a contract call as it will be signed.
+class ContractTx {
+  const ContractTx({
+    required this.deploy,
+    required this.data,
+    required this.gas,
+    this.function = '',
+    this.arguments = '',
+    this.tried = true,
+    this.needed = 0,
+  });
+  final bool deploy;
+
+  /// The initcode or the call data, hex digits.
+  final String data;
+  final int gas;
+
+  /// As the user wrote them, for the review.
+  final String function;
+  final String arguments;
+
+  /// The server ran it first and it went through; false: it could not run it,
+  /// and unless the user named the gas, [gas] is a guess.
+  final bool tried;
+
+  /// The gas the trial asked for when the user named less, else 0.
+  final int needed;
 }
 
 /// What a send would cost and whether it can be made. Signs nothing.
@@ -86,6 +118,7 @@ class Quote {
     this.kind,
     this.account,
     this.registration,
+    this.contract,
   });
 
   /// The recipient as 40 hex digits; for a staking operation the delegated
@@ -102,6 +135,9 @@ class Quote {
   /// Set for a key registration: the offer it carries out. Its recipient is
   /// the wallet itself and it moves nothing.
   final KeyOffer? registration;
+
+  /// Set for a contract transaction; [to] is '' when it deploys.
+  final ContractTx? contract;
   final int amount;
   final int gasPrice;
   final int fee;
@@ -806,6 +842,7 @@ class Session extends ChangeNotifier {
             to: q.to,
             kind: q.kind,
             account: q.account,
+            contract: q.contract != null,
           ) ??
           false);
 
@@ -875,9 +912,14 @@ class Session extends ChangeNotifier {
     bool ignoreOpening = false,
     StakeKind? kind,
     int? stakeAccount,
+    bool contract = false,
   }) async {
     final w = wallet!;
-    if (kind != null) {
+    if (contract) {
+      if (tracker!.blocksContract(to)) {
+        return const CannotSend('contract_pending');
+      }
+    } else if (kind != null) {
       if (tracker!.blocksStakeOp(kind, stakeAccount!)) {
         return const CannotSend('stake_pending');
       }
@@ -1062,6 +1104,168 @@ class Session extends ChangeNotifier {
     }
   }
 
+  Future<String> _contractAddress(String typed) async {
+    final refusal = await s.core.validRecipient(typed, wallet!.address);
+    if (refusal.isNotEmpty) throw AppError(refusal);
+    return s.core.parseAddress(typed);
+  }
+
+  /// [ask], again a few times while the server is busy with another contract
+  /// or a block.
+  Future<ContractAnswer> _askContract(
+    Future<ContractAnswer> Function() ask,
+  ) async {
+    for (var i = 0; ; i++) {
+      try {
+        final a = await ask();
+        if (!a.ok) throw AppError('contract_refused', detail: a.reason);
+        return a;
+      } on ApiException catch (e) {
+        if (e.code != 'busy' || e.status != 503 || i == 5) rethrow;
+      }
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
+  }
+
+  /// What [function] of a contract answers now, without a transaction: the
+  /// values when the signature says how to read them ('' else, or when they do
+  /// not match it) and the returned data as hex digits.
+  Future<({String values, String data})> readContract(
+    String contract,
+    String function,
+    String arguments,
+  ) async {
+    try {
+      final to = await _contractAddress(contract);
+      final data = await s.core.encodeCall(function, arguments);
+      await _network();
+      final a = await _askContract(() => api!.readContract(to, data));
+      var values = '';
+      try {
+        values = await s.core.decodeResult(function, a.output);
+      } on CoreError catch (e) {
+        if (e.code != 'contract_result') rethrow;
+      }
+      return (values: values, data: a.output);
+    } on AppError {
+      rethrow;
+    } catch (e) {
+      // An older server answers 404 with another code.
+      if (e is ApiException && e.status == 404) {
+        throw const AppError('disabled');
+      }
+      throw AppError(_code(e));
+    }
+  }
+
+  /// What a call of [contract] costs, or with null the deployment of
+  /// [function] as bytecode with its constructor's [types]. The server tries it
+  /// first: one that would fail is refused here, for nothing, with the
+  /// contract's reason. Signs nothing.
+  Future<Quote> quoteContract({
+    required String? contract,
+    required String function,
+    String types = '',
+    String arguments = '',
+    String amountText = '',
+    String gasPriceText = '',
+    String gasText = '',
+  }) async {
+    final w = wallet!;
+    try {
+      final deploy = contract == null;
+      final to = deploy ? '' : await _contractAddress(contract);
+      final toText = deploy ? '' : await resolveText(to);
+      final data = deploy
+          ? await s.core.encodeDeploy(function, types, arguments)
+          : await s.core.encodeCall(function, arguments);
+      final amount = amountText.trim().isEmpty
+          ? 0
+          : await s.core.parseAmount(amountText.trim());
+      if (amount < 0) throw const AppError('amount_range');
+      final bounds = await s.core.contractGas(deploy: deploy, data: data);
+      if (bounds.min > bounds.max) throw const AppError('contract_data');
+      gasText = gasText.trim();
+      final typed = gasText.isEmpty
+          ? null
+          : RegExp(r'^[0-9]{1,9}$').hasMatch(gasText)
+          ? int.parse(gasText)
+          : -1;
+      if (typed != null && (typed < bounds.min || typed > bounds.max)) {
+        throw const AppError('gas_range');
+      }
+      final n = await _network();
+      final gp = gasPriceFor(n, gasPriceText);
+      final opening = openingFeeFor(n, gp);
+      // What the account's state rules out is said before anything is tried.
+      var plan = await _plan(
+        n,
+        to,
+        amount,
+        (typed ?? bounds.min) * gp,
+        opening,
+        contract: true,
+      );
+      if (plan is CannotSend) throw AppError(plan.reason);
+      if (plan is TryAgain) throw AppError(plan.reason);
+      var gas = typed ?? bounds.estimate;
+      var tried = true;
+      var needed = 0;
+      try {
+        final a = await _askContract(
+          () => api!.simulate(
+            from: w.address,
+            to: deploy ? null : to,
+            amount: amount,
+            data: data,
+          ),
+        );
+        if (typed == null) {
+          gas = a.gas;
+        } else if (typed < a.gas) {
+          needed = a.gas;
+        }
+      } on ApiException catch (e) {
+        // A server that does not run contracts, ran out of time or stays busy.
+        final passing =
+            e.status == 503 && (e.code == 'too_slow' || e.code == 'busy');
+        if (e.status != 404 && !passing) rethrow;
+        tried = false;
+      }
+      if (gas < bounds.min || gas > bounds.max) {
+        throw const AppError('bad_answer');
+      }
+      final fee = gas * gp;
+      final openingFee = plan is OpenThenSend ? opening : 0;
+      if (amount + fee + openingFee > available) {
+        plan = const CannotSend('insufficient');
+      }
+      notifyListeners();
+      return Quote(
+        to: to,
+        toText: toText,
+        amount: amount,
+        gasPrice: gp,
+        fee: fee,
+        openingFee: openingFee,
+        plan: plan,
+        contract: ContractTx(
+          deploy: deploy,
+          data: data,
+          gas: gas,
+          function: (deploy ? types : function).trim(),
+          arguments: arguments.trimRight(),
+          tried: tried,
+          needed: needed,
+        ),
+      );
+    } on AppError {
+      rethrow;
+    } catch (e) {
+      throw AppError(_code(e));
+    }
+  }
+
   int _nonce() => (s.random.nextInt(1 << 31) << 32) | s.random.nextInt(1 << 32);
   int _unix() => s.now().millisecondsSinceEpoch ~/ 1000;
 
@@ -1128,6 +1332,7 @@ class Session extends ChangeNotifier {
         openingFeeFor(n, q.gasPrice),
         kind: q.kind,
         stakeAccount: q.account,
+        contract: q.contract != null,
       );
       if (plan is CannotSend) throw AppError(plan.reason);
       if (plan is TryAgain) throw AppError(plan.reason);
@@ -1203,6 +1408,7 @@ class Session extends ChangeNotifier {
             ignoreOpening: true,
             kind: q.kind,
             stakeAccount: q.account,
+            contract: q.contract != null,
           );
           if (plan is Send) break;
           if (plan is CannotSend && plan.reason != 'insufficient') {
@@ -1213,7 +1419,19 @@ class Session extends ChangeNotifier {
       }
 
       onStep?.call(SendStep.sending);
-      final t = q.kind == null
+      final c = q.contract;
+      final t = c != null
+          ? await s.core.buildContractTx(
+              to: c.deploy ? null : q.to,
+              data: c.data,
+              amount: q.amount,
+              gas: c.gas,
+              gasPrice: q.gasPrice,
+              height: _stamp(n),
+              sendingTime: _unix(),
+              nonce: _nonce(),
+            )
+          : q.kind == null
           ? await s.core.buildTransfer(
               to: q.to,
               amount: q.amount,
@@ -1239,9 +1457,10 @@ class Session extends ChangeNotifier {
         amount: q.signedAmount,
         fee: t.fee,
         to: q.to,
-        kind: q.kind?.name,
+        kind: c != null ? (c.deploy ? 'deploy' : 'call') : q.kind?.name,
         account: q.account,
         repeat: repeat,
+        contract: t.contract,
       );
       notifyListeners();
       if (rec.state == SendState.refused) {
@@ -1254,7 +1473,13 @@ class Session extends ChangeNotifier {
       _set(Stage.blocked, 'other_network');
       throw const AppError('other_network');
     } on DuplicateSend {
-      throw AppError(q.kind == null ? 'unresolved_same' : 'stake_pending');
+      throw AppError(
+        q.contract != null
+            ? 'contract_pending'
+            : q.kind == null
+            ? 'unresolved_same'
+            : 'stake_pending',
+      );
     } on MayStillLand {
       throw const AppError('may_still_land');
     } catch (e) {

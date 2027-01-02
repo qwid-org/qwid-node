@@ -5,7 +5,8 @@ import "math"
 // Gas the node's floor gives the two shapes (Transaction.MinGasUsage): 30,000
 // plus 100 per byte of OptData and of an enclosed key as it travels - its
 // scheme's name, length-prefixed, then its bytes. Neither shape runs the
-// EVM, so a wallet declares exactly the floor (GasUsageEstimate).
+// EVM, so a wallet declares exactly the floor (GasUsageEstimate). Contract
+// transactions declare their own (contract.go).
 const (
 	baseGas    = 30000
 	gasPerByte = 100
@@ -27,6 +28,9 @@ type Tx struct {
 	Gas    int64    // the gas it declares
 	Fee    int64    // Gas x gas price, in base units
 	Height int64    // the height stamped into it
+
+	// Contract is the address a deployment will create, else zero.
+	Contract [20]byte
 }
 
 // fields is what the two shapes vary in a transaction.
@@ -38,6 +42,7 @@ type fields struct {
 	delegatedForLocking [20]byte // zero, or delegated account 1 as keyactions.Build sets it
 	signer              *key     // nil: the current key of the live slot
 	signerSlot          int      // the slot of signer
+	gas                 int64    // the gas to declare; 0: the floor
 }
 
 // flagged is an address in signed bytes: a slot flag byte (0 = "primary")
@@ -107,7 +112,10 @@ func (w *Wallet) build(f fields, gasPrice, height, sendingTime, nonce int64) (*T
 	if f.key != nil {
 		keyBytes = len(namedKey(f.key.scheme.Name, f.key.pub))
 	}
-	gas := int64(baseGas + gasPerByte*(len(f.optData)+keyBytes))
+	gas := f.gas
+	if gas == 0 {
+		gas = int64(baseGas + gasPerByte*(len(f.optData)+keyBytes))
+	}
 	if gas > math.MaxInt64/gasPrice {
 		return nil, errf(CodeGasPriceRange, "the fee does not fit")
 	}

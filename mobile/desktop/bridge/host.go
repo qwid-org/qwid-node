@@ -164,7 +164,7 @@ func transaction(t *qwidmobile.SignedTx, err error) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"bytes": t.Bytes(), "hash": t.TxHash(), "fee": t.Fee(), "gas": t.Gas(), "height": t.Height()}, nil
+	return map[string]any{"bytes": t.Bytes(), "hash": t.TxHash(), "fee": t.Fee(), "gas": t.Gas(), "height": t.Height(), "contract": t.Contract()}, nil
 }
 
 type registration func(w *qwidmobile.Wallet, slotPrimary bool, gasPrice, height, sendingTime, nonce int64) (*qwidmobile.SignedTx, error)
@@ -381,6 +381,72 @@ var methods = map[string]method{
 	"addressText":  ofText(func(s string) (any, error) { return qwidmobile.AddressText(s) }),
 	"keyIdText":    ofText(func(s string) (any, error) { return qwidmobile.KeyIdText(s) }),
 	"parseAddress": ofText(func(s string) (any, error) { return qwidmobile.ParseAddress(s) }),
+
+	// Contract transactions; data is hex.
+	"buildDeploy": func(h *Host, args, _, _ []byte) (any, error) {
+		w, err := h.openedWallet()
+		if err != nil {
+			return nil, err
+		}
+		var data string
+		var amount, gas, p, height, t, nonce int64
+		if err := object(args, map[string]any{"data": &data, "amount": &amount, "gas": &gas, "gasPrice": &p,
+			"height": &height, "sendingTime": &t, "nonce": &nonce}); err != nil {
+			return nil, err
+		}
+		return transaction(w.BuildDeploy(data, amount, gas, p, height, t, nonce))
+	},
+	"buildContractCall": func(h *Host, args, _, _ []byte) (any, error) {
+		w, err := h.openedWallet()
+		if err != nil {
+			return nil, err
+		}
+		var to string
+		var data string
+		var amount, gas, p, height, t, nonce int64
+		if err := object(args, map[string]any{"to": &to, "data": &data, "amount": &amount, "gas": &gas, "gasPrice": &p,
+			"height": &height, "sendingTime": &t, "nonce": &nonce}); err != nil {
+			return nil, err
+		}
+		return transaction(w.BuildContractCall(to, data, amount, gas, p, height, t, nonce))
+	},
+	"contractGas": func(_ *Host, args, _, _ []byte) (any, error) {
+		var deploy bool
+		var data string
+		if err := object(args, map[string]any{"deploy": &deploy, "data": &data}); err != nil {
+			return nil, err
+		}
+		least, err := qwidmobile.ContractMinGas(deploy, data)
+		if err != nil {
+			return nil, err
+		}
+		estimate, err := qwidmobile.ContractGasEstimate(deploy, data)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]int64{"min": least, "estimate": estimate, "max": qwidmobile.ContractMaxGas()}, nil
+	},
+	"encodeCall": func(_ *Host, args, _, _ []byte) (any, error) {
+		var function, arguments string
+		if err := object(args, map[string]any{"function": &function, "arguments": &arguments}); err != nil {
+			return nil, err
+		}
+		return qwidmobile.EncodeCall(function, arguments)
+	},
+	"encodeDeploy": func(_ *Host, args, _, _ []byte) (any, error) {
+		var code, types, arguments string
+		if err := object(args, map[string]any{"code": &code, "types": &types, "arguments": &arguments}); err != nil {
+			return nil, err
+		}
+		return qwidmobile.EncodeDeploy(code, types, arguments)
+	},
+	"decodeResult": func(_ *Host, args, _, _ []byte) (any, error) {
+		var function, output string
+		if err := object(args, map[string]any{"function": &function, "output": &output}); err != nil {
+			return nil, err
+		}
+		return qwidmobile.DecodeResult(function, output)
+	},
 
 	// What Android does in Kotlin: the core's home directory and the storage
 	// of the phrase.

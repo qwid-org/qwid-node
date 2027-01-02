@@ -16,7 +16,7 @@ The same app runs on Windows, macOS and Linux: docs/desktop-wallet.md.
 | `mobile/core` | Go: phrase -> keys, identity address, recovery commitment, signed transfer and account opening. Imports no node package but `crypto/oqs` and `crypto/blake2b` (`TestCoreImportsNoNodePackage`): package `common` exits at start without `~/.qwid/.env`, and `wallet`/`transactionsDefinition` link RocksDB. Every function it repeats is pinned byte for byte to the node's by the `parity_*_test.go` files. |
 | `mobile/bind` | The gomobile surface (`qwidmobile`): what the app calls. |
 | `mobile/desktop`, `mobile/vault` | The same surface as a C shared library for the desktop app; the password-encrypted file it keeps the phrase in. |
-| `mobile/cmd/qwidcore` | The same core as a desktop tool (`selftest`, `address`, `opening`, `transfer`); `cmd/api/e2e/run.sh` section f drives it against three real nodes. |
+| `mobile/cmd/qwidcore` | The same core as a desktop tool (`selftest`, `address`, `opening`, `transfer`, the staking operations, key registrations, `deploy`, `call`); `cmd/api/e2e/run.sh` section f drives it against three real nodes. |
 | `mobile/app` | The Flutter app. `lib/wallet` holds the rules (below), `lib/screens` the screens, `lib/l10n/app_en.arb` every text; `lib/desktop` is the desktop program's part. |
 | `mobile/build` | Toolchain and build scripts (`mobile/build/README.md`). |
 
@@ -220,6 +220,62 @@ withdraws rewards (design: `docs/superpowers/specs/2026-12-13-mobile-staking-des
   does not say which rule refused.
 - Not in the app: locked stake with a release schedule, staking for another
   address, operator mode, yield forecasts.
+
+## Contracts
+
+The **Contracts** screen (from the home screen; an entry of its own in the
+desktop side bar) has three tabs:
+
+- **Read** asks a contract something through `POST /v1/contracts/{address}/read`.
+  It costs nothing and signs nothing; the answer is the server's word, like
+  every other figure in the app.
+- **Call** and **Deploy** try the transaction first (`POST
+  /v1/contracts/simulate`). One that fails there is not offered: the contract's
+  reason is shown and nothing is paid. One that passes goes to the review with
+  the gas the trial run named.
+
+What the user types (`mobile/core/abi.go`, checked against `contracttool` and
+the terminal wallet's own reading by `parity_abi_test.go`):
+
+- A function as `transfer(address,uint256)` with its arguments one per line; to
+  read, what it returns in a second pair of brackets,
+  `balanceOf(address)(uint256)`. A deployment takes the compiled bytecode and
+  the constructor's types. The app does not compile Solidity.
+- Types: address, bool, string, bytes, bytesN, intN, uintN. Lists and structs
+  are refused; ready call data (`0x…`, at most 65,536 bytes) works for any type.
+
+Rules:
+
+- All declared gas is paid for, used or not, and also when the contract fails;
+  the review says so.
+- A server that does not run contracts (`-contract-reads=false`, an older
+  version) or runs out of time gives no trial run: the gas is then a guess from
+  the size alone, which can be too low, and the review says that it was not
+  tried. The user can name the gas, within the least the transaction needs and
+  13,700,000.
+- The review shows the data whole, byte for byte as it is signed. The app does not
+  decode ready call data.
+- A server busy with another contract or a block is asked again, six times in
+  all, a second apart.
+- An escrow or multisig account runs no contract, and is refused before
+  anything is tried; an account not activated yet is activated first, as before
+  a transfer.
+- One unresolved transaction per contract, and one unresolved deployment: a
+  second one signed meanwhile could do the same thing twice.
+- Refused before signing: empty data, data the node reads as an escrow
+  cancellation, and a target that is no contract (the wallet itself, staking,
+  reward and DEX accounts, the DEX pool, the recovery and key-registration
+  addresses). Whether another address holds a contract the core cannot know; a
+  read that returns nothing says so.
+- A call that failed in its block is shown as failed, with the contract's
+  reason in quotes. A deployment's page shows the new contract's address as the
+  core computed it when it signed (`deployedAddress`), never the server's; one
+  this device has no record of (signed elsewhere, or over a week ago) shows the
+  server's, with a note that says so.
+
+The transactions are built by `mobile/core/contract.go`, pinned to the node's
+encoding and gas rules by `parity_contract_test.go` and by vectors the core
+replays at start. Contract data crosses to the app as hex digits.
 
 ## Look
 

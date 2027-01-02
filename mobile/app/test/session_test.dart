@@ -741,6 +741,28 @@ void main() {
     });
   });
 
+  test('a contract call after an activation is not signed at a height that jumped ahead', () {
+    fakeAsync((a) {
+      final h = Harness(keys: unopened);
+      late Session s;
+      h.ready().then((v) => s = v);
+      a.flushMicrotasks();
+      late Quote q;
+      s.quoteContract(contract: typed, function: 'f()').then((v) => q = v);
+      a.flushMicrotasks();
+      Object? err;
+      s.send(q, 'r').then<void>((_) {}, onError: (Object e) { err = e; });
+      a.flushMicrotasks();
+      h.api.statuses['open1'] = tx('open1', 'confirmed', confirmations: 1);
+      h.api.keyState = opened;
+      h.api.net = netInfo(height: 50000);
+      a.elapse(const Duration(seconds: 15));
+      expect(err, isA<AppError>().having((e) => e.code, 'code', 'height_ahead'));
+      expect(h.core.calls.where((c) => c.contains('gas')), isEmpty);
+      expect(h.api.posted.length, 1, reason: 'the activation alone');
+    });
+  });
+
   test('unopened: an activation that does not show in time sends no transfer and closes the keys', () {
     fakeAsync((a) {
       final h = Harness(keys: unopened);
