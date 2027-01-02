@@ -7,6 +7,8 @@ Mac with Docker Desktop or Colima), `git` and `curl`: no Go, no solc, no sync.
 devnet/devnet.sh start           # the first time builds the node, 15 minutes or more
 devnet/devnet.sh qwid balance    # wallet 1: 1,000,000 test QWD
 devnet/devnet.sh qwid send -to qwd2… -amount 5
+devnet/devnet.sh qwid deploy smartContracts/lottery.sol
+devnet/test.sh                   # plays the lottery quickstart, about 4 minutes
 devnet/devnet.sh stop            # the chain is kept
 devnet/devnet.sh reset           # delete it; the next start makes a new one
 ```

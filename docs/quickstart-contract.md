@@ -16,8 +16,13 @@ later anyone can draw, and the winner collects the whole pot.
 **You need**
 
 - a running node that has caught up: [run-a-node.md](run-a-node.md),
-- about 2 QWD in its wallet: deploying costs 0.46 QWD, every call 0.03 QWD, and
-  a ticket 1 QWD.
+- about 2 QWD in its wallet: deploying costs about 0.11 QWD, a call at most 0.01
+  QWD, and a ticket 1 QWD.
+
+No node, or no coins to spend yet? Start a
+[test chain on your own machine](../devnet/README.md) with one command and use
+[the terminal](#the-same-from-a-terminal). It is the same node software, with
+free coins and faster blocks.
 
 This runs on the mainnet, with real QWD. A lottery open to the public may need a
 licence where you live. Treat this one as an example.
@@ -82,8 +87,9 @@ transactions the same way, with amount `0`:
 1. `draw()` picks the winner. `lastWinner()` shows who it is.
 2. `claim()`, sent by the winner, pays out the pot.
 
-A call that comes too early fails with `execution reverted` and still costs its
-fee.
+The wallet tries every call before it asks you to sign. For one that comes too
+early it warns with the contract's own words, `execution reverted: too early`:
+press **Cancel** and it costs nothing. Sent all the same, it costs the fee.
 
 ## The same from a terminal
 
@@ -101,7 +107,9 @@ cd ~/qwid-node && go build -o ~/qwid/ ./cmd/qwid
 ~/qwid/qwid call <contract> "claim()"                      # by the winner
 ```
 
-Each command shows the fee and asks before it sends, then waits for the result.
+Each command tries the contract first, shows the fee and asks before it sends,
+then waits for the result. On the test chain write `devnet/devnet.sh qwid` in
+place of `~/qwid/qwid` and leave out `register`, its wallets are ready; `devnet/test.sh` there plays this whole page by itself.
 No node? Add `-api https://…`: see
 [cli-wallet.md](cli-wallet.md#without-a-node). All options: [cli-wallet.md](cli-wallet.md#contracts).
 
@@ -131,10 +139,13 @@ it cannot choose the result. Keep three rules in your own contracts:
 - A plain transfer without data does not run the contract's code, `receive()`
   included. Take payments in a function such as `enter()`.
 - `ecrecover` always fails: accounts here sign with post-quantum keys, not ECDSA.
-- Unused gas is not refunded. The web wallet declares ten times the minimum, and
-  you pay for what is declared.
+- Unused gas is not refunded: you pay for what is declared. The wallets try the
+  transaction first and declare a little more than it used. If the contract's
+  state changes before the block, it can need more and fail; set `-gas` higher
+  when others call it at the same time.
 - There is no Ethereum JSON-RPC, so MetaMask, Hardhat and Foundry cannot send
-  transactions here. Test your logic with them, then deploy with this wallet.
+  transactions here. Test your logic with them, then deploy with this wallet, or
+  from Hardhat with [hardhat-qwid](../tools/hardhat-qwid/README.md).
 - Compile with `--evm-version paris`, as the wallet does.
 
 Two larger examples are in [`smartContracts/`](../smartContracts): a token with
