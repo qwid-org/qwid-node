@@ -121,7 +121,7 @@ func startRPCStub(t *testing.T) *rpcStub {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(s.stop) })
+	t.Cleanup(func() { s.stop <- struct{}{} })
 	return s
 }
 

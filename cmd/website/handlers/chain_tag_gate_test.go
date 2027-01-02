@@ -38,7 +38,7 @@ func unreachableNode(t *testing.T) func() []string {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 	return func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), ops...) }
 }
 

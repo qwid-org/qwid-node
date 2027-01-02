@@ -33,7 +33,7 @@ func TestDexInfoShowsTokenPoolInTokenDecimals(t *testing.T) {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 
 	rec := httptest.NewRecorder()
 	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=0x00000000000000000000000000000000000000aa", nil))
@@ -98,7 +98,7 @@ func TestDexRefusesTokenWithUnknownDecimals(t *testing.T) {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 
 	rec := httptest.NewRecorder()
 	GetDexInfo(rec, httptest.NewRequest("GET", "/api/dex/info?token=0x00000000000000000000000000000000000000aa", nil))

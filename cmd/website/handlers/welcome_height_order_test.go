@@ -99,7 +99,7 @@ func changingWelcomeNode(t *testing.T, low, high int64) func() []string {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 	return func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), ops...) }
 }
 

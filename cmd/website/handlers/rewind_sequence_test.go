@@ -70,7 +70,7 @@ func scriptedStatNode(t *testing.T, steps []statStep) func() []string {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()

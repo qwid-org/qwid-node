@@ -38,7 +38,7 @@ func TestTokenListOneWalkPerInterval(t *testing.T) {
 			}
 		}
 	}()
-	t.Cleanup(func() { close(stop) })
+	t.Cleanup(func() { stop <- struct{}{} })
 
 	var tok common.Address
 	for i := range tok.ByteValue {
